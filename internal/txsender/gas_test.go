@@ -59,6 +59,7 @@ func TestGasEstimateRefusalIsNotReclassifiedAsInsufficientBalance(t *testing.T) 
 			s, b, signer := testSender(t)
 			b.estimateErr = refusal
 			_, err := s.PublishNext(t.Context(), newPlanner())
+			require.Len(t, b.estimateBlocks, 1)
 			require.ErrorIs(t, err, refusal)
 			require.ErrorContains(t, err, "gas estimate refused")
 			require.NotContains(t, err.Error(), "gas estimate unavailable")
