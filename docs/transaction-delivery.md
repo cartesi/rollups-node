@@ -229,6 +229,17 @@ transaction's maximum gas cost plus value against the current balance. A join
 uses the contract's required bond; there is no configurable join-bond cap.
 The funding check before estimation uses only a minimum gas allowance. Its
 reported amount is a lower bound; the final padded allowance can require more funds.
+PRT estimates join gas with zero fees to avoid an RPC limit based on the signer's balance.
+If the provider refuses that estimate with a JSON-RPC error, the sender tries
+once with the real fee quote at the same block number. If that estimate returns
+a JSON-RPC error, the sender reports `gas estimate refused`. Exact simulation
+and signing use real fees.
+PRT logs each refused join funding check at ERROR with amounts and the deadline.
+The field `retained_attempt` is true when the sender holds an earlier signed
+transaction for the same join. This does not show that a pool has that
+transaction or that it can be included at the current base fee. The node does
+not send it again while the replacement is not funded. Fund the signer in both
+cases. PRT repeats join planning warnings without changing application health.
 
 Ordinary contract calls add the greater of fifty percent or 150,000 gas to the
 estimate. A value-bearing join adds the greater of the full estimate or 150,000
