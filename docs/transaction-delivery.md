@@ -234,6 +234,32 @@ If the provider refuses that estimate with a JSON-RPC error, the sender tries
 once with the real fee quote at the same block number. If that estimate returns
 a JSON-RPC error, the sender reports `gas estimate refused`. Exact simulation
 and signing use real fees.
+If the node repeatedly reports `gas estimate refused`, check the reported
+cause before the join deadline. It can identify a contract revert, the signer's
+balance or a provider restriction.
+If the provider rejects the zero-fee estimate and its balance check also
+rejects the real-fee estimate, the node logs the throttled WARN
+`PRT transaction could not publish; planning will retry` with the provider's
+cause, which can be `execution reverted`, and gives no funding ERROR. A
+successful estimate lets the node check the balance against the padded gas
+allowance and report a funding ERROR if that check fails.
+
+To check whether the endpoint accepts zero-fee estimates, use this read-only
+command with the configured signer EOA. Set `RPC_URL` to the endpoint and
+`SIGNER` to its address.
+
+```bash
+cast rpc --rpc-url "$RPC_URL" eth_estimateGas \
+  "{\"from\":\"$SIGNER\",\"to\":\"$SIGNER\",\"value\":\"0x0\",\"input\":\"0x\",\"maxFeePerGas\":\"0x0\",\"maxPriorityFeePerGas\":\"0x0\"}" \
+  latest
+```
+
+For legacy fees, replace `maxFeePerGas` and `maxPriorityFeePerGas` with
+`gasPrice` set to `0x0`. A hexadecimal gas result confirms that the endpoint
+accepts this simple estimate. It does not prove that a join is eligible or that
+all estimates with zero fees will succeed. The command does not sign or send a
+transaction. Repeat the check when you change the endpoint.
+
 PRT logs each refused join funding check at ERROR with amounts and the deadline.
 The field `retained_attempt` is true when the sender holds an earlier signed
 transaction for the same join. This does not show that a pool has that
@@ -247,13 +273,14 @@ gas, to cover the pairing branch after a peer joins first. An action can supply
 a minimum gas allowance, such as bond recovery with its payment callback.
 The estimate can raise that allowance to cover chain-specific posting costs.
 A neutral self-transfer uses its estimated gas without the contract-call padding.
-An unavailable estimator can reuse the same retained request's gas only when its
-exact simulation and fresh checks succeed. New or changed work, including a new
+If the estimator is unavailable on the first attempt or the real-fee retry, the
+sender can reuse the gas for the same retained request only when its exact
+simulation and fresh checks succeed. New or changed work, including a new
 cancellation, waits for estimation to recover. Known estimator refusals retain
 their cause and are reported as `gas estimate refused`. Check the named contract
 condition, gas allowance, signer balance or provider capability. A transport
-failure is reported as `gas estimate unavailable`. The sender does not invent a
-large fallback allowance.
+failure that prevents preparation is reported as `gas estimate unavailable`.
+The sender does not invent a large fallback allowance.
 The sender bounds gas by the
 block limit and its supported transaction limit. Unused gas is not normally
 charged, but the larger limit increases the balance needed before inclusion.
