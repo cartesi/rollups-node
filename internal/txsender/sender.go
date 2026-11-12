@@ -257,13 +257,27 @@ func (s *Sender[A]) prepare(ctx context.Context, snap account, action A, request
 	if request.GasLimit > ceiling {
 		return nil, 0, gasLimit("transaction gas", request.GasLimit, ceiling)
 	}
-	estimate, estimateErr := s.backend.Estimate(ctx, message(s.From(), request, 0, q), snap.block)
-	var gas uint64
-	if estimateErr != nil {
-		var refusal rpc.Error
-		if errors.As(estimateErr, &refusal) {
+	estimateQuote := q
+	if request.EstimateWithZeroFees {
+		estimateQuote.cap, estimateQuote.tip = new(big.Int), new(big.Int)
+	}
+	estimate, estimateErr := s.backend.Estimate(ctx, message(s.From(), request, 0, estimateQuote), snap.block)
+	var refusal rpc.Error
+	if errors.As(estimateErr, &refusal) {
+		if !request.EstimateWithZeroFees {
 			return nil, 0, fmt.Errorf("gas estimate refused: %w", estimateErr)
 		}
+		// Some providers enforce the base fee even for a zero-fee estimate.
+		realEstimate, err := s.backend.Estimate(ctx, message(s.From(), request, 0, q), snap.block)
+		if errors.As(err, &refusal) {
+			return nil, 0, fmt.Errorf("gas estimate refused: real-fee estimate failed: %w (zero-fee estimate: %w)", err, estimateErr)
+		}
+		// Only a JSON-RPC reply refuses; any other failure is an unavailable estimate.
+		estimate, estimateErr = realEstimate, err
+	}
+
+	var gas uint64
+	if estimateErr != nil {
 		old := s.current
 		if ctx.Err() != nil || errors.Is(estimateErr, context.Canceled) ||
 			old == nil || old.action != action || old.neutral != neutral || !sameContent(old.request, request) ||
