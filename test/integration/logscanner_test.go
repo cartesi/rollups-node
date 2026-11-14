@@ -79,6 +79,17 @@ var anvilBlockOutOfRangeAllowlist = ExpectedLog{
 	Reason:  "transient Anvil historical-read error during test-controlled block mining",
 }
 
+var transientAnvilClaimLogs = []ExpectedLog{
+	{
+		Pattern: regexp.MustCompile(
+			`^\S+ ERR Tick service=claimer duration=\S+ reschedule=(true|false) ` +
+				`error="reconciling epoch [0-9]+ \([0-9]+\) to STAGED: claim status STAGED for epoch [0-9]+ \([0-9]+\) ` +
+				`has invalid or future staging block"$`),
+		Level:  LevelError,
+		Reason: "Anvil can return the next block's state for a block-pinned read during test-controlled mining",
+	},
+}
+
 // LogChecker is an embeddable helper for test suites that captures a time
 // window and an expectation list, then scans node logs per test in
 // TearDownTest.
@@ -231,7 +242,7 @@ func scanNodeLogsBetween(
 			continue
 		}
 
-		if lineLevel == LevelError {
+		if lineLevel == LevelError && matchedExpectedIdx(line, lineLevel, transientAnvilClaimLogs) < 0 {
 			unexpected = append(unexpected, line)
 		}
 	}
