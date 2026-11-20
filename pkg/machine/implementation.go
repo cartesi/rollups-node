@@ -30,12 +30,13 @@ const (
 )
 
 type runResult struct {
-	ignoredAutomaticYields []IgnoredAutomaticYield
-	outputs                []Output
-	reports                []Report
-	periodicStateHashes    []Hash
-	paddingRepetitions     uint64
-	finalStateEntry        Hash
+	ignoredAutomaticYields   []IgnoredAutomaticYield
+	truncatedAutomaticYields AutomaticYieldTruncation
+	outputs                  []Output
+	reports                  []Report
+	periodicStateHashes      []Hash
+	paddingRepetitions       uint64
+	finalStateEntry          Hash
 }
 
 type processResult struct {
@@ -103,7 +104,7 @@ const (
 	iflagsYAddress          uint64 = 0x308
 	htifTohostAddress       uint64 = 0x330
 	TxBufferAddress         uint64 = 0x60800000
-	txBufferSize            uint64 = 1 << 21
+	TxBufferSize            uint64 = 1 << 21
 	HashLog2Size                   = 5 // 32-byte data block
 	machineMemoryLog2Size   int32  = 64
 	memoryProofSiblingCount        = int(machineMemoryLog2Size) - HashLog2Size
@@ -351,13 +352,14 @@ func (m *machineImpl) Advance(ctx context.Context, input []byte, checkpointHash 
 	}
 
 	resp := &AdvanceResponse{
-		IgnoredAutomaticYields: result.ignoredAutomaticYields,
-		Status:                 result.completion.status,
-		Outputs:                result.outputs,
-		Reports:                result.reports,
-		PeriodicStateHashes:    result.periodicStateHashes,
-		PaddingRepetitions:     result.paddingRepetitions,
-		FinalStateEntry:        result.finalStateEntry,
+		IgnoredAutomaticYields:   result.ignoredAutomaticYields,
+		TruncatedAutomaticYields: result.truncatedAutomaticYields,
+		Status:                   result.completion.status,
+		Outputs:                  result.outputs,
+		Reports:                  result.reports,
+		PeriodicStateHashes:      result.periodicStateHashes,
+		PaddingRepetitions:       result.paddingRepetitions,
+		FinalStateEntry:          result.finalStateEntry,
 	}
 
 	if resp.Status == CompletionStatusException {
@@ -373,8 +375,9 @@ func (m *machineImpl) Inspect(ctx context.Context, query []byte) (*InspectRespon
 	// For inspect-state requests, revert_root_hash is not checked and can be NULL/empty
 	result, err := m.process(ctx, query, InspectStateRequest, nil, false)
 	response := &InspectResponse{
-		Reports:                result.reports,
-		IgnoredAutomaticYields: result.ignoredAutomaticYields,
+		Reports:                  result.reports,
+		IgnoredAutomaticYields:   result.ignoredAutomaticYields,
+		TruncatedAutomaticYields: result.truncatedAutomaticYields,
 	}
 	if err != nil {
 		return response, err
@@ -519,32 +522,24 @@ func (m *machineImpl) readTohostWord() (uint64, error) {
 
 // readAutomaticYieldRequest receives only supported automatic data. The caller
 // must have observed YieldedAutomatically, so execution is stopped while the
-// header and any known payload are read. Known decoding follows the emulator's
-// machine::receive_cmio_request. Unknown data bits are not interpreted.
-func (m *machineImpl) readAutomaticYieldRequest() (uint16, []byte, error) {
+// header and any known payload are read. An output or report returns its
+// declared length and at most the bytes in the TX buffer. Unknown data bits
+// are not interpreted.
+func (m *machineImpl) readAutomaticYieldRequest(ctx context.Context) (reason uint16, data []byte, declaredLength uint64, err error) {
 	tohost, err := m.readTohostWord()
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, 0, err
 	}
-	reason := uint16((tohost >> htifReasonShift) & math.MaxUint16)
+	reason = uint16((tohost >> htifReasonShift) & math.MaxUint16)
 	switch automaticYieldReason(reason) {
 	case AutomaticYieldReasonProgress:
-		return reason, binary.LittleEndian.AppendUint32(nil, uint32(tohost&math.MaxUint32)), nil
+		return reason, binary.LittleEndian.AppendUint32(nil, uint32(tohost&math.MaxUint32)), 0, nil
 	case AutomaticYieldReasonOutput, AutomaticYieldReasonReport:
-		length := tohost & math.MaxUint32
-		if length > txBufferSize {
-			return reason, nil, fmt.Errorf(
-				"automatic yield %d payload length %d exceeds CMIO transmit buffer capacity %d",
-				reason, length, txBufferSize,
-			)
-		}
-		if length == 0 {
-			return reason, []byte{}, nil
-		}
-		data, err := m.backend.ReadMemory(TxBufferAddress, length, m.params.FastDeadline)
-		return reason, data, err
+		declaredLength = tohost & math.MaxUint32
+		data, err = m.readTxPayload(ctx, declaredLength)
+		return reason, data, declaredLength, err
 	default:
-		return reason, nil, nil
+		return reason, nil, 0, nil
 	}
 }
 
@@ -596,7 +591,7 @@ func (m *machineImpl) readTxPayload(ctx context.Context, declaredLength uint64) 
 	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
-	length := min(declaredLength, txBufferSize)
+	length := min(declaredLength, TxBufferSize)
 	if length == 0 {
 		return []byte{}, nil
 	}
@@ -815,12 +810,13 @@ func (m *machineImpl) run(
 			return fail(err)
 		}
 
-		yieldReason, data, err := m.readAutomaticYieldRequest()
+		yieldReason, data, declaredLength, err := m.readAutomaticYieldRequest(ctx)
 		if err != nil {
 			werr := fmt.Errorf("could not read automatic yield: %w", err)
 			return fail(werr)
 		}
 
+		truncated := declaredLength > TxBufferSize
 		switch automaticYieldReason(yieldReason) {
 		case AutomaticYieldReasonProgress:
 			m.logger.Debug("ignoring yield reason progress", "value", fmt.Sprintf("%v", data))
@@ -831,6 +827,9 @@ func (m *machineImpl) run(
 				))
 			}
 			result.outputs = append(result.outputs, data)
+			if truncated {
+				result.truncatedAutomaticYields.OutputCount++
+			}
 		case AutomaticYieldReasonReport:
 			if len(result.reports) == maxReports {
 				return fail(executionResponseLimitError(
@@ -838,6 +837,9 @@ func (m *machineImpl) run(
 				))
 			}
 			result.reports = append(result.reports, data)
+			if truncated {
+				result.truncatedAutomaticYields.ReportCount++
+			}
 		default:
 			if ignoredYieldIndex == nil {
 				ignoredYieldIndex = make(map[uint16]int)
@@ -849,6 +851,9 @@ func (m *machineImpl) run(
 				result.ignoredAutomaticYields = append(result.ignoredAutomaticYields,
 					IgnoredAutomaticYield{Reason: yieldReason, Count: 1})
 			}
+		}
+		if truncated {
+			result.truncatedAutomaticYields.MaxDeclaredLength = max(result.truncatedAutomaticYields.MaxDeclaredLength, declaredLength)
 		}
 	}
 }
