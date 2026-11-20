@@ -97,6 +97,22 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 			errs = append(errs, err)
 			continue
 		}
+		if err := s.snapshots.Release(ctx, app); err != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				// Stop, but keep the retention error. Tick stays quiet only when
+				// every cause is a cancellation.
+				err = fmt.Errorf("retain snapshots of application %s: %w", app.Name, err)
+				return false, errors.Join(append(errs, err)...)
+			}
+			s.Logger.Error("Snapshot retention deferred", "application", app.Name,
+				"address", app.IApplicationAddress, "phase", "retention", "error", err)
+			// Retention can invalidate preparation in this same tick. Resolve
+			// an uncertain catalog or public rename before touching the machine.
+			if err := s.prepareSnapshots(ctx, app); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
 
 		hadWork, err := s.stepApp(ctx, app)
 		if err != nil {

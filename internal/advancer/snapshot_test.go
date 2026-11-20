@@ -5,6 +5,7 @@ package advancer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"syscall"
 
@@ -18,13 +19,31 @@ import (
 const positionTwoURI = "boundary/2"
 
 type snapshotTestWriter struct {
-	positions []uint64
-	verified  []uint64
-	verifyErr error
+	positions   []uint64
+	verified    []uint64
+	verifyErr   error
+	prepare     func(int64) error
+	release     func(int64) error
+	invalidated []int64
 }
 
-func (*snapshotTestWriter) Prepare(context.Context, *model.Application) error { return nil }
-func (*snapshotTestWriter) Invalidate(int64)                                  {}
+func (w *snapshotTestWriter) Prepare(_ context.Context, app *model.Application) error {
+	if w.prepare != nil {
+		return w.prepare(app.ID)
+	}
+	return nil
+}
+
+func (w *snapshotTestWriter) Release(_ context.Context, app *model.Application) error {
+	if w.release != nil {
+		return w.release(app.ID)
+	}
+	return nil
+}
+
+func (w *snapshotTestWriter) Invalidate(appID int64) {
+	w.invalidated = append(w.invalidated, appID)
+}
 
 func (w *snapshotTestWriter) Publish(
 	ctx context.Context, _ *model.Application, position uint64, _ common.Hash,
@@ -156,6 +175,44 @@ func (s *AdvancerSuite) TestSnapshotCadenceStartsAtFirstInputOfEpoch() {
 	s.Equal("boundary/5", *env.repo.StoredResults[1].SnapshotURI)
 	s.Nil(env.repo.StoredResults[2].SnapshotURI)
 	s.Equal("boundary/7", *env.repo.StoredResults[3].SnapshotURI)
+}
+
+func (s *AdvancerSuite) TestRetentionUncertaintyReconcilesBeforeNextAdvance() {
+	env := s.setupOneApp()
+	writer := enableSnapshotTest(env, 1)
+	app := env.app.Application
+	app.Status = model.ApplicationStatus_OK
+	sibling := newMockMachine(2)
+	env.mm.Map[sibling.Application.ID] = newMockInstance(sibling)
+	env.repo.GetEpochsReturn = map[common.Address][]*model.Epoch{}
+	env.repo.GetInputsReturn = map[common.Address][]*model.Input{}
+	for _, a := range []*model.Application{app, sibling.Application} {
+		env.repo.GetEpochsReturn[a.IApplicationAddress] = []*model.Epoch{{Status: model.EpochStatus_Open}}
+		env.repo.GetInputsReturn[a.IApplicationAddress] = []*model.Input{newInput(a.ID, 0, 0, marshal(randomAdvanceResult(0)))}
+	}
+	catalogErr := errors.New("cannot read catalog to confirm release")
+	writer.release = func(id int64) error {
+		if id == app.ID {
+			writer.Invalidate(id)
+			return repository.ErrSnapshotReleaseUncertain
+		}
+		return nil
+	}
+	writer.prepare = func(id int64) error {
+		if id == app.ID && len(writer.invalidated) > 0 {
+			return catalogErr
+		}
+		return nil
+	}
+
+	_, err := env.service.Step(s.T().Context())
+
+	s.Require().ErrorIs(err, catalogErr)
+	s.Zero(env.mm.Map[app.ID].advanceCalls)
+	s.Equal(1, env.mm.Map[sibling.Application.ID].advanceCalls)
+	s.Equal([]int64{sibling.Application.ID}, env.repo.StoredAppIDs)
+	s.Zero(env.repo.ApplicationStatusRequests)
+	s.Equal(model.ApplicationStatus_OK, app.Status)
 }
 
 func (s *AdvancerSuite) TestEpochSnapshotVerificationPreservesOrFencesApplication() {

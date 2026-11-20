@@ -5,8 +5,10 @@ package snapshot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
@@ -21,11 +23,19 @@ type Writer struct {
 	repository repository.SnapshotRepository
 	logger     *slog.Logger
 	prepared   map[int64]struct{}
+	retry      map[int64]retentionRetry
 }
+
+type retentionRetry struct {
+	reference repository.SnapshotReference
+	after     time.Time
+}
+
+const retentionRetryInterval = time.Minute
 
 func NewWriter(repo repository.SnapshotRepository, directory string, logger *slog.Logger) *Writer {
 	return &Writer{directory: directory, repository: repo, logger: logger,
-		prepared: make(map[int64]struct{})}
+		prepared: make(map[int64]struct{}), retry: make(map[int64]retentionRetry)}
 }
 
 func (w *Writer) openArea(ctx context.Context, app *model.Application, create bool) (*Area, error) {
@@ -121,4 +131,86 @@ func (w *Writer) verifyArchive(ctx context.Context, app *model.Application, path
 		return err
 	}
 	return runtime.Close()
+}
+
+func (w *Writer) Release(ctx context.Context, app *model.Application) error {
+	reference, err := w.repository.SnapshotReleaseReference(ctx, app.ID)
+	if err != nil || reference == nil {
+		return err
+	}
+	if retry, exists := w.retry[app.ID]; exists && retry.reference == *reference && time.Now().Before(retry.after) {
+		return nil
+	}
+	wait := retentionRetry{reference: *reference, after: time.Now().Add(retentionRetryInterval)}
+	logger := w.logger.With("application", app.Name, "address", app.IApplicationAddress,
+		"epoch_index", reference.EpochIndex, "position", reference.Position, "expected_machine_root", reference.MachineHash)
+	replacement, err := w.repository.SnapshotAtOrBefore(ctx, app.ID, reference.Position, reference.Position)
+	if err != nil {
+		return err
+	}
+	if replacement == nil || replacement.MachineHash != reference.MachineHash {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return ctx.Err()
+		}
+		w.retry[app.ID] = wait
+		logger.Error("Accepted epoch has no matching registered snapshot", "action", "keep all snapshots")
+		return nil
+	}
+	reference.URI = replacement.URI
+	area, err := w.openArea(ctx, app, false)
+	if err != nil {
+		w.retry[app.ID] = wait
+		return err
+	}
+	defer area.Close()
+	path, err := area.Image(reference.Position, reference.URI)
+	if err == nil {
+		err = w.verifyArchive(ctx, app, path, reference.MachineHash)
+	}
+	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// Return the failure with the cancellation. The caller stays quiet
+			// only when every cause is a cancellation.
+			return errors.Join(ctx.Err(), fmt.Errorf("verify accepted epoch %d snapshot %q: %w",
+				reference.EpochIndex, reference.URI, err))
+		}
+		w.retry[app.ID] = wait
+		logger.Error("Accepted epoch snapshot could not be verified", "path", path, "snapshot_uri", reference.URI,
+			"action", "keep all snapshots", "error", err)
+		return nil
+	}
+
+	delete(w.retry, app.ID)
+	released, err := w.repository.ReleaseSnapshots(ctx, app.ID, *reference)
+	switch {
+	case errors.Is(err, repository.ErrSnapshotReferenceChanged), errors.Is(err, repository.ErrApplicationNotRunnable):
+		// The next pass selects the current accepted epoch again.
+		return nil
+	case err != nil:
+		if errors.Is(err, repository.ErrSnapshotReleaseUncertain) {
+			// Re-read the catalog under the application lock before advancing.
+			w.Invalidate(app.ID)
+		}
+		w.retry[app.ID] = wait
+		return err
+	}
+	var removalErrors []error
+	var trash []string
+	for _, boundary := range released {
+		if boundary.URI != area.URI(boundary.Position) {
+			removalErrors = append(removalErrors, fmt.Errorf("unexpected released URI %q", boundary.URI))
+			continue
+		}
+		name, err := area.Retire(boundary.Position)
+		if err != nil {
+			removalErrors = append(removalErrors, err)
+		} else if name != "" {
+			trash = append(trash, name)
+		}
+	}
+	w.removeTrash(app, area, trash)
+	if len(removalErrors) != 0 {
+		w.Invalidate(app.ID)
+	}
+	return errors.Join(removalErrors...)
 }
