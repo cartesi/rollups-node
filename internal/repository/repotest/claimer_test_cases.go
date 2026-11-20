@@ -805,7 +805,6 @@ func (s *ClaimerSuite) TestRejectEpochAndSetApplicationDiverged() {
 	for _, terminalStatus := range []ApplicationStatus{
 		ApplicationStatus_MachineHalted,
 		ApplicationStatus_Corrupted,
-		ApplicationStatus_InvalidOutputsRoot,
 	} {
 		s.Run("IntegrityFindingAfter/"+terminalStatus.String(), func() {
 			app := s.createAppWithClaimComputedEpoch()

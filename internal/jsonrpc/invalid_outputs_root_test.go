@@ -14,6 +14,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,6 +22,7 @@ type invalidOutputsRootAPIRepository struct {
 	repository.Repository
 	app   *model.Application
 	input *model.Input
+	epoch *model.Epoch
 }
 
 func (r *invalidOutputsRootAPIRepository) GetApplication(context.Context, string) (*model.Application, error) {
@@ -31,12 +33,20 @@ func (r *invalidOutputsRootAPIRepository) GetInput(context.Context, string, uint
 	return r.input, nil
 }
 
+func (r *invalidOutputsRootAPIRepository) GetEpoch(context.Context, string, uint64) (*model.Epoch, error) {
+	return r.epoch, nil
+}
+
 func TestInvalidOutputsRootAPIResponses(t *testing.T) {
-	reason := "input 7 completed with INVALID_OUTPUTS_ROOT: an accepted yield must declare exactly 32 bytes"
+	root := common.HexToHash("0xcafe")
 	repo := &invalidOutputsRootAPIRepository{
-		app: &model.Application{Name: "invalid-root", Status: model.ApplicationStatus_InvalidOutputsRoot, Reason: &reason},
-		input: &model.Input{
-			Index: 7, Status: model.InputCompletionStatus_InvalidOutputsRoot,
+		app:   &model.Application{Name: "invalid-root", Status: model.ApplicationStatus_OK},
+		input: &model.Input{Index: 7, Status: model.InputCompletionStatus_Accepted},
+		epoch: &model.Epoch{
+			Index: 3, Status: model.EpochStatus_ClaimComputed,
+			TxBufferDataBlock: &root, CalculatedOutputsRoot: &root,
+			IflagsYDataBlock:    new(common.Hash{8: 1}),
+			HtifTohostDataBlock: new(common.Hash{16: 31, 20: 1, 22: 1, 23: 2}),
 		},
 	}
 	s := &Service{repository: repo}
@@ -44,9 +54,15 @@ func TestInvalidOutputsRootAPIResponses(t *testing.T) {
 	for _, tc := range []struct {
 		method string
 		params string
+		status string
+		cause  string
 	}{
-		{method: "cartesi_getApplication", params: `{"application":"invalid-root"}`},
-		{method: "cartesi_getInput", params: `{"application":"invalid-root","input_index":"0x7"}`},
+		{method: "cartesi_getApplication", params: `{"application":"invalid-root"}`, status: "OK"},
+		{method: "cartesi_getInput", params: `{"application":"invalid-root","input_index":"0x7"}`, status: "ACCEPTED"},
+		{
+			method: "cartesi_getEpoch", params: `{"application":"invalid-root","epoch_index":"0x3"}`,
+			status: "CLAIM_COMPUTED", cause: "length",
+		},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			result, err := jsonrpcHandlers[tc.method](s, httptest.NewRequest(http.MethodPost, "/", nil),
@@ -56,15 +72,15 @@ func TestInvalidOutputsRootAPIResponses(t *testing.T) {
 			require.NoError(t, err)
 			var response struct {
 				Data struct {
-					Status string `json:"status"`
-					Reason string `json:"reason"`
+					Status             string  `json:"status"`
+					Reason             *string `json:"reason"`
+					InvalidOutputsRoot string  `json:"invalid_outputs_root"`
 				} `json:"data"`
 			}
 			require.NoError(t, json.Unmarshal(encoded, &response))
-			require.Equal(t, "INVALID_OUTPUTS_ROOT", response.Data.Status)
-			if tc.method == "cartesi_getApplication" {
-				require.Equal(t, reason, response.Data.Reason)
-			}
+			require.Equal(t, tc.status, response.Data.Status)
+			require.Equal(t, tc.cause, response.Data.InvalidOutputsRoot)
+			require.Nil(t, response.Data.Reason)
 		})
 	}
 }

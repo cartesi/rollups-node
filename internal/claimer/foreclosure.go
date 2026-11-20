@@ -46,7 +46,7 @@ func foreclosedClaimDrainApplicationsFilter() repository.ApplicationFilter {
 		Enabled: new(true),
 		Statuses: []model.ApplicationStatus{
 			model.ApplicationStatus_OK, model.ApplicationStatus_GuestException, model.ApplicationStatus_MachineHalted,
-			model.ApplicationStatus_McycleOverflow, model.ApplicationStatus_UnexpectedYield, model.ApplicationStatus_InvalidOutputsRoot,
+			model.ApplicationStatus_McycleOverflow, model.ApplicationStatus_UnexpectedYield,
 		},
 		ConsensusTypes:      []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum},
 		ForeclosureRecorded: new(true),

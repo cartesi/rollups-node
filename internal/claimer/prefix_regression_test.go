@@ -15,7 +15,7 @@ import (
 )
 
 func TestFinalizedStagingContradictionStopsEarlierClaimWork(t *testing.T) {
-	for _, stop := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot} {
+	for _, stop := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException} {
 		t.Run(stop.String(), func(t *testing.T) {
 			s, backend, lookup := newDeliveryFixture(t)
 			app, epoch := queueDelivery(t, backend, lookup, 1)
@@ -68,7 +68,7 @@ func TestFinalizedStagingContradictionStopsEarlierClaimWork(t *testing.T) {
 
 func TestProvisionalMissingStagePreservesExecutionStop(t *testing.T) {
 	for _, policy := range []model.DefaultBlock{model.DefaultBlock_Latest, model.DefaultBlock_Safe} {
-		for _, stop := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot} {
+		for _, stop := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException} {
 			t.Run(policy.String()+"/"+stop.String(), func(t *testing.T) {
 				s, repo, chain := newServiceMock(t)
 				s.defaultBlock = policy
@@ -121,7 +121,7 @@ func fixtureClaimPublishable(app *model.Application, epoch *model.Epoch, problem
 	}
 	switch app.Status {
 	case model.ApplicationStatus_OK, model.ApplicationStatus_GuestException, model.ApplicationStatus_MachineHalted,
-		model.ApplicationStatus_McycleOverflow, model.ApplicationStatus_UnexpectedYield, model.ApplicationStatus_InvalidOutputsRoot:
+		model.ApplicationStatus_McycleOverflow, model.ApplicationStatus_UnexpectedYield:
 		return problem == nil && app.Status == model.ApplicationStatus_OK || problem != nil && epoch.Index < problem.EpochIndex
 	case model.ApplicationStatus_Failed, model.ApplicationStatus_Diverged, model.ApplicationStatus_Corrupted:
 		return false

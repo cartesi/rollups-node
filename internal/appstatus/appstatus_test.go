@@ -223,7 +223,7 @@ func (s *AppStatusSuite) TestSetCorrupted() {
 func (s *AppStatusSuite) TestApplicationStopCanEscalateToIntegrityStop() {
 	for _, initial := range []ApplicationStatus{ApplicationStatus_GuestException, ApplicationStatus_MachineHalted,
 		ApplicationStatus_McycleOverflow, ApplicationStatus_UnexpectedYield,
-		ApplicationStatus_InvalidOutputsRoot, ApplicationStatus_Failed} {
+		ApplicationStatus_Failed} {
 		for _, requested := range []ApplicationStatus{ApplicationStatus_Diverged, ApplicationStatus_Corrupted} {
 			s.Run(initial.String()+"/"+requested.String(), func() {
 				app := newTestApp()
