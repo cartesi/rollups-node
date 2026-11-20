@@ -249,6 +249,9 @@ func run(cmd *cobra.Command, _ []string) {
 
 	// load execution parameters from a file?
 	withExecutionParameters := cmd.Flags().Changed("execution-parameters-file")
+	if application.IsDaveConsensus() {
+		application.ExecutionParameters.SnapshotGapInputs = model.PrtDefaultSnapshotGapInputs
+	}
 	if withExecutionParameters {
 		filePath := executionParametersFileParam
 		if executionParametersFileParam == "-" {

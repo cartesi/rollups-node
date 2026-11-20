@@ -41,7 +41,6 @@ CREATE TYPE "EpochStatus" AS ENUM (
     'CLAIM_REJECTED',
     'CLAIM_FORECLOSED');
 
-CREATE TYPE "SnapshotPolicy" AS ENUM ('NONE', 'EVERY_INPUT', 'EVERY_EPOCH');
 
 CREATE TYPE "Consensus" AS ENUM ('AUTHORITY', 'QUORUM', 'PRT');
 
@@ -270,7 +269,7 @@ CREATE TABLE "deployment_admission_state" (
 
 CREATE TABLE "execution_parameters" (
     "application_id" INT PRIMARY KEY,
-    "snapshot_policy" "SnapshotPolicy" NOT NULL DEFAULT 'NONE',
+    "snapshot_gap_inputs" uint64 NOT NULL DEFAULT 0,
     "advance_inc_cycles" BIGINT NOT NULL CHECK ("advance_inc_cycles" > 0) DEFAULT 4194304, -- 1 << 22
     "advance_max_cycles" BIGINT NOT NULL CHECK ("advance_max_cycles" >= 0 AND "advance_max_cycles" <= 281474976710655) DEFAULT 0, -- 0 uses the machine's fixed (1 << 48) - 1 cycle span
     "inspect_inc_cycles" BIGINT NOT NULL CHECK ("inspect_inc_cycles" > 0) DEFAULT 4194304, -- 1 << 22
@@ -288,6 +287,23 @@ CREATE TABLE "execution_parameters" (
     CONSTRAINT "execution_parameters_application_id_fkey" FOREIGN KEY ("application_id") REFERENCES "application"("id") ON DELETE CASCADE
 );
 
+CREATE FUNCTION check_snapshot_gap_inputs()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.snapshot_gap_inputs = 0 AND EXISTS (
+        SELECT FROM application WHERE id = NEW.application_id AND consensus_type = 'PRT'
+    ) THEN
+        RAISE EXCEPTION 'snapshot_gap_inputs must be at least 1 for a PRT application'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "execution_parameters_check_snapshot_gap"
+    BEFORE INSERT OR UPDATE OF "snapshot_gap_inputs" ON "execution_parameters"
+    FOR EACH ROW EXECUTE FUNCTION check_snapshot_gap_inputs();
+
 CREATE TRIGGER "execution_parameters_set_updated_at" BEFORE UPDATE ON "execution_parameters"
 FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
@@ -299,6 +315,7 @@ CREATE TABLE "epoch"
     "last_block" uint64 NOT NULL,
     "input_index_lower_bound" uint64 NOT NULL,
     "input_index_upper_bound" uint64 NOT NULL,
+    "snapshot_gap_inputs" uint64,
     "machine_hash" hash,
     "tx_buffer_data_block" hash,
     "calculated_outputs_root" hash,
