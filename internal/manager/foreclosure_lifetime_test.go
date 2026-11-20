@@ -68,8 +68,8 @@ func newForeclosureLifetimeManager(
 		) (replay.Result, error) {
 			observed.replays = append(observed.replays, options)
 			instance := executor.(*DummyMachineInstanceMock)
-			instance.processedInputs = options.ToInputExclusive
-			return replay.Result{ReplayedInputs: options.ToInputExclusive - options.FromInput}, nil
+			instance.processedInputs = repo.application.ProcessedInputs
+			return replay.Result{ReplayedInputs: instance.processedInputs - options.FromInput}, nil
 		}))
 	t.Cleanup(m.Close)
 	return m, observed
@@ -142,7 +142,7 @@ func TestForeclosedPRTReaderSealAfterReleaseRecreatesAndReplays(t *testing.T) {
 			require.NotSame(t, old, observed.created[0])
 			require.Len(t, observed.replays, 1)
 			require.Equal(t, uint64(0), observed.replays[0].FromInput)
-			require.Equal(t, uint64(2), observed.replays[0].ToInputExclusive)
+			require.True(t, observed.replays[0].ToHead)
 			require.Equal(t, repository.ReplayVerificationCanonical, observed.replays[0].Verification)
 			require.Equal(t, uint64(2), observed.created[0].ProcessedInputs())
 
@@ -181,7 +181,7 @@ func TestForeclosedPRTFailureRequiresOperatorRepairBeforeReplay(t *testing.T) {
 	require.NotSame(t, old, observed.created[0])
 	require.Len(t, observed.replays, 1)
 	require.Equal(t, uint64(0), observed.replays[0].FromInput)
-	require.Equal(t, repo.application.ProcessedInputs, observed.replays[0].ToInputExclusive)
+	require.True(t, observed.replays[0].ToHead)
 	require.Equal(t, repository.ReplayVerificationCanonical, observed.replays[0].Verification)
 
 	repo.pendingPublications = 0

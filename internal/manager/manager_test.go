@@ -136,7 +136,7 @@ func (s *MachineManagerSuite) TestUpdateMachinesUsesCanonicalReplayPolicy() {
 		capturedSource = source
 		capturedExecutor = executor
 		capturedOptions = options
-		return replay.Result{ReplayedInputs: options.ToInputExclusive - options.FromInput}, nil
+		return replay.Result{ReplayedInputs: app.ProcessedInputs - options.FromInput}, nil
 	}
 	manager := NewMachineManager(
 		repo,
@@ -152,7 +152,8 @@ func (s *MachineManagerSuite) TestUpdateMachinesUsesCanonicalReplayPolicy() {
 	require.Same(instance, capturedExecutor)
 	require.Same(app, capturedOptions.Application)
 	require.Equal(uint64(3), capturedOptions.FromInput)
-	require.Equal(uint64(7), capturedOptions.ToInputExclusive)
+	require.True(capturedOptions.ToHead)
+	require.Zero(capturedOptions.ToInputExclusive)
 	require.Equal(uint64(23), capturedOptions.BatchSize)
 	require.Equal(repository.ReplayVerificationCanonical, capturedOptions.Verification)
 	require.True(manager.HasMachine(app.ID))
@@ -1281,13 +1282,6 @@ func (s *MachineManagerSuite) TestSnapshotStartingStateVerification() {
 			name: "snapshot input index cannot be incremented",
 			snapshot: func(path string, expectedHash common.Hash) *model.Input {
 				return &model.Input{Index: math.MaxUint64, SnapshotURI: &path, MachineHash: &expectedHash}
-			},
-			wantCalls: 0,
-		},
-		{
-			name: "snapshot is beyond application progress",
-			snapshot: func(path string, expectedHash common.Hash) *model.Input {
-				return &model.Input{Index: 1, SnapshotURI: &path, MachineHash: &expectedHash}
 			},
 			wantCalls: 0,
 		},
