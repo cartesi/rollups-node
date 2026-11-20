@@ -2294,6 +2294,21 @@
 							}
 						]
 					},
+					"invalid_outputs_root": {
+						"description": "Cause of the local settlement veto for a computed epoch with an accepted final machine yield. A declared length other than 32 takes precedence over a different root value. Null if the epoch is certified, the calculation is pending, or the final state does not permit settlement.",
+						"oneOf": [
+							{
+								"type": "string",
+								"enum": [
+									"length",
+									"value"
+								]
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
 					"tx_buffer_proof": {
 						"description": "Merkle siblings proving the TX-buffer data block against machine_hash.",
 						"type": [

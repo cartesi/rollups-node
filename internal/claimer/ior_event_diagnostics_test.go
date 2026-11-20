@@ -21,8 +21,8 @@ import (
 func TestIORAcceptedEventDiagnosticsRequireCommittedIOR(t *testing.T) {
 	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
 		for _, computed := range []bool{false, true} {
-			for _, cause := range []string{"healthy", "value", "length"} {
-				invalid := cause != "healthy"
+			for _, cause := range []string{claimerHealthyRootState, "value", "length"} {
+				invalid := cause != claimerHealthyRootState
 				for _, writeFails := range []bool{false, true} {
 					name := consensus.String() + "/staged"
 					if computed {
