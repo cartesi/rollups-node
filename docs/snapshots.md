@@ -119,6 +119,16 @@ can still register an image. It removes orphaned directories in the app area
 before it loads that application. Keep the database identity and archive
 directory together in backups.
 
+If reconciliation reports a persistent error when it moves a public snapshot
+directory, identify the application and position from the log. Stop the
+Advancer. Confirm the mount from the node configuration and confirm the
+database and application IDs in the current catalog. The directory at position `p` is unreferenced only if the
+row in `input` with this `epoch_application_id` and index `p - 1` has no
+snapshot URI. Confirm that readers and backups no longer need the directory.
+Correct its permissions or filesystem flags, or move that specific directory
+to quarantine outside the managed area. Then start the Advancer. Investigate
+the volume if the error is a synchronization failure or an I/O error.
+
 The pre-release schema change requires a new database and replay of canonical
 inputs. Preserve the legacy images needed by active withdrawals or defenses,
 and keep the SDK that wrote them. The new catalog uses a separate directory
