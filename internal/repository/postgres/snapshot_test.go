@@ -197,6 +197,30 @@ func TestSnapshotRetentionUsesGreatestAcceptedEpoch(t *testing.T) {
 			require.Equal(t, position, got.Position)
 		}
 	}
+
+	repotest.AdvanceEpochStatus(ctx, t, repo, app.Name, epochs[2], model.EpochStatus_ClaimAccepted)
+	newRef, err := repo.SnapshotReleaseReference(ctx, app.ID)
+	require.NoError(t, err)
+	require.NotNil(t, newRef)
+	require.Equal(t, uint64(3), newRef.Position)
+	newRef.URI = "registered/3"
+
+	_, err = repo.ReleaseSnapshots(ctx, app.ID, *ref)
+	require.ErrorIs(t, err, repository.ErrSnapshotReferenceChanged, "the accepted epoch changed after verification")
+	require.NoError(t, repo.UpdateApplicationStatus(ctx, app.ID, model.ApplicationStatus_Diverged, new("accepted root diverged")))
+
+	noRef, err := repo.SnapshotReleaseReference(ctx, app.ID)
+	require.NoError(t, err)
+	require.Nil(t, noRef)
+	_, err = repo.ReleaseSnapshots(ctx, app.ID, *newRef)
+	require.ErrorIs(t, err, repository.ErrApplicationNotRunnable, "the application changed status after verification")
+
+	for position := uint64(2); position <= 3; position++ {
+		retained, err := repo.SnapshotAtOrBefore(ctx, app.ID, position, position)
+		require.NoError(t, err)
+		require.NotNil(t, retained)
+		require.Equal(t, fmt.Sprintf("registered/%d", position), retained.URI)
+	}
 }
 
 func TestSnapshotTemplateBoundaryRequiresCanonicalRoot(t *testing.T) {
@@ -216,6 +240,8 @@ func TestSnapshotTemplateBoundaryRequiresCanonicalRoot(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.EpochStatus_Closed, stored.Status)
 	proof.MachineHash = app.TemplateHash
+	require.ErrorIs(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, proof,
+		repository.SnapshotBoundary{URI: "registered/0"}), repository.ErrSnapshotReferenceChanged)
 	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, proof, boundary))
 	stored, err = repo.GetEpoch(ctx, app.Name, epoch.Index)
 	require.NoError(t, err)
@@ -242,4 +268,40 @@ func TestSnapshotURIUpdateEnforcesImmutableReference(t *testing.T) {
 	ref, err = repo.SnapshotAtOrBefore(ctx, app.ID, 1, 1)
 	require.NoError(t, err)
 	require.Nil(t, ref)
+}
+
+func TestSnapshotCadenceFreezesAtFirstInputOfLaterEpoch(t *testing.T) {
+	repo := newEpochPublicationRepository(t)
+	ctx := t.Context()
+	app, previous := seedEpochPublication(t, repo)
+	const first, second = 1, 2
+	later := repotest.NewEpochBuilder(app.ID).WithIndex(previous.Index+1).
+		WithStatus(model.EpochStatus_Closed).WithBlocks(10, 19).WithInputBounds(first, second+1).Build()
+	input := repotest.NewInputBuilder().WithEpochIndex(later.Index).WithIndex(first).WithBlockNumber(11).Build()
+	nextInput := repotest.NewInputBuilder().WithEpochIndex(later.Index).WithIndex(second).WithBlockNumber(12).Build()
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{later: {input, nextInput}}, 20))
+
+	cadence, err := repo.SnapshotCadence(ctx, app.ID, later.Index)
+	require.NoError(t, err)
+	require.Equal(t, repository.SnapshotCadence{EpochStart: first, Gap: model.PrtDefaultSnapshotGapInputs}, cadence)
+	require.NoError(t, repo.StoreAdvanceResult(ctx, app.ID, &model.AdvanceResult{
+		EpochIndex: later.Index, InputIndex: first, Status: model.InputCompletionStatus_Accepted,
+		StateProof: *repotest.DummyStateProof(), SnapshotGapInputs: &cadence.Gap,
+	}))
+
+	params, err := repo.GetExecutionParameters(ctx, app.ID)
+	require.NoError(t, err)
+	params.SnapshotGapInputs = 2
+	require.NoError(t, repo.UpdateExecutionParameters(ctx, params))
+	frozen, err := repo.SnapshotCadence(ctx, app.ID, later.Index)
+	require.NoError(t, err)
+	require.Equal(t, repository.SnapshotCadence{EpochStart: first, Gap: model.PrtDefaultSnapshotGapInputs, Frozen: true}, frozen)
+
+	next := repotest.NewEpochBuilder(app.ID).WithIndex(later.Index+1).
+		WithStatus(model.EpochStatus_Open).WithBlocks(20, 29).WithInputBounds(second+1, second+2).Build()
+	input = repotest.NewInputBuilder().WithEpochIndex(next.Index).WithIndex(second + 1).WithBlockNumber(21).Build()
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{next: {input}}, 21))
+	cadence, err = repo.SnapshotCadence(ctx, app.ID, next.Index)
+	require.NoError(t, err)
+	require.Equal(t, repository.SnapshotCadence{EpochStart: second + 1, Gap: 2}, cadence)
 }
