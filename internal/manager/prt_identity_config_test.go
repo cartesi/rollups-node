@@ -131,7 +131,7 @@ func TestPrtSnapshotIdentityFailureRetainsTemplateFallback(t *testing.T) {
 			replayCalls++
 			require.Equal(t, repository.ReplayVerificationCanonical, opts.Verification)
 			require.Zero(t, opts.FromInput)
-			require.Equal(t, app.ProcessedInputs, opts.ToInputExclusive)
+			require.True(t, opts.ToHead)
 			result, err := executor.Advance(ctx, []byte("identity replay input"), 0, 0, true)
 			require.NoError(t, err)
 			require.Equal(t, model.InputCompletionStatus_Accepted, result.Status)

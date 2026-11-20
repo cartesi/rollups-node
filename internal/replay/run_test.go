@@ -6,6 +6,7 @@ package replay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -170,6 +171,28 @@ func TestRunCanonicalRangeAndPagination(t *testing.T) {
 	}, source.pageRequests)
 }
 
+func TestRunRejectsRangesPastTheSummary(t *testing.T) {
+	for _, toHead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("to head %t", toHead), func(t *testing.T) {
+			opts := replayOptions(model.Consensus_Authority, 2, 3)
+			processed := uint64(2)
+			if toHead {
+				processed = 1
+				opts.ToHead = true
+				opts.ToInputExclusive = 0
+			}
+			source := &fakeSource{
+				summary: model.ReplaySummary{ApplicationID: 7, ProcessedInputs: processed, Consensus: model.Consensus_Authority},
+			}
+			_, err := Run(t.Context(), source, &fakeExecutor{processed: 2}, opts)
+			var contradiction *ContradictionError
+			require.ErrorAs(t, err, &contradiction)
+			require.Equal(t, "processed_inputs.count", contradiction.Field)
+			require.Empty(t, source.pageRequests)
+		})
+	}
+}
+
 func TestRunSelectsReplaySummaryByTypedAddress(t *testing.T) {
 	source := &fakeSource{
 		summary: model.ReplaySummary{
@@ -218,7 +241,8 @@ func TestRunRejectsCompletedPrefixRegression(t *testing.T) {
 		},
 	}
 	executor := &fakeExecutor{}
-	opts := replayOptions(model.Consensus_Authority, 0, 5)
+	opts := replayOptions(model.Consensus_Authority, 0, 3)
+	opts.Application.ProcessedInputs = 5
 
 	_, err := Run(context.Background(), source, executor, opts)
 	require.ErrorIs(t, err, ErrContradiction)
@@ -429,7 +453,7 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 		{"invalid level", source, executor, func(o *Options) { o.Verification = 255 }},
 		{"zero batch", source, executor, func(o *Options) { o.BatchSize = 0 }},
 		{"inverted range", source, executor, func(o *Options) { o.FromInput = 2 }},
-		{"upper beyond app", source, executor, func(o *Options) { o.ToInputExclusive = 2 }},
+		{"ambiguous end", source, executor, func(o *Options) { o.ToHead = true }},
 		{"executor position", source, &fakeExecutor{processed: 1}, func(*Options) {}},
 	}
 	for _, test := range tests {
