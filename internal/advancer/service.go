@@ -13,6 +13,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/errutil"
 	"github.com/cartesi/rollups-node/internal/manager"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/snapshot"
 	"github.com/cartesi/rollups-node/pkg/emulator"
 	"github.com/cartesi/rollups-node/pkg/machine"
 	"github.com/cartesi/rollups-node/pkg/service"
@@ -23,7 +24,7 @@ type Service struct {
 	service.TickServiceTemplate
 	supervisor     service.Supervisor
 	inputBatchSize uint64
-	snapshotsDir   string
+	snapshots      snapshotWriter
 	repository     AdvancerRepository
 	machineManager manager.MachineProvider
 }
@@ -35,6 +36,7 @@ type CreateInfo struct {
 	Repository repository.Repository
 	Machines   manager.MachineProvider
 	Supervisor service.Supervisor
+	Snapshots  *snapshot.Writer
 }
 
 // Create initializes a new advancer service
@@ -58,8 +60,7 @@ func Create(ctx context.Context, c *CreateInfo) (service.SupervisedService, erro
 	}
 
 	s := &Service{
-		supervisor:   c.Supervisor,
-		snapshotsDir: c.Config.SnapshotsDir,
+		supervisor: c.Supervisor,
 	}
 
 	s.repository = c.Repository
@@ -77,6 +78,10 @@ func Create(ctx context.Context, c *CreateInfo) (service.SupervisedService, erro
 		return nil, fmt.Errorf("advancer input batch size must be greater than 0")
 	}
 
+	if c.Snapshots == nil {
+		return nil, fmt.Errorf("snapshot writer on advancer service Create is nil")
+	}
+
 	tickCfg := &service.TickServiceConfigs{
 		BaseConfigs: service.BaseConfigs{
 			Name:     config.ServiceAdvancer,
@@ -90,6 +95,8 @@ func Create(ctx context.Context, c *CreateInfo) (service.SupervisedService, erro
 	if err != nil {
 		return nil, err
 	}
+
+	s.snapshots = c.Snapshots
 
 	identity, identityErr := machine.LinkedEmulatorIdentity()
 	version := emulator.GetVersion()

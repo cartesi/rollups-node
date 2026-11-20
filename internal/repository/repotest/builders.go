@@ -623,9 +623,10 @@ func AdvanceEpochStatus(
 
 	for _, s := range path {
 		if s == EpochStatus_InputsProcessed {
-			proof := DummyStateProof()
+			position := epoch.InputIndexUpperBound
+			proof := SnapshotStateProof(ctx, t, repo, nameOrAddress, position)
 			err := repo.UpdateEpochInputsProcessed(
-				ctx, nameOrAddress, epoch.Index, proof,
+				ctx, nameOrAddress, epoch.Index, proof, SnapshotBoundary(position),
 			)
 			require.NoError(t, err)
 			persisted, err := repo.GetEpoch(ctx, nameOrAddress, epoch.Index)
@@ -666,6 +667,37 @@ func applyStateProofToEpoch(epoch *Epoch, proof *StateProof) {
 	epoch.IflagsYProof = proofSiblingsToHashes(proof.IflagsYProof)
 	epoch.HtifTohostDataBlock = Pointer(proof.HtifTohostDataBlock)
 	epoch.HtifTohostProof = proofSiblingsToHashes(proof.HtifTohostProof)
+}
+
+// SnapshotBoundary supplies the catalog URI for a repository-only fixture.
+func SnapshotBoundary(position uint64) repository.SnapshotBoundary {
+	boundary := repository.SnapshotBoundary{Position: position}
+	if position > 0 {
+		boundary.URI = fmt.Sprintf("fixtures/snapshots/%d", position)
+	}
+	return boundary
+}
+
+// SnapshotStateProof makes a structural proof for repository tests that do not
+// exercise proof cryptography. It uses the stored template or input machine root.
+func SnapshotStateProof(
+	ctx context.Context, t *testing.T, repo repository.Repository, nameOrAddress string, position uint64,
+) *StateProof {
+	t.Helper()
+	proof := DummyStateProof()
+	if position == 0 {
+		app, err := repo.GetApplication(ctx, nameOrAddress)
+		require.NoError(t, err)
+		require.NotNil(t, app)
+		proof.MachineHash = app.TemplateHash
+		return proof
+	}
+	input, err := repo.GetInput(ctx, nameOrAddress, position-1)
+	require.NoError(t, err)
+	require.NotNil(t, input)
+	require.NotNil(t, input.MachineHash)
+	proof.MachineHash = *input.MachineHash
+	return proof
 }
 
 // DummyStateProof returns a structurally complete machine state proof for

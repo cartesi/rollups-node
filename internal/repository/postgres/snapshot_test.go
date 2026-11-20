@@ -1,0 +1,190 @@
+// (c) Cartesi and individual authors (see AUTHORS)
+// SPDX-License-Identifier: Apache-2.0 (see LICENSE)
+
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
+	"github.com/stretchr/testify/require"
+)
+
+func TestSnapshotCatalogSelectsRejectedBoundaryAndFreezesCadence(t *testing.T) {
+	repo := newEpochPublicationRepository(t)
+	ctx := t.Context()
+	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(ctx, t, repo)
+	params, err := repo.GetExecutionParameters(ctx, app.ID)
+	require.NoError(t, err)
+	require.Equal(t, uint64(64), params.SnapshotGapInputs)
+	params.SnapshotGapInputs = 0
+	require.ErrorContains(t, repo.UpdateExecutionParameters(ctx, params), "at least 1")
+	params.SnapshotGapInputs = 2
+	require.NoError(t, repo.UpdateExecutionParameters(ctx, params))
+	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).WithInputBounds(0, 2).Build()
+	inputs := []*model.Input{
+		repotest.NewInputBuilder().Build(),
+		repotest.NewInputBuilder().WithIndex(1).Build(),
+	}
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: inputs}, 10))
+
+	cadence, err := repo.SnapshotCadence(ctx, app.ID, epoch.Index)
+	require.NoError(t, err)
+	require.Equal(t, repository.SnapshotCadence{Gap: 2}, cadence)
+	first := &model.AdvanceResult{Status: model.InputCompletionStatus_Accepted, StateProof: *repotest.DummyStateProof(),
+		SnapshotGapInputs: &cadence.Gap}
+	require.NoError(t, repo.StoreAdvanceResult(ctx, app.ID, first))
+	params.SnapshotGapInputs = 1
+	require.NoError(t, repo.UpdateExecutionParameters(ctx, params))
+	cadence, err = repo.SnapshotCadence(ctx, app.ID, epoch.Index)
+	require.NoError(t, err)
+	require.Equal(t, repository.SnapshotCadence{Gap: 2, Frozen: true}, cadence)
+
+	second := &model.AdvanceResult{InputIndex: 1, Status: model.InputCompletionStatus_Rejected,
+		StateProof: first.StateProof, SnapshotURI: new("registered/2")}
+	require.NoError(t, repo.StoreAdvanceResult(ctx, app.ID, second))
+	miss, err := repo.SnapshotAtOrBefore(ctx, app.ID, 0, 1)
+	require.NoError(t, err)
+	require.Nil(t, miss)
+	ref, err := repo.SnapshotAtOrBefore(ctx, app.ID, 2, 5)
+	require.NoError(t, err)
+	require.Equal(t, &repository.SnapshotReference{
+		SnapshotBoundary: repository.SnapshotBoundary{Position: 2, URI: "registered/2"},
+		MachineHash:      first.MachineHash,
+	}, ref)
+
+	wrongProof := first.StateProof
+	wrongProof.MachineHash[0] ^= 1
+	err = repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, &wrongProof, ref.SnapshotBoundary)
+	require.ErrorAs(t, err, new(*repository.SnapshotProofRootMismatch))
+	require.ErrorIs(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, &first.StateProof,
+		repository.SnapshotBoundary{Position: 2, URI: "different/2"}), repository.ErrSnapshotReferenceChanged)
+
+	stillClosed, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
+	require.NoError(t, err)
+	require.Equal(t, model.EpochStatus_Closed, stillClosed.Status)
+	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, &first.StateProof, ref.SnapshotBoundary))
+	stored, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
+	require.NoError(t, err)
+	require.Equal(t, model.EpochStatus_InputsProcessed, stored.Status)
+	require.Equal(t, first.MachineHash, *stored.MachineHash)
+}
+
+func TestSnapshotSweepReadsAfterInflightCommit(t *testing.T) {
+	repo := newEpochPublicationRepository(t).(*PostgresRepository)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	app, _ := seedEpochPublication(t, repo)
+
+	writer, err := repo.db.Begin(ctx)
+	require.NoError(t, err)
+	defer writer.Rollback(ctx) //nolint:errcheck
+	var appID int64
+	require.NoError(t, writer.QueryRow(ctx, `SELECT id FROM application WHERE id = $1 FOR NO KEY UPDATE`, app.ID).Scan(&appID))
+	const uri = "registered/in-flight/1"
+	_, err = writer.Exec(ctx, `UPDATE input SET snapshot_uri = $2 WHERE epoch_application_id = $1 AND index = 0`, app.ID, uri)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		done <- repo.WithSnapshotReferences(ctx, app.ID, func(references map[uint64]string) error {
+			if references[1] != uri {
+				return fmt.Errorf("in-flight snapshot reference was absent after acquiring the lock")
+			}
+			return nil
+		})
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := repo.db.QueryRow(ctx, `
+			SELECT EXISTS (
+			    SELECT FROM pg_stat_activity
+			    WHERE wait_event_type = 'Lock' AND query = 'SELECT id FROM application WHERE id = $1 FOR SHARE'
+			)`).Scan(&waiting)
+		return err == nil && waiting
+	}, 3*time.Second, 20*time.Millisecond)
+	require.NoError(t, writer.Commit(ctx))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+func TestSnapshotSweepDefersWhenAnApplicationLockCannotBeAcquired(t *testing.T) {
+	repo := newEpochPublicationRepository(t).(*PostgresRepository)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	app := repotest.NewApplicationBuilder().Create(ctx, t, repo)
+
+	writer, err := repo.db.Begin(ctx)
+	require.NoError(t, err)
+	defer writer.Rollback(ctx) //nolint:errcheck
+	var locked int64
+	require.NoError(t, writer.QueryRow(ctx, `SELECT id FROM application WHERE id = $1 FOR NO KEY UPDATE`, app.ID).Scan(&locked))
+
+	reconciled := false
+	err = repo.WithSnapshotReferences(ctx, app.ID, func(map[uint64]string) error {
+		reconciled = true
+		return nil
+	})
+	require.ErrorIs(t, err, repository.ErrLockTimeout)
+	require.False(t, reconciled, "the filesystem callback requires the application lock")
+}
+
+func TestSnapshotTemplateBoundaryRequiresCanonicalRoot(t *testing.T) {
+	repo := newEpochPublicationRepository(t)
+	ctx := t.Context()
+	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(ctx, t, repo)
+	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).Build()
+	require.Zero(t, epoch.InputIndexUpperBound)
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, 10))
+	boundary := repository.SnapshotBoundary{Position: 0}
+	proof := repotest.DummyStateProof()
+	proof.MachineHash = app.TemplateHash
+	proof.MachineHash[0] ^= 1
+	err := repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, proof, boundary)
+	require.ErrorAs(t, err, new(*repository.SnapshotProofRootMismatch))
+	stored, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
+	require.NoError(t, err)
+	require.Equal(t, model.EpochStatus_Closed, stored.Status)
+	proof.MachineHash = app.TemplateHash
+	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, proof, boundary))
+	stored, err = repo.GetEpoch(ctx, app.Name, epoch.Index)
+	require.NoError(t, err)
+	require.Equal(t, model.EpochStatus_InputsProcessed, stored.Status)
+	require.Equal(t, app.TemplateHash, *stored.MachineHash)
+}
+
+func TestSnapshotURIUpdateEnforcesImmutableReference(t *testing.T) {
+	repo := newEpochPublicationRepository(t).(*PostgresRepository)
+	app, _ := seedEpochPublication(t, repo)
+	ctx := t.Context()
+	const query = "UPDATE input SET snapshot_uri = $2 WHERE epoch_application_id = $1 AND index = 0"
+	for _, uri := range []string{"boundary/1", "boundary/1"} {
+		_, err := repo.db.Exec(ctx, query, app.ID, uri)
+		require.NoError(t, err)
+	}
+	_, err := repo.db.Exec(ctx, query, app.ID, "other/1")
+	require.ErrorContains(t, err, "cannot replace an input snapshot reference")
+	ref, err := repo.SnapshotAtOrBefore(ctx, app.ID, 1, 1)
+	require.NoError(t, err)
+	require.Equal(t, "boundary/1", ref.URI)
+	_, err = repo.db.Exec(ctx, query, app.ID, nil)
+	require.NoError(t, err)
+	ref, err = repo.SnapshotAtOrBefore(ctx, app.ID, 1, 1)
+	require.NoError(t, err)
+	require.Nil(t, ref)
+}

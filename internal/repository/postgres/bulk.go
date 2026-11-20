@@ -609,6 +609,12 @@ func (r *PostgresRepository) StoreAdvanceResult(
 		return err
 	}
 
+	if res.SnapshotGapInputs != nil {
+		if err := freezeSnapshotCadence(ctx, tx, appID, res.EpochIndex, res.InputIndex, *res.SnapshotGapInputs); err != nil {
+			return err
+		}
+	}
+
 	if res.Status == model.InputCompletionStatus_Accepted {
 		err = insertOutputs(ctx, tx, appID, res.InputIndex, res.Outputs)
 		if err != nil {
@@ -636,6 +642,12 @@ func (r *PostgresRepository) StoreAdvanceResult(
 	)
 	if err != nil {
 		return err
+	}
+
+	if res.SnapshotURI != nil {
+		if err := registerSnapshot(ctx, tx, appID, res.InputIndex+1, *res.SnapshotURI, res.MachineHash); err != nil {
+			return err
+		}
 	}
 
 	switch res.Status {

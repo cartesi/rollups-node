@@ -11,6 +11,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/inspect"
 	"github.com/cartesi/rollups-node/internal/manager"
+	"github.com/cartesi/rollups-node/internal/snapshot"
 	"github.com/cartesi/rollups-node/internal/version"
 	"github.com/cartesi/rollups-node/pkg/service"
 
@@ -94,11 +95,13 @@ func run(cmd *cobra.Command, args []string) (runErr error) {
 	}
 	defer repo.Close()
 
+	boundaries := snapshot.NewWriter(repo, cfg.SnapshotsDir, logger)
 	machineManager := manager.NewMachineManager(
 		repo,
 		logger,
 		cfg.FeatureMachineHashCheckEnabled,
 		cfg.AdvancerInputBatchSize,
+		manager.WithBoundaryLoader(snapshot.NewLoader(repo, cfg.SnapshotsDir, logger)),
 	)
 	defer machineManager.Close()
 
@@ -110,6 +113,7 @@ func run(cmd *cobra.Command, args []string) (runErr error) {
 				Config:     *cfg,
 				Repository: repo,
 				Machines:   machineManager,
+				Snapshots:  boundaries,
 				Supervisor: sup,
 				Logger:     sup.Logger(),
 			})

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -241,108 +240,6 @@ func (s *MachineInstanceSuite) TestNewMachineInstance() {
 		require.Nil(instance)
 		require.ErrorIs(err, ErrMachineCreation)
 		require.Contains(err.Error(), "nil runtime")
-	})
-}
-
-func (s *MachineInstanceSuite) TestNewMachineInstanceFromSnapshot() {
-	newApp := func() *model.Application {
-		return &model.Application{
-			Name: "TestApp",
-			ExecutionParameters: model.ExecutionParameters{
-				AdvanceMaxDeadline:    decisecond,
-				InspectMaxDeadline:    centisecond,
-				MaxConcurrentInspects: 3,
-			},
-		}
-	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	s.Run("MatchingHashCreatesInstanceAtNextInput", func() {
-		require := s.Require()
-		expected := newHash(7)
-		runtime := &MockRollupsMachine{HashReturn: expected}
-		loader := func(
-			_ context.Context, _ *slog.Logger, config *machine.MachineConfig,
-		) (machine.Machine, error) {
-			require.Equal("snapshot-dir", config.Path)
-			return runtime, nil
-		}
-
-		instance, err := newMachineInstanceFromSnapshot(
-			context.Background(), newApp(), logger, "snapshot-dir", expected, 5, loader,
-		)
-
-		require.NoError(err)
-		require.Equal(uint64(6), instance.ProcessedInputs())
-		require.Equal(int64(1), runtime.HashCalls.Load())
-		require.Zero(runtime.CloseCalls.Load())
-		require.NoError(instance.Close())
-	})
-
-	s.Run("MismatchingHashClosesRuntime", func() {
-		require := s.Require()
-		runtime := &MockRollupsMachine{HashReturn: newHash(8)}
-		factory := &SnapshotMachineRuntimeFactory{
-			SnapshotPath: "snapshot-dir",
-			ExpectedHash: newHash(9),
-			loader: func(context.Context, *slog.Logger, *machine.MachineConfig) (machine.Machine, error) {
-				return runtime, nil
-			},
-		}
-
-		got, err := factory.CreateMachineRuntime(context.Background(), newApp(), logger)
-
-		require.Nil(got)
-		require.Error(err)
-		require.Contains(err.Error(), "machine hash mismatch")
-		require.Equal(int64(1), runtime.HashCalls.Load())
-		require.Equal(int64(1), runtime.CloseCalls.Load())
-	})
-
-	s.Run("HashReadErrorClosesRuntime", func() {
-		require := s.Require()
-		hashErr := errors.New("hash unavailable")
-		runtime := &MockRollupsMachine{HashError: hashErr}
-		factory := &SnapshotMachineRuntimeFactory{
-			SnapshotPath: "snapshot-dir",
-			ExpectedHash: newHash(9),
-			loader: func(context.Context, *slog.Logger, *machine.MachineConfig) (machine.Machine, error) {
-				return runtime, nil
-			},
-		}
-
-		got, err := factory.CreateMachineRuntime(context.Background(), newApp(), logger)
-
-		require.Nil(got)
-		require.ErrorIs(err, hashErr)
-		require.Equal(int64(1), runtime.HashCalls.Load())
-		require.Equal(int64(1), runtime.CloseCalls.Load())
-	})
-
-	s.Run("NilRuntimeFromLoaderIsRejected", func() {
-		require := s.Require()
-		loader := func(context.Context, *slog.Logger, *machine.MachineConfig) (machine.Machine, error) {
-			return nil, nil
-		}
-
-		instance, err := newMachineInstanceFromSnapshot(
-			context.Background(), newApp(), logger, "snapshot-dir", newHash(1), 0, loader,
-		)
-
-		require.Nil(instance)
-		require.ErrorIs(err, ErrMachineCreation)
-		require.Contains(err.Error(), "machine loader returned nil runtime")
-	})
-
-	s.Run("InputIndexOverflowIsRejectedBeforeLoad", func() {
-		require := s.Require()
-
-		instance, err := NewMachineInstanceFromSnapshot(
-			context.Background(), newApp(), logger, "snapshot-dir", newHash(1), math.MaxUint64,
-		)
-
-		require.Nil(instance)
-		require.ErrorIs(err, ErrInvalidSnapshotPoint)
 	})
 }
 

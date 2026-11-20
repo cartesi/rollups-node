@@ -79,5 +79,5 @@ func TestPostgresInputExceptionDataContract(t *testing.T) {
 	_, err = conn.Exec(ctx, `
 		UPDATE input SET snapshot_uri = '/tmp/snapshot'
 		WHERE epoch_application_id = $1 AND index = 0`, seed.App.ID)
-	require.NoError(t, err, "snapshot metadata remains mutable after completion")
+	require.ErrorContains(t, err, "input_snapshot_completion_check", "terminal inputs cannot have snapshots")
 }

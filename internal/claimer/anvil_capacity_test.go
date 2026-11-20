@@ -197,25 +197,26 @@ func seedCapacityApplications(
 	var lastDeployment uint64
 	for index := range capacityApplications {
 		appSalt := crypto.Keccak256Hash(salt.Bytes(), big.NewInt(int64(index)).Bytes())
+		proof := repotest.KeccakStateProof(appSalt)
 		withdrawal := iapplicationfactory.WithdrawalConfig{}
 		address, err := appFactory.CalculateApplicationAddress(
-			&bind.CallOpts{Context: ctx}, consensus, signer.From, appSalt, inputBox, withdrawal, appSalt)
+			&bind.CallOpts{Context: ctx}, consensus, signer.From, proof.MachineHash, inputBox, withdrawal, appSalt)
 		require.NoError(t, err)
-		tx, err := appFactory.NewApplication0(signer, consensus, signer.From, appSalt, inputBox, withdrawal, appSalt)
+		tx, err := appFactory.NewApplication0(signer, consensus, signer.From, proof.MachineHash, inputBox, withdrawal, appSalt)
 		require.NoError(t, err)
 		receipt := anvilClaimMined(ctx, t, client, tx)
 		lastDeployment = receipt.BlockNumber.Uint64()
 		app := repotest.NewApplicationBuilder().WithName(fmt.Sprintf("capacity-%02d", index)).WithAddress(address).
 			WithEpochLength(1).WithClaimStagingPeriod(stagingPeriod.Uint64()).WithWithdrawalConfig(model.WithdrawalConfig{}).Build()
-		app.IConsensusAddress, app.IInputBoxAddress, app.TemplateHash = consensus, inputBox, appSalt
+		app.IConsensusAddress, app.IInputBoxAddress, app.TemplateHash = consensus, inputBox, proof.MachineHash
 		app.IInputBoxBlock, app.LastInputCheckBlock = lastDeployment, lastDeployment
 		app.ID, err = repo.CreateApplication(ctx, app, false)
 		require.NoError(t, err)
 		epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
 			WithBlocks(lastDeployment, lastDeployment).WithInputBounds(0, 0).Build()
 		require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, lastDeployment))
-		proof := repotest.KeccakStateProof(appSalt)
-		require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, 0, &proof))
+
+		require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, 0, &proof, repotest.SnapshotBoundary(0)))
 		epoch, err = repo.GetEpoch(ctx, app.Name, 0)
 		require.NoError(t, err)
 		epoch.Status = model.EpochStatus_ClaimComputed

@@ -192,25 +192,26 @@ func seedAcceptanceApplication(
 		"CARTESI_CONTRACTS_APPLICATION_FACTORY_ADDRESS", "0x04BEA8345Ac754a66068b4ACde66cbC0B114A873"), client)
 	require.NoError(t, err)
 	inputBox := anvilFixtureAddress("CARTESI_CONTRACTS_INPUT_BOX_ADDRESS", "0xEbE915623f5887426C23C89fbD1de5c497e0e08E")
+	proof := repotest.KeccakStateProof(salt)
 	withdrawal := iapplicationfactory.WithdrawalConfig{}
 	address, err := appFactory.CalculateApplicationAddress(
-		&bind.CallOpts{Context: ctx}, consensus, signer.From, salt, inputBox, withdrawal, salt)
+		&bind.CallOpts{Context: ctx}, consensus, signer.From, proof.MachineHash, inputBox, withdrawal, salt)
 	require.NoError(t, err)
-	tx, err = appFactory.NewApplication0(signer, consensus, signer.From, salt, inputBox, withdrawal, salt)
+	tx, err = appFactory.NewApplication0(signer, consensus, signer.From, proof.MachineHash, inputBox, withdrawal, salt)
 	require.NoError(t, err)
 	deployed := anvilClaimMined(ctx, t, client, tx).BlockNumber.Uint64()
 	anvilClaimFinalized(ctx, t, client, deployed)
 	app := repotest.NewApplicationBuilder().WithName("acceptance-recovery").WithAddress(address).
 		WithEpochLength(1).WithClaimStagingPeriod(0).WithWithdrawalConfig(model.WithdrawalConfig{}).Build()
-	app.IConsensusAddress, app.IInputBoxAddress, app.TemplateHash = consensus, inputBox, salt
+	app.IConsensusAddress, app.IInputBoxAddress, app.TemplateHash = consensus, inputBox, proof.MachineHash
 	app.IInputBoxBlock, app.LastInputCheckBlock = deployed, deployed
 	app.ID, err = repo.CreateApplication(ctx, app, false)
 	require.NoError(t, err)
 	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
 		WithBlocks(deployed, deployed).WithInputBounds(0, 0).Build()
 	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, deployed))
-	proof := repotest.KeccakStateProof(salt)
-	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, 0, &proof))
+
+	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, 0, &proof, repotest.SnapshotBoundary(0)))
 	epoch, err = repo.GetEpoch(ctx, app.Name, 0)
 	require.NoError(t, err)
 	repotest.AdvanceEpochStatus(ctx, t, repo, app.Name, epoch, model.EpochStatus_ClaimComputed)
