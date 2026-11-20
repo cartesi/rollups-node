@@ -6,6 +6,7 @@ package advancer
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 
@@ -15,7 +16,7 @@ import (
 func (s *AdvancerSuite) TestWrongDeclaredLengthDoesNotStopAdvances() {
 	env := s.setupOneApp()
 	var logs bytes.Buffer
-	env.service.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	env.service.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	malformed := randomAdvanceResult(0)
 	malformed.HtifTohostDataBlock[16] = 31
 	next := randomAdvanceResult(1)
@@ -36,9 +37,22 @@ func (s *AdvancerSuite) TestWrongDeclaredLengthDoesNotStopAdvances() {
 	s.Equal(model.InputCompletionStatus_Accepted, env.repo.StoredResults[1].Status)
 	s.Equal(model.ApplicationStatus_OK, app.Status)
 	s.Zero(env.repo.ApplicationStatusUpdates)
-	s.Contains(logs.String(), "condition=outputs_root_length")
-	s.Contains(logs.String(), "epoch_index=0 input_index=0 declared_length=31 expected_length=32")
-	s.NotContains(logs.String(), "PRT protection stopped")
+	var warnings []map[string]any
+	decoder := json.NewDecoder(&logs)
+	for decoder.More() {
+		var record map[string]any
+		s.Require().NoError(decoder.Decode(&record))
+		s.NotContains(record["msg"], "PRT protection stopped")
+		if record["condition"] == "outputs_root_length" {
+			warnings = append(warnings, record)
+		}
+	}
+	s.Require().Len(warnings, 1)
+	s.Equal("WARN", warnings[0]["level"])
+	s.Equal(float64(0), warnings[0]["epoch_index"])
+	s.Equal(float64(0), warnings[0]["input_index"])
+	s.Equal(float64(31), warnings[0]["declared_length"])
+	s.Equal(float64(32), warnings[0]["expected_length"])
 }
 
 func (s *AdvancerSuite) TestTerminalResultStoreFailureStopsService() {

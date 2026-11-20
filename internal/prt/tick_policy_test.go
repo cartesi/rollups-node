@@ -4,9 +4,14 @@
 package prt
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math/big"
+	"testing"
+
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/ethereum/go-ethereum/common"
@@ -14,8 +19,6 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"math/big"
-	"testing"
 )
 
 const (
@@ -45,6 +48,8 @@ func tickHead(client *ethClientMock, head uint64) {
 
 func TestPRTTickOnlyObservesAndDoesNotCreateEmptyCoverage(t *testing.T) {
 	f, client := tickFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	f.d.submissionEnabled = true
 	f.repo.publishedRoots = nil
 	f.repo.storedTournaments = nil
@@ -52,6 +57,8 @@ func TestPRTTickOnlyObservesAndDoesNotCreateEmptyCoverage(t *testing.T) {
 	second := *f.app
 	second.ID++
 	second.Name = secondApplicationName
+	f.app.ClaimStagingPeriod = 0
+	second.ClaimStagingPeriod = 1
 	second.IApplicationAddress = common.HexToAddress("0x901")
 	second.IConsensusAddress = common.HexToAddress("0x902")
 	f.repo.apps = append(f.repo.apps, &second)
@@ -75,6 +82,9 @@ func TestPRTTickOnlyObservesAndDoesNotCreateEmptyCoverage(t *testing.T) {
 	require.Empty(t, f.backend.headerReads, "the observer never calls the sender")
 	require.Empty(t, f.repo.windows, "no tournament means no fabricated interval")
 	require.Empty(t, f.backend.published)
+	warnings := prtIORRecords(t, &logs, "zero_claim_staging_period")
+	require.Len(t, warnings, 1)
+	require.Equal(t, "WARN", warnings[0]["level"])
 	client.AssertNotCalled(t, "BlockNumber", mock.Anything)
 	client.AssertExpectations(t)
 }

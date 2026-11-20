@@ -346,8 +346,9 @@ func (cb *claimerBlockchain) findClaimStagedEventAndSucc(
 }
 
 // findClaimAcceptedEventAndSucc finds the first accept of the epoch and
-// the first accept of a later epoch that covers its inputs. The caller compares
-// roots before treating an accept of this epoch as a matching result.
+// the first accept of a later epoch that covers its inputs. It confirms the
+// observation head after the scan independently of the epoch's getClaim read.
+// The caller compares roots before treating an accept as a matching result.
 func (cb *claimerBlockchain) findClaimAcceptedEventAndSucc(
 	ctx context.Context,
 	application *model.Application,
@@ -360,6 +361,10 @@ func (cb *claimerBlockchain) findClaimAcceptedEventAndSucc(
 	*iconsensus.IConsensusClaimAccepted,
 	error,
 ) {
+	head, err := cb.claimReference(ctx, toBlock)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	ic, err := iconsensus.NewIConsensus(application.IConsensusAddress, cb.client)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("creating IConsensus binding for accepted events: %w", err)
@@ -412,6 +417,9 @@ func (cb *claimerBlockchain) findClaimAcceptedEventAndSucc(
 			application.IApplicationAddress, epoch.Index, epoch.VirtualIndex, err)
 	}
 
+	if err := errors.Join(cb.checkClaimReference(ctx, head), ctx.Err()); err != nil {
+		return nil, nil, nil, err
+	}
 	return ic, current, covering, nil
 }
 

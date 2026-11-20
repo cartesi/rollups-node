@@ -70,6 +70,14 @@ func TestPassiveObservationIncludesLocalFailuresAndTerminalEpochs(t *testing.T) 
 					f.repo.On("GetEpoch", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.Index).Return(epoch, nil).Once()
 				}
 				expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), epoch)
+				observeFailedStage := status == model.ApplicationStatus_Failed &&
+					(pendingClaim || epochStatus == model.EpochStatus_Closed || epochStatus == model.EpochStatus_InputsProcessed)
+				if observeFailedStage {
+					opts := protectionOpts(observerFacts(100))
+					f.consensus.On("GetCurrentSealedEpoch", opts).Return(snapshot.sealed, nil).Once()
+					f.consensus.On("CanStageTournamentResult", opts).Return(snapshot.stage, nil).Once()
+					f.consensus.On("CanAcceptStagedTournamentResult", opts).Return(snapshot.accept, nil).Once()
+				}
 				err := f.s.delivery.observeApplication(t.Context(), f.app, observerFacts(100))
 				require.NoError(t, err)
 				require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)
@@ -80,7 +88,7 @@ func TestPassiveObservationIncludesLocalFailuresAndTerminalEpochs(t *testing.T) 
 				f.repo.AssertNotCalled(t, "UpdateEpochReconciledStaged", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 				f.repo.AssertNotCalled(t, "UpdateEpochWithAcceptedClaim", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 				f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-				if status != model.ApplicationStatus_OK {
+				if status != model.ApplicationStatus_OK && !observeFailedStage {
 					// Tick must stop after observation, before any result-action
 					// query. An unexpected broadcast also fails the strict mocks.
 					f.consensus.AssertNumberOfCalls(t, "GetCurrentSealedEpoch", 1)

@@ -434,6 +434,13 @@ func (m *daveConsensusAdapterMock) ReadDeployment(ctx context.Context, head txse
 	return m.deploymentRead(ctx, head)
 }
 
+func (m *daveConsensusAdapterMock) IsApplicationForeclosed(ctx context.Context, app common.Address,
+	facts txsender.BlockRef,
+) (bool, error) {
+	args := m.Called(ctx, app, facts)
+	return args.Bool(0), args.Error(1)
+}
+
 func (m *daveConsensusAdapterMock) EpochSealedAt(
 	ctx context.Context, blockHash common.Hash, epoch uint64,
 ) ([]*idaveconsensus.IDaveConsensusEpochSealed, error) {
