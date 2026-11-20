@@ -201,6 +201,61 @@ func TestSnapshotSweepReleasesTheApplicationAtTheOperationDeadline(t *testing.T)
 		"the rollback must end the transaction on the sweep session")
 }
 
+func TestSnapshotRetentionUsesGreatestAcceptedEpoch(t *testing.T) {
+	repo := newEpochPublicationRepository(t)
+	ctx := t.Context()
+	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Quorum).Create(ctx, t, repo)
+	var epochs []*model.Epoch
+	for index := uint64(0); index < 3; index++ {
+		position := index + 1
+		epoch := repotest.NewEpochBuilder(app.ID).WithIndex(index).
+			WithBlocks(10*index, 10*index+9).WithStatus(model.EpochStatus_Closed).WithInputBounds(index, position).Build()
+		input := repotest.NewInputBuilder().WithEpochIndex(index).WithIndex(index).WithBlockNumber(10*index + 1).Build()
+		require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: {input}}, 10*position))
+		proof := repotest.DummyStateProof()
+		uri := fmt.Sprintf("registered/%d", position)
+		result := &model.AdvanceResult{EpochIndex: index, InputIndex: index,
+			Status: model.InputCompletionStatus_Accepted, StateProof: *proof}
+		require.NoError(t, repo.StoreAdvanceResult(ctx, app.ID, result))
+		require.ErrorIs(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, index, proof,
+			repository.SnapshotBoundary{Position: position}), repository.ErrSnapshotBoundaryRequired)
+		require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, index, proof,
+			repository.SnapshotBoundary{Position: position, URI: uri}))
+		epoch, err := repo.GetEpoch(ctx, app.Name, index)
+		require.NoError(t, err)
+		require.Equal(t, model.EpochStatus_InputsProcessed, epoch.Status)
+		epochs = append(epochs, epoch)
+	}
+	ref, err := repo.SnapshotReleaseReference(ctx, app.ID)
+	require.NoError(t, err)
+	require.Nil(t, ref, "an empty accepted prefix cannot authorize removal")
+	for _, index := range []int{1, 0} {
+		repotest.AdvanceEpochStatus(ctx, t, repo, app.Name, epochs[index], model.EpochStatus_ClaimAccepted)
+	}
+	ref, err = repo.SnapshotReleaseReference(ctx, app.ID)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), ref.EpochIndex)
+	require.Equal(t, uint64(2), ref.Position)
+	require.Equal(t, *epochs[1].MachineHash, ref.MachineHash)
+
+	ref.URI = "wrong"
+	_, err = repo.ReleaseSnapshots(ctx, app.ID, *ref)
+	require.ErrorIs(t, err, repository.ErrSnapshotReferenceChanged)
+	ref.URI = "registered/2"
+	released, err := repo.ReleaseSnapshots(ctx, app.ID, *ref)
+	require.NoError(t, err)
+	require.Equal(t, []repository.SnapshotBoundary{{Position: 1, URI: "registered/1"}}, released)
+	for position := uint64(1); position <= 3; position++ {
+		got, err := repo.SnapshotAtOrBefore(ctx, app.ID, position, position)
+		require.NoError(t, err)
+		if position == 1 {
+			require.Nil(t, got)
+		} else {
+			require.Equal(t, position, got.Position)
+		}
+	}
+}
+
 func TestSnapshotTemplateBoundaryRequiresCanonicalRoot(t *testing.T) {
 	repo := newEpochPublicationRepository(t)
 	ctx := t.Context()

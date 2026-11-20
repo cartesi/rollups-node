@@ -12,6 +12,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 
+	"github.com/cartesi/rollups-node/internal/errutil"
 	"github.com/cartesi/rollups-node/internal/model"
 )
 
@@ -294,6 +295,12 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 		err = loadVerifiedSnapshot(ctx, backend, config, *config.RuntimeConfig)
 	}
 	if err != nil {
+		if errutil.IsOnlyCancellation(err) {
+			// Only the caller's cancellation stops a verified load with this
+			// error. Report it as the other context checks here do, not as a
+			// machine fault.
+			return nil, errors.Join(ErrCanceled, machine.Close())
+		}
 		err = fmt.Errorf("could not load the machine: %w", err)
 		return nil, errors.Join(ErrMachineInternal, err, machine.Close())
 	}
