@@ -249,6 +249,7 @@ func TestPRTObserverStopsAtTrustedHead(t *testing.T) {
 			adapter.On("StructuralEventCounts", opts).Return(zeroStructuralEventCounts(), nil).Once()
 			f.checkpoint.emptyParticipants(f.epoch, *f.epoch.TournamentAddress)
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.facts, f.epoch)
+			expectFailedStageView(f.deliveryFixture, f.facts, resultTestSnapshot(f.epoch, false), 1)
 			require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.facts))
 			require.Len(t, f.repo.windows, 1)
 			require.Equal(t, uint64(100), f.repo.windows[0].ThroughBlock)

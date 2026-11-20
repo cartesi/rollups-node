@@ -810,6 +810,7 @@ It is ignored; there is no cumulative application revert breaker.
 | PRT cannot join a tournament | Check the named geometry, registration link or missed join window; protection for that epoch is unavailable |
 | `ior_settlement_withheld` | Inspect the declared and calculated roots, join evidence from the normal observers and guardian foreclosure options. See [invalid outputs root handling](invalid-outputs-root.md) |
 | `ior_result_staged` | An observed IOR result is staged. Check the source block, staging period and guardian options; the observation policy does not guarantee time to act |
+| `prt_failed_result_staged` | A pending epoch of a PRT application in `FAILED` is staged. Read the staged pair and `local_result`. Check the acceptance clock and the guardian's options on chain |
 | `ior_result_accepted` | A matching IOR result was accepted. The local finding and publication veto remain; check the stored-proof and consumed-index limits |
 | `output_execution_mismatch` | Compare the named output index, sizes and hashes. Local bytes stay unexecuted even when the chain consumed the index; the event alone does not establish divergence |
 | Recorded submission or provisional staging is absent from the current chain | Check provider consistency or a provisional reorg; same-claim delivery can recover, but invalidated inputs require a rebuild |

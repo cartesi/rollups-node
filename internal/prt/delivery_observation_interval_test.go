@@ -191,6 +191,7 @@ func TestDeliveryObservesEnabledTerminalApplicationButStopsDisabledApplication(t
 			f.levels(1)
 			f.checkpoint.tournament(f.epoch, *f.epoch.TournamentAddress, 0, 1, 90, 100, &TournamentEvents{}, nil)
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.facts, f.epoch)
+			expectFailedStageView(f.deliveryFixture, f.facts, resultTestSnapshot(f.epoch, false), 1)
 			require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.facts))
 			require.Len(t, f.repo.windows, 1)
 			require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)

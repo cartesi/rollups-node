@@ -163,15 +163,15 @@ func (m *MockBackend) SetupRejected(reqType requestType) {
 }
 
 // SetupException configures the mock for an exception during advance/inspect.
-func (m *MockBackend) SetupException(reqType requestType) {
+func (m *MockBackend) SetupException(reqType requestType, declared uint32, payload []byte) {
 	m.SetupRequestYield()
 	m.On("SendCmioResponse", uint16(reqType), mock.Anything, mock.Anything, mock.AnythingOfType("time.Duration")).Return(nil)
 	m.On("Run", mock.AnythingOfType("uint64"), mock.AnythingOfType("time.Duration")).Return(YieldedManually, nil)
 	m.On("ReadMCycle", mock.AnythingOfType("time.Duration")).Return(uint64(0), nil)
 	m.On("CmioRxBufferSize").Return(uint64(1024))
-	m.SetupManualYield(ManualYieldReasonException, uint32(len("exception data")))
-	m.On("ReadMemory", TxBufferAddress, uint64(len("exception data")), mock.Anything).
-		Return([]byte("exception data"), nil).Once()
+	header := m.SetupManualYield(ManualYieldReasonException, declared)
+	m.On("ReadMemory", TxBufferAddress, uint64(len(payload)), mock.Anything).
+		Return(payload, nil).Once().NotBefore(header)
 }
 
 // SetupRequestYield registers the accepted boundary before any completion yield.

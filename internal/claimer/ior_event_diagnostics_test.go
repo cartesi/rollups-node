@@ -77,7 +77,7 @@ func TestIORAcceptedEventDiagnosticsRequireCommittedIOR(t *testing.T) {
 						var result claimStepResult
 						if computed {
 							var done bool
-							result, done = s.reconcileComputedAcceptedEvent(t.Context(), work, block)
+							result, done = s.reconcileUnstagedClaimAcceptance(t.Context(), work, block)
 							require.True(t, done)
 						} else {
 							result = s.processAcceptedClaimEvent(t.Context(), work, block)

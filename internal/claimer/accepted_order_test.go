@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/txsender"
@@ -26,16 +27,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const claimAcceptedEventName = "ClaimAccepted"
+
 type acceptedOrderRPC struct {
-	byHash map[common.Hash]uint64
-	logs   []types.Log
+	byHash            map[common.Hash]uint64
+	logs              []types.Log
+	replaceHeadOnLogs atomic.Bool
+	headReplaced      atomic.Bool
 }
 
 func (s *acceptedOrderRPC) GetBlockByNumber(_ context.Context, number rpc.BlockNumber, _ bool) *types.Header {
 	if number < 0 {
 		return deliveryHeader(100)
 	}
-	return deliveryHeader(uint64(number))
+	header := deliveryHeader(uint64(number))
+	if number == 100 && s.headReplaced.Load() {
+		header.Extra = []byte("replacement")
+	}
+	return header
 }
 
 func (s *acceptedOrderRPC) count(block uint64) int64 {
@@ -88,6 +97,9 @@ type acceptedOrderFilter struct {
 }
 
 func (s *acceptedOrderRPC) GetLogs(_ context.Context, arg acceptedOrderFilter) ([]types.Log, error) {
+	if s.replaceHeadOnLogs.Load() {
+		s.headReplaced.Store(true)
+	}
 	from, to := arg.FromBlock.ToInt().Uint64(), arg.ToBlock.ToInt().Uint64()
 	var out []types.Log
 	for _, l := range s.logs {
@@ -98,8 +110,23 @@ func (s *acceptedOrderRPC) GetLogs(_ context.Context, arg acceptedOrderFilter) (
 	return out, nil
 }
 
+func newAcceptedOrderBlockchain(t *testing.T, api *acceptedOrderRPC) *claimerBlockchain {
+	t.Helper()
+	api.byHash = make(map[common.Hash]uint64)
+	for number := uint64(0); number <= 100; number++ {
+		api.byHash[deliveryHeader(number).Hash()] = number
+	}
+	server := rpc.NewServer()
+	require.NoError(t, server.RegisterName("eth", api))
+	t.Cleanup(server.Stop)
+	client := ethclient.NewClient(rpc.DialInProc(server))
+	t.Cleanup(client.Close)
+	return &claimerBlockchain{client: client, backend: txsender.ProtectedClient{Client: client},
+		observed: txsender.BlockRef{Number: 100, Hash: deliveryHeader(100).Hash()}}
+}
+
 func TestClaimEventScansMatchCurrentEpochAfterLaterEpochFirst(t *testing.T) {
-	for _, name := range []string{"ClaimAccepted", "ClaimStaged", claimSubmittedEventName} {
+	for _, name := range []string{claimAcceptedEventName, "ClaimStaged", claimSubmittedEventName} {
 		for _, divergent := range []bool{false, true} {
 			rootCase := "matching roots"
 			if divergent {
@@ -112,10 +139,7 @@ func TestClaimEventScansMatchCurrentEpochAfterLaterEpochFirst(t *testing.T) {
 				if divergent {
 					root[0] ^= 1
 				}
-				api := &acceptedOrderRPC{byHash: map[common.Hash]uint64{}}
-				for n := uint64(0); n <= 100; n++ {
-					api.byHash[deliveryHeader(n).Hash()] = n
-				}
+				api := &acceptedOrderRPC{}
 				for i, event := range []struct {
 					epochBlock, block uint64
 				}{{30, 40}, {epoch.LastBlock, 45}} {
@@ -127,19 +151,13 @@ func TestClaimEventScansMatchCurrentEpochAfterLaterEpochFirst(t *testing.T) {
 					log.TxHash = common.BigToHash(big.NewInt(int64(i + 1)))
 					api.logs = append(api.logs, log)
 				}
-				server := rpc.NewServer()
-				require.NoError(t, server.RegisterName("eth", api))
-				t.Cleanup(server.Stop)
-				client := ethclient.NewClient(rpc.DialInProc(server))
-				t.Cleanup(client.Close)
-				cb := &claimerBlockchain{client: client, backend: txsender.ProtectedClient{Client: client},
-					observed: txsender.BlockRef{Number: 100, Hash: deliveryHeader(100).Hash()}}
+				cb := newAcceptedOrderBlockchain(t, api)
 				var lastBlock *big.Int
 				var currentRoot common.Hash
 				var eventBlock uint64
 				var matches, complete bool
 				switch name {
-				case "ClaimAccepted":
+				case claimAcceptedEventName:
 					_, current, covering, err := cb.findClaimAcceptedEventAndSucc(t.Context(), app, epoch, epoch.LastBlock+1, 100)
 					require.NoError(t, err)
 					require.NotNil(t, current)
@@ -169,7 +187,31 @@ func TestClaimEventScansMatchCurrentEpochAfterLaterEpochFirst(t *testing.T) {
 				require.Equal(t, root, currentRoot, "a different claim for this epoch must remain visible")
 				require.True(t, complete)
 				require.Equal(t, !divergent, matches)
+
+				if name == claimAcceptedEventName {
+					api.replaceHeadOnLogs.Store(true)
+					_, current, covering, err := cb.findClaimAcceptedEventAndSucc(t.Context(), app, epoch, epoch.LastBlock+1, 100)
+					require.ErrorIs(t, err, txsender.ErrNonCanonical)
+					require.Nil(t, current, "canonical event blocks alone do not establish the scan's coherence")
+					require.Nil(t, covering)
+				}
 			})
 		}
 	}
+}
+
+func TestAcceptedEventScanIgnoresEarlierWindow(t *testing.T) {
+	app, epoch := deliveryApplication(1, "Authority")
+	epoch.LastBlock = 20
+	earlier := *epoch
+	earlier.LastBlock = 10
+	// The accept was mined after the current window ended, but covers only the earlier window.
+	event := claimEventLog(app, &earlier, claimAcceptedEventName)
+	event.BlockNumber, event.BlockHash = 25, deliveryHeader(25).Hash()
+	cb := newAcceptedOrderBlockchain(t, &acceptedOrderRPC{logs: []types.Log{*event}})
+
+	_, current, covering, err := cb.findClaimAcceptedEventAndSucc(t.Context(), app, epoch, epoch.LastBlock+1, 100)
+	require.NoError(t, err)
+	require.Nil(t, current)
+	require.Nil(t, covering, "accepting the earlier window leaves the current window's inputs unfinalized")
 }

@@ -83,6 +83,25 @@ func (s *Service) reportAcceptedIOR(
 	s.Logger.Error(message, append(attrs, observation...)...)
 }
 
+func (s *Service) observeCoveringAcceptance(
+	work claimWork, covering *iconsensus.IConsensusClaimAccepted, observedBlock uint64,
+) {
+	if work.ior == nil {
+		return
+	}
+	if covering != nil {
+		if work.ior.readErr != nil || work.ior.claim.Status != claimStatusAccepted {
+			s.reportCoveredIOR(work.app, work.epoch, covering, observedBlock)
+		}
+	} else if s.defaultBlock.Provisional() {
+		// A complete provisional replay can lose the previous acceptance.
+		key := iorStageKey{work.app.ID, work.epoch.Index}
+		if s.iorStages[key].finalized {
+			delete(s.iorStages, key)
+		}
+	}
+}
+
 // A claim that covers these inputs ends the alert independently of whether
 // this epoch's own claim was accepted. Its local claim status is unchanged.
 func (s *Service) reportCoveredIOR(

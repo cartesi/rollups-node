@@ -5,6 +5,7 @@ package claimer
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/iconsensus"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -58,6 +60,9 @@ func TestIORSubmittedClaimObservationReportsVerifiedStage(t *testing.T) {
 					Return(makeClaimStatus(claimStatusUnstaged, epoch, 0), nil).Once()
 				ref := txsender.BlockRef{Number: claimerIORObservedBlock, Hash: deliveryHeader(claimerIORObservedBlock).Hash()}
 				chain.On("claimReference", mock.Anything, claimerIORObservedBlock).Return(ref, nil).Once()
+				var absent *iconsensus.IConsensusClaimAccepted
+				chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, claimerIORObservedBlock).
+					Return(&iconsensus.IConsensus{}, absent, absent, nil).Once()
 			}
 			event := makeStagedEvent(app, epoch)
 			chain.On("getConsensusAddress", mock.Anything, app, mock.Anything).Return(app.IConsensusAddress, nil).Once()
@@ -282,7 +287,7 @@ func TestIORStageRepeatsUntilCoveringAcceptance(t *testing.T) {
 		Return(makeClaimStatus(claimStatusStaged, epoch, 80), nil).Once()
 	chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, head.Uint64()).
 		Return(&iconsensus.IConsensus{}, (*iconsensus.IConsensusClaimAccepted)(nil), later, nil).Once()
-	chain.On("checkClaimReference", mock.Anything, ref).Return(nil).Twice()
+	chain.On("checkClaimReference", mock.Anything, ref).Return(nil).Once()
 	got := s.processAcceptedClaimEvent(t.Context(), claimWork{app: app, epoch: epoch}, head)
 	require.NoError(t, got.err)
 	require.Zero(t, got.progress)
@@ -351,18 +356,37 @@ func TestIORForeclosureEndsStageNoticeAfterProjection(t *testing.T) {
 }
 
 func TestClaimObserverWarnsOnceForZeroStagingPeriod(t *testing.T) {
-	observer, _, _, app := observerFixture(t)
-	var logs bytes.Buffer
-	observer.logger = slog.New(slog.NewJSONHandler(&logs, nil))
-	app.ClaimStagingPeriod = 0
-	observer.warnZeroStagingPeriod(app)
-	observer.warnZeroStagingPeriod(app)
-	app.ClaimStagingPeriod = 1
-	observer.warnZeroStagingPeriod(app)
-	records := claimerIORRecords(t, &logs, "zero_claim_staging_period")
-	require.Len(t, records, 1)
-	require.Equal(t, "WARN", records[0]["level"])
-	require.Equal(t, float64(0), records[0]["claim_staging_period"])
+	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
+		t.Run(consensus.String(), func(t *testing.T) {
+			observer, repo, chain, app := observerFixture(t)
+			var logs bytes.Buffer
+			observer.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			app.ClaimStagingPeriod, app.ConsensusType = 0, consensus
+			epoch := makeComputedEpoch(app, 1)
+			machine, declared := *epoch.MachineHash, *epoch.TxBufferDataBlock
+			fact := observerFact(19, 25, machine, declared)
+			fact.Acceptance = &types.Log{
+				BlockNumber: 25, BlockHash: common.HexToHash("0x25"), TxHash: common.HexToHash("0x2"),
+			}
+			repo.roots[19] = readyRoots(machine, declared)
+			chain.scan = func(context.Context, *model.Application, uint64, *claimRead) (*claimScan, error) {
+				batch := observerBatch(29, fact)
+				batch.Read.Accepted = big.NewInt(1)
+				return batch, nil
+			}
+			for range 2 {
+				_, err := observer.observe(t.Context(), 29)
+				require.NoError(t, err)
+			}
+			records := claimerIORRecords(t, &logs, "zero_claim_staging_period")
+			require.Len(t, records, 1)
+			require.Equal(t, "WARN", records[0]["level"])
+			require.Equal(t, float64(0), records[0]["claim_staging_period"])
+			require.Contains(t, records[0]["msg"], "accepted in its staging block")
+			require.Contains(t, records[0]["msg"], "defect in this node")
+			require.Contains(t, records[0]["msg"], "see the stage after accept")
+		})
+	}
 }
 
 func TestIORAcceptanceCannotCloseNoticeWithoutCoherentReference(t *testing.T) {
@@ -397,8 +421,7 @@ func TestIORAcceptanceCannotCloseNoticeWithoutCoherentReference(t *testing.T) {
 			chain.On("getClaimStatus", mock.Anything, app, epoch, head).
 				Return(makeClaimStatus(claimStatusStaged, epoch, 80), nil).Once()
 			chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, head.Uint64()).
-				Return(&iconsensus.IConsensus{}, current, covering, nil).Once()
-			chain.On("checkClaimReference", mock.Anything, ref).Return(txsender.ErrInconclusive).Once()
+				Return(&iconsensus.IConsensus{}, current, covering, txsender.ErrInconclusive).Once()
 
 			result := s.processAcceptedClaimEvent(t.Context(), claimWork{app: app, epoch: epoch}, head)
 

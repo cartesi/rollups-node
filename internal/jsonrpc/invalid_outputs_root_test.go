@@ -84,3 +84,31 @@ func TestInvalidOutputsRootAPIResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoveryDeclaresInvalidOutputsRoot(t *testing.T) {
+	data, err := discoverSpec.ReadFile("jsonrpc-discover.json")
+	require.NoError(t, err)
+	var spec struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					OneOf []struct {
+						Type string   `json:"type"`
+						Enum []string `json:"enum"`
+					} `json:"oneOf"`
+				} `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	require.NoError(t, json.Unmarshal(data, &spec))
+	field, ok := spec.Components.Schemas["Epoch"].Properties["invalid_outputs_root"]
+	require.True(t, ok)
+	require.Len(t, field.OneOf, 2)
+	branches := make(map[string][]string, 2)
+	for _, branch := range field.OneOf {
+		branches[branch.Type] = branch.Enum
+	}
+	require.Contains(t, branches, "null")
+	require.Empty(t, branches["null"])
+	require.ElementsMatch(t, []string{"length", "value"}, branches["string"])
+}

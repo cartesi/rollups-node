@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/jsonrpc/api"
@@ -229,9 +230,17 @@ func (s *TerminalMachineStatesSuite) TestInvalidOutputsRootValue() {
 		s.Require().Zero(claim.Status, "the IOR claim must remain UNSTAGED on chain")
 	}
 	observeIORPublicationWindow(ctx, s.T(), assertUnstaged)
+	inputFinalized := func() bool {
+		finalized, err := consensus.WasInputFinalized(&bind.CallOpts{Context: ctx}, common.HexToAddress(appAddress),
+			new(big.Int).SetUint64(input.Index), new(big.Int).SetUint64(input.BlockNumber))
+		s.Require().NoError(err)
+		return finalized
+	}
+	s.Require().False(inputFinalized())
 
 	// The same runtime corrects the declaration on its next input. Actual
 	// healthy publication also proves that the publisher and signer are active.
+	// The node can publish this later window before the claim order change.
 	nextIndex, _, err := sendInput(ctx, s.appName, "corrected-root-value")
 	s.Require().NoError(err)
 	s.Require().Equal(index+1, nextIndex)
@@ -249,6 +258,18 @@ func (s *TerminalMachineStatesSuite) TestInvalidOutputsRootValue() {
 	s.Require().Equal(uint8(2), claim.Status, "the later healthy claim must be ACCEPTED on chain")
 	s.Require().Equal(*healthy.TxBufferDataBlock, common.Hash(claim.StagedOutputsMerkleRoot))
 	assertUnstaged(ctx)
+	s.Require().True(inputFinalized(), "the later acceptance finalizes inputs of the withheld window")
+	coverageNotice := ExpectedLog{
+		Pattern: regexp.MustCompile(`\bcondition=ior_inputs_finalized .*\bapplication=` + regexp.QuoteMeta(s.appName) +
+			` .*\bepoch_index=` + strconv.FormatUint(invalid.Index, 10) + ` .*\baccepted_last_block=` +
+			strconv.FormatUint(healthy.LastBlock, 10) + `(?: |$)`),
+		Level: LevelError, ExactlyOnce: true, Reason: "the later acceptance removes refunds for the withheld window",
+	}
+	s.SetExpectedLogs(s.T(), append(s.expectedLogs, coverageNotice)...)
+	s.Require().NoError(pollUntil(ctx, 250*time.Millisecond, func() (bool, error) {
+		_, matches, err := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{coverageNotice})
+		return err == nil && matches[0] > 0, err
+	}), "report the input coverage from the later acceptance")
 	stored, err := readEpoch(ctx, s.appName, invalid.Index)
 	s.Require().NoError(err)
 	s.Require().Equal(model.EpochStatus_ClaimComputed, stored.Status)

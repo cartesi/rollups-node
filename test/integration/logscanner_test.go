@@ -17,9 +17,11 @@ package integration
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,15 +61,18 @@ const (
 // When Required is true, the test fails if no line in the window matches
 // both the pattern and the level. When Required is false, a warning is
 // logged on TearDown instead.
+// ExactlyOnce requires a readable log file and exactly one matching line
+// through the end of the test's log window.
 //
 // Separately, when Level is LevelError, any matching ERR line is excluded
 // from the "unexpected errors" list. Entries at other levels never affect
 // the unexpected-error collection — non-ERR lines can never be unexpected.
 type ExpectedLog struct {
-	Pattern  *regexp.Regexp
-	Level    LogLevel
-	Reason   string // documentation: why this log entry is expected
-	Required bool   // if true, absence of a matching line fails the test
+	Pattern     *regexp.Regexp
+	Level       LogLevel
+	Reason      string // documentation: why this log entry is expected
+	Required    bool   // if true, absence of a matching line fails the test
+	ExactlyOnce bool
 }
 
 // Opt in only for tests that mine blocks in bulk. Anvil can reject historical
@@ -162,7 +167,7 @@ func (lc *LogChecker) CheckLogs(t testing.TB) {
 		e := lc.expectedLogs[idx]
 		msg := fmt.Sprintf("pattern %q at level %s never matched a log line (reason: %s)",
 			e.Pattern.String(), e.Level, e.Reason)
-		if e.Required {
+		if e.Required || e.ExactlyOnce {
 			t.Errorf("Required expected log never matched: %s", msg)
 		} else {
 			t.Logf("WARNING: expected log never matched: %s", msg)
@@ -195,16 +200,33 @@ func scanNodeLogsBetween(
 ) (unexpected []string, unmatchedIdx []int) {
 	t.Helper()
 
+	unexpected, matches, err := readNodeLogMatches(from, to, expected)
+	if err != nil {
+		if !errors.Is(err, errNodeLogUnavailable) || slices.ContainsFunc(expected, func(e ExpectedLog) bool { return e.ExactlyOnce }) {
+			t.Fatalf("read node log file: %v", err)
+		}
+		t.Logf("Skipping node log scan: %v", err)
+		return nil, nil
+	}
+	for i, count := range matches {
+		if count == 0 {
+			unmatchedIdx = append(unmatchedIdx, i)
+		}
+	}
+	return unexpected, unmatchedIdx
+}
+
+var errNodeLogUnavailable = errors.New("node log unavailable")
+
+func readNodeLogMatches(from, to time.Time, expected []ExpectedLog) (unexpected []string, matches []int, err error) {
 	logFile := os.Getenv("CARTESI_TEST_NODE_LOG_FILE")
 	if logFile == "" {
-		t.Log("CARTESI_TEST_NODE_LOG_FILE not set, skipping node log error scan")
-		return nil, nil
+		return nil, nil, fmt.Errorf("%w: CARTESI_TEST_NODE_LOG_FILE is not set", errNodeLogUnavailable)
 	}
 
 	f, err := os.Open(logFile)
 	if err != nil {
-		t.Logf("WARNING: could not open node log file %s: %v", logFile, err)
-		return nil, nil
+		return nil, nil, fmt.Errorf("%w: %w", errNodeLogUnavailable, err)
 	}
 	defer f.Close()
 
@@ -212,7 +234,7 @@ func scanNodeLogsBetween(
 	windowStart := from
 	windowEnd := to.Add(grace)
 
-	matched := make([]bool, len(expected))
+	matches = make([]int, len(expected))
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024) // handle long lines (stack traces, JSON)
 	for scanner.Scan() {
@@ -237,8 +259,12 @@ func scanNodeLogsBetween(
 			continue
 		}
 
-		if idx := matchedExpectedIdx(line, lineLevel, expected); idx >= 0 {
-			matched[idx] = true
+		if idx := matchedExpectedIdx(line, lineLevel, expected); idx >= 0 && idx < len(expected) {
+			matches[idx]++
+			if e := expected[idx]; e.ExactlyOnce && matches[idx] > 1 {
+				return nil, nil, fmt.Errorf("expected exactly one log matching %q at level %s, got %d (reason: %s)",
+					e.Pattern, e.Level, matches[idx], e.Reason)
+			}
 			continue
 		}
 
@@ -247,15 +273,9 @@ func scanNodeLogsBetween(
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		t.Fatalf("error reading node log file: %v", err)
+		return nil, nil, err
 	}
-
-	for i, m := range matched {
-		if !m {
-			unmatchedIdx = append(unmatchedIdx, i)
-		}
-	}
-	return unexpected, unmatchedIdx
+	return unexpected, matches, nil
 }
 
 // parseLogLevel extracts the tint level token from a log line. The tint

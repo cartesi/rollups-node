@@ -212,7 +212,9 @@ func (o *independentClaimObserver) warnZeroStagingPeriod(app *model.Application)
 		o.zeroStagingWarnings = make(map[int64]struct{})
 	}
 	o.zeroStagingWarnings[app.ID] = struct{}{}
-	o.logger.Warn("The claim staging period is zero. A claim can be accepted in its staging block, without a guardian reaction window.",
+	o.logger.Warn("The claim staging period is zero. A claim can be accepted in its staging block. "+
+		"The guardian has no guaranteed time to foreclose in response to a wrong result, including one caused by a defect in this node. "+
+		"With finalized observation, the node can first see the stage after accept.",
 		"condition", "zero_claim_staging_period", "application", app.Name, "address", app.IApplicationAddress,
 		"consensus", app.ConsensusType, "claim_staging_period", app.ClaimStagingPeriod)
 }

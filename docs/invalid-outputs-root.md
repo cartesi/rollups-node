@@ -41,7 +41,10 @@ new outputs wait for adequate evidence. The node does not substitute the previou
 An empty Dave epoch keeps the preceding machine state and declaration. If that declaration is wrong, the empty
 epoch still has IOR. Its calculated root keeps the preceding calculated value. An epoch with inputs can declare
 a corrected root; its own final certificate determines publication eligibility. There is no permanent publication
-veto for every later epoch. Authority and Quorum can publish an eligible later claim without prior-claim acceptance.
+veto for every later epoch. In Authority and Quorum, the node can publish an eligible later claim while an
+earlier window has no stage. A later accept finalizes the earlier inputs and makes their refunds unavailable.
+This can happen before the node sees any stage for the withheld window. The planned window-order rule is a
+separate change. The same risk applies to claims that other parties publish under the current contracts.
 
 Dave creates the next sealed epoch and tournament only when the current result is accepted. Inputs can already
 accumulate and execute in the OPEN successor. If this node is the only settler and withholds an IOR result, the
@@ -96,13 +99,66 @@ confirmed absence with joins closed rules out a new root join. It does not rule 
 An observed staged IOR result has the ERROR condition `ior_result_staged`. The settlement observer
 reports the stage block, staging period, `acceptance_from_contract_block` and observation evidence.
 In PRT, the record also states if all configured sentries agree and if the staging period has elapsed.
-Unanimity can make accept possible before the time-based block. If it was first confirmed in a
-later observation, `acceptance_observed_eligible_block` gives the block that confirmed eligibility.
+Unanimity can make accept possible before the time-based block. When observed before that block,
+`acceptance_observed_eligible_block` gives a block by which early acceptance was possible. Under `finalized`,
+the observer keeps its first such confirmation for the stage in the current service instance. After restart,
+it can find a later confirmation. Under `safe` or `latest`, the field describes the current provisional
+observation. A first observation at or after the time-based block can report the timer.
 
-The observer repeats a pending-stage ERROR on its regular ticks, at intervals of at least 30 seconds.
-A confirmed accept also finalizes the inputs in the earlier covered windows. The observer reports
-`ior_inputs_finalized` for the earlier covered epochs and states that their refunds are lost.
-`ior_result_foreclosed` ends the stage alert and leaves the refund rule for unfinalized inputs in effect.
+The observer repeats a pending-stage ERROR when a visit confirms the stage, at intervals of at least 30 seconds.
+The next visit depends on observation progress and application paging. A confirmed accept also finalizes
+the inputs in earlier covered windows. When the observer confirms coverage of a stored withheld epoch, it
+reports `ior_inputs_finalized` and states that its refunds are lost. Coverage can be observed without a stage
+for that epoch. Coverage alone leaves the local epoch status unchanged. `ior_result_foreclosed` ends the stage
+alert and leaves the refund rule for unfinalized inputs in effect. The observer can report these outcomes again
+after restart if the epoch is still eligible for observation. Under `safe` or `latest`, a branch change can
+also cause a new observation.
+
+The PRT observer also reports a staged result for a stored epoch of an
+enabled application in `FAILED`. For a matching IOR result, it uses
+`ior_result_staged` at ERROR. For other results, it uses
+`condition=prt_failed_result_staged`. A match with a checked outputs root
+gives a WARN. A different result, a missing local result, or a match
+without an outputs-root verdict gives an ERROR. A match without a verdict
+has `outputs_root_verdict=unknown`.
+
+Read `local_result` before the guardian decides. With `no_local_result`,
+the node did not check the result, and the staged result can be correct.
+Read the reason for `FAILED`. With `different`, check this node first.
+If its local result is correct, the guardian must foreclose before
+acceptance. If the result matches a checked local result, foreclose only
+if the application is wrong.
+
+The record gives the stage block, the staged machine hash and outputs
+root, and `acceptance_from_contract_block`, which is the stage block plus
+the staging period. When the observer sees that all sentries agree
+before that block, `acceptance_observed_eligible_block` gives the block
+where it observed that acceptance was already possible. A change in
+sentry agreement on the generic path prompts a new record. Otherwise,
+the observer repeats the record on checked visits at least 30 seconds
+apart while the same result is in stage.
+
+An acceptance that covers the epoch or a confirmed foreclosure ends
+the repetition. For a generic stage it observed, the node logs
+`condition=prt_failed_stage_finished` once, at the level of the stage
+record. An acceptance finalizes the inputs of the epoch. Their refunds
+are unavailable. A foreclosure closes the stage window. Refunds remain
+available for unfinalized inputs. The observer tracks the stage and its end in memory.
+If an acceptance or a foreclosure occurs during a restart, the node can
+miss the last record for the generic stage. Repetition also stops while
+the application is disabled or outside `FAILED`. A
+failed snapshot or block check pauses the alert for that visit. If the
+observer has a checked stage but cannot confirm a stored foreclosure,
+it can still report the deadline with `foreclosure_unconfirmed=true`.
+
+The diagnostic leaves application and epoch states as they are.
+`cartesi_getEpoch` shows the stored local epoch and can show previously
+recorded settlement information. To check current on-chain progress,
+run `cartesi-rollups-cli contract consensus APP_ADDRESS`. A covering
+acceptance advances the current sealed epoch past `epoch_index` and
+covers that epoch's input range. The node needs the local epoch row to
+compare it with the chain. Under `finalized`, the first alert can arrive
+after acceptance at the chain head.
 
 An observed matching acceptance retains IOR evidence. The observer reports it as
 `ior_result_accepted` even when it first sees stage and accept together. Authority/Quorum signals
@@ -143,12 +199,16 @@ not add rollback of stored provisional results or prove that every read in one v
 Two shared helpers also apply to healthy epochs. Stage audit reads only the block supplied by the claim's
 staging clock: the contract stores that block and emits the stage event there. Point reconciliation rejects
 an invalid or future staging block and uses the applicable writer for `CLAIM_SUBMITTED` to `CLAIM_STAGED`.
-These changes do not alter the outputs-root publication rule.
+Each accepted-event scan checks the canonical hash of its observation block after the scan. This also adds
+a read for healthy epochs. If the reference changes, the observer retries on a later visit.
 
-Live PRT result signals follow the existing health, deployment and prefix gates. If those gates stop
-reconciliation, the node does not discover a new external stage through this signal. Startup recovery can
-report an already stored staged result under stopped health; it does not scan the chain. A guest can cause
-`FAILED` through malformed automatic Output/Report handling, which remains outside this delivery.
+For a withheld IOR result, the observer reports a successor that proves input coverage as the end of the notice.
+When the database records a foreclosure, the PRT observer reads `isForeclosed()` for the application that Dave
+uses, at the hash of
+the selected block. If the result is true, the end record gives `observation_source=application_state` and
+the observation block and hash. If the call returns false or fails while the block remains valid, the deadline
+continues with `foreclosure_unconfirmed=true`. The epoch keeps its local status, which can be `CLAIM_COMPUTED`
+or `CLAIM_STAGED`. Other PRT result signals follow the existing health, deployment and prefix gates.
 
 The Validator reports stored stage evidence with its startup verdict. The settlement observers report
 active deadlines. At restart, the Validator reports a stored IOR with `epoch_status=CLAIM_ACCEPTED`
@@ -159,8 +219,9 @@ sentries can bypass the wait; a zero period permits immediate acceptance. The gu
 stage, during the wait or after the wait while no acceptance has occurred. Foreclosure after acceptance does
 not undo the accepted root. Observation at `finalized` includes the finality lag. Configure a staging period longer than the
 guardian reaction time plus that lag. The settlement service logs `zero_claim_staging_period` once
-on first observation of an application with a zero period. Stage and accept can occur in one block,
-with no guardian reaction window.
+on first observation of an application with a zero period. Stage and accept can occur in one block.
+The guardian cannot rely on foreclosure after observing the stage, including when this node gave a
+wrong result. A finalized observation can first report the stage after acceptance.
 
 For example, with stage in block 100 and a period of 20 blocks, period-based acceptance first becomes eligible
 in block 120. If `safe` or `finalized` first exposes that stage when the executable chain head is already 122,
@@ -189,6 +250,9 @@ The conditions below describe observed facts, not a guaranteed period in which a
 | `ior_winner_settlement_withheld` | Review the current Dave winner and guardian options. This node will not settle IOR; without another actor's settlement the next sealed tournament cannot start. |
 | `ior_result_staged` | Inspect current chain state and guardian options. The recorded sentry and period values are a snapshot. Stage may already have been accepted by the time the record arrives. |
 | `ior_result_accepted` | Treat the root as accepted. Inspect output indexes and proofs; foreclosure cannot revoke that root or undo an output already executed. Different local bytes remain unexecuted locally. |
+| `ior_inputs_finalized` | The observed accepted result covers these inputs and their refunds are unavailable. Check the accepted result and the observation policy. |
+| `ior_result_foreclosed` | The observed foreclosure ended the acceptance window for the withheld result. Check refund eligibility for each unfinalized input. |
+| `zero_claim_staging_period` | Stage and acceptance can occur in the same block. Allow for guardian reaction time and finality lag when setting a staging period. |
 
 ## Stored output proofs
 

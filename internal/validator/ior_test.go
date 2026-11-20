@@ -235,6 +235,51 @@ func TestStoredIORRecoveryReportsStagingEvidenceWithoutOpeningHealth(t *testing.
 	}
 }
 
+func TestStoredLengthWarningIdentifiesConsensusAndEqualRoots(t *testing.T) {
+	for _, tc := range []struct {
+		consensus  model.Consensus
+		message    string
+		refundRisk bool
+	}{
+		{model.Consensus_Authority, "withholds its Authority claim and accept for this epoch", true},
+		{model.Consensus_Quorum, "withholds its Quorum vote and accept for this epoch", true},
+		{model.Consensus_PRT, "next PRT tournament requires acceptance of this epoch by another party", false},
+	} {
+		t.Run(tc.consensus.String(), func(t *testing.T) {
+			repo, s, app, epoch := rootValidationFixture()
+			app.ConsensusType = tc.consensus
+			root := common.HexToHash("0xcafe")
+			epoch.TxBufferDataBlock, epoch.CalculatedOutputsRoot = &root, &root
+			tohost := *epoch.HtifTohostDataBlock
+			tohost[16] = 31
+			epoch.HtifTohostDataBlock = &tohost
+			repo.invalidRootEpochs = []*model.Epoch{epoch}
+
+			var output bytes.Buffer
+			s.Logger = slog.New(slog.NewJSONHandler(&output, nil))
+			s.recoverWithheldSettlements(t.Context(), app)
+
+			records := validatorIORRecords(t, &output, "ior_settlement_withheld")
+			require.Len(t, records, 1)
+			record := records[0]
+			require.Equal(t, "ERROR", record["level"])
+			require.Equal(t, "length", record["cause"])
+			require.Equal(t, float64(31), record["declared_length"])
+			require.Equal(t, root.Hex(), record["declared_outputs_root"])
+			require.Equal(t, root.Hex(), record["calculated_outputs_root"])
+			require.Contains(t, record["msg"], "Check this node first.")
+			require.Contains(t, record["msg"], tc.message)
+			const warning = "A later accepted claim can finalize these inputs and make their refunds unavailable, " +
+				"even if this epoch has no staged claim."
+			if tc.refundRisk {
+				require.Contains(t, record["msg"], warning)
+			} else {
+				require.NotContains(t, record["msg"], warning)
+			}
+		})
+	}
+}
+
 func TestStoredIORRecoveryReadErrorHonorsCancellationAndRetries(t *testing.T) {
 	for _, cancelled := range []bool{false, true} {
 		t.Run(fmt.Sprint(cancelled), func(t *testing.T) {
