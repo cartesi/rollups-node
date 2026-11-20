@@ -82,7 +82,7 @@ func checkManagerReplayDuringLoad(t *testing.T, status model.InputCompletionStat
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		updating <- m.UpdateMachines(ctx)
+		updating <- m.UpdateMachines(ctx, nil)
 	}()
 	defer func() {
 		cancel()

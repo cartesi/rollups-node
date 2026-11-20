@@ -47,13 +47,16 @@ type MachineProvider interface {
 	// Applications returns the list of applications with active machines
 	Applications() []*model.Application
 
-	// UpdateMachines refreshes the list of machines
-	UpdateMachines(ctx context.Context) error
+	// UpdateMachines refreshes the list of machines. The Advancer supplies
+	// reconciliation to run before loading each new machine.
+	UpdateMachines(ctx context.Context, prepare func(context.Context, *model.Application) error) error
 
 	// FenceApplicationFailure fences an application whose initial FAILED
 	// status write could not be confirmed. It queues a later durability retry
 	// without duplicating the initial repository write.
 	FenceApplicationFailure(app *model.Application, reason string)
+
+	FenceSnapshotCorruption(app *model.Application, reason string)
 
 	// HasMachine checks if a machine exists for the given application ID
 	HasMachine(appID int64) bool
