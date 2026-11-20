@@ -4,12 +4,14 @@
 package machine
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -74,6 +76,7 @@ func storeAutomaticYieldProgram(t *testing.T, cycle uint64, reason uint16, data 
 	binary.LittleEndian.PutUint64(program[literalOffset+8:], accepted)
 	require.NoError(t, local.WriteMemory(ramStart, program))
 	require.NoError(t, local.WriteMemory(TxBufferAddress, []byte("discard")))
+	require.NoError(t, local.WriteMemory(TxBufferAddress+TxBufferSize-1, []byte{0xa5}))
 	require.NoError(t, local.WriteReg(emulator.REG_IFLAGS_Y, 1))
 	require.NoError(t, local.WriteReg(emulator.REG_HTIF_TOHOST, accepted))
 	_, err = local.GetRootHash()
@@ -117,19 +120,19 @@ func (b *observedYieldCollector) RunAndCollectRootHashes(
 	return reason, nil
 }
 
-type unknownYieldOracleResult struct {
+type automaticYieldOracleResult struct {
 	cycle          uint64
 	root           Hash
 	hashes         []Hash
 	automaticCycle []uint64
 }
 
-func runUnknownYieldOracle(t *testing.T, backend Backend, checkpoint Hash, collect bool) unknownYieldOracleResult {
+func runAutomaticYieldOracle(t *testing.T, backend Backend, checkpoint Hash, collect bool) automaticYieldOracleResult {
 	t.Helper()
 	require.NoError(t, backend.SendCmioResponse(uint16(AdvanceStateRequest), []byte("request"), &checkpoint, 2*time.Second))
 	state := &HashCollectorState{MCycleSamplingPeriod: MCycleComputationHashPeriod}
 	const target = 6 * MCycleComputationHashPeriod
-	result := unknownYieldOracleResult{}
+	result := automaticYieldOracleResult{}
 	for result.cycle < target {
 		var reason BreakReason
 		var err error
@@ -166,21 +169,51 @@ func TestUnknownAutomaticYieldMatchesRealEmulatorOracle(t *testing.T) {
 	// copier. Independent phase/count assertions cover that shared boundary.
 	// This does not prove native CPU/hash correctness or general Sling equivalence.
 	period := MCycleComputationHashPeriod
+	unknown := automaticYieldOracleCase{reason: 0x7f, ignored: []IgnoredAutomaticYield{{Reason: 0x7f, Count: 1}}}
 	for _, cycle := range []uint64{2*period - 1, 2 * period, 2*period + 1} {
 		for _, increment := range []uint64{4 * period, period/3 + 12345} {
 			t.Run(fmt.Sprintf("cycle=%d/increment=%d", cycle, increment), func(t *testing.T) {
-				checkUnknownYieldAgainstOracle(t, cycle, increment, 7)
+				checkAutomaticYieldAgainstOracle(t, cycle, increment, 7, unknown)
 			})
 		}
 	}
 	t.Run("oversized unknown data", func(t *testing.T) {
-		checkUnknownYieldAgainstOracle(t, 2*period+1, 4*period, uint32(txBufferSize+1))
+		checkAutomaticYieldAgainstOracle(t, 2*period+1, 4*period, uint32(TxBufferSize+1), unknown)
 	})
 }
 
-func checkUnknownYieldAgainstOracle(t *testing.T, cycle, increment uint64, data uint32) {
+type automaticYieldOracleCase struct {
+	reason     uint16
+	outputs    []Output
+	reports    []Report
+	ignored    []IgnoredAutomaticYield
+	truncation AutomaticYieldTruncation
+}
+
+func TestOversizedAutomaticYieldsMatchRealEmulatorOracle(t *testing.T) {
+	const declared = TxBufferSize + 1
+	payload := make([]byte, TxBufferSize)
+	copy(payload, "discard")
+	payload[len(payload)-1] = 0xa5
+	t.Run("output", func(t *testing.T) {
+		checkAutomaticYieldAgainstOracle(t, 2*MCycleComputationHashPeriod+1, 4*MCycleComputationHashPeriod, uint32(declared),
+			automaticYieldOracleCase{
+				reason: uint16(emulator.AutomaticYieldReasonOutput), outputs: []Output{payload},
+				truncation: AutomaticYieldTruncation{MaxDeclaredLength: declared, OutputCount: 1},
+			})
+	})
+	t.Run("report", func(t *testing.T) {
+		checkAutomaticYieldAgainstOracle(t, 2*MCycleComputationHashPeriod+1, 4*MCycleComputationHashPeriod, uint32(declared),
+			automaticYieldOracleCase{
+				reason: uint16(emulator.AutomaticYieldReasonReport), reports: []Report{payload},
+				truncation: AutomaticYieldTruncation{MaxDeclaredLength: declared, ReportCount: 1},
+			})
+	})
+}
+
+func checkAutomaticYieldAgainstOracle(t *testing.T, cycle, increment uint64, data uint32, test automaticYieldOracleCase) {
 	t.Helper()
-	path := storeAutomaticYieldProgram(t, cycle, 0x7f, data, 3)
+	path := storeAutomaticYieldProgram(t, cycle, test.reason, data, 3)
 	config := DefaultConfig(path)
 	config.ExecutionParameters.AdvanceIncCycles = increment
 	runtime, err := Load(t.Context(), slog.New(slog.NewTextHandler(io.Discard, nil)), config)
@@ -188,12 +221,12 @@ func checkUnknownYieldAgainstOracle(t *testing.T, cycle, increment uint64, data 
 	t.Cleanup(func() { require.NoError(t, runtime.Close()) })
 	checkpoint, err := runtime.Hash(t.Context())
 	require.NoError(t, err)
-	plain := runUnknownYieldOracle(t, collectorBackend(t, path), checkpoint, false)
+	plain := runAutomaticYieldOracle(t, collectorBackend(t, path), checkpoint, false)
 	unbundledBackend := collectorBackend(t, path)
 	unbundledStart, err := unbundledBackend.ReadMCycle(2 * time.Second)
 	require.NoError(t, err)
 	unbundled := &observedYieldCollector{Backend: unbundledBackend, t: t, start: unbundledStart}
-	collected := runUnknownYieldOracle(t, unbundled, checkpoint, true)
+	collected := runAutomaticYieldOracle(t, unbundled, checkpoint, true)
 	require.Equal(t, plain.cycle, collected.cycle)
 	require.Equal(t, plain.root, collected.root)
 	require.Equal(t, []uint64{cycle}, plain.automaticCycle)
@@ -207,9 +240,10 @@ func checkUnknownYieldAgainstOracle(t *testing.T, cycle, increment uint64, data 
 	response, err := runtime.Advance(t.Context(), []byte("request"), checkpoint, true)
 	require.NoError(t, err)
 	require.Equal(t, CompletionStatusAccepted, response.Status)
-	require.Equal(t, []IgnoredAutomaticYield{{Reason: 0x7f, Count: 1}}, response.IgnoredAutomaticYields)
-	require.Empty(t, response.Outputs)
-	require.Empty(t, response.Reports)
+	require.Equal(t, test.ignored, response.IgnoredAutomaticYields)
+	require.Equal(t, test.truncation, response.TruncatedAutomaticYields)
+	require.True(t, slices.EqualFunc(test.outputs, response.Outputs, bytes.Equal), "output count, order or bytes differ")
+	require.True(t, slices.EqualFunc(test.reports, response.Reports, bytes.Equal), "report count, order or bytes differ")
 	require.Equal(t, []uint64{cycle}, observed.automaticCycle)
 	final, err := runtime.Hash(t.Context())
 	require.NoError(t, err)
@@ -254,7 +288,7 @@ func TestAutomaticYieldRequestMatchesRealEmulator(t *testing.T) {
 			require.Equal(t, YieldedAutomatically, stop)
 
 			machine := &machineImpl{backend: backend, params: DefaultConfig(path).ExecutionParameters}
-			reason, data, err := machine.readAutomaticYieldRequest()
+			reason, data, _, err := machine.readAutomaticYieldRequest(t.Context())
 			require.NoError(t, err)
 			require.Equal(t, uint16(test.reason), reason)
 			require.Equal(t, test.want, data)

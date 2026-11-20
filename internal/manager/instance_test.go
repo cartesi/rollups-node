@@ -1353,6 +1353,7 @@ type MockRollupsMachine struct {
 	AdvanceLeafsReturn           []machine.Hash
 	AdvanceRemainingReturn       uint64
 	AdvanceIgnoredYieldsReturn   []machine.IgnoredAutomaticYield
+	AdvanceTruncatedYieldsReturn machine.AutomaticYieldTruncation
 	AdvanceFinalStateEntryReturn *machine.Hash
 	StateProofReturn             *machine.StateProof
 	StateProofError              error
@@ -1423,6 +1424,7 @@ func (m *MockRollupsMachine) Advance(
 		PeriodicStateHashes:         m.AdvanceLeafsReturn,
 		PaddingRepetitions:          m.AdvanceRemainingReturn,
 		IgnoredAutomaticYields:      m.AdvanceIgnoredYieldsReturn,
+		TruncatedAutomaticYields:    m.AdvanceTruncatedYieldsReturn,
 	}, nil
 }
 
