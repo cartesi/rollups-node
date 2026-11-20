@@ -24,8 +24,6 @@ func TestEnumScanners(t *testing.T) {
 		})
 	checkEnumScanner(t, "Consensus", ConsensusAllValues, (*Consensus).Scan,
 		"invalid value", "ConsensusType", []string{"AUTHORITY", "QUORUM", "PRT"})
-	checkEnumScanner(t, "SnapshotPolicy", SnapshotPolicyAllValues, (*SnapshotPolicy).Scan,
-		"invalid scan value", "SnapshotPolicy", []string{enumGoldenNone, "EVERY_INPUT", "EVERY_EPOCH"})
 	checkEnumScanner(t, "EpochStatus", EpochStatusAllValues, (*EpochStatus).Scan,
 		"invalid value", "EpochStatus", []string{
 			"OPEN", "CLOSED", "INPUTS_PROCESSED", "CLAIM_COMPUTED", "CLAIM_SUBMITTED", "CLAIM_STAGED",

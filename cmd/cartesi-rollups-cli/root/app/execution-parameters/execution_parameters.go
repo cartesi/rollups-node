@@ -328,8 +328,8 @@ func runLoad(cmd *cobra.Command, args []string) {
 func getParameterValue(params *model.ExecutionParameters, parameter string) (string, error) {
 	parameter = strings.ToLower(parameter)
 	switch parameter {
-	case "snapshot_policy":
-		return string(params.SnapshotPolicy), nil
+	case "snapshot_gap_inputs":
+		return strconv.FormatUint(params.SnapshotGapInputs, 10), nil
 	case "advance_inc_cycles":
 		return fmt.Sprintf("%d", params.AdvanceIncCycles), nil
 	case "advance_max_cycles":
@@ -367,14 +367,12 @@ func setParameterValue(params *model.ExecutionParameters, parameter, value strin
 
 	parameter = strings.ToLower(parameter)
 	switch parameter {
-	case "snapshot_policy":
-		value = strings.ToUpper(value)
-		switch model.SnapshotPolicy(value) {
-		case model.SnapshotPolicy_None, model.SnapshotPolicy_EveryInput, model.SnapshotPolicy_EveryEpoch:
-			params.SnapshotPolicy = model.SnapshotPolicy(value)
-		default:
-			return fmt.Errorf("invalid snapshot policy: %s. Valid values are: NONE, EVERY_INPUT, EVERY_EPOCH", value)
+	case "snapshot_gap_inputs":
+		gap, err := strconv.ParseUint(value, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid value for snapshot_gap_inputs: %w", err)
 		}
+		params.SnapshotGapInputs = gap
 	case "advance_inc_cycles":
 		val, err := strconv.ParseUint(value, 10, 64)
 		if err != nil {
@@ -458,7 +456,7 @@ func printParameters(params *model.ExecutionParameters) {
 }
 
 func writeParameters(w io.Writer, params *model.ExecutionParameters) {
-	fmt.Fprintf(w, "snapshot_policy: %s\n", params.SnapshotPolicy)
+	fmt.Fprintf(w, "snapshot_gap_inputs: %d\n", params.SnapshotGapInputs)
 	fmt.Fprintf(w, "advance_inc_cycles: %d\n", params.AdvanceIncCycles)
 	fmt.Fprintf(w, "advance_max_cycles: %d\n", params.AdvanceMaxCycles)
 	fmt.Fprintf(w, "inspect_inc_cycles: %d\n", params.InspectIncCycles)

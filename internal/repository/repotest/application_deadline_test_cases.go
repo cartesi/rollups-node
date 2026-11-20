@@ -39,7 +39,7 @@ func (s *ApplicationSuite) TestCreateApplicationAdvanceDeadlines() {
 			builder := NewApplicationBuilder().WithConsensus(tc.consensus)
 			if tc.explicit {
 				builder.WithExecutionParameters(model.ExecutionParameters{
-					SnapshotPolicy:        model.SnapshotPolicy_EveryEpoch,
+					SnapshotGapInputs:     model.PrtDefaultSnapshotGapInputs,
 					AdvanceIncCycles:      1,
 					AdvanceMaxCycles:      1,
 					InspectIncCycles:      1,
