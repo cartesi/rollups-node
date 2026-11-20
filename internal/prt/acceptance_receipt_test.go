@@ -4,7 +4,9 @@
 package prt
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"math/big"
 	"testing"
 
@@ -165,6 +167,12 @@ func TestCanonicalAcceptanceReceiptStillDetectsDivergence(t *testing.T) {
 	for _, field := range []string{"machine", "outputs"} {
 		t.Run(field, func(t *testing.T) {
 			f := newAcceptanceReceiptFixture(t)
+			var logs bytes.Buffer
+			f.service.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			f.service.defaultBlock = model.DefaultBlock_Latest
+			f.epoch.Status = model.EpochStatus_ClaimStaged
+			f.epoch.StagedAtBlock = new(uint64(89))
+			f.epoch.HtifTohostDataBlock[16] = 31
 			f.expectReceipt()
 			event := &idaveconsensus.IDaveConsensusEpochSealed{
 				EpochNumber: big.NewInt(1), InitialMachineStateHash: *f.epoch.MachineHash,
@@ -185,6 +193,10 @@ func TestCanonicalAcceptanceReceiptStillDetectsDivergence(t *testing.T) {
 			require.ErrorContains(t, err, "inconsistent")
 			require.True(t, deferActions)
 			require.Equal(t, model.ApplicationStatus_Diverged, f.app.Status)
+			records := prtIORRecords(t, &logs, "ior_inputs_finalized")
+			require.Len(t, records, 1)
+			require.Equal(t, f.log.TxHash.Hex(), records[0]["event_transaction"])
+			require.Empty(t, prtIORRecords(t, &logs, "ior_result_accepted"))
 			f.repo.AssertNotCalled(t, "UpdateEpochWithAcceptedClaim", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 		})
 	}

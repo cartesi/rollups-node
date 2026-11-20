@@ -184,6 +184,7 @@ func (s *Service) forecloseClaim(
 		return fmt.Errorf("marking epoch %d (%d) CLAIM_FORECLOSED: %w",
 			epoch.Index, epoch.VirtualIndex, err)
 	}
+	s.reportForeclosedIOR(app, epoch, observedBlock)
 	s.Logger.Info("Claim made terminal by application foreclosure",
 		"application", app.Name,
 		"address", app.IApplicationAddress.String(),

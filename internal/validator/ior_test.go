@@ -190,7 +190,7 @@ func validatorIORRecords(t *testing.T, logs *bytes.Buffer, condition string) []m
 	return records
 }
 
-func TestStoredIORRecoveryReportsStagedResultWithoutOpeningHealth(t *testing.T) {
+func TestStoredIORRecoveryReportsStagingEvidenceWithoutOpeningHealth(t *testing.T) {
 	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_OK, model.ApplicationStatus_Failed,
 		model.ApplicationStatus_Diverged, model.ApplicationStatus_Corrupted} {
 		for _, foreclose := range []uint64{0, 123} {
@@ -205,11 +205,21 @@ func TestStoredIORRecoveryReportsStagedResultWithoutOpeningHealth(t *testing.T) 
 				s.recoverWithheldSettlements(t.Context(), app)
 				s.recoverWithheldSettlements(t.Context(), app)
 				require.Equal(t, 1, repo.invalidRootReads)
-				records := validatorIORRecords(t, &output, "ior_result_staged")
+				require.Empty(t, validatorIORRecords(t, &output, "ior_result_staged"))
+				records := validatorIORRecords(t, &output, "ior_settlement_withheld")
 				require.Len(t, records, 1)
 				record := records[0]
 				require.Equal(t, "ERROR", record["level"])
 				require.Equal(t, "stored", record["observation_source"])
+				require.Equal(t, "value", record["cause"])
+				require.Equal(t, float64(32), record["declared_length"])
+				require.Contains(t, record["msg"], "Check this node first.")
+				require.Contains(t, record["msg"], "Authority")
+				if foreclose == 0 {
+					require.Contains(t, record["msg"], "review foreclosure")
+				} else {
+					require.NotContains(t, record["msg"], "review foreclosure")
+				}
 				require.Equal(t, float64(80), record["staged_at_block"], "staged_at_block")
 				require.Equal(t, float64(17), record["staging_period"], "staging_period")
 				require.Equal(t, float64(foreclose), record["foreclose_block"])

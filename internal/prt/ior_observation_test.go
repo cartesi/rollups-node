@@ -8,9 +8,12 @@ import (
 	"encoding/json"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -148,4 +151,89 @@ func TestIORAcceptanceObservationFollowsVerifiedProjection(t *testing.T) {
 			f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 		})
 	}
+}
+
+func TestIORStageRepeatsWithObservedUnanimity(t *testing.T) {
+	f := newDeliveryFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	f.app.ClaimStagingPeriod = 200
+	f.epoch.Status = model.EpochStatus_ClaimStaged
+	f.epoch.StagedAtBlock = new(uint64(10))
+	f.epoch.HtifTohostDataBlock[16] = 31
+	view := resultTestSnapshot(f.epoch, true)
+	observed := resultTestObservation(f.epoch, view)
+	f.d.reportStagedIOR(f.app, f.epoch, view, observed)
+	f.d.reportStagedIOR(f.app, f.epoch, view, observed)
+	records := prtIORRecords(t, &logs, stagedIORCondition)
+	require.Len(t, records, 1)
+	require.Equal(t, "210", records[0]["acceptance_from_contract_block"])
+	require.NotContains(t, records[0], "acceptance_observed_eligible_block")
+
+	key := iorStageKey{f.app.ID, f.epoch.Index}
+	notice := f.d.iorStages[key]
+	notice.reportedAt = time.Now().Add(-30 * time.Second)
+	f.d.iorStages[key] = notice
+	view.accept.DoAllSentriesAgreeWithStagedTournamentResult = true
+	f.d.reportStagedIOR(f.app, f.epoch, view, observed)
+	records = prtIORRecords(t, &logs, stagedIORCondition)
+	require.Len(t, records, 2)
+	require.Equal(t, float64(observed.Number), records[1]["acceptance_observed_eligible_block"])
+	require.Equal(t, "210", records[1]["acceptance_from_contract_block"])
+	require.Equal(t, "length", records[1]["cause"])
+}
+
+func TestIORAcceptedEpochEndsOnlyCoveredStageNotices(t *testing.T) {
+	f := newDeliveryFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	covered := iorStageKey{f.app.ID, f.epoch.Index - 1}
+	future := iorStageKey{f.app.ID, f.epoch.Index + 1}
+	other := iorStageKey{f.app.ID + 1, f.epoch.Index - 1}
+	notice := iorStageNotice{identity: iorStageIdentity{tournament: *f.epoch.TournamentAddress, block: 10}, reportedAt: time.Now()}
+	f.d.iorStages = map[iorStageKey]iorStageNotice{covered: notice, future: notice, other: notice}
+	event := &types.Log{BlockNumber: 100, TxHash: common.HexToHash("0xacce9")}
+	f.d.reportAcceptedIOR(f.app, f.epoch, event)
+	f.d.reportAcceptedIOR(f.app, f.epoch, event)
+	require.NotContains(t, f.d.iorStages, covered)
+	require.Contains(t, f.d.iorStages, future)
+	require.Contains(t, f.d.iorStages, other)
+	records := prtIORRecords(t, &logs, "ior_inputs_finalized")
+	require.Len(t, records, 1)
+	require.Equal(t, float64(covered.epochIndex), records[0]["epoch_index"])
+	require.Equal(t, event.TxHash.Hex(), records[0]["event_transaction"])
+}
+
+func TestIORForeclosureEndsStageNoticeAfterProjection(t *testing.T) {
+	f := newDeliveryFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	f.epoch.Status = model.EpochStatus_ClaimStaged
+	f.epoch.HtifTohostDataBlock[16] = 31
+	f.app.ForecloseBlock = 95
+	filter := repository.EpochFilter{Status: model.NonTerminalEpochStatuses()}
+	f.repo.On("ListEpochs", mock.Anything, f.app.Name, filter, repository.Pagination{}, false).
+		Return([]*model.Epoch{f.epoch}, uint64(1), nil).Once()
+	f.repo.On("ForeclosePRTEpoch", mock.Anything, f.app.ID, f.epoch.Index, uint64(100)).Return(nil).Once()
+	require.NoError(t, f.d.foreclosePendingClaimEpochs(t.Context(), f.app, 100))
+	records := prtIORRecords(t, &logs, "ior_result_foreclosed")
+	require.Len(t, records, 1, "the persisted stage supplies the signal after restart")
+	require.Equal(t, float64(95), records[0]["foreclose_block"])
+	require.Empty(t, prtIORRecords(t, &logs, "ior_inputs_finalized"))
+	f.repo.AssertExpectations(t)
+}
+
+func TestPRTWarnsOnceForZeroStagingPeriod(t *testing.T) {
+	f := newDeliveryFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	f.app.ClaimStagingPeriod = 0
+	f.d.warnZeroStagingPeriod(f.app)
+	f.d.warnZeroStagingPeriod(f.app)
+	f.app.ClaimStagingPeriod = 1
+	f.d.warnZeroStagingPeriod(f.app)
+	records := prtIORRecords(t, &logs, "zero_claim_staging_period")
+	require.Len(t, records, 1)
+	require.Equal(t, "WARN", records[0]["level"])
+	require.Equal(t, float64(0), records[0]["claim_staging_period"])
 }

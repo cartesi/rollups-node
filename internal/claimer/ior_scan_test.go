@@ -434,7 +434,7 @@ func TestIORScanLifetimePreservesPagedTailsAndStageMarkers(t *testing.T) {
 		first: {seen: true}, tail: {seen: true}, otherApp: {seen: true}, submitted: {seen: true},
 	}
 	marker := iorStageKey{app.ID, epoch.Index}
-	s.iorStages = map[iorStageKey]uint64{marker: iorScanTestStage}
+	s.iorStages = map[iorStageKey]iorStageNotice{marker: {block: iorScanTestStage}}
 	// A nonzero empty page can be a deletion/disable race, not an empty source.
 	s.repository = &iorEmptyPageRepository{claimerRepositoryMock: repo, applicationID: app.ID}
 	_, err := s.selectClaimPage(t.Context(), claimSubmitPage)
@@ -449,7 +449,7 @@ func TestIORScanLifetimePreservesPagedTailsAndStageMarkers(t *testing.T) {
 	s.visitIORScanApplication(claimSubmitPage, app.ID, 0)
 	require.Len(t, s.iorScans, 1)
 	require.Contains(t, s.iorScans, submitted)
-	require.Equal(t, iorScanTestStage, s.iorStages[marker], "empty computed work must not erase staged markers")
+	require.Equal(t, iorScanTestStage, s.iorStages[marker].block, "empty computed work must not erase staged markers")
 	repo.AssertExpectations(t)
 }
 

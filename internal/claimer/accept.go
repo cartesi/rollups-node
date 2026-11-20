@@ -60,10 +60,10 @@ func (s *Service) processAcceptedClaimEvent(
 			return s.fallbackStagedIORObservation(ctx, work, defaultBlockNumber, err)
 		}
 	}
-	var currEvent *iconsensus.IConsensusClaimAccepted
+	var currEvent, covering *iconsensus.IConsensusClaimAccepted
 	if !work.scanCovered() {
 		var err error
-		_, currEvent, _, err = s.blockchain.findClaimAcceptedEventAndSucc(
+		_, currEvent, covering, err = s.blockchain.findClaimAcceptedEventAndSucc(
 			ctx, app, currEpoch, work.scanFromBlock(), defaultBlockNumber.Uint64(),
 		)
 		if err != nil {
@@ -73,6 +73,18 @@ func (s *Service) processAcceptedClaimEvent(
 
 	if currEvent == nil || !claimAcceptedEventMatchesEpoch(app, currEpoch, currEvent) {
 		if work.ior != nil {
+			if covering != nil && (work.ior.readErr != nil || work.ior.claim.Status != claimStatusAccepted) {
+				if err := s.validateIORPointReference(ctx, work); err != nil {
+					return s.fallbackStagedIORObservation(ctx, work, defaultBlockNumber, err)
+				}
+				s.reportCoveredIOR(app, currEpoch, covering, defaultBlockNumber.Uint64())
+			} else if covering == nil && s.defaultBlock.Provisional() {
+				// A complete provisional replay can lose the previous acceptance.
+				key := iorStageKey{app.ID, currEpoch.Index}
+				if s.iorStages[key].finalized {
+					delete(s.iorStages, key)
+				}
+			}
 			return s.reconcileRetainedStagedIOR(ctx, work, defaultBlockNumber)
 		}
 		return claimNoProgress()
@@ -88,6 +100,12 @@ func (s *Service) processAcceptedClaimEvent(
 		return claimDropped(s.markMatcherPrecondFailure(ctx, app, currEpoch, "acceptClaimsAndUpdateDatabase"))
 	}
 	if !matches {
+		if work.ior != nil {
+			if err := s.validateIORPointReference(ctx, work); err != nil {
+				return s.fallbackStagedIORObservation(ctx, work, defaultBlockNumber, err)
+			}
+			s.reportCoveredIOR(app, currEpoch, currEvent, defaultBlockNumber.Uint64())
+		}
 		return claimDropped(s.markAcceptedDivergence(ctx, app, currEpoch, currEvent, "acceptClaimsAndUpdateDatabase"))
 	}
 	if s.defaultBlock.Provisional() {
@@ -149,7 +167,7 @@ func (s *Service) processStagedClaim(
 	app := work.app
 	currEpoch := work.epoch
 
-	currentBlock, result, done := s.stagedClaimReadyForAccept(ctx, app, currEpoch, defaultBlockNumber)
+	currentBlock, result, done := s.stagedClaimReadyForAccept(ctx, work, defaultBlockNumber)
 	if done {
 		return result
 	}
@@ -189,10 +207,10 @@ func (s *Service) processStagedClaim(
 
 func (s *Service) stagedClaimReadyForAccept(
 	ctx context.Context,
-	app *model.Application,
-	currEpoch *model.Epoch,
+	work claimWork,
 	defaultBlockNumber *big.Int,
 ) (uint64, claimStepResult, bool) {
+	app, currEpoch := work.app, work.epoch
 	if err := s.checkConsensusForAddressChange(ctx, app, defaultBlockNumber); err != nil {
 		return 0, claimRetryLater(err), true
 	}
@@ -210,7 +228,7 @@ func (s *Service) stagedClaimReadyForAccept(
 	if err := requireObservedStaging(currEpoch, currentBlock); err != nil {
 		return currentBlock, claimRetryLater(err), true
 	}
-	s.reportStagedIOR(app, currEpoch, *currEpoch.StagedAtBlock, "stored", currentBlock)
+	s.reportStoredStageIOR(work, currentBlock)
 	if app.ForecloseBlock != 0 {
 		return currentBlock, claimNoProgress(), false
 	}
