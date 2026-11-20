@@ -65,7 +65,33 @@ Real terminal inputs retain their execution-stop rules. A later terminal input d
 computed epoch's root evidence or remove that epoch's existing eligibility. When an accepted input declares the wrong length, the input completes and the node logs a WARN with
 the declared and expected lengths. The final state of the epoch supplies the length for its certificate.
 
+## Automatic output and report payloads
+
+The node reads up to 2,097,152 bytes for each automatic output or report. When the guest declares a larger
+payload, the node uses the bytes in the transmit buffer and continues execution. An accepted input keeps one
+output per output yield in the order of the yields. Each output gets the next index, including a truncated
+output. Reports keep their order. The normal input result rules determine which data the node stores after
+rejection. Inspect returns the bounded report bytes in its existing response.
+
+The validator computes the outputs root from the stored output bytes. When that root and the final machine
+declaration satisfy the certificate, the truncated output follows the normal publication and proof rules.
+If the roots differ, the node withholds the epoch result. Clients can still read the stored bytes and the
+proofs for the locally calculated root. The contract determines whether a proof can execute an output.
+
 ## Operator signals
+
+When the machine returns an advance result with truncated automatic payloads, the manager emits one WARN with
+`condition=automatic_yield_payload_truncated`. The record gives the application name, epoch index, input
+index, largest declared length, buffer limit and counts of truncated outputs and reports. It describes the
+yields that the machine read before the node checks the final proof and stores the result. The output count
+can include yields from a rejected input. The node discards those outputs.
+
+The node can run the input again during replay or during recovery after a failed store or snapshot
+publication. Each run can emit the WARN. To count affected inputs, filter for this condition and
+`request=advance`. Within one node and application registration, count each combination of
+`application`, `epoch_index` and `input_index` once. Inspect uses the same condition with the request ID.
+It can report truncation from a partial response. Use the epoch's `invalid_outputs_root` field to check
+the settlement verdict.
 
 The Validator emits `condition=ior_settlement_withheld` at ERROR after the result transaction commits.
 The record includes the application, epoch, consensus, cause, declared length, both roots, health,
@@ -299,5 +325,6 @@ The following limits remain:
 
 ## Separate work
 
-Known malformed automatic Output/Report continuation is not implemented here. Those paths can still stop under
-`FAILED` without a join. Sentry sending, dispute moves and snapshot redesign remain separate work.
+The limit of 65,536 outputs and 65,536 reports per input still applies. An advance that exceeds a count limit
+fails with an explicit execution error and can set the application to `FAILED`. Count and memory budgets,
+sentry sending, dispute moves and snapshot redesign remain separate work.

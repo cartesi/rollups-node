@@ -37,8 +37,8 @@ var invalidOutputsRootProgram = []uint32{
 	0xfe5ff06f, // jal zero,-28: repeat after the next input
 }
 
-// Copy the empty root from RAM to the TX buffer before each accepted yield.
-var copyEmptyOutputsRootProgram = []uint32{
+// Copy the root from RAM to the TX buffer before each accepted yield.
+var copyOutputsRootProgram = []uint32{
 	0x000ab283, // ld t0,0(x21)
 	0x005a3023, // sd t0,0(x20)
 	0x008ab283, // ld t0,8(x21)
@@ -87,10 +87,10 @@ func runInvalidOutputsRoot(args []string) error {
 	instructions := invalidOutputsRootProgram
 	switch *kind {
 	case rootKindLength:
-		instructions = copyEmptyOutputsRootProgram
+		instructions = copyOutputsRootProgram
 	case rootKindRecovery:
 		instructions = append([]uint32{}, invalidOutputsRootProgram[:len(invalidOutputsRootProgram)-1]...)
-		instructions = append(instructions, copyEmptyOutputsRootProgram...)
+		instructions = append(instructions, copyOutputsRootProgram...)
 	}
 	program := make([]byte, 4*len(instructions))
 	for i, instruction := range instructions {

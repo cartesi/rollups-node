@@ -32,7 +32,7 @@ func TestValidateEmulatorComputationHashLimits(t *testing.T) {
 
 func TestStateProofConstantsMatchEmulator(t *testing.T) {
 	require.EqualValues(t, emulator.CmioTxBufferStart, TxBufferAddress)
-	require.EqualValues(t, uint64(1)<<emulator.CmioTxBufferLog2Size, txBufferSize)
+	require.EqualValues(t, uint64(1)<<emulator.CmioTxBufferLog2Size, TxBufferSize)
 	require.EqualValues(t, emulator.HashTreeLog2WordSize, HashLog2Size)
 	require.EqualValues(t, emulator.HashTreeLog2RootSize, machineMemoryLog2Size)
 	require.EqualValues(t, emulator.HtifDeviceYield, htifDeviceYield)

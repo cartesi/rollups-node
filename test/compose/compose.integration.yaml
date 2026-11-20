@@ -78,7 +78,8 @@ services:
       make unexpected-yield-dapp
       echo "Building invalid outputs-root snapshots..."
       make invalid-outputs-root-dapps
-      make applications/oversized-automatic-yields-match-dapp
+      echo "Building oversized automatic yield snapshots..."
+      make oversized-automatic-yields-dapps
       echo "Building erc20-withdrawal-dapp machine snapshot..."
       make erc20-withdrawal-dapp
       echo "Building erc20-withdrawal-nvram-dapp machine snapshot..."
@@ -95,6 +96,7 @@ services:
       cp -r applications/invalid-template-outputs-root-dapp /dapps/invalid-template-outputs-root-dapp
       cp -r applications/invalid-outputs-root-recovery-dapp /dapps/invalid-outputs-root-recovery-dapp
       cp -r applications/oversized-automatic-yields-match-dapp /dapps/oversized-automatic-yields-match-dapp
+      cp -r applications/oversized-automatic-yields-mismatch-dapp /dapps/oversized-automatic-yields-mismatch-dapp
       cp -r applications/erc20-withdrawal-dapp /dapps/erc20-withdrawal-dapp
       cp -r applications/erc20-withdrawal-nvram-dapp /dapps/erc20-withdrawal-nvram-dapp
       echo "DApp images built successfully."
@@ -164,6 +166,7 @@ services:
       CARTESI_TEST_INVALID_TEMPLATE_OUTPUTS_ROOT_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/invalid-template-outputs-root-dapp
       CARTESI_TEST_INVALID_OUTPUTS_ROOT_RECOVERY_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/invalid-outputs-root-recovery-dapp
       CARTESI_TEST_OVERSIZED_AUTOMATIC_YIELDS_MATCH_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/oversized-automatic-yields-match-dapp
+      CARTESI_TEST_OVERSIZED_AUTOMATIC_YIELDS_MISMATCH_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/oversized-automatic-yields-mismatch-dapp
       CARTESI_TEST_ERC20_WITHDRAWAL_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/erc20-withdrawal-dapp
       CARTESI_TEST_ERC20_WITHDRAWAL_NVRAM_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/erc20-withdrawal-nvram-dapp
       CARTESI_TEST_NODE_LOG_FILE: /var/lib/cartesi-rollups-node/logs/node.log
