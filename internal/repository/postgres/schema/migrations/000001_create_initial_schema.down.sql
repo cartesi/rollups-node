@@ -77,6 +77,7 @@ DROP FUNCTION IF EXISTS "enforce_epoch_status_transition";
 
 DROP TRIGGER IF EXISTS "execution_parameters_set_updated_at" ON "execution_parameters";
 DROP TABLE IF EXISTS "execution_parameters";
+DROP FUNCTION IF EXISTS "check_snapshot_gap_inputs";
 
 DROP TABLE IF EXISTS "deployment_admission_state";
 

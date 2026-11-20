@@ -500,7 +500,7 @@ deploy-erc20-withdrawal-dapp: applications/erc20-withdrawal-dapp ## Deploy ERC-2
 		--salt "$$(openssl rand -hex 32)" \
 		--withdrawal-config "$$WITHDRAWAL_CONFIG" \
 		--enable=false; \
-	bash scripts/dev-cli app execution-parameters set "$$APP" snapshot_policy EVERY_EPOCH; \
+	bash scripts/dev-cli app execution-parameters set "$$APP" snapshot_gap_inputs 0; \
 	bash scripts/dev-cli app status "$$APP" enabled --yes
 
 fund-wallet: ## Fund the default Anvil wallet with ETH and TestUsdc
@@ -692,7 +692,7 @@ INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMach
 INTEGRATION_SHARD_quorum     := ^Test(EchoQuorum|SameBlockInputs)$$
 INTEGRATION_SHARD_prt        := ^Test(EchoPrt|RejectExceptionPrt|ForeclosePrt|PrtPassiveDisputeObserver|PrtRecoveryFixtureConfig|ReaderConfigClearsSignerAndCanRestoreExactSubmittingRecord|RecoveryFixturePreservesFinalizedProfileAndParentLimits|SparseDisputeCommitment(MatchesDenseTrees|CanonicalGeometry|RejectsOutOfRangeRequests)|PassiveObserver(CleanupPreservesRestoreOrder|Config(PreservesOriginalAndUnrelatedFields|RejectsMissingFieldsAndInvalidJSON))|PrtCommitmentMatchesMachineCLI)$$
 INTEGRATION_SHARD_replay     := ^Test(Foreclose|ForecloseReplay|DivergentClaim|IndependentClaimWatch|IndependentClaimObserverCorrectClaims|MachineToolReplayRejectedInput)$$
-INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotPolicy|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit)$$
+INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotCadence|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit)$$
 INTEGRATION_SHARD_withdrawal := ^Test(WithdrawalLifecycle|RefundLifecycle|AccountsDriveStartIndex_MemoryRanges_ReturnsStartIndex)$$
 INTEGRATION_SHARD_awskms     := ^TestLocalStackAWSIntegration$$
 
