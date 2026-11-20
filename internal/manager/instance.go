@@ -16,9 +16,12 @@ import (
 	"github.com/cartesi/rollups-node/internal/manager/pmutex"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/machine"
+	"github.com/cartesi/rollups-node/pkg/service"
 	"github.com/ethereum/go-ethereum/common"
 	"golang.org/x/sync/semaphore"
 )
+
+const truncatedExceptionCondition = "cmio_exception_truncated"
 
 var (
 	ErrMachineClosed          = errors.New("machine is closed")
@@ -247,6 +250,13 @@ func (m *MachineInstanceImpl) Advance(
 			ignoredAutomaticYieldAttr(advanceResp.IgnoredAutomaticYields))
 	}
 
+	if advanceResp.ExceptionDataDeclaredLength > uint64(len(advanceResp.ExceptionData)) {
+		m.logger.Warn("CMIO exception data was truncated",
+			"condition", truncatedExceptionCondition, "request", "advance",
+			"epoch_index", epochIndex, "input_index", index,
+			"declared_length", advanceResp.ExceptionDataDeclaredLength, "limit", len(advanceResp.ExceptionData))
+	}
+
 	// Create the result
 	result := &model.AdvanceResult{
 		EpochIndex:          epochIndex,
@@ -439,6 +449,12 @@ func (m *MachineInstanceImpl) Inspect(ctx context.Context, query []byte) (*Inspe
 		ProcessedInputs: processedInputs,
 	}
 	if inspectResponse != nil {
+		if inspectResponse.ExceptionDataDeclaredLength > uint64(len(inspectResponse.ExceptionData)) {
+			m.logger.Warn("CMIO exception data was truncated",
+				"condition", truncatedExceptionCondition, "request", "inspect",
+				"processed_inputs", processedInputs, "request_id", service.RequestIDFromContext(ctx),
+				"declared_length", inspectResponse.ExceptionDataDeclaredLength, "limit", len(inspectResponse.ExceptionData))
+		}
 		result.Status = inspectResponse.Status
 		result.ExceptionData = inspectResponse.ExceptionData
 		result.Reports = inspectResponse.Reports
@@ -699,6 +715,13 @@ func (f *DefaultMachineRuntimeFactory) CreateMachineRuntime(
 	config := machine.DefaultConfig(app.TemplateURI)
 	config.ExecutionParameters = app.ExecutionParameters
 	config.RequirePrtMachineIdentity = app.IsDaveConsensus()
+	if f.CheckTemplateHash {
+		// The loader compares the loaded root with the registered hash before it
+		// reads the yield, so a yield error belongs to the registered template.
+		// This compares the loaded root without verifying stored bytes against the
+		// hash tree. Emulator 0.23 documents cm_verify_hash_tree for internal tests.
+		config.ExpectedTemplateRoot = new(machine.Hash(app.TemplateHash))
+	}
 
 	// Create the machine
 	loader := f.loader
@@ -706,6 +729,14 @@ func (f *DefaultMachineRuntimeFactory) CreateMachineRuntime(
 		loader = machine.Load
 	}
 	m, err := loader(ctx, logger, config)
+	var mismatch *machine.TemplateRootMismatch
+	if errors.As(err, &mismatch) {
+		logger.Error("Machine hash mismatch",
+			"application", app.Name,
+			"address", appAddress,
+			"machine-hash", common.Hash(mismatch.Observed).Hex(),
+			"expected-hash", common.Hash(mismatch.Expected).Hex())
+	}
 	if err != nil {
 		// Preserve a partially created runtime so the caller can close it.
 		return m, err
@@ -719,32 +750,6 @@ func (f *DefaultMachineRuntimeFactory) CreateMachineRuntime(
 		"address", appAddress,
 		"remote-machine", m.Address(),
 		"path", app.TemplateURI)
-
-	// Verify the machine hash if required.
-	// This compares the loaded root without verifying stored bytes against the
-	// hash tree. Emulator 0.23 documents cm_verify_hash_tree for internal tests.
-	if f.CheckTemplateHash {
-		logger.Debug("Verifying machine hash",
-			"application", app.Name,
-			"address", appAddress)
-
-		machineHash, err := m.Hash(ctx)
-		if err != nil {
-			return nil, errors.Join(err, m.Close())
-		}
-
-		if common.Hash(machineHash) != app.TemplateHash {
-			logger.Error("Machine hash mismatch",
-				"application", app.Name,
-				"address", appAddress,
-				"machine-hash", common.Hash(machineHash).Hex(),
-				"expected-hash", app.TemplateHash.Hex())
-
-			err = fmt.Errorf("machine hash mismatch: expected %s, got %s",
-				app.TemplateHash.Hex(), common.Hash(machineHash).Hex())
-			return nil, errors.Join(err, m.Close())
-		}
-	}
 
 	return m, nil
 }
