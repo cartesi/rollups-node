@@ -46,7 +46,7 @@ func TestBuildBlockScanPlan_RoutesScannerTargets(t *testing.T) {
 				planApp(44, planAppConfig{status: ApplicationStatus_MachineHalted}),
 				planApp(45, planAppConfig{status: ApplicationStatus_McycleOverflow}),
 				planApp(46, planAppConfig{status: ApplicationStatus_UnexpectedYield}),
-				planApp(47, planAppConfig{status: ApplicationStatus_InvalidOutputsRoot}),
+				planApp(47, planAppConfig{status: ApplicationStatus_MachineHalted}),
 			},
 			wantIConsensusInput: []int64{40, 41, 42, 43, 44, 45, 46, 47},
 			wantOutput:          []int64{40, 41, 42, 43, 44, 45, 46, 47},
@@ -96,9 +96,9 @@ func TestBuildBlockScanPlan_RoutesScannerTargets(t *testing.T) {
 			wantPostForeclosure: []int64{8},
 		},
 		{
-			name: "foreclosed invalid-root Dave app remains observable",
+			name: "foreclosed execution-terminal Dave app remains observable",
 			apps: []appContracts{planApp(81, planAppConfig{
-				status:              ApplicationStatus_InvalidOutputsRoot,
+				status:              ApplicationStatus_UnexpectedYield,
 				consensus:           Consensus_PRT,
 				forecloseBlock:      100,
 				lastEpochCheckBlock: 99,

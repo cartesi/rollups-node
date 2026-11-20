@@ -379,17 +379,14 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 		terminal.EpochIndex, root, closeBlock, *app.Reason, prtPinnedClockSource))
 }
 
-// The real emulator returns a malformed accepted-root length in epoch 1.
-// Epoch 0 is already complete, but its validation and all publication happen
-// only after the runtime IOR has been committed by StoreAdvanceResult.
+// Process a malformed accepted yield in the open epoch before validating the
+// complete healthy prefix. The malformed epoch can join when it is sealed.
 func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterInvalidOutputsRoot() {
 	if !isNodeSelfManaged() {
 		s.T().Skip("requires a test-managed node")
 	}
 	s.appName = uniqueAppName("ior-prefix-prt")
-	// The execution stop is produced by the in-process fixture below, not by
-	// the shared node whose log file the suite scans. Assert its durable state.
-	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist)
+	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist, iorDetectionExpectedLog(s.appName))
 	terminalPrefixMining(s.ctx, s.T())
 	stopSharedNode(s.T())
 	f := newTerminalPrefixFixture(s.ctx, s.T())
@@ -398,16 +395,20 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterInvalidOutputsRoot() {
 	s.Require().NoError(err)
 	_, _, err = sendInput(s.ctx, s.appName, "malformed root in later epoch")
 	s.Require().NoError(err)
-	terminal := f.waitInput(s.appName, 0, model.InputCompletionStatus_InvalidOutputsRoot)
-	s.Require().Greater(terminal.EpochIndex, uint64(0))
+	later := f.waitInput(s.appName, 0, model.InputCompletionStatus_Accepted)
+	s.Require().Equal(uint64(1), later.EpochIndex)
+	_, _, err = sendInput(s.ctx, s.appName, "next input in the same open epoch")
+	s.Require().NoError(err)
+	next := f.waitInput(s.appName, 1, model.InputCompletionStatus_Accepted)
+	s.Require().Equal(later.EpochIndex, next.EpochIndex)
 	state, err := f.repo.GetEpochCompletionState(s.ctx, s.appName, 0)
 	s.Require().NoError(err)
-	s.Require().Equal(model.ApplicationStatus_InvalidOutputsRoot, state.Application.Status)
-	s.Require().NotNil(state.Problem)
-	s.Require().Equal(terminal.EpochIndex, state.Problem.EpochIndex)
+	s.Require().Equal(model.ApplicationStatus_OK, state.Application.Status)
+	s.Require().Nil(state.Problem)
 	s.Require().Equal(model.EpochStatus_InputsProcessed, state.Epoch.Status)
 	s.Require().True(state.Epoch.HasCompleteStateProof())
 	s.Require().Nil(state.Epoch.Commitment)
+
 	svc, err := validator.Create(s.ctx, &validator.CreateInfo{Config: *f.cfg.ToValidatorConfig(), Repository: f.repo})
 	s.Require().NoError(err)
 	_, err = svc.(*validator.Service).Tick(s.ctx)
@@ -415,21 +416,28 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterInvalidOutputsRoot() {
 	earlier, err := f.repo.GetEpoch(s.ctx, s.appName, 0)
 	s.Require().NoError(err)
 	s.Require().Equal(model.EpochStatus_ClaimComputed, earlier.Status)
+	s.Require().True(earlier.HasMatchingOutputsRoot())
+
 	f.closeExecution()
 	startSharedNode(s.T())
 	root := s.waitForRecoveryFixtureCommitment(f.repo, f.cfg.BlockchainDefaultBlock, 0)
 	_, err = mineForTournamentTimeout(s.ctx, s.ethClient, root.Address)
 	s.Require().NoError(err)
-	f.acceptClaim(s.appName, 0)
-	stopped, err := f.repo.GetEpochCompletionState(s.ctx, s.appName, terminal.EpochIndex)
+	accepted := f.acceptClaim(s.appName, 0)
+	s.Require().True(accepted.HasMatchingOutputsRoot())
+	s.Require().NotNil(accepted.ClaimTransactionHash)
+
+	s.waitForRecoveryFixtureCommitment(f.repo, f.cfg.BlockchainDefaultBlock, later.EpochIndex)
+	state, err = f.repo.GetEpochCompletionState(s.ctx, s.appName, later.EpochIndex)
 	s.Require().NoError(err)
-	s.Require().Equal(model.ApplicationStatus_InvalidOutputsRoot, stopped.Application.Status)
-	s.Require().Equal(terminal.EpochIndex, stopped.Problem.EpochIndex)
-	s.Require().Nil(stopped.Epoch.Commitment)
-	s.Require().Nil(stopped.Epoch.ClaimTransactionHash)
-	app := stopped.Application
-	s.Require().NotNil(app.Reason)
-	problemRoot, closeBlock := prtProtectionEnd(s.ctx, s.T(), s.ethClient, app.IConsensusAddress, terminal.EpochIndex)
-	requirePrtProtectionLogs(s.ctx, s.T(), &s.LogChecker, prtProtectionStopLog(s.appName, app.IApplicationAddress,
-		terminal.EpochIndex, problemRoot, closeBlock, *app.Reason, prtPinnedClockSource))
+	s.Require().Equal(model.ApplicationStatus_OK, state.Application.Status)
+	s.Require().Nil(state.Application.Reason)
+	s.Require().Equal(uint64(2), state.Application.ProcessedInputs)
+	s.Require().Nil(state.Problem)
+	s.Require().Equal(model.EpochStatus_ClaimComputed, state.Epoch.Status)
+	s.Require().Equal(next.MachineHash, state.Epoch.MachineHash)
+	s.Require().Equal("length", state.Epoch.InvalidOutputsRootCause())
+	s.Require().Equal(state.Epoch.CalculatedOutputsRoot, state.Epoch.TxBufferDataBlock)
+	s.Require().NotNil(state.Epoch.Commitment)
+	s.Require().Nil(state.Epoch.ClaimTransactionHash)
 }

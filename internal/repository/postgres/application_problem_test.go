@@ -62,7 +62,7 @@ func recordTestRuntimeStop(t *testing.T, r repository.Repository, app *model.App
 func TestApplicationProblemRuntimeSourcesSurviveReconnect(t *testing.T) {
 	for _, status := range []model.InputCompletionStatus{model.InputCompletionStatus_Exception,
 		model.InputCompletionStatus_MachineHalted, model.InputCompletionStatus_Overflow,
-		model.InputCompletionStatus_UnexpectedYield, model.InputCompletionStatus_InvalidOutputsRoot} {
+		model.InputCompletionStatus_UnexpectedYield} {
 		t.Run(status.String(), func(t *testing.T) {
 			r := newEpochPublicationRepository(t)
 			app, _ := seedProblemEpochs(t, r)
@@ -88,14 +88,14 @@ func TestApplicationProblemRuntimeSourcesSurviveReconnect(t *testing.T) {
 
 func TestApplicationProblemCorruptedPreservesStopBoundary(t *testing.T) {
 	for _, stop := range []model.ApplicationStatus{
-		model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot,
+		model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException,
 	} {
 		t.Run(stop.String(), func(t *testing.T) {
 			r := newEpochPublicationRepository(t)
 			app, _ := seedProblemEpochs(t, r)
 			inputStatus := model.InputCompletionStatus_MachineHalted
-			if stop == model.ApplicationStatus_InvalidOutputsRoot {
-				inputStatus = model.InputCompletionStatus_InvalidOutputsRoot
+			if stop == model.ApplicationStatus_GuestException {
+				inputStatus = model.InputCompletionStatus_Exception
 			}
 			require.NoError(t, recordTestRuntimeStop(t, r, app, inputStatus))
 			wantProblem := &model.ApplicationProblem{EpochIndex: 2, Kind: stop, InputIndex: new(uint64(2))}
@@ -193,7 +193,7 @@ func TestApplicationProblemReaderDistinguishesAbsenceAndSnapshot(t *testing.T) {
 func TestDecodeApplicationProblemRequiresInput(t *testing.T) {
 	for _, kind := range []model.ApplicationStatus{model.ApplicationStatus_GuestException,
 		model.ApplicationStatus_MachineHalted, model.ApplicationStatus_McycleOverflow,
-		model.ApplicationStatus_UnexpectedYield, model.ApplicationStatus_InvalidOutputsRoot} {
+		model.ApplicationStatus_UnexpectedYield} {
 		t.Run(kind.String(), func(t *testing.T) {
 			epoch := uint64(0)
 			problem, err := decodeApplicationProblem(&epoch, &kind, nil)
@@ -203,7 +203,7 @@ func TestDecodeApplicationProblemRequiresInput(t *testing.T) {
 			problem, err = decodeApplicationProblem(&epoch, &kind, &input)
 			require.NoError(t, err)
 			require.Equal(t, &model.ApplicationProblem{EpochIndex: epoch, Kind: kind, InputIndex: &input}, problem,
-				"input zero is a present source, including legacy input IOR")
+				"input zero is a present source")
 		})
 	}
 }
@@ -213,10 +213,10 @@ func TestApplicationProblemSchemaRejectsPartialSources(t *testing.T) {
 	app, _ := seedProblemEpochs(t, r)
 	for _, query := range []string{
 		`UPDATE application SET problem_epoch_index=0 WHERE id=$1`,
-		`UPDATE application SET problem_kind='INVALID_OUTPUTS_ROOT' WHERE id=$1`,
-		`UPDATE application SET problem_epoch_index=0,problem_kind='OK' WHERE id=$1`,
+		`UPDATE application SET problem_kind='MACHINE_HALTED' WHERE id=$1`,
+		`UPDATE application SET problem_epoch_index=0,problem_kind='OK',problem_input_index=0 WHERE id=$1`,
 		`UPDATE application SET problem_epoch_index=0,problem_kind='MACHINE_HALTED' WHERE id=$1`,
-		`UPDATE application SET problem_epoch_index=0,problem_kind='INVALID_OUTPUTS_ROOT' WHERE id=$1`,
+		`UPDATE application SET problem_epoch_index=0,problem_input_index=0 WHERE id=$1`,
 	} {
 		_, err := r.db.Exec(t.Context(), query, app.ID)
 		var pgerr *pgconn.PgError

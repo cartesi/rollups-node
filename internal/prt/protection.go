@@ -146,7 +146,7 @@ func (s *Service) protectionStopBoundary(ctx context.Context, app *model.Applica
 		app.Status == model.ApplicationStatus_Corrupted {
 		return new(uint64(0)), nil
 	}
-	if !app.Status.IsExecutionTerminal() && app.Status != model.ApplicationStatus_InvalidOutputsRoot || len(clocks) == 0 {
+	if !app.Status.IsExecutionTerminal() || len(clocks) == 0 {
 		return nil, nil
 	}
 	state, err := s.repository.GetEpochCompletionState(ctx, app.IApplicationAddress.Hex(), clocks[0].EpochIndex)
@@ -157,8 +157,7 @@ func (s *Service) protectionStopBoundary(ctx context.Context, app *model.Applica
 		state.Epoch == nil || state.Epoch.Index != clocks[0].EpochIndex {
 		return nil, errors.New("protection stop boundary identity is unavailable")
 	}
-	if !state.Application.Enabled || !state.Application.Status.IsExecutionTerminal() &&
-		state.Application.Status != model.ApplicationStatus_InvalidOutputsRoot {
+	if !state.Application.Enabled || !state.Application.Status.IsExecutionTerminal() {
 		return nil, nil
 	}
 	if _, err := state.AllowsEpochCompletion(); err != nil {

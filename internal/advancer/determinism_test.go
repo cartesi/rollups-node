@@ -854,7 +854,7 @@ func (m *determinismRuntime) Advance(
 	case machine.CompletionStatusException:
 		response.ExceptionData = append([]byte{}, input...)
 	case machine.CompletionStatusUnknown, machine.CompletionStatusHalted,
-		machine.CompletionStatusOverflow, machine.CompletionStatusUnexpectedYield, machine.CompletionStatusInvalidOutputsRoot:
+		machine.CompletionStatusOverflow, machine.CompletionStatusUnexpectedYield:
 	}
 	behavior := m.behavior
 	m.mu.Unlock()

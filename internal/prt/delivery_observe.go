@@ -388,11 +388,11 @@ func (s *Service) validateObservationBlock(ctx context.Context, facts txsender.B
 }
 
 func completionStatusAllowed(status model.ApplicationStatus) bool {
-	return status == model.ApplicationStatus_OK || status.IsExecutionTerminal() || status == model.ApplicationStatus_InvalidOutputsRoot
+	return status == model.ApplicationStatus_OK || status.IsExecutionTerminal()
 }
 
 // Healthy observation retains its existing reconciliation path. Continuing it
-// after ET/IOR requires positive, coherent evidence that this epoch precedes the
+// after an execution stop requires positive, coherent evidence that this epoch precedes the
 // stop. Tournament interval observation itself remains independent of that gate.
 func (s *Service) observerCompletionEpoch(ctx context.Context, app *model.Application, epoch *model.Epoch) (*model.Epoch, error) {
 	if !completionStatusAllowed(app.Status) {

@@ -47,7 +47,7 @@ func TestPassiveObservationIncludesLocalFailuresAndTerminalEpochs(t *testing.T) 
 				if !pendingClaim {
 					epoch.Commitment, epoch.MachineHash, epoch.TxBufferDataBlock = nil, nil, nil
 				}
-				if status.IsExecutionTerminal() || status == model.ApplicationStatus_InvalidOutputsRoot {
+				if status.IsExecutionTerminal() {
 					problem := &model.ApplicationProblem{EpochIndex: 0, Kind: status, InputIndex: new(uint64(0))}
 					f.repo.On("GetEpochCompletionState", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.Index).
 						Return(&repository.EpochCompletionState{Application: f.app, Epoch: epoch, Problem: problem}, nil).Maybe()
@@ -96,15 +96,15 @@ func TestForeclosedInvalidOutputsRootObservesWhileInputDrainPending(t *testing.T
 	f := newObserverCheckpointFixture(t)
 	f.s.defaultBlock = model.DefaultBlock_Finalized
 	f.s.submissionEnabled = true
-	f.app.Status = model.ApplicationStatus_InvalidOutputsRoot
-	f.app.Reason = new("epoch 0: declared outputs root does not match the calculated root")
 	f.app.ForecloseBlock = 90
 	f.app.LastEpochCheckBlock, f.app.LastInputCheckBlock = 100, 100
 	require.True(t, f.app.ForeclosureScanCaughtUp(), "input drain still applies after scanner readiness")
 	epoch := checkpointEpoch(0, "0x100")
 	applyPRTStateProof(epoch, repotest.KeccakStateProof(common.HexToHash("0x1234")))
 	_, err := epoch.StateProof()
-	require.NoError(t, err, "claim data must not be the reason submission is blocked")
+	require.NoError(t, err)
+	epoch.CalculatedOutputsRoot = new(common.HexToHash("0xbad"))
+	require.True(t, epoch.HasInvalidOutputsRoot())
 	f.epochs(epoch)
 	f.consensus.On("TournamentLevelCount", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(uint64(1), nil).Once()
 	f.tournament(epoch, *epoch.TournamentAddress, 0, 1, 90, 100, &TournamentEvents{}, nil)
@@ -115,15 +115,14 @@ func TestForeclosedInvalidOutputsRootObservesWhileInputDrainPending(t *testing.T
 		}), uint64(100)).Return(nil).Once()
 
 	f.repo.On("HasUndrainedEpochsBeforeBlock", mock.Anything, f.app.ID, f.app.ForecloseBlock).Return(true, nil).Once()
-	f.repo.On("GetEpochCompletionState", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.Index).
-		Return(&repository.EpochCompletionState{Application: f.app, Epoch: epoch, Problem: prtTestProblem(f.app.Status, 0)}, nil).Once()
 	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), epoch)
 	err = f.s.delivery.observeApplication(t.Context(), f.app, observerFacts(100))
 
 	require.NoError(t, err)
 	require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)
-	require.Equal(t, model.ApplicationStatus_InvalidOutputsRoot, f.app.Status)
-	require.Equal(t, "epoch 0: declared outputs root does not match the calculated root", *f.app.Reason)
+	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
+	require.Nil(t, f.app.Reason)
+	require.True(t, epoch.HasInvalidOutputsRoot())
 	require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
 	require.Empty(t, f.s.delivery.sender)
 	require.Empty(t, f.s.delivery.rootBondRecoveryScans)
