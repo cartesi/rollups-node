@@ -89,12 +89,20 @@ type IgnoredAutomaticYield struct {
 	Count  uint64
 }
 
+// AutomaticYieldTruncation summarizes oversized output and report payloads in one request.
+type AutomaticYieldTruncation struct {
+	MaxDeclaredLength uint64
+	OutputCount       uint64
+	ReportCount       uint64
+}
+
 // AdvanceResponse contains the result of a completed advance operation.
 type AdvanceResponse struct {
-	IgnoredAutomaticYields []IgnoredAutomaticYield
-	Status                 CompletionStatus
-	Outputs                []Output
-	Reports                []Report
+	IgnoredAutomaticYields   []IgnoredAutomaticYield
+	TruncatedAutomaticYields AutomaticYieldTruncation
+	Status                   CompletionStatus
+	Outputs                  []Output
+	Reports                  []Report
 	// ExceptionData contains the exception payload, limited to the CMIO TX
 	// buffer capacity. It is nil for other statuses. An empty exception
 	// has a non-nil empty slice.
@@ -109,12 +117,12 @@ type AdvanceResponse struct {
 }
 
 // InspectResponse contains the result of an inspect operation. On incomplete
-// execution, Reports and IgnoredAutomaticYields contain the diagnostics collected
-// before the failure, Status is CompletionStatusUnknown, and Inspect returns a
-// non-nil error.
+// execution, the response contains the reports and diagnostics collected before
+// the failure. Status is CompletionStatusUnknown, and Inspect returns an error.
 type InspectResponse struct {
-	IgnoredAutomaticYields []IgnoredAutomaticYield
-	Status                 CompletionStatus
+	IgnoredAutomaticYields   []IgnoredAutomaticYield
+	TruncatedAutomaticYields AutomaticYieldTruncation
+	Status                   CompletionStatus
 	// ExceptionData has the same status-dependent meaning as
 	// AdvanceResponse.ExceptionData.
 	ExceptionData []byte

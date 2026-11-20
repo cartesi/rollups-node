@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	fixtureRootAddress   = ramStart + 0x100
 	fixtureTxCapacity    = 2_097_152
 	fixtureOutputLength  = fixtureTxCapacity + 7
 	fixtureReportLength  = fixtureTxCapacity + 11
@@ -25,6 +24,8 @@ const (
 	fixtureBoundedOutput = "oversize"
 	fixtureBoundedReport = "report!!"
 	fixtureAfterOutput   = "after!!!"
+	fixtureMatchRoot     = "match"
+	fixtureMismatchRoot  = "mismatch"
 )
 
 var fixtureTxTail = [3]byte{0x9d, 0xe7, 0x51}
@@ -46,29 +47,18 @@ var oversizedAutomaticYieldProgram = []uint32{
 	0x0162b023, // sd x22,0(t0): issue a short output yield
 }
 
-var oversizedFixtureAcceptProgram = []uint32{
-	0x000ab283, // ld t0,0(x21)
-	0x005a3023, // sd t0,0(x20)
-	0x008ab283, // ld t0,8(x21)
-	0x005a3423, // sd t0,8(x20)
-	0x010ab283, // ld t0,16(x21)
-	0x005a3823, // sd t0,16(x20)
-	0x018ab283, // ld t0,24(x21)
-	0x005a3c23, // sd t0,24(x20)
-	0x400082b7, // lui t0,0x40008: HTIF base address
-	0x0002b423, // sd zero,8(t0): clear fromhost
-	0x0132b023, // sd x19,0(t0): issue the accepted yield
-	0xfd5ff06f, // jal zero,-44: repeat the correct declaration
-}
-
 func runOversizedAutomaticYields(args []string) error {
 	flags := flag.NewFlagSet("oversized-automatic-yields", flag.ContinueOnError)
 	output := flags.String("output", "", "snapshot output directory")
+	root := flags.String("root", fixtureMatchRoot, "root declaration: match or mismatch")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || *output == "" {
 		return errors.New("oversized-automatic-yields requires --output")
+	}
+	if *root != fixtureMatchRoot && *root != fixtureMismatchRoot {
+		return fmt.Errorf("unknown outputs-root declaration %q", *root)
 	}
 	if err := requireAbsent(*output); err != nil {
 		return err
@@ -85,8 +75,8 @@ func runOversizedAutomaticYields(args []string) error {
 	defer machine.Delete()
 	defer func() { _ = machine.Destroy() }()
 
-	program := make([]byte, 0, 4*(len(oversizedAutomaticYieldProgram)+len(oversizedFixtureAcceptProgram)))
-	for _, instructions := range [][]uint32{oversizedAutomaticYieldProgram, oversizedFixtureAcceptProgram} {
+	program := make([]byte, 0, 4*(len(oversizedAutomaticYieldProgram)+len(copyOutputsRootProgram)))
+	for _, instructions := range [][]uint32{oversizedAutomaticYieldProgram, copyOutputsRootProgram} {
 		for _, word := range instructions {
 			program = binary.LittleEndian.AppendUint32(program, word)
 		}
@@ -102,7 +92,10 @@ func runOversizedAutomaticYields(args []string) error {
 		return fmt.Errorf("write TX buffer tail: %w", err)
 	}
 	declaredRoot := oversizedFixtureRoot()
-	if err := machine.WriteMemory(fixtureRootAddress, declaredRoot[:]); err != nil {
+	if *root == fixtureMismatchRoot {
+		declaredRoot[0] ^= 1
+	}
+	if err := machine.WriteMemory(recoveryRootAddress, declaredRoot[:]); err != nil {
 		return fmt.Errorf("write declared outputs root: %w", err)
 	}
 
@@ -115,7 +108,7 @@ func runOversizedAutomaticYields(args []string) error {
 	}{
 		{emulator.REG_X19, accepted},
 		{emulator.REG_X20, txBufferStart},
-		{emulator.REG_X21, fixtureRootAddress},
+		{emulator.REG_X21, recoveryRootAddress},
 		{emulator.REG_X22, fixtureYieldHeader(automatic, outputReason, uint64(len(fixtureBeforeOutput)))},
 		{emulator.REG_X23, binary.LittleEndian.Uint64([]byte(fixtureBeforeOutput))},
 		{emulator.REG_X24, fixtureYieldHeader(automatic, outputReason, fixtureOutputLength)},

@@ -21,7 +21,10 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
-const truncatedExceptionCondition = "cmio_exception_truncated"
+const (
+	truncatedAutomaticYieldCondition = "automatic_yield_payload_truncated"
+	truncatedExceptionCondition      = "cmio_exception_truncated"
+)
 
 var (
 	ErrMachineClosed          = errors.New("machine is closed")
@@ -249,6 +252,8 @@ func (m *MachineInstanceImpl) Advance(
 			"request", "advance", "epoch_index", epochIndex, "input_index", index,
 			ignoredAutomaticYieldAttr(advanceResp.IgnoredAutomaticYields))
 	}
+	m.warnTruncatedAutomaticYields(ctx, advanceResp.TruncatedAutomaticYields,
+		slog.String("request", "advance"), slog.Uint64("epoch_index", epochIndex), slog.Uint64("input_index", index))
 
 	if advanceResp.ExceptionDataDeclaredLength > uint64(len(advanceResp.ExceptionData)) {
 		m.logger.Warn("CMIO exception data was truncated",
@@ -397,6 +402,18 @@ func ignoredAutomaticYieldAttr(yields []machine.IgnoredAutomaticYield) slog.Attr
 	return slog.Group("ignored_automatic_yields", slog.Any("reasons", reasons), slog.Any("counts", counts))
 }
 
+func (m *MachineInstanceImpl) warnTruncatedAutomaticYields(
+	ctx context.Context, truncation machine.AutomaticYieldTruncation, identity ...slog.Attr,
+) {
+	if truncation.MaxDeclaredLength <= machine.TxBufferSize {
+		return
+	}
+	m.logger.LogAttrs(ctx, slog.LevelWarn, "CMIO automatic yield data was truncated", append(identity,
+		slog.String("condition", truncatedAutomaticYieldCondition),
+		slog.Uint64("declared_length", truncation.MaxDeclaredLength), slog.Uint64("limit", machine.TxBufferSize),
+		slog.Uint64("output_count", truncation.OutputCount), slog.Uint64("report_count", truncation.ReportCount))...)
+}
+
 // forkForInspect creates a copy of the machine for inspect operations
 // It returns the forked machine and the current processed inputs count
 func (m *MachineInstanceImpl) forkForInspect(ctx context.Context) (machine.Machine, uint64, error) {
@@ -449,6 +466,9 @@ func (m *MachineInstanceImpl) Inspect(ctx context.Context, query []byte) (*Inspe
 		ProcessedInputs: processedInputs,
 	}
 	if inspectResponse != nil {
+		m.warnTruncatedAutomaticYields(ctx, inspectResponse.TruncatedAutomaticYields,
+			slog.String("request", "inspect"), slog.Uint64("processed_inputs", processedInputs),
+			slog.String("request_id", service.RequestIDFromContext(ctx)))
 		if inspectResponse.ExceptionDataDeclaredLength > uint64(len(inspectResponse.ExceptionData)) {
 			m.logger.Warn("CMIO exception data was truncated",
 				"condition", truncatedExceptionCondition, "request", "inspect",

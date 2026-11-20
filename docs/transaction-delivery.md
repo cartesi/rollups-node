@@ -648,14 +648,8 @@ do not change the stored result or application status.
 If the declared outputs root includes an output missing from the stored outputs,
 the validator detects the mismatch when it validates the epoch.
 
-While the advancer is active, a known automatic output or report with a declared
-length above the TX buffer capacity makes the application `FAILED`. The raw
-input remains stored. The node does not store its advance result, including
-new outputs, reports and proofs. `FAILED` prevents useful claim publication for
-all epochs, including earlier healthy epochs. A transaction already sent can
-still execute. Enabled PRT bond recovery is an exception, as described under
-[Disable and remove an application](#disable-and-remove-an-application).
-If you enable the application again, the same oversized request fails again.
+See [automatic output and report payloads](invalid-outputs-root.md#automatic-output-and-report-payloads)
+for yields with a declared length above the TX buffer capacity.
 An error while reading HTIF or a known payload also makes the application
 `FAILED` during active advance. During inspect, these errors fail only that
 request.
