@@ -270,3 +270,37 @@ func (s *AdvancerSuite) TestEpochSnapshotVerificationPreservesOrFencesApplicatio
 		})
 	}
 }
+
+func (s *AdvancerSuite) TestForeclosureRaceSkipsStaleEpochPageForOnlyThatApplication() {
+	env := s.setupOneApp()
+	writer := enableSnapshotTest(env, 0)
+	app := env.app.Application
+	app.Status = model.ApplicationStatus_OK
+	app.ProcessedInputs, env.app.processedInputs = 1, 1
+	sibling := newMockMachine(2)
+	env.mm.Map[sibling.Application.ID] = newMockInstance(sibling)
+	env.repo.GetEpochsReturn = map[common.Address][]*model.Epoch{
+		app.IApplicationAddress: {
+			{ApplicationID: app.ID, Index: 0, Status: model.EpochStatus_Closed, InputIndexUpperBound: 1},
+			{ApplicationID: app.ID, Index: 1, Status: model.EpochStatus_Open, InputIndexLowerBound: 1, InputIndexUpperBound: 2},
+		},
+		sibling.Application.IApplicationAddress: {{Status: model.EpochStatus_Open}},
+	}
+	env.repo.GetInputsReturn = map[common.Address][]*model.Input{
+		app.IApplicationAddress:                 {newInput(app.ID, 1, 1, marshal(randomAdvanceResult(1)))},
+		sibling.Application.IApplicationAddress: {newInput(sibling.Application.ID, 0, 0, marshal(randomAdvanceResult(0)))},
+	}
+	env.repo.UpdateEpochsError = repository.ErrEpochForeclosed
+
+	_, err := env.service.Step(s.T().Context())
+
+	s.Require().NoError(err)
+	s.Equal([]uint64{1}, writer.positions)
+	s.Equal([]int64{app.ID}, writer.invalidated)
+	s.Zero(env.mm.Map[app.ID].advanceCalls)
+	s.Zero(env.mm.Map[app.ID].closeCalls)
+	s.Zero(env.repo.ApplicationStatusRequests)
+	s.Equal(model.ApplicationStatus_OK, app.Status)
+	s.Equal(1, env.mm.Map[sibling.Application.ID].advanceCalls)
+	s.Equal([]int64{sibling.Application.ID}, env.repo.StoredAppIDs)
+}

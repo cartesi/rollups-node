@@ -168,6 +168,10 @@ func (s *Service) stepApp(ctx context.Context, app *Application) (bool, error) {
 		// All inputs in this epoch processed. Finalize if closed.
 		if epoch.Status == EpochStatus_Closed {
 			if err := s.finalizeEpoch(ctx, app, epoch); err != nil {
+				if errors.Is(err, repository.ErrEpochForeclosed) {
+					// A fresh pass must reconcile snapshots and select epochs again.
+					return false, nil
+				}
 				return false, err
 			}
 		}
@@ -215,7 +219,7 @@ func (s *Service) finalizeEpoch(ctx context.Context, app *Application, epoch *Ep
 		if errors.Is(err, repository.ErrEpochForeclosed) {
 			s.Logger.Info("Epoch was foreclosed before state-proof publication; discarding obsolete publication",
 				"application", app.Name, "epoch_index", epoch.Index)
-			return nil
+			return err
 		}
 		return fmt.Errorf(
 			"publishing state proof for application %s epoch %d: %w",
