@@ -18,11 +18,13 @@ func (s *Service) reportWithheldSettlement(app *model.Application, epoch *model.
 	length, _ := epoch.DeclaredOutputsRootLength()
 	message := "This node withholds local settlement for an invalid outputs root. " +
 		"The application or this node can be wrong. Check this node first."
+	const laterAcceptance = " A later accepted claim can finalize these inputs and make their refunds unavailable, " +
+		"even if this epoch has no staged claim."
 	switch app.ConsensusType {
 	case model.Consensus_Authority:
-		message += " This node withholds its Authority claim and accept for this epoch."
+		message += " This node withholds its Authority claim and accept for this epoch." + laterAcceptance
 	case model.Consensus_Quorum:
-		message += " This node withholds its Quorum vote and accept for this epoch."
+		message += " This node withholds its Quorum vote and accept for this epoch." + laterAcceptance
 	case model.Consensus_PRT:
 		message += " The next PRT tournament requires acceptance of this epoch by another party."
 	}

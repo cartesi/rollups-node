@@ -73,18 +73,7 @@ func (s *Service) processAcceptedClaimEvent(
 
 	if currEvent == nil || !claimAcceptedEventMatchesEpoch(app, currEpoch, currEvent) {
 		if work.ior != nil {
-			if covering != nil && (work.ior.readErr != nil || work.ior.claim.Status != claimStatusAccepted) {
-				if err := s.validateIORPointReference(ctx, work); err != nil {
-					return s.fallbackStagedIORObservation(ctx, work, defaultBlockNumber, err)
-				}
-				s.reportCoveredIOR(app, currEpoch, covering, defaultBlockNumber.Uint64())
-			} else if covering == nil && s.defaultBlock.Provisional() {
-				// A complete provisional replay can lose the previous acceptance.
-				key := iorStageKey{app.ID, currEpoch.Index}
-				if s.iorStages[key].finalized {
-					delete(s.iorStages, key)
-				}
-			}
+			s.observeCoveringAcceptance(work, covering, defaultBlockNumber.Uint64())
 			return s.reconcileRetainedStagedIOR(ctx, work, defaultBlockNumber)
 		}
 		return claimNoProgress()
@@ -100,12 +89,7 @@ func (s *Service) processAcceptedClaimEvent(
 		return claimDropped(s.markMatcherPrecondFailure(ctx, app, currEpoch, "acceptClaimsAndUpdateDatabase"))
 	}
 	if !matches {
-		if work.ior != nil {
-			if err := s.validateIORPointReference(ctx, work); err != nil {
-				return s.fallbackStagedIORObservation(ctx, work, defaultBlockNumber, err)
-			}
-			s.reportCoveredIOR(app, currEpoch, currEvent, defaultBlockNumber.Uint64())
-		}
+		s.reportCoveredIOR(app, currEpoch, currEvent, defaultBlockNumber.Uint64())
 		return claimDropped(s.markAcceptedDivergence(ctx, app, currEpoch, currEvent, "acceptClaimsAndUpdateDatabase"))
 	}
 	if s.defaultBlock.Provisional() {
