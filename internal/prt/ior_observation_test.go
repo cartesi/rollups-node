@@ -19,6 +19,7 @@ const (
 	stagedIORCondition      = "ior_result_staged"
 	iorMatchingRootsCase    = "matching roots"
 	iorMismatchingRootsCase = "mismatching roots"
+	iorWrongLengthCase      = "wrong length with equal roots"
 )
 
 func prtIORRecords(t *testing.T, logs *bytes.Buffer, condition string) []map[string]any {
@@ -112,7 +113,7 @@ func TestIORStageObservationRequiresKnownMismatchingRoots(t *testing.T) {
 }
 
 func TestIORAcceptanceObservationFollowsVerifiedProjection(t *testing.T) {
-	for _, roots := range []string{iorMismatchingRootsCase, iorMatchingRootsCase, "unknown"} {
+	for _, roots := range []string{iorMismatchingRootsCase, iorMatchingRootsCase, iorWrongLengthCase, "unknown"} {
 		t.Run(roots, func(t *testing.T) {
 			f := newAcceptanceReceiptFixture(t)
 			var logs bytes.Buffer
@@ -120,6 +121,8 @@ func TestIORAcceptanceObservationFollowsVerifiedProjection(t *testing.T) {
 			switch roots {
 			case iorMismatchingRootsCase:
 				f.epoch.CalculatedOutputsRoot = new(common.HexToHash("0xdecaf"))
+			case iorWrongLengthCase:
+				f.epoch.HtifTohostDataBlock[16] = 31
 			case "unknown":
 				f.epoch.CalculatedOutputsRoot = nil
 			}
@@ -131,7 +134,7 @@ func TestIORAcceptanceObservationFollowsVerifiedProjection(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, deferred)
 			records := prtIORRecords(t, &logs, "ior_result_accepted")
-			if roots == iorMismatchingRootsCase {
+			if roots == iorMismatchingRootsCase || roots == iorWrongLengthCase {
 				require.Len(t, records, 1)
 				require.Equal(t, "ERROR", records[0]["level"])
 				require.Equal(t, f.epoch.TxBufferDataBlock.Hex(), records[0]["declared_outputs_root"])

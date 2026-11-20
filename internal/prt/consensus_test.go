@@ -5,6 +5,7 @@ package prt
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
@@ -459,6 +460,9 @@ func resultTestEpoch(status model.EpochStatus) *model.Epoch {
 	commitment := common.HexToHash("0x300")
 	machineHash := common.HexToHash("0x400")
 	outputsRoot := common.HexToHash("0x500")
+	var iflagsY, tohost common.Hash
+	binary.LittleEndian.PutUint64(iflagsY[8:], 1)
+	binary.LittleEndian.PutUint64(tohost[16:], 2<<56|1<<48|1<<32|32)
 	epoch := &model.Epoch{
 		ApplicationID:         7,
 		Index:                 3,
@@ -470,8 +474,8 @@ func resultTestEpoch(status model.EpochStatus) *model.Epoch {
 		MachineHash:           &machineHash,
 		TxBufferDataBlock:     &outputsRoot,
 		CalculatedOutputsRoot: &outputsRoot,
-		IflagsYDataBlock:      new(common.Hash),
-		HtifTohostDataBlock:   new(common.Hash),
+		IflagsYDataBlock:      &iflagsY,
+		HtifTohostDataBlock:   &tohost,
 		TxBufferProof:         make([]common.Hash, model.StateProofSiblingCount),
 		IflagsYProof:          make([]common.Hash, model.StateProofSiblingCount),
 		HtifTohostProof:       make([]common.Hash, model.StateProofSiblingCount),
