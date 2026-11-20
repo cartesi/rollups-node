@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"os"
 	"sort"
 	"sync"
 
@@ -19,8 +18,8 @@ import (
 	"github.com/cartesi/rollups-node/internal/prtprotection"
 	"github.com/cartesi/rollups-node/internal/replay"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/snapshot"
 	"github.com/cartesi/rollups-node/pkg/machine"
-	"github.com/ethereum/go-ethereum/common"
 )
 
 var (
@@ -43,8 +42,6 @@ type MachineRepository interface {
 	HasUndrainedEpochsBeforeBlock(ctx context.Context, appID int64, blockBound uint64) (bool, error)
 	HasUnpublishedEpochBeforeBlock(ctx context.Context, appID int64, blockBound uint64) (bool, error)
 
-	// GetLastSnapshot retrieves the most recent input with a snapshot for the given application
-	GetLastSnapshot(ctx context.Context, nameOrAddress string) (*model.Input, error)
 	GetApplication(ctx context.Context, nameOrAddress string) (*model.Application, error)
 
 	// UpdateApplicationStatus persists an application's health status.
@@ -57,7 +54,7 @@ type MachineRepository interface {
 }
 
 // MachineInstanceFactory creates MachineInstance values from applications.
-// Implementations decide whether to load from a template or snapshot.
+// It creates the starting instance when no recorded snapshot can be loaded.
 type MachineInstanceFactory interface {
 	NewFromTemplate(
 		ctx context.Context,
@@ -65,24 +62,15 @@ type MachineInstanceFactory interface {
 		logger *slog.Logger,
 		checkTemplateHash bool,
 	) (MachineInstance, error)
-	NewFromSnapshot(ctx context.Context, app *model.Application, logger *slog.Logger,
-		snapshotPath string, expectedHash common.Hash, inputIndex uint64) (MachineInstance, error)
 }
 
-// DefaultMachineInstanceFactory delegates to NewMachineInstance / NewMachineInstanceFromSnapshot.
+// DefaultMachineInstanceFactory delegates to NewMachineInstance.
 type DefaultMachineInstanceFactory struct{}
 
 func (f *DefaultMachineInstanceFactory) NewFromTemplate(
 	ctx context.Context, app *model.Application, logger *slog.Logger, checkTemplateHash bool,
 ) (MachineInstance, error) {
 	return NewMachineInstance(ctx, app, logger, checkTemplateHash)
-}
-
-func (f *DefaultMachineInstanceFactory) NewFromSnapshot(
-	ctx context.Context, app *model.Application, logger *slog.Logger,
-	snapshotPath string, expectedHash common.Hash, inputIndex uint64,
-) (MachineInstance, error) {
-	return NewMachineInstanceFromSnapshot(ctx, app, logger, snapshotPath, expectedHash, inputIndex)
 }
 
 // MachineManager manages the lifecycle of machine instances for applications
@@ -96,6 +84,7 @@ type MachineManager struct {
 	inputBatchSize             uint64
 	logger                     *slog.Logger
 	instanceFactory            MachineInstanceFactory
+	boundaryLoader             BoundaryLoader
 	replayRun                  func(context.Context, repository.ReplayRepository, replay.Executor, replay.Options) (replay.Result, error)
 }
 
@@ -104,6 +93,7 @@ type MachineManager struct {
 // queue, not process-local application health state.
 type pendingApplicationFailure struct {
 	application *model.Application
+	status      model.ApplicationStatus
 	reason      string
 }
 
@@ -115,11 +105,37 @@ func WithInstanceFactory(f MachineInstanceFactory) Option {
 	return func(m *MachineManager) { m.instanceFactory = f }
 }
 
-func snapshotProcessedInputs(snapshot *model.Input) (uint64, error) {
-	if snapshot.Index == math.MaxUint64 {
-		return 0, fmt.Errorf("%w: snapshot input index cannot be incremented", ErrInvalidSnapshotPoint)
+type BoundaryLoader interface {
+	LoadNearest(context.Context, *model.Application, string, uint64, uint64) (machine.Machine, uint64, error)
+}
+
+// WithBoundaryLoader enables the shared, independently verified catalog.
+func WithBoundaryLoader(loader BoundaryLoader) Option {
+	return func(m *MachineManager) { m.boundaryLoader = loader }
+}
+
+type openedSnapshot struct{ runtime machine.Machine }
+
+func (s openedSnapshot) CreateMachineRuntime(context.Context, *model.Application, *slog.Logger) (machine.Machine, error) {
+	return s.runtime, nil
+}
+
+func (m *MachineManager) openSavedBoundary(ctx context.Context, app *model.Application, logger *slog.Logger) (MachineInstance, error) {
+	if m.boundaryLoader == nil {
+		return nil, nil
 	}
-	return snapshot.Index + 1, nil
+	runtime, position, err := m.boundaryLoader.LoadNearest(ctx, app, "advance", 0, math.MaxUint64)
+	if errors.Is(err, snapshot.ErrNoBoundary) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	instance, err := NewMachineInstanceWithFactory(ctx, app, position, logger, openedSnapshot{runtime: runtime})
+	if err != nil {
+		return nil, errors.Join(err, runtime.Close())
+	}
+	return instance, nil
 }
 
 func closeMachineCandidate(
@@ -133,97 +149,6 @@ func closeMachineCandidate(
 	if err := candidate.Close(); err != nil {
 		logger.Warn(failureMessage, "error", err)
 	}
-}
-
-func (m *MachineManager) tryLoadSnapshotInstance(
-	ctx context.Context,
-	app *model.Application,
-	logger *slog.Logger,
-) MachineInstance {
-	snapshot, err := m.repository.GetLastSnapshot(ctx, app.IApplicationAddress.String())
-	if err != nil {
-		// Shutdown cancels the query mid-flight; deadlines and repository
-		// failures still require operator attention.
-		if errors.Is(err, context.Canceled) {
-			logger.Debug("GetLastSnapshot canceled during shutdown", "error", err)
-		} else {
-			logger.Error("Failed to find latest snapshot", "error", err)
-		}
-		return nil
-	}
-	if snapshot == nil || snapshot.SnapshotURI == nil {
-		return nil
-	}
-
-	snapshotLogger := logger.With(
-		"snapshot", *snapshot.SnapshotURI,
-		"input_index", snapshot.Index,
-	)
-	if snapshot.MachineHash == nil {
-		snapshotLogger.Warn("Snapshot input has no persisted machine hash; falling back to template")
-		return nil
-	}
-
-	expectedProcessedInputs, err := snapshotProcessedInputs(snapshot)
-	if err != nil {
-		snapshotLogger.Warn(
-			"Snapshot input is not a valid application starting point; falling back to template",
-			"app_processed_inputs", app.ProcessedInputs,
-			"error", err,
-		)
-		return nil
-	}
-
-	if _, err := os.Stat(*snapshot.SnapshotURI); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			snapshotLogger.Warn("Snapshot path does not exist")
-		} else {
-			snapshotLogger.Error("Failed to access snapshot path", "error", err)
-		}
-		return nil
-	}
-
-	snapshotLogger.Info("Creating machine instance from snapshot")
-	candidate, err := m.instanceFactory.NewFromSnapshot(
-		ctx, app, m.logger,
-		*snapshot.SnapshotURI, *snapshot.MachineHash, snapshot.Index,
-	)
-	if err != nil {
-		snapshotLogger.Error("Failed to create machine instance from snapshot", "error", err)
-		closeMachineCandidate(snapshotLogger, candidate, "Failed to close partial snapshot machine")
-		return nil
-	}
-	if candidate == nil {
-		snapshotLogger.Error("Snapshot factory returned no machine instance")
-		return nil
-	}
-	if candidate.ProcessedInputs() != expectedProcessedInputs {
-		snapshotLogger.Error("Snapshot machine has an invalid processed-input count",
-			"expected_processed_inputs", expectedProcessedInputs,
-			"actual_processed_inputs", candidate.ProcessedInputs(),
-		)
-		closeMachineCandidate(snapshotLogger, candidate, "Failed to close invalid snapshot machine")
-		return nil
-	}
-
-	// The default snapshot factory verifies this hash while loading. Verify it
-	// again at the manager boundary because tests and alternative factories are
-	// explicit injection seams and are not required to duplicate that policy.
-	actualHash, err := candidate.Hash(ctx)
-	if err != nil {
-		snapshotLogger.Error("Failed to verify snapshot machine hash", "error", err)
-		closeMachineCandidate(snapshotLogger, candidate, "Failed to close unverifiable snapshot machine")
-		return nil
-	}
-	if common.Hash(actualHash) != *snapshot.MachineHash {
-		snapshotLogger.Error("Snapshot machine hash mismatch",
-			"expected_hash", snapshot.MachineHash.Hex(),
-			"actual_hash", common.Hash(actualHash).Hex(),
-		)
-		closeMachineCandidate(snapshotLogger, candidate, "Failed to close mismatched snapshot machine")
-		return nil
-	}
-	return candidate
 }
 
 func (m *MachineManager) tryLoadTemplateInstance(
@@ -311,7 +236,7 @@ func NewMachineManager(
 
 // UpdateMachines refreshes the list of machines based on applications that
 // still need local machine work.
-func (m *MachineManager) UpdateMachines(ctx context.Context) error {
+func (m *MachineManager) UpdateMachines(ctx context.Context, prepare func(context.Context, *model.Application) error) error {
 	// Retry failed status writes before doing any more machine work. Every app
 	// returned here remains fenced for this entire update, including when the
 	// retry succeeds but a repository read observes a stale executable row.
@@ -341,11 +266,33 @@ func (m *MachineManager) UpdateMachines(ctx context.Context) error {
 			"application", app.Name,
 			"address", app.IApplicationAddress,
 		)
+		if prepare != nil {
+			if err := prepare(ctx, app); err != nil {
+				if errors.Is(ctx.Err(), context.Canceled) {
+					return errors.Join(persistenceErr, err)
+				}
+				appLogger.Error("Snapshot startup reconciliation deferred", "phase", "startup", "error", err)
+				continue
+			}
+		}
 		appLogger.Info("Creating new machine instance")
 
-		// Prefer a verified snapshot and fall back to the template whenever the
-		// snapshot is absent, stale, inaccessible, or invalid.
-		instance := m.tryLoadSnapshotInstance(ctx, app, appLogger)
+		instance, err := m.openSavedBoundary(ctx, app, appLogger)
+		if err != nil {
+			var mismatch *machine.SnapshotRootMismatch
+			if errors.As(err, &mismatch) {
+				reason := fmt.Sprintf("%v; restore a verified snapshot or reconstruct from canonical inputs", err)
+				m.FenceSnapshotCorruption(app, reason)
+				m.ReportProtectionStop(ctx, app, err)
+				fenced[app.ID] = struct{}{}
+				persistenceErr = errors.Join(persistenceErr, m.persistApplicationFailure(ctx, app.ID))
+			}
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return errors.Join(persistenceErr, ctx.Err())
+			}
+			appLogger.Error("Snapshot load deferred application startup", "error", err)
+			continue
+		}
 		if instance == nil {
 			instance, err = m.tryLoadTemplateInstance(ctx, app, appLogger)
 			if err != nil {
@@ -435,14 +382,23 @@ func excludeFencedApplications(
 // normalized FAILED reason until durability is confirmed. This method does not
 // write the repository itself.
 func (m *MachineManager) FenceApplicationFailure(app *model.Application, reason string) {
-	reason = appstatus.NormalizeReason(reason)
+	m.fenceApplication(app, model.ApplicationStatus_Failed, reason)
+}
+
+func (m *MachineManager) FenceSnapshotCorruption(app *model.Application, reason string) {
+	m.fenceApplication(app, model.ApplicationStatus_Corrupted, reason)
+}
+
+func (m *MachineManager) fenceApplication(app *model.Application, status model.ApplicationStatus, reason string) {
 	pending := &pendingApplicationFailure{
 		application: app,
-		reason:      reason,
+		status:      status,
+		reason:      appstatus.NormalizeReason(reason),
 	}
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	if _, exists := m.pendingApplicationFailures[app.ID]; !exists {
+	old := m.pendingApplicationFailures[app.ID]
+	if old == nil || (old.status == model.ApplicationStatus_Failed && status == model.ApplicationStatus_Corrupted) {
 		m.pendingApplicationFailures[app.ID] = pending
 	}
 }
@@ -485,7 +441,11 @@ func (m *MachineManager) persistApplicationFailure(ctx context.Context, appID in
 		return nil
 	}
 
-	if writeErr := appstatus.SetFailed(ctx, m.logger, m.repository, pending.application, pending.reason); writeErr != nil {
+	writeStatus := appstatus.SetFailed
+	if pending.status == model.ApplicationStatus_Corrupted {
+		writeStatus = appstatus.RecordCorruption
+	}
+	if writeErr := writeStatus(ctx, m.logger, m.repository, pending.application, pending.reason); writeErr != nil {
 		if errors.Is(writeErr, repository.ErrNotFound) {
 			m.deletePendingApplicationFailure(appID, pending)
 			return nil
@@ -503,7 +463,7 @@ func (m *MachineManager) persistApplicationFailure(ctx context.Context, appID in
 		if readErr == nil {
 			retire = current == nil ||
 				current.ID != pending.application.ID ||
-				applicationFailureAlreadyResolved(current, pending.reason)
+				applicationFailureAlreadyResolved(current, pending.status, pending.reason)
 		}
 		if retire {
 			m.deletePendingApplicationFailure(appID, pending)
@@ -520,9 +480,12 @@ func (m *MachineManager) persistApplicationFailure(ctx context.Context, appID in
 	return nil
 }
 
-func applicationFailureAlreadyResolved(app *model.Application, reason string) bool {
+func applicationFailureAlreadyResolved(app *model.Application, status model.ApplicationStatus, reason string) bool {
 	if app == nil {
 		return false
+	}
+	if status == model.ApplicationStatus_Corrupted {
+		return app.Status == model.ApplicationStatus_Corrupted || app.Status == model.ApplicationStatus_Diverged
 	}
 	if app.Status.IsTerminal() {
 		return true

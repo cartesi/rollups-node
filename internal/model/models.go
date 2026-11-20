@@ -1373,12 +1373,16 @@ func copyStateProofSiblings(siblings []common.Hash) [][32]byte {
 
 type AdvanceResult struct {
 	StateProof
-	EpochIndex    uint64
-	InputIndex    uint64
-	Status        InputCompletionStatus
-	Outputs       [][]byte
-	Reports       [][]byte
-	ExceptionData []byte
+	// SnapshotURI is a published image at the next input position.
+	SnapshotURI *string
+	// SnapshotGapInputs freezes the cadence on the first input of an epoch.
+	SnapshotGapInputs *uint64
+	EpochIndex        uint64
+	InputIndex        uint64
+	Status            InputCompletionStatus
+	Outputs           [][]byte
+	Reports           [][]byte
+	ExceptionData     []byte
 	// PeriodicStateHashes holds sampled entry roots; see input_hash_collection.go.
 	PeriodicStateHashes [][32]byte
 	// PaddingRepetitions counts final-state entries; see input_hash_collection.go.

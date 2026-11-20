@@ -44,12 +44,12 @@ func TestForeclosedMachineWaitsForProofPublication(t *testing.T) {
 			// Only proof publication needs the resident machine now.
 			repo.On("HasUnpublishedEpochBeforeBlock", mock.Anything, app.ID, app.ForecloseBlock).Return(true, nil).Once()
 			repo.On("HasUnpublishedEpochBeforeBlock", mock.Anything, app.ID, app.ForecloseBlock).Return(false, nil).Once()
-			require.NoError(t, m.UpdateMachines(t.Context()))
+			require.NoError(t, m.UpdateMachines(t.Context(), nil))
 			require.True(t, m.HasMachine(app.ID), "CLOSED with accepted inputs still needs its publication runtime")
 			require.Zero(t, instance.closeCalls)
 			// CLOSED -> INPUTS_PROCESSED discharges machine ownership. Validator
 			// and claim reconciliation may still have work, entirely in the DB.
-			require.NoError(t, m.UpdateMachines(t.Context()))
+			require.NoError(t, m.UpdateMachines(t.Context(), nil))
 			require.False(t, m.HasMachine(app.ID), "do not retain the runtime until CLAIM_COMPUTED or claim drain")
 			require.Equal(t, 1, instance.closeCalls)
 			repo.AssertExpectations(t)
@@ -63,10 +63,10 @@ func TestForeclosedMachinePublicationReadErrorKeepsRuntime(t *testing.T) {
 	failure := errors.New("publication progress unavailable")
 	repo.On("HasUnpublishedEpochBeforeBlock", mock.Anything, app.ID, app.ForecloseBlock).Return(false, failure).Once()
 	repo.On("HasUnpublishedEpochBeforeBlock", mock.Anything, app.ID, app.ForecloseBlock).Return(false, nil).Once()
-	require.ErrorIs(t, m.UpdateMachines(t.Context()), failure)
+	require.ErrorIs(t, m.UpdateMachines(t.Context(), nil), failure)
 	require.True(t, m.HasMachine(app.ID), "an unavailable progress read cannot authorize teardown")
 	require.Zero(t, instance.closeCalls)
-	require.NoError(t, m.UpdateMachines(t.Context()))
+	require.NoError(t, m.UpdateMachines(t.Context(), nil))
 	require.False(t, m.HasMachine(app.ID))
 	repo.AssertExpectations(t)
 }
@@ -75,7 +75,7 @@ func TestForeclosedPendingInputsRetainRuntimeBeforePublicationQuery(t *testing.T
 	for _, consensus := range model.ConsensusAllValues {
 		t.Run(consensus.String(), func(t *testing.T) {
 			m, repo, instance := foreclosedPublicationManager(t, consensus, true)
-			require.NoError(t, m.UpdateMachines(t.Context()))
+			require.NoError(t, m.UpdateMachines(t.Context(), nil))
 			require.True(t, m.HasMachine(instance.Application().ID))
 			require.Zero(t, instance.closeCalls)
 			repo.AssertNotCalled(t, "HasUnpublishedEpochBeforeBlock", mock.Anything, mock.Anything, mock.Anything)

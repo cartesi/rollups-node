@@ -108,12 +108,13 @@ func (s *ClaimerSuite) TestSelectClaimsToSubmitPages() {
 
 		app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
 
+		const lastInputPosition = 2
 		epoch0 := NewEpochBuilder(app.ID).
 			WithIndex(0).WithStatus(EpochStatus_Closed).
-			WithBlocks(0, firstEpochLastBlock).WithInputBounds(0, 0).Build()
+			WithBlocks(0, firstEpochLastBlock).WithInputBounds(0, 1).Build()
 		epoch1 := NewEpochBuilder(app.ID).
 			WithIndex(1).WithStatus(EpochStatus_Closed).
-			WithBlocks(secondEpochFirstBlock, secondEpochLastBlock).WithInputBounds(1, 1).Build()
+			WithBlocks(secondEpochFirstBlock, secondEpochLastBlock).WithInputBounds(1, lastInputPosition).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
 			s.Ctx,
@@ -125,6 +126,8 @@ func (s *ClaimerSuite) TestSelectClaimsToSubmitPages() {
 			thirdEpochFirstBlock,
 		)
 		s.Require().NoError(err)
+		s.storeAdvanceResult(app.ID, epoch0.Index, 0, nil, nil)
+		s.storeAdvanceResult(app.ID, epoch1.Index, 1, nil, nil)
 
 		AdvanceEpochStatus(s.Ctx, s.T(), s.Repo,
 			app.IApplicationAddress.String(), epoch0, EpochStatus_ClaimComputed)
@@ -207,17 +210,14 @@ func (s *ClaimerSuite) TestSelectClaimsToSubmitPages() {
 
 		epoch0 := NewEpochBuilder(app.ID).
 			WithIndex(0).WithStatus(EpochStatus_Closed).
-			WithBlocks(0, 9).WithInputBounds(0, 0).Build()
-		input0 := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
-
+			WithBlocks(0, 9).Build()
 		epoch1 := NewEpochBuilder(app.ID).
 			WithIndex(1).WithStatus(EpochStatus_Closed).
-			WithBlocks(10, 19).WithInputBounds(1, 1).Build()
-		input1 := NewInputBuilder().WithIndex(1).WithBlockNumber(15).Build()
+			WithBlocks(10, 19).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
 			s.Ctx, app.IApplicationAddress.String(),
-			map[*Epoch][]*Input{epoch0: {input0}, epoch1: {input1}}, 20)
+			map[*Epoch][]*Input{epoch0: nil, epoch1: nil}, 20)
 		s.Require().NoError(err)
 
 		AdvanceEpochStatus(s.Ctx, s.T(), s.Repo,
@@ -467,20 +467,17 @@ func (s *ClaimerSuite) TestSelectClaimsToStagePages() {
 	s.Run("SubmittedCandidateIsIndependentOfAcceptedHistory", func() {
 		app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
 
-		// Create two epochs with inputs
+		// Create two empty epochs.
 		epoch0 := NewEpochBuilder(app.ID).
 			WithIndex(0).WithStatus(EpochStatus_Closed).
-			WithBlocks(0, 9).WithInputBounds(0, 0).Build()
-		input0 := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
-
+			WithBlocks(0, 9).Build()
 		epoch1 := NewEpochBuilder(app.ID).
 			WithIndex(1).WithStatus(EpochStatus_Closed).
-			WithBlocks(10, 19).WithInputBounds(1, 1).Build()
-		input1 := NewInputBuilder().WithIndex(1).WithBlockNumber(15).Build()
+			WithBlocks(10, 19).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
 			s.Ctx, app.IApplicationAddress.String(),
-			map[*Epoch][]*Input{epoch0: {input0}, epoch1: {input1}}, 20)
+			map[*Epoch][]*Input{epoch0: nil, epoch1: nil}, 20)
 		s.Require().NoError(err)
 
 		// Move epoch 0 to ClaimAccepted
@@ -571,8 +568,8 @@ func (s *ClaimerSuite) TestOldestClaimFiltersStatusBeforeLimit() {
 		for i := range epochs {
 			index := uint64(i)
 			epochs[i] = NewEpochBuilder(app.ID).WithIndex(index).WithStatus(EpochStatus_Closed).
-				WithBlocks(index*10, index*10+9).WithInputBounds(index, index).Build()
-			inputs[epochs[i]] = []*Input{NewInputBuilder().WithIndex(index).WithBlockNumber(index*10 + 5).Build()}
+				WithBlocks(index*10, index*10+9).Build()
+			inputs[epochs[i]] = nil
 		}
 		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app.Name, inputs, 30))
 		for _, epoch := range epochs {

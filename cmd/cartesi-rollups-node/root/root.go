@@ -17,6 +17,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/jsonrpc"
 	"github.com/cartesi/rollups-node/internal/manager"
 	"github.com/cartesi/rollups-node/internal/prt"
+	"github.com/cartesi/rollups-node/internal/snapshot"
 	"github.com/cartesi/rollups-node/internal/validator"
 	"github.com/cartesi/rollups-node/internal/version"
 	"github.com/cartesi/rollups-node/pkg/ethutil"
@@ -165,11 +166,13 @@ func run(cmd *cobra.Command, args []string) (runErr error) {
 	// create Machine Manager using the same logger used by Advancer
 	advCfg := cfg.ToAdvancerConfig()
 	advLogger := service.NewLogger(config.ServiceAdvancer, advCfg.LogLevel, advCfg.LogColor)
+	boundaries := snapshot.NewWriter(repo, cfg.SnapshotsDir, advLogger)
 	machineManager := manager.NewMachineManager(
 		repo,
 		advLogger,
 		cfg.FeatureMachineHashCheckEnabled,
 		cfg.AdvancerInputBatchSize,
+		manager.WithBoundaryLoader(snapshot.NewLoader(repo, cfg.SnapshotsDir, advLogger)),
 	)
 	defer machineManager.Close()
 
@@ -188,6 +191,7 @@ func run(cmd *cobra.Command, args []string) (runErr error) {
 				Logger:     advLogger,
 				Repository: repo,
 				Machines:   machineManager,
+				Snapshots:  boundaries,
 				Supervisor: sup,
 			})
 			return adv, err

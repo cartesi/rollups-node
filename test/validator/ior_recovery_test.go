@@ -21,15 +21,19 @@ func (s *ValidatorRepositoryIntegrationSuite) TestIORRecoveryReconstructsAccepte
 	for _, health := range []model.ApplicationStatus{model.ApplicationStatus_OK, model.ApplicationStatus_Failed,
 		model.ApplicationStatus_Diverged, model.ApplicationStatus_Corrupted} {
 		s.Run(health.String(), func() {
-			app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(s.ctx, s.T(), s.repository)
+			proof := repotest.KeccakStateProof(common.Hash{})
+			app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Build()
+			app.TemplateHash = proof.MachineHash
+			appID, err := s.repository.CreateApplication(s.ctx, app, false)
+			s.Require().NoError(err)
+			app.ID = appID
 			tournament := repotest.NewTournamentBuilder(app.ID).Build()
 			epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
 				WithBlocks(0, 9).WithInputBounds(0, 0).Build()
 			epoch.TournamentAddress = &tournament.Address
 			s.Require().NoError(s.repository.CreateEpochsAndInputs(s.ctx, app.Name,
 				map[*model.Epoch][]*model.Input{epoch: nil}, 100))
-			proof := repotest.KeccakStateProof(common.Hash{})
-			s.Require().NoError(s.repository.UpdateEpochInputsProcessed(s.ctx, app.Name, 0, &proof))
+			s.Require().NoError(s.repository.UpdateEpochInputsProcessed(s.ctx, app.Name, 0, &proof, repotest.SnapshotBoundary(0)))
 			calculated := merkle.CreatePostContext()[merkle.TREE_DEPTH]
 			epoch.CalculatedOutputsRoot = &calculated
 			epoch.Commitment = new(repotest.UniqueHash())

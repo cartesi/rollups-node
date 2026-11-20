@@ -8,14 +8,60 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/factory"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
+	"github.com/cartesi/rollups-node/pkg/machine"
+	"github.com/cartesi/rollups-node/test/tooling/db"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
+
+func TestTemplateHashMismatchPersistsFailure(t *testing.T) {
+	endpoint, err := db.GetTestDatabaseEndpoint()
+	if err != nil {
+		t.Skipf("Skipping: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	releaseDatabase, err := db.LockTestPostgres(ctx, endpoint)
+	require.NoError(t, err)
+	defer releaseDatabase()
+	require.NoError(t, db.SetupTestPostgres(endpoint))
+	repo, err := factory.NewRepositoryFromConnectionString(ctx, endpoint)
+	require.NoError(t, err)
+	defer repo.Close()
+
+	app := repotest.NewApplicationBuilder().Create(ctx, t, repo)
+	// A raw hash may contain byte sequences that PostgreSQL cannot store as UTF-8 text.
+	loadedHash := common.BytesToHash(bytes.Repeat([]byte{0xff}, common.HashLength))
+	runtime := &MockRollupsMachine{HashReturn: machine.Hash(loadedHash)}
+	runtimeFactory := &DefaultMachineRuntimeFactory{
+		CheckTemplateHash: true,
+		loader: func(context.Context, *slog.Logger, *machine.MachineConfig) (machine.Machine, error) {
+			return runtime, nil
+		},
+	}
+	instanceFactory := &realMachineInstanceFactory{runtimeFactory: runtimeFactory}
+	manager := NewMachineManager(repo, slog.New(slog.DiscardHandler), true, 10, WithInstanceFactory(instanceFactory))
+	defer manager.Close()
+
+	updateErr := manager.UpdateMachines(ctx, nil)
+	persisted, err := repo.GetApplication(ctx, app.IApplicationAddress.Hex())
+	require.NoError(t, err)
+	require.Equal(t, model.ApplicationStatus_Failed, persisted.Status, "refresh machines: %v", updateErr)
+	require.NoError(t, updateErr)
+	require.NotNil(t, persisted.Reason)
+	require.Contains(t, *persisted.Reason, "machine hash mismatch: expected "+app.TemplateHash.Hex()+", got "+loadedHash.Hex())
+	require.False(t, manager.HasPendingApplicationFailures())
+}
 
 func TestTemplateFailurePersistsWithRetryAndSibling(t *testing.T) {
 	app := &model.Application{
@@ -31,9 +77,6 @@ func TestTemplateFailurePersistsWithRetryAndSibling(t *testing.T) {
 		Return([]*model.Application{app, sibling}, uint64(2), nil).Twice()
 	repo.On("ListApplications", mock.Anything, foreclosedMachineDrainFilter(), repository.Pagination{}, false).
 		Return([]*model.Application{}, uint64(0), nil).Twice()
-	for _, current := range []*model.Application{app, sibling} {
-		repo.On("GetLastSnapshot", mock.Anything, current.IApplicationAddress.Hex()).Return(nil, nil).Once()
-	}
 	root := common.HexToAddress("0x789")
 	epoch := &model.Epoch{
 		ApplicationID: app.ID, Index: 3, LastBlock: 100,
@@ -72,7 +115,7 @@ func TestTemplateFailurePersistsWithRetryAndSibling(t *testing.T) {
 	repo.On("GetApplication", mock.Anything, app.IApplicationAddress.Hex()).Return(nil, readErr).Once()
 	statusWrite().Return(nil).Once()
 
-	err := manager.UpdateMachines(t.Context())
+	err := manager.UpdateMachines(t.Context(), nil)
 	require.ErrorIs(t, err, ErrApplicationFailureNotDurable)
 	require.ErrorIs(t, err, writeErr)
 	require.ErrorIs(t, err, readErr)
@@ -90,7 +133,7 @@ func TestTemplateFailurePersistsWithRetryAndSibling(t *testing.T) {
 	require.Contains(t, output.String(), "join_close_block=150")
 	require.Contains(t, output.String(), "epoch_index=3")
 
-	require.NoError(t, manager.UpdateMachines(t.Context()))
+	require.NoError(t, manager.UpdateMachines(t.Context(), nil))
 	require.False(t, manager.HasPendingApplicationFailures())
 	require.Equal(t, model.ApplicationStatus_Failed, app.Status)
 	require.NotNil(t, app.Reason)
@@ -127,7 +170,7 @@ func TestTemplateFailureCancellation(t *testing.T) {
 				Return([]*model.Application{app}, uint64(1), nil).Once()
 			repo.On("ListApplications", mock.Anything, foreclosedMachineDrainFilter(), repository.Pagination{}, false).
 				Return([]*model.Application{}, uint64(0), nil).Once()
-			repo.On("GetLastSnapshot", mock.Anything, app.IApplicationAddress.Hex()).Return(nil, nil).Once()
+
 			partial := &DummyMachineInstanceMock{application: app}
 			factory := &MockMachineInstanceFactory{TemplateFn: func(*model.Application) (MachineInstance, error) {
 				if tc.shutdown {
@@ -150,7 +193,7 @@ func TestTemplateFailureCancellation(t *testing.T) {
 			var output bytes.Buffer
 			manager := newTestMachineManager(repo, captureLogger(&output), false, 10, WithInstanceFactory(factory))
 			t.Cleanup(manager.Close)
-			err := manager.UpdateMachines(ctx)
+			err := manager.UpdateMachines(ctx, nil)
 			if tc.shutdown {
 				require.ErrorIs(t, err, context.Canceled)
 			} else {

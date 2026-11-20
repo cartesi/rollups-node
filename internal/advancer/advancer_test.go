@@ -9,11 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	mrand "math/rand"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -82,6 +79,7 @@ func newMockAdvancerServiceWithBatchSize(
 		machineManager: machineManager,
 		repository:     repo,
 		supervisor:     sup,
+		snapshots:      &snapshotTestWriter{},
 	}
 	err := service.InitTickServiceTemplate(&s.TickServiceTemplate, &service.TickServiceConfigs{}, s)
 	if err != nil {
@@ -698,8 +696,7 @@ func (s *AdvancerSuite) TestProcess() {
 	s.Run("SnapshotFailureCannotLeaveSilentZombie", func() {
 		require := s.Require()
 		env := s.setupOneApp()
-		env.app.Application.ExecutionParameters.SnapshotPolicy = SnapshotPolicy_EveryInput
-		env.service.snapshotsDir = s.T().TempDir()
+		enableSnapshotTest(env, 1)
 		instance := env.mm.Map[env.app.Application.ID]
 		instance.createSnapshotError = errors.New("snapshot runtime crashed")
 		instance.destroyAfterSnapshotError = true
@@ -715,9 +712,9 @@ func (s *AdvancerSuite) TestProcess() {
 		)
 		require.ErrorIs(err, manager.ErrMachineClosed)
 		require.ErrorContains(err, "snapshot runtime crashed")
-		require.Equal(uint64(1), processed)
+		require.Zero(processed)
 		require.False(stopped)
-		require.Len(env.repo.StoredResults, 1)
+		require.Empty(env.repo.StoredResults)
 		require.Equal(1, instance.advanceCalls,
 			"the destroyed runtime must not be handed the next input")
 		require.Equal(1, env.repo.ApplicationStatusUpdates)
@@ -985,100 +982,6 @@ func (s *AdvancerSuite) TestIsAllEpochInputsProcessed() {
 }
 
 // ---------------------------------------------------------------------------
-// isEpochLastInput tests
-// ---------------------------------------------------------------------------
-
-func (s *AdvancerSuite) TestIsEpochLastInput() {
-	setupWithEpoch := func(epochStatus EpochStatus) (testEnv, *Application) {
-		env := s.setupOneApp()
-		env.repo.GetEpochReturn = &Epoch{Status: epochStatus}
-		return env, env.app.Application
-	}
-
-	s.Run("TrueWhenLastInputInClosedEpoch", func() {
-		require := s.Require()
-		env, app := setupWithEpoch(EpochStatus_Closed)
-
-		lastInput := repotest.NewInputBuilder().WithIndex(5).WithEpochIndex(0).Build()
-		env.repo.GetInputsReturn = map[common.Address][]*Input{
-			app.IApplicationAddress: {lastInput},
-		}
-		env.repo.GetLastInputReturn = lastInput
-
-		input := repotest.NewInputBuilder().WithIndex(5).WithEpochIndex(0).Build()
-		result, err := env.service.isEpochLastInput(context.Background(), app, input)
-		require.Nil(err)
-		require.True(result)
-	})
-
-	s.Run("FalseWhenEpochIsOpen", func() {
-		require := s.Require()
-		env, app := setupWithEpoch(EpochStatus_Open)
-
-		input := repotest.NewInputBuilder().WithIndex(3).WithEpochIndex(0).Build()
-		result, err := env.service.isEpochLastInput(context.Background(), app, input)
-		require.Nil(err)
-		require.False(result)
-	})
-
-	s.Run("FalseWhenNotLastInput", func() {
-		require := s.Require()
-		env, app := setupWithEpoch(EpochStatus_Closed)
-
-		env.repo.GetLastInputReturn = repotest.NewInputBuilder().WithIndex(5).WithEpochIndex(0).Build()
-
-		input := repotest.NewInputBuilder().WithIndex(3).WithEpochIndex(0).Build()
-		result, err := env.service.isEpochLastInput(context.Background(), app, input)
-		require.Nil(err)
-		require.False(result)
-	})
-
-	s.Run("ErrorWhenNilInput", func() {
-		require := s.Require()
-		env, app := setupWithEpoch(EpochStatus_Closed)
-
-		_, err := env.service.isEpochLastInput(context.Background(), app, nil)
-		require.Error(err)
-		require.Contains(err.Error(), "must not be nil")
-	})
-
-	s.Run("ErrorWhenNilApplication", func() {
-		require := s.Require()
-		env, _ := setupWithEpoch(EpochStatus_Closed)
-
-		input := repotest.NewInputBuilder().WithIndex(0).Build()
-		_, err := env.service.isEpochLastInput(context.Background(), nil, input)
-		require.Error(err)
-		require.Contains(err.Error(), "must not be nil")
-	})
-
-	s.Run("ErrorWhenGetEpochFails", func() {
-		require := s.Require()
-		env, app := setupWithEpoch(EpochStatus_Closed)
-		env.repo.GetEpochError = errors.New("get epoch error")
-
-		input := repotest.NewInputBuilder().WithIndex(0).Build()
-		_, err := env.service.isEpochLastInput(context.Background(), app, input)
-		require.Error(err)
-		require.Contains(err.Error(), "get epoch error")
-	})
-
-	s.Run("ErrorWhenGetLastInputFails", func() {
-		require := s.Require()
-		env, app := setupWithEpoch(EpochStatus_Closed)
-		env.repo.GetLastInputError = errors.New("get last input error")
-
-		input := repotest.NewInputBuilder().WithIndex(0).Build()
-		_, err := env.service.isEpochLastInput(context.Background(), app, input)
-		require.Error(err)
-		require.Contains(err.Error(), "get last input error")
-	})
-}
-
-// ---------------------------------------------------------------------------
-// prepareEpochPublication tests
-// ---------------------------------------------------------------------------
-
 func (s *AdvancerSuite) TestPrepareEpochPublication() {
 	s.Run("EveryEmptyEpochGetsFreshMachineProof", func() {
 		for _, index := range []uint64{0, 2} {
@@ -1146,38 +1049,6 @@ func (s *AdvancerSuite) TestPrepareEpochPublication() {
 		s.False(env.service.Ready())
 	})
 
-	s.Run("NonEmptyEpochWithEveryEpochSnapshotPolicy", func() {
-		env := s.setupOneApp()
-		env.app.Application.ExecutionParameters.SnapshotPolicy = SnapshotPolicy_EveryEpoch
-		env.service.snapshotsDir = s.T().TempDir()
-		epoch := &Epoch{Index: 0, Status: EpochStatus_Closed, InputIndexUpperBound: 3}
-		lastInput := repotest.NewInputBuilder().WithIndex(2).WithEpochIndex(0).
-			WithStatus(InputCompletionStatus_Accepted).Build()
-		lastInput.EpochApplicationID = env.app.Application.ID
-		env.repo.GetLastProcessedInputReturn = lastInput
-		env.repo.GetLastInputReturn = lastInput
-
-		proof, err := env.service.prepareEpochPublication(
-			context.Background(), env.app.Application, epoch,
-		)
-		s.Require().NoError(err)
-		s.True(proof.IsComplete())
-		s.True(env.repo.SnapshotURIUpdated)
-	})
-
-	s.Run("NonEmptyEpochNoSnapshotPolicy", func() {
-		env := s.setupOneApp()
-		env.app.Application.ExecutionParameters.SnapshotPolicy = SnapshotPolicy_None
-		epoch := &Epoch{Index: 0, Status: EpochStatus_Closed, InputIndexUpperBound: 3}
-
-		proof, err := env.service.prepareEpochPublication(
-			context.Background(), env.app.Application, epoch,
-		)
-		s.Require().NoError(err)
-		s.True(proof.IsComplete())
-		s.False(env.repo.SnapshotURIUpdated)
-	})
-
 	s.Run("NoMachineReturnsError", func() {
 		mm := newMockMachineManager()
 		svc, err := newMockAdvancerService(mm, &MockRepository{})
@@ -1192,307 +1063,6 @@ func (s *AdvancerSuite) TestPrepareEpochPublication() {
 		s.Require().ErrorIs(err, ErrNoApp)
 	})
 
-	s.Run("GetLastProcessedInputError", func() {
-		env := s.setupOneApp()
-		env.app.Application.ExecutionParameters.SnapshotPolicy = SnapshotPolicy_EveryEpoch
-		env.repo.GetLastProcessedInputError = errors.New("db connection lost")
-
-		proof, err := env.service.prepareEpochPublication(
-			context.Background(), env.app.Application,
-			&Epoch{InputIndexUpperBound: 3},
-		)
-		s.Require().Nil(proof)
-		s.Require().ErrorContains(err, "db connection lost")
-	})
-}
-
-// ---------------------------------------------------------------------------
-// handleSnapshot tests
-// ---------------------------------------------------------------------------
-
-func (s *AdvancerSuite) TestHandleSnapshot() {
-	setupSnapshot := func(policy SnapshotPolicy) (testEnv, *MockMachineInstance) {
-		env := s.setupOneApp()
-		env.app.Application.ExecutionParameters.SnapshotPolicy = policy
-		env.service.snapshotsDir = s.T().TempDir()
-		instance := env.mm.Map[1]
-		return env, instance
-	}
-
-	s.Run("NonePolicy", func() {
-		require := s.Require()
-		env, machine := setupSnapshot(SnapshotPolicy_None)
-
-		input := repotest.NewInputBuilder().WithIndex(0).Build()
-		input.EpochApplicationID = env.app.Application.ID
-
-		err := env.service.handleSnapshot(context.Background(), env.app.Application, machine, input)
-		require.Nil(err)
-		require.False(env.repo.SnapshotURIUpdated)
-	})
-
-	s.Run("EveryInputPolicy", func() {
-		require := s.Require()
-		env, machine := setupSnapshot(SnapshotPolicy_EveryInput)
-
-		input := repotest.NewInputBuilder().WithIndex(0).Build()
-		input.EpochApplicationID = env.app.Application.ID
-
-		err := env.service.handleSnapshot(context.Background(), env.app.Application, machine, input)
-		require.Nil(err)
-		require.True(env.repo.SnapshotURIUpdated)
-	})
-
-	s.Run("EveryEpochPolicyLastInput", func() {
-		require := s.Require()
-		env, machine := setupSnapshot(SnapshotPolicy_EveryEpoch)
-		env.repo.GetEpochReturn = &Epoch{Status: EpochStatus_Closed}
-		env.repo.GetLastInputReturn = repotest.NewInputBuilder().WithIndex(5).WithEpochIndex(0).Build()
-
-		input := repotest.NewInputBuilder().WithIndex(5).WithEpochIndex(0).Build()
-		input.EpochApplicationID = env.app.Application.ID
-
-		err := env.service.handleSnapshot(context.Background(), env.app.Application, machine, input)
-		require.Nil(err)
-		require.True(env.repo.SnapshotURIUpdated)
-	})
-
-	s.Run("EveryEpochPolicyNotLastInput", func() {
-		require := s.Require()
-		env, machine := setupSnapshot(SnapshotPolicy_EveryEpoch)
-		env.repo.GetEpochReturn = &Epoch{Status: EpochStatus_Closed}
-		env.repo.GetLastInputReturn = repotest.NewInputBuilder().WithIndex(5).WithEpochIndex(0).Build()
-
-		input := repotest.NewInputBuilder().WithIndex(3).WithEpochIndex(0).Build()
-		input.EpochApplicationID = env.app.Application.ID
-
-		err := env.service.handleSnapshot(context.Background(), env.app.Application, machine, input)
-		require.Nil(err)
-		require.False(env.repo.SnapshotURIUpdated)
-	})
-
-	s.Run("EveryEpochPolicyOpenEpoch", func() {
-		require := s.Require()
-		env, machine := setupSnapshot(SnapshotPolicy_EveryEpoch)
-		env.repo.GetEpochReturn = &Epoch{Status: EpochStatus_Open}
-
-		input := repotest.NewInputBuilder().WithIndex(0).WithEpochIndex(0).Build()
-		input.EpochApplicationID = env.app.Application.ID
-
-		err := env.service.handleSnapshot(context.Background(), env.app.Application, machine, input)
-		require.Nil(err)
-		require.False(env.repo.SnapshotURIUpdated)
-	})
-}
-
-// ---------------------------------------------------------------------------
-// createSnapshot tests
-// ---------------------------------------------------------------------------
-
-func (s *AdvancerSuite) TestCreateSnapshot() {
-	setupCreateSnapshot := func() (testEnv, *MockMachineInstance, string) {
-		env := s.setupOneApp()
-		env.app.Application.Name = "testapp"
-		env.app.Application.ExecutionParameters.SnapshotPolicy = SnapshotPolicy_EveryInput
-		tmpDir := s.T().TempDir()
-		env.service.snapshotsDir = tmpDir
-		instance := &MockMachineInstance{
-			application: env.app.Application,
-			machineImpl: env.app,
-		}
-		return env, instance, tmpDir
-	}
-
-	s.Run("Success", func() {
-		require := s.Require()
-		env, machine, tmpDir := setupCreateSnapshot()
-
-		input := repotest.NewInputBuilder().WithIndex(3).WithEpochIndex(1).Build()
-		input.EpochApplicationID = env.app.Application.ID
-
-		err := env.service.createSnapshot(context.Background(), env.app.Application, machine, input)
-		require.Nil(err)
-		require.True(env.repo.SnapshotURIUpdated)
-
-		require.NotNil(input.SnapshotURI)
-		expectedPath := filepath.Join(tmpDir, "testapp_epoch1_input3")
-		require.Equal(expectedPath, *input.SnapshotURI)
-	})
-
-	s.Run("SkipsIfAlreadyHasSnapshot", func() {
-		require := s.Require()
-		env, machine, _ := setupCreateSnapshot()
-
-		existingPath := "/existing/snapshot"
-		input := repotest.NewInputBuilder().WithIndex(0).Build()
-		input.EpochApplicationID = env.app.Application.ID
-		input.SnapshotURI = &existingPath
-
-		err := env.service.createSnapshot(context.Background(), env.app.Application, machine, input)
-		require.Nil(err)
-		require.False(env.repo.SnapshotURIUpdated)
-	})
-
-	s.Run("RemovesPreviousSnapshot", func() {
-		require := s.Require()
-		env, machine, tmpDir := setupCreateSnapshot()
-
-		prevPath := filepath.Join(tmpDir, "testapp_epoch0_input0")
-		require.Nil(os.MkdirAll(prevPath, 0755))
-		env.repo.GetLastSnapshotReturn = &Input{SnapshotURI: &prevPath}
-
-		input := repotest.NewInputBuilder().WithIndex(1).WithEpochIndex(0).Build()
-		input.EpochApplicationID = env.app.Application.ID
-
-		err := env.service.createSnapshot(context.Background(), env.app.Application, machine, input)
-		require.Nil(err)
-
-		_, statErr := os.Stat(prevPath)
-		require.True(os.IsNotExist(statErr))
-	})
-
-	s.Run("OverwritesPartialPriorAttempt", func() {
-
-		require := s.Require()
-		env, machine, tmpDir := setupCreateSnapshot()
-
-		prevPath := filepath.Join(tmpDir, "testapp_epoch0_input0")
-		require.Nil(os.MkdirAll(prevPath, 0755))
-
-		input := repotest.NewInputBuilder().WithIndex(0).WithEpochIndex(0).Build()
-		input.EpochApplicationID = env.app.Application.ID
-
-		err := env.service.createSnapshot(context.Background(), env.app.Application, machine, input)
-		require.Nil(err)
-		require.NotNil(input.SnapshotURI)
-		require.Equal(prevPath, *input.SnapshotURI)
-
-		// This works because the machine mock doesn't create directories
-		_, statErr := os.Stat(prevPath)
-		require.True(errors.Is(statErr, fs.ErrNotExist))
-	})
-
-	s.Run("CreateSnapshotError", func() {
-		require := s.Require()
-		env, machine, _ := setupCreateSnapshot()
-		machine.createSnapshotError = errors.New("snapshot failed")
-
-		input := repotest.NewInputBuilder().WithIndex(0).Build()
-		input.EpochApplicationID = env.app.Application.ID
-
-		err := env.service.createSnapshot(context.Background(), env.app.Application, machine, input)
-		require.Error(err)
-		require.Contains(err.Error(), "snapshot failed")
-		require.False(env.repo.SnapshotURIUpdated)
-	})
-
-	s.Run("MkdirAllError", func() {
-		require := s.Require()
-
-		machineManager := newMockMachineManager()
-		app := newMockMachine(1)
-		app.Application.Name = "testapp"
-		machineManager.Map[1] = newMockInstance(app)
-		repository := &MockRepository{}
-		advancer, err := newMockAdvancerService(machineManager, repository)
-		require.Nil(err)
-
-		// Create a read-only parent directory so MkdirAll fails
-		tmpDir := s.T().TempDir()
-		readonlyDir := filepath.Join(tmpDir, "readonly")
-		require.Nil(os.MkdirAll(readonlyDir, 0755))
-		require.Nil(os.Chmod(readonlyDir, 0555))
-		s.T().Cleanup(func() { os.Chmod(readonlyDir, 0755) }) //nolint:errcheck
-		advancer.snapshotsDir = filepath.Join(readonlyDir, "snapshots")
-
-		input := repotest.NewInputBuilder().WithIndex(0).Build()
-		input.EpochApplicationID = app.Application.ID
-
-		err = advancer.createSnapshot(context.Background(), app.Application, machineManager.Map[1], input)
-		require.Error(err)
-		require.Contains(err.Error(), "failed to create snapshots directory")
-	})
-
-	s.Run("UpdateSnapshotURIError", func() {
-		require := s.Require()
-		env, machine, _ := setupCreateSnapshot()
-
-		env.repo.UpdateSnapshotURIError = errors.New("db error")
-
-		input := repotest.NewInputBuilder().WithIndex(0).Build()
-		input.EpochApplicationID = env.app.Application.ID
-
-		err := env.service.createSnapshot(context.Background(), env.app.Application, machine, input)
-		require.Error(err)
-		require.Contains(err.Error(), "db error")
-	})
-}
-
-// ---------------------------------------------------------------------------
-// removeSnapshot tests
-// ---------------------------------------------------------------------------
-
-func (s *AdvancerSuite) TestRemoveSnapshot() {
-	s.Run("RemovesExistingSnapshot", func() {
-		require := s.Require()
-
-		tmpDir := s.T().TempDir()
-		advancer := &Service{snapshotsDir: tmpDir}
-		serviceArgs := &service.TickServiceConfigs{BaseConfigs: service.BaseConfigs{Name: config.ServiceAdvancer}}
-		require.Nil(service.InitTickServiceTemplate(&advancer.TickServiceTemplate, serviceArgs, advancer))
-
-		// Create a snapshot directory
-		snapshotPath := filepath.Join(tmpDir, "myapp_epoch0_input0")
-		require.Nil(os.MkdirAll(snapshotPath, 0755))
-
-		err := advancer.removeSnapshot(snapshotPath, "myapp")
-		require.Nil(err)
-
-		_, statErr := os.Stat(snapshotPath)
-		require.True(os.IsNotExist(statErr))
-	})
-
-	s.Run("NonExistentPathIsNoop", func() {
-		require := s.Require()
-
-		tmpDir := s.T().TempDir()
-		advancer := &Service{snapshotsDir: tmpDir}
-		serviceArgs := &service.TickServiceConfigs{BaseConfigs: service.BaseConfigs{Name: config.ServiceAdvancer}}
-		require.Nil(service.InitTickServiceTemplate(&advancer.TickServiceTemplate, serviceArgs, advancer))
-
-		snapshotPath := filepath.Join(tmpDir, "myapp_epoch0_input0")
-		err := advancer.removeSnapshot(snapshotPath, "myapp")
-		require.Nil(err)
-	})
-
-	s.Run("RejectsDirectoryTraversal", func() {
-		require := s.Require()
-
-		tmpDir := s.T().TempDir()
-		advancer := &Service{snapshotsDir: tmpDir}
-		serviceArgs := &service.TickServiceConfigs{BaseConfigs: service.BaseConfigs{Name: config.ServiceAdvancer}}
-		require.Nil(service.InitTickServiceTemplate(&advancer.TickServiceTemplate, serviceArgs, advancer))
-
-		// Try to traverse outside snapshotsDir
-		maliciousPath := filepath.Join(tmpDir, "..", "outside", "myapp_evil")
-		err := advancer.removeSnapshot(maliciousPath, "myapp")
-		require.Error(err)
-		require.Contains(err.Error(), "invalid snapshot path")
-	})
-
-	s.Run("RejectsMismatchedAppName", func() {
-		require := s.Require()
-
-		tmpDir := s.T().TempDir()
-		advancer := &Service{snapshotsDir: tmpDir}
-		serviceArgs := &service.TickServiceConfigs{BaseConfigs: service.BaseConfigs{Name: config.ServiceAdvancer}}
-		require.Nil(service.InitTickServiceTemplate(&advancer.TickServiceTemplate, serviceArgs, advancer))
-
-		snapshotPath := filepath.Join(tmpDir, "otherapp_epoch0_input0")
-		err := advancer.removeSnapshot(snapshotPath, "myapp")
-		require.Error(err)
-		require.Contains(err.Error(), "invalid snapshot path")
-	})
 }
 
 // ---------------------------------------------------------------------------
@@ -2163,6 +1733,14 @@ func (s *AdvancerSuite) TestServiceCreate() {
 		require.Contains(err.Error(), "batch size")
 	})
 
+	s.Run("MissingSnapshotWriter", func() {
+		c := &CreateInfo{Repository: &MockFullRepository{}}
+		c.Config.AdvancerInputBatchSize = 500
+		svc, err := newTestAdvancer(c)
+		s.Require().ErrorContains(err, "snapshot writer")
+		s.Nil(svc)
+	})
+
 	s.Run("CancelledContext", func() {
 		require := s.Require()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -2299,7 +1877,7 @@ func (mock *MockMachineManager) GetMachine(appID int64) (manager.MachineInstance
 	return instance, true
 }
 
-func (mock *MockMachineManager) UpdateMachines(_ context.Context) error {
+func (mock *MockMachineManager) UpdateMachines(_ context.Context, _ func(context.Context, *Application) error) error {
 	if mock.UpdateMachinesError != nil {
 		return mock.UpdateMachinesError
 	}
@@ -2310,6 +1888,10 @@ func (mock *MockMachineManager) UpdateMachines(_ context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (mock *MockMachineManager) FenceSnapshotCorruption(app *Application, reason string) {
+	mock.FenceApplicationFailure(app, reason)
 }
 
 func (mock *MockMachineManager) FenceApplicationFailure(app *Application, reason string) {
@@ -2409,6 +1991,10 @@ func (m *MockMachineInstance) Close() error {
 // ------------------------------------------------------------------------------------------------
 
 type MockRepository struct {
+	repository.SnapshotRepository
+	TestSnapshotCadence          repository.SnapshotCadence
+	TestSnapshotReferences       map[uint64]repository.SnapshotReference
+	TestPublishedBoundary        []repository.SnapshotBoundary
 	EpochFilters                 []repository.EpochFilter
 	Tournaments                  map[common.Address]*Tournament
 	TournamentReadError          error
@@ -2425,15 +2011,6 @@ type MockRepository struct {
 	StoreAdvanceFailCount        int
 	UpdateApplicationStatusError error
 	UpdateEpochsError            error
-	GetLastSnapshotReturn        *Input
-	GetLastSnapshotError         error
-	GetEpochReturn               *Epoch
-	GetEpochError                error
-	GetLastInputReturn           *Input
-	GetLastInputError            error
-	GetLastProcessedInputReturn  *Input
-	GetLastProcessedInputError   error
-	UpdateSnapshotURIError       error
 
 	StoredResults               []*AdvanceResult
 	StoredAppIDs                []int64
@@ -2442,7 +2019,6 @@ type MockRepository struct {
 	LastApplicationStatus       ApplicationStatus
 	LastApplicationStatusReason *string
 	PublishedStateProof         *StateProof
-	SnapshotURIUpdated          bool
 	EpochInputsProcessedCount   int
 
 	mu sync.Mutex
@@ -2580,6 +2156,7 @@ func (mock *MockRepository) UpdateEpochInputsProcessed(
 	_ string,
 	_ uint64,
 	proof *StateProof,
+	boundary repository.SnapshotBoundary,
 ) error {
 	// Check for context cancellation
 	if ctx.Err() != nil {
@@ -2588,6 +2165,7 @@ func (mock *MockRepository) UpdateEpochInputsProcessed(
 
 	mock.EpochInputsProcessedCount++
 	mock.PublishedStateProof = proof
+	mock.TestPublishedBoundary = []repository.SnapshotBoundary{boundary}
 	return mock.UpdateEpochsError
 }
 
@@ -2602,90 +2180,6 @@ func (mock *MockRepository) UpdateApplicationStatus(ctx context.Context, _ int64
 	mock.LastApplicationStatus = status
 	mock.LastApplicationStatusReason = reason
 	return mock.UpdateApplicationStatusError
-}
-
-func (mock *MockRepository) GetEpoch(ctx context.Context, _ string, _ uint64) (*Epoch, error) {
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if mock.GetEpochError != nil {
-		return nil, mock.GetEpochError
-	}
-	if mock.GetEpochReturn != nil {
-		return mock.GetEpochReturn, nil
-	}
-	return &Epoch{Status: EpochStatus_Closed}, nil
-}
-
-func (mock *MockRepository) GetLastInput(ctx context.Context, appAddress string, epochIndex uint64) (*Input, error) {
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if mock.GetLastInputError != nil {
-		return nil, mock.GetLastInputError
-	}
-	if mock.GetLastInputReturn != nil {
-		return mock.GetLastInputReturn, nil
-	}
-
-	address := common.HexToAddress(appAddress)
-	inputs := mock.GetInputsReturn[address]
-	if len(inputs) == 0 {
-		return nil, nil
-	}
-
-	var lastInput *Input
-	for _, input := range inputs {
-		if input.EpochIndex == epochIndex && (lastInput == nil || input.Index > lastInput.Index) {
-			lastInput = input
-		}
-	}
-
-	return lastInput, nil
-}
-
-func (mock *MockRepository) GetLastProcessedInput(ctx context.Context, appAddress string) (*Input, error) {
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if mock.GetLastProcessedInputError != nil {
-		return nil, mock.GetLastProcessedInputError
-	}
-	if mock.GetLastProcessedInputReturn != nil {
-		return mock.GetLastProcessedInputReturn, nil
-	}
-
-	address := common.HexToAddress(appAddress)
-	inputs := mock.GetInputsReturn[address]
-	if len(inputs) == 0 {
-		return nil, nil
-	}
-
-	var lastInput *Input
-	for _, input := range inputs {
-		if input.Status != InputCompletionStatus_None && (lastInput == nil || input.Index > lastInput.Index) {
-			lastInput = input
-		}
-	}
-
-	return lastInput, nil
-}
-
-func (mock *MockRepository) UpdateInputSnapshotURI(ctx context.Context, _ int64, _ uint64, _ string) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	mock.SnapshotURIUpdated = true
-	return mock.UpdateSnapshotURIError
-}
-
-func (mock *MockRepository) GetLastSnapshot(ctx context.Context, _ string) (*Input, error) {
-	// Check for context cancellation
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-
-	return mock.GetLastSnapshotReturn, mock.GetLastSnapshotError
 }
 
 // ------------------------------------------------------------------------------------------------

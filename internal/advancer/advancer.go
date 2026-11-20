@@ -7,9 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/cartesi/rollups-node/internal/appstatus"
 	"github.com/cartesi/rollups-node/internal/errutil"
@@ -30,20 +27,18 @@ var (
 // AdvancerRepository defines the repository interface needed by the Advancer service
 type AdvancerRepository interface {
 	prtprotection.Repository
+	SnapshotAtOrBefore(context.Context, int64, uint64, uint64) (*repository.SnapshotReference, error)
+	SnapshotCadence(context.Context, int64, uint64) (repository.SnapshotCadence, error)
 	ListEpochs(
 		ctx context.Context, nameOrAddress string, f repository.EpochFilter, p repository.Pagination, descending bool,
 	) ([]*Epoch, uint64, error)
 	ListInputs(
 		ctx context.Context, nameOrAddress string, f repository.InputFilter, p repository.Pagination, descending bool,
 	) ([]*Input, uint64, error)
-	GetLastInput(ctx context.Context, appAddress string, epochIndex uint64) (*Input, error)
 	StoreAdvanceResult(ctx context.Context, appID int64, ar *AdvanceResult) error
-	UpdateEpochInputsProcessed(ctx context.Context, nameOrAddress string, epochIndex uint64, proof *StateProof) error
+	UpdateEpochInputsProcessed(ctx context.Context, nameOrAddress string, epochIndex uint64, proof *StateProof,
+		boundary repository.SnapshotBoundary) error
 	UpdateApplicationStatus(ctx context.Context, appID int64, status ApplicationStatus, reason *string) error
-	GetEpoch(ctx context.Context, nameOrAddress string, index uint64) (*Epoch, error)
-	UpdateInputSnapshotURI(ctx context.Context, appID int64, inputIndex uint64, snapshotURI string) error
-	GetLastSnapshot(ctx context.Context, nameOrAddress string) (*Input, error)
-	GetLastProcessedInput(ctx context.Context, appAddress string) (*Input, error)
 }
 
 func getUnprocessedEpochs(ctx context.Context, er AdvancerRepository, address string) ([]*Epoch, uint64, error) {
@@ -82,7 +77,7 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 	}
 
 	// Update the machine manager with any new or disabled applications
-	updateErr := s.machineManager.UpdateMachines(ctx)
+	updateErr := s.machineManager.UpdateMachines(ctx, s.snapshots.Prepare)
 	if updateErr != nil && !manager.IsOnlyApplicationFailurePersistenceErrors(updateErr) {
 		return false, updateErr
 	}
@@ -98,6 +93,11 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, errors.Join(append(errs, err)...)
 		}
+		if err := s.prepareSnapshots(ctx, app); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+
 		hadWork, err := s.stepApp(ctx, app)
 		if err != nil {
 			errs = append(errs, err)
@@ -184,8 +184,21 @@ func (s *Service) finalizeEpoch(ctx context.Context, app *Application, epoch *Ep
 		return fmt.Errorf("preparing state proof for application %s epoch %d: %w", app.Name, epoch.Index, err)
 	}
 
+	boundary, err := s.captureEpochBoundary(ctx, app, epoch, proof)
+	if err != nil {
+		return fmt.Errorf("preparing snapshot for application %s epoch %d: %w", app.Name, epoch.Index, err)
+	}
 	appAddress := app.IApplicationAddress.String()
-	if err := s.repository.UpdateEpochInputsProcessed(ctx, appAddress, epoch.Index, proof); err != nil {
+	if err := s.repository.UpdateEpochInputsProcessed(ctx, appAddress, epoch.Index, proof, boundary); err != nil {
+		s.snapshots.Invalidate(app.ID)
+		var mismatch *repository.SnapshotProofRootMismatch
+		if errors.As(err, &mismatch) {
+			machine, exists := s.machineManager.GetMachine(app.ID)
+			if !exists {
+				return err
+			}
+			return s.corruptSnapshot(ctx, app, machine, epoch.Index, boundary.Position, err)
+		}
 		if errors.Is(err, repository.ErrEpochForeclosed) {
 			s.Logger.Info("Epoch was foreclosed before state-proof publication; discarding obsolete publication",
 				"application", app.Name, "epoch_index", epoch.Index)
@@ -263,6 +276,11 @@ func (s *Service) processInputs(
 		return 0, false, fmt.Errorf("%w: %d", ErrNoApp, app.ID)
 	}
 
+	cadence, err := s.repository.SnapshotCadence(ctx, app.ID, inputs[0].EpochIndex)
+	if err != nil {
+		return 0, false, fmt.Errorf("read epoch snapshot cadence: %w", err)
+	}
+
 	var processed uint64
 	// Process each input sequentially
 	for _, input := range inputs {
@@ -325,9 +343,21 @@ func (s *Service) processInputs(
 			"padding_repetitions", result.PaddingRepetitions,
 		)
 
+		if !cadence.Frozen && input.Index == cadence.EpochStart {
+			result.SnapshotGapInputs = &cadence.Gap
+		}
+		if !result.Status.IsTerminal() && cadence.Due(input.Index) {
+			uri, err := s.publishSnapshot(ctx, app, machine, input.EpochIndex, input.Index+1, result.MachineHash)
+			if err != nil {
+				return processed, false, err
+			}
+			result.SnapshotURI = &uri
+		}
+
 		// Store the result in the database
 		err = s.repository.StoreAdvanceResult(ctx, input.EpochApplicationID, result)
 		if err != nil {
+			s.snapshots.Invalidate(app.ID)
 			stopLogger := s.Logger.With("origin_application", app.Name, "origin_address", app.IApplicationAddress,
 				"origin_epoch", input.EpochIndex)
 			var errCause string
@@ -403,32 +433,6 @@ func (s *Service) processInputs(
 			return processed, true, nil
 		}
 
-		// Create a snapshot if needed
-		if result.Status == InputCompletionStatus_Accepted {
-			err = s.handleSnapshot(ctx, app, machine, input)
-			switch {
-			case err == nil:
-				// Snapshot created.
-			case errors.Is(ctx.Err(), context.Canceled):
-				s.Logger.Debug("Snapshot creation cancelled due to shutdown",
-					"application", app.Name,
-					"index", input.Index)
-				return processed, false, err
-			case errors.Is(err, manager.ErrMachineClosed):
-				s.Logger.Error("Snapshot failure destroyed the machine runtime",
-					"application", app.Name,
-					"index", input.Index,
-					"error", err)
-				s.markApplicationFailed(ctx, app, err.Error())
-				return processed, false, err
-			default:
-				s.Logger.Error("Failed to create snapshot",
-					"application", app.Name,
-					"index", input.Index,
-					"error", err)
-				// Continue processing even if snapshot creation fails
-			}
-		}
 	}
 
 	return processed, false, nil
@@ -449,38 +453,8 @@ func (s *Service) markApplicationFailed(ctx context.Context, app *Application, r
 	prtprotection.ReportStop(ctx, s.Logger, s.repository, app, 0, errors.New(reason))
 }
 
-func (s *Service) isEpochLastInput(ctx context.Context, app *Application, input *Input) (bool, error) {
-	if app == nil || input == nil {
-		return false, fmt.Errorf("application and input must not be nil")
-	}
-	// Get the epoch for this input
-	epoch, err := s.repository.GetEpoch(ctx, app.IApplicationAddress.String(), input.EpochIndex)
-	if err != nil {
-		return false, fmt.Errorf("failed to get epoch: %w", err)
-	}
-
-	// Skip if the epoch is still open
-	if epoch.Status == EpochStatus_Open {
-		return false, nil
-	}
-
-	// Check if this is the last input of the epoch
-	lastInput, err := s.repository.GetLastInput(ctx, app.IApplicationAddress.String(), input.EpochIndex)
-	if err != nil {
-		return false, fmt.Errorf("failed to get last input: %w", err)
-	}
-
-	// If this is the last input and the epoch is closed, return true
-	if lastInput != nil && lastInput.Index == input.Index {
-		return true, nil
-	}
-
-	return false, nil
-}
-
 // prepareEpochPublication acquires a fresh proof from the resident accepted
-// machine state for every epoch, including empty and rejection-only epochs,
-// and performs any epoch-boundary snapshot before the proof is published.
+// machine state for every epoch, including empty and rejection-only epochs.
 func (s *Service) prepareEpochPublication(
 	ctx context.Context,
 	app *Application,
@@ -502,164 +476,11 @@ func (s *Service) prepareEpochPublication(
 	}
 	if !proof.IsComplete() {
 		return nil, fmt.Errorf(
-			"machine returned an incomplete final state proof: %w",
+			"machine returned an incomplete final state proof for epoch %d: %w",
+			epoch.Index,
 			repository.ErrInvalidStateProof,
 		)
 	}
 
-	if epoch.InputIndexLowerBound == epoch.InputIndexUpperBound ||
-		app.ExecutionParameters.SnapshotPolicy != SnapshotPolicy_EveryEpoch {
-		return proof, nil
-	}
-
-	lastProcessedInput, err := s.repository.GetLastProcessedInput(
-		ctx, app.IApplicationAddress.String(),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get last input: %w", err)
-	}
-	if lastProcessedInput != nil {
-		if err := s.handleSnapshot(ctx, app, machine, lastProcessedInput); err != nil {
-			switch {
-			case errors.Is(ctx.Err(), context.Canceled):
-				s.Logger.Debug("Epoch snapshot creation canceled during shutdown",
-					"application", app.Name, "epoch_index", epoch.Index, "error", err)
-			case errors.Is(err, manager.ErrMachineClosed):
-				s.markApplicationFailed(ctx, app, err.Error())
-			}
-			return nil, err
-		}
-	}
 	return proof, nil
-}
-
-// handleSnapshot creates a snapshot based on the application's snapshot policy
-func (s *Service) handleSnapshot(ctx context.Context, app *Application, machine manager.MachineInstance, input *Input) error {
-	policy := app.ExecutionParameters.SnapshotPolicy
-
-	// Skip if snapshot policy is NONE
-	if policy == SnapshotPolicy_None {
-		return nil
-	}
-
-	// For EVERY_INPUT policy, create a snapshot for every input
-	if policy == SnapshotPolicy_EveryInput {
-		return s.createSnapshot(ctx, app, machine, input)
-	}
-
-	// For EVERY_EPOCH policy, check if this is the last input of the epoch
-	if policy == SnapshotPolicy_EveryEpoch {
-		// If this is the last input and the epoch is closed, create a snapshot
-		isLastInput, err := s.isEpochLastInput(ctx, app, input)
-		if err != nil {
-			return err
-		}
-		if isLastInput {
-			return s.createSnapshot(ctx, app, machine, input)
-		}
-	}
-
-	return nil
-}
-
-// createSnapshot creates a snapshot and updates the input record with the snapshot URI
-func (s *Service) createSnapshot(ctx context.Context, app *Application, machine manager.MachineInstance, input *Input) error {
-	if input.SnapshotURI != nil {
-		s.Logger.Debug("Skipping snapshot, input already has a snapshot",
-			"application", app.Name,
-			"epoch", input.EpochIndex,
-			"input", input.Index,
-			"path", *input.SnapshotURI)
-		return nil
-	}
-
-	// Generate a snapshot path with a simpler structure
-	// Use app name and input index only, avoiding deep directory nesting
-	snapshotName := fmt.Sprintf("%s_epoch%d_input%d", app.Name, input.EpochIndex, input.Index)
-	snapshotPath := filepath.Join(s.snapshotsDir, snapshotName)
-
-	s.Logger.Info("Creating snapshot",
-		"application", app.Name,
-		"epoch", input.EpochIndex,
-		"input", input.Index,
-		"path", snapshotPath)
-
-	// Guard against partial store by cleaning up before a retry
-	if _, err := os.Stat(snapshotPath); err == nil {
-		if err := s.removeSnapshot(snapshotPath, app.Name); err != nil {
-			return fmt.Errorf("failed to clean stale snapshot directory: %w", err)
-		}
-	}
-
-	// Ensure the parent directory exists
-	if err := os.MkdirAll(s.snapshotsDir, 0755); err != nil { //nolint: mnd
-		return fmt.Errorf("failed to create snapshots directory: %w", err)
-	}
-
-	// Create the snapshot
-	err := machine.CreateSnapshot(ctx, input.Index+1, snapshotPath)
-	if err != nil {
-		return err
-	}
-
-	// Get previous snapshot BEFORE writing the new one so the query does not
-	// return the snapshot we just created — that would cause self-deletion.
-	previousSnapshot, err := s.repository.GetLastSnapshot(ctx, app.IApplicationAddress.String())
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			s.Logger.Debug("GetLastSnapshot cancelled due to shutdown",
-				"application", app.Name)
-		} else {
-			s.Logger.Error("Failed to get previous snapshot",
-				"application", app.Name,
-				"error", err)
-			// Continue even if we can't get the previous snapshot
-		}
-	}
-
-	// Update the input record with the snapshot URI
-	input.SnapshotURI = &snapshotPath
-
-	// Update the input's snapshot URI in the database
-	err = s.repository.UpdateInputSnapshotURI(ctx, input.EpochApplicationID, input.Index, snapshotPath)
-	if err != nil {
-		return fmt.Errorf("failed to update input snapshot URI: %w", err)
-	}
-
-	// Remove previous snapshot if it exists
-	if previousSnapshot != nil && previousSnapshot.SnapshotURI != nil {
-		if err := s.removeSnapshot(*previousSnapshot.SnapshotURI, app.Name); err != nil {
-			s.Logger.Error("Failed to remove previous snapshot",
-				"application", app.Name,
-				"snapshot", *previousSnapshot.SnapshotURI,
-				"error", err)
-			// Continue even if we can't remove the previous snapshot
-		}
-	}
-
-	return nil
-}
-
-// removeSnapshot safely removes a previous snapshot
-func (s *Service) removeSnapshot(snapshotPath string, appName string) error {
-	// Safety check: canonicalize paths to prevent directory traversal via ".." sequences
-	cleanPath := filepath.Clean(snapshotPath)
-	cleanDir := filepath.Clean(s.snapshotsDir)
-	if !strings.HasPrefix(cleanPath, cleanDir+string(filepath.Separator)) ||
-		!strings.HasPrefix(filepath.Base(cleanPath), appName+"_") {
-		return fmt.Errorf("invalid snapshot path: %s", snapshotPath)
-	}
-
-	s.Logger.Debug("Removing previous snapshot", "application", appName, "path", snapshotPath)
-
-	// Check if the path exists before attempting to remove it
-	if _, err := os.Stat(snapshotPath); os.IsNotExist(err) {
-		s.Logger.Warn("Snapshot path does not exist, nothing to remove",
-			"application", appName,
-			"path", snapshotPath)
-		return nil
-	}
-
-	// Use os.RemoveAll to remove the snapshot directory or file
-	return os.RemoveAll(snapshotPath)
 }

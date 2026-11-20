@@ -10,11 +10,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"math/big"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cartesi/rollups-node/internal/appstatus"
 	"github.com/cartesi/rollups-node/internal/model"
@@ -23,7 +21,6 @@ import (
 	"github.com/cartesi/rollups-node/pkg/machine"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
-	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -41,18 +38,6 @@ const (
 	replayExecutionLimitReason   = "execution limit"
 	testApplicationName          = "App1"
 )
-
-func newForkableMock() *MockRollupsMachine {
-	runtime := &MockRollupsMachine{
-		CompletionStatusReturn: machine.CompletionStatusAccepted,
-		HashReturn:             newHash(1),
-		StateProofReturn:       acceptedStateProof(newHash(1), newHash(2)),
-	}
-	runtime.ForkFunc = func(context.Context) (machine.Machine, error) {
-		return newForkableMock(), nil
-	}
-	return runtime
-}
 
 func newTestMachineManager(
 	repo MachineRepository,
@@ -120,7 +105,6 @@ func (s *MachineManagerSuite) TestUpdateMachinesUsesCanonicalReplayPolicy() {
 	repo.On("ListApplications", mock.Anything, mock.MatchedBy(func(f repository.ApplicationFilter) bool {
 		return f.ForeclosureRecorded != nil && *f.ForeclosureRecorded
 	}), repository.Pagination{}, false).Return([]*model.Application{}, uint64(0), nil).Once()
-	repo.On("GetLastSnapshot", mock.Anything, app.IApplicationAddress.String()).Return(nil, nil).Once()
 
 	instance := &DummyMachineInstanceMock{application: app, processedInputs: 3}
 	factory := &MockMachineInstanceFactory{Instance: instance}
@@ -147,7 +131,7 @@ func (s *MachineManagerSuite) TestUpdateMachinesUsesCanonicalReplayPolicy() {
 		withReplayRun(run),
 	)
 
-	require.NoError(manager.UpdateMachines(context.Background()))
+	require.NoError(manager.UpdateMachines(context.Background(), nil))
 	require.Same(repo, capturedSource)
 	require.Same(instance, capturedExecutor)
 	require.Same(app, capturedOptions.Application)
@@ -255,7 +239,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		repo.On("ListApplications", mock.Anything, mock.MatchedBy(func(f repository.ApplicationFilter) bool {
 			return f.ForeclosureRecorded != nil && *f.ForeclosureRecorded
 		}), repository.Pagination{}, false).Return([]*model.Application{}, uint64(0), nil).Once()
-		repo.On("GetLastSnapshot", mock.Anything, app.IApplicationAddress.String()).Return(nil, nil).Once()
+
 		const expectedReason = "replay contradicts persisted canonical result: " +
 			"app=\"ReplayMismatch\" epoch=<unknown> input=0 " +
 			"field=machine_hash expected= actual="
@@ -280,7 +264,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			WithInstanceFactory(factory),
 		)
 
-		require.NoError(manager.UpdateMachines(context.Background()))
+		require.NoError(manager.UpdateMachines(context.Background(), nil))
 		require.Equal(1, instance.closeCalls)
 		require.Equal(1, factory.TemplateCalls)
 		require.False(manager.HasMachine(app.ID))
@@ -301,7 +285,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			restartRepo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
 			WithInstanceFactory(restartFactory),
 		)
-		require.NoError(restarted.UpdateMachines(context.Background()))
+		require.NoError(restarted.UpdateMachines(context.Background(), nil))
 		require.Zero(restartFactory.TemplateCalls)
 		restartRepo.AssertExpectations(s.T())
 	})
@@ -319,7 +303,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		repo.On("ListApplications", mock.Anything, mock.MatchedBy(func(f repository.ApplicationFilter) bool {
 			return f.ForeclosureRecorded != nil && *f.ForeclosureRecorded
 		}), repository.Pagination{}, false).Return([]*model.Application{}, uint64(0), nil).Twice()
-		repo.On("GetLastSnapshot", mock.Anything, app.IApplicationAddress.String()).Return(nil, nil).Once()
+
 		root := common.HexToAddress("0x100")
 		epoch := &model.Epoch{ApplicationID: app.ID, Index: 2, LastBlock: 100, TournamentAddress: &root, Status: model.EpochStatus_Closed}
 		repo.On("ListEpochs", mock.Anything, app.IApplicationAddress.Hex(), repository.EpochFilter{
@@ -349,7 +333,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			WithInstanceFactory(factory),
 		)
 
-		err := manager.UpdateMachines(context.Background())
+		err := manager.UpdateMachines(context.Background(), nil)
 		require.ErrorIs(err, ErrApplicationFailureNotDurable)
 		var persistenceErr *ApplicationFailurePersistenceError
 		require.ErrorAs(err, &persistenceErr)
@@ -364,7 +348,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 
 		// The next update retries only the FAILED write. The app remains fenced
 		// even though this mock returns its stale executable row.
-		require.NoError(manager.UpdateMachines(context.Background()))
+		require.NoError(manager.UpdateMachines(context.Background(), nil))
 		require.Equal(model.ApplicationStatus_Failed, app.Status)
 		require.Empty(manager.pendingApplicationFailures)
 		require.False(manager.HasPendingApplicationFailures())
@@ -392,7 +376,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		repo.On("ListApplications", mock.Anything, mock.MatchedBy(func(f repository.ApplicationFilter) bool {
 			return f.ForeclosureRecorded != nil && *f.ForeclosureRecorded
 		}), repository.Pagination{}, false).Return([]*model.Application{}, uint64(0), nil).Once()
-		repo.On("GetLastSnapshot", mock.Anything, app.IApplicationAddress.String()).Return(nil, nil).Once()
+
 		repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).
 			Return(errors.New("terminal status transition rejected")).Once()
 		repo.On("GetApplication", mock.Anything, app.IApplicationAddress.String()).
@@ -411,7 +395,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			WithInstanceFactory(factory),
 		)
 
-		require.NoError(manager.UpdateMachines(context.Background()))
+		require.NoError(manager.UpdateMachines(context.Background(), nil))
 		require.Empty(manager.pendingApplicationFailures)
 		require.False(manager.HasPendingApplicationFailures())
 		require.Equal(1, factory.TemplateCalls)
@@ -668,9 +652,8 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		repo.On("ListApplications", mock.Anything, mock.MatchedBy(func(f repository.ApplicationFilter) bool {
 			return f.ForeclosureRecorded != nil && *f.ForeclosureRecorded
 		}), repository.Pagination{}, false).Return([]*model.Application{}, uint64(0), nil).Once()
-		repo.On("GetLastSnapshot", mock.Anything, healthy.IApplicationAddress.String()).Return(nil, nil).Once()
 
-		err := manager.UpdateMachines(context.Background())
+		err := manager.UpdateMachines(context.Background(), nil)
 
 		require.ErrorIs(err, context.DeadlineExceeded)
 		require.True(IsOnlyApplicationFailurePersistenceErrors(err))
@@ -759,7 +742,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			return f.ForeclosureRecorded != nil && *f.ForeclosureRecorded
 		}), repository.Pagination{}, false).Return([]*model.Application{}, uint64(0), nil).Once()
 
-		require.NoError(manager.UpdateMachines(context.Background()))
+		require.NoError(manager.UpdateMachines(context.Background(), nil))
 
 		require.False(manager.HasPendingApplicationFailures())
 		require.False(manager.HasMachine(failed.ID))
@@ -782,7 +765,6 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		repo.On("ListApplications", mock.Anything, mock.MatchedBy(func(f repository.ApplicationFilter) bool {
 			return f.ForeclosureRecorded != nil && *f.ForeclosureRecorded
 		}), repository.Pagination{}, false).Return([]*model.Application{}, uint64(0), nil).Twice()
-		repo.On("GetLastSnapshot", mock.Anything, app.IApplicationAddress.String()).Return(nil, nil).Twice()
 
 		var instances []*DummyMachineInstanceMock
 		factory := &MockMachineInstanceFactory{TemplateFn: func(got *model.Application) (MachineInstance, error) {
@@ -798,13 +780,13 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			WithInstanceFactory(factory),
 		)
 
-		require.NoError(manager.UpdateMachines(context.Background()))
+		require.NoError(manager.UpdateMachines(context.Background(), nil))
 		require.Len(instances, 1)
 		require.Equal(1, instances[0].closeCalls)
 		require.Empty(manager.pendingApplicationFailures)
 		require.False(manager.HasMachine(app.ID))
 
-		require.NoError(manager.UpdateMachines(context.Background()))
+		require.NoError(manager.UpdateMachines(context.Background(), nil))
 		require.Len(instances, 2)
 		require.Equal(2, factory.TemplateCalls)
 		require.True(manager.HasMachine(app.ID))
@@ -830,7 +812,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		repo.On("ListApplications", mock.Anything, mock.MatchedBy(func(f repository.ApplicationFilter) bool {
 			return f.ForeclosureRecorded != nil && *f.ForeclosureRecorded
 		}), repository.Pagination{}, false).Return([]*model.Application{}, uint64(0), nil).Once()
-		repo.On("GetLastSnapshot", mock.Anything, mock.Anything).Return(nil, nil).Twice()
+
 		repo.On("UpdateApplicationStatus", mock.Anything, badApp.ID, model.ApplicationStatus_Failed,
 			mock.Anything).Return(nil).Once()
 
@@ -851,7 +833,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			WithInstanceFactory(factory),
 		)
 
-		require.NoError(manager.UpdateMachines(context.Background()))
+		require.NoError(manager.UpdateMachines(context.Background(), nil))
 		require.False(manager.HasMachine(badApp.ID))
 		require.True(manager.HasMachine(goodApp.ID))
 		require.Equal(1, instances[badApp.ID].closeCalls)
@@ -881,7 +863,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		repo.On("ListApplications", mock.Anything, mock.MatchedBy(func(f repository.ApplicationFilter) bool {
 			return f.ForeclosureRecorded != nil && *f.ForeclosureRecorded
 		}), repository.Pagination{}, false).Return([]*model.Application{}, uint64(0), nil).Once()
-		repo.On("GetLastSnapshot", mock.Anything, mock.Anything).Return(nil, nil).Twice()
+
 		writeErr := errors.New("status write unavailable")
 		readErr := errors.New("status read unavailable")
 		repo.On("UpdateApplicationStatus", mock.Anything, badApp.ID, model.ApplicationStatus_Failed, mock.Anything).
@@ -905,7 +887,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			WithInstanceFactory(factory),
 		)
 
-		err := manager.UpdateMachines(context.Background())
+		err := manager.UpdateMachines(context.Background(), nil)
 		require.ErrorIs(err, ErrApplicationFailureNotDurable)
 		require.ErrorIs(err, writeErr)
 		require.ErrorIs(err, readErr)
@@ -952,7 +934,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			repo.On("ListApplications", mock.Anything, mock.MatchedBy(func(f repository.ApplicationFilter) bool {
 				return f.ForeclosureRecorded != nil && *f.ForeclosureRecorded
 			}), repository.Pagination{}, false).Return([]*model.Application{}, uint64(0), nil).Once()
-			repo.On("GetLastSnapshot", mock.Anything, mock.Anything).Return(nil, nil).Twice()
+
 			repo.On("UpdateApplicationStatus", mock.Anything, failed.ID, model.ApplicationStatus_Failed,
 				mock.MatchedBy(func(reason *string) bool {
 					return reason != nil && strings.Contains(*reason, failure.reasonContains)
@@ -972,7 +954,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 				WithInstanceFactory(factory),
 			)
 
-			require.NoError(manager.UpdateMachines(context.Background()))
+			require.NoError(manager.UpdateMachines(context.Background(), nil))
 			require.False(manager.HasMachine(failed.ID))
 			require.True(manager.HasMachine(healthy.ID))
 			require.Equal(model.ApplicationStatus_Failed, failed.Status)
@@ -1004,17 +986,13 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		repo.On("ListApplications", mock.Anything, mock.Anything, mock.Anything, false).
 			Return([]*model.Application{app1}, uint64(1), nil)
 
-		// Mock GetLastSnapshot to return nil (no snapshot available)
-		repo.On("GetLastSnapshot", mock.Anything, mock.Anything).
-			Return(nil, nil)
-
 		// Create manager with a mock instance factory
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		mockInstance := &DummyMachineInstanceMock{application: app1}
 		factory := &MockMachineInstanceFactory{Instance: mockInstance}
 		manager := newTestMachineManager(repo, testLogger, false, 500, WithInstanceFactory(factory))
 
-		err := manager.UpdateMachines(context.Background())
+		err := manager.UpdateMachines(context.Background(), nil)
 		require.NoError(err)
 		require.True(manager.HasMachine(1))
 
@@ -1055,14 +1033,13 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		}), repository.Pagination{}, false).Return([]*model.Application{app}, uint64(1), nil).Once()
 		repo.On("HasUndrainedEpochsBeforeBlock", mock.Anything, app.ID, app.ForecloseBlock).
 			Return(true, nil).Once()
-		repo.On("GetLastSnapshot", mock.Anything, mock.Anything).Return(nil, nil)
 
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		mockInstance := &DummyMachineInstanceMock{application: app}
 		factory := &MockMachineInstanceFactory{Instance: mockInstance}
 		manager := newTestMachineManager(repo, testLogger, false, 500, WithInstanceFactory(factory))
 
-		err := manager.UpdateMachines(context.Background())
+		err := manager.UpdateMachines(context.Background(), nil)
 		require.NoError(err)
 		require.True(manager.HasMachine(app.ID))
 		repo.AssertExpectations(s.T())
@@ -1100,14 +1077,13 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			return f.Status != nil && *f.Status == model.ApplicationStatus_OK &&
 				f.ForeclosureRecorded != nil && *f.ForeclosureRecorded
 		}), repository.Pagination{}, false).Return([]*model.Application{app}, uint64(1), nil).Once()
-		repo.On("GetLastSnapshot", mock.Anything, mock.Anything).Return(nil, nil)
 
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		mockInstance := &DummyMachineInstanceMock{application: app}
 		factory := &MockMachineInstanceFactory{Instance: mockInstance}
 		manager := newTestMachineManager(repo, testLogger, false, 500, WithInstanceFactory(factory))
 
-		err := manager.UpdateMachines(context.Background())
+		err := manager.UpdateMachines(context.Background(), nil)
 		require.NoError(err)
 		require.True(manager.HasMachine(app.ID), "machine kept while the scan catches up")
 		repo.AssertExpectations(s.T())
@@ -1119,8 +1095,6 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 
 		// Create a mock repository
 		repo := &MockMachineRepository{}
-		repo.On("GetLastSnapshot", mock.Anything, mock.Anything).
-			Return(nil, nil)
 
 		// Create a test logger
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -1147,253 +1121,6 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		require.True(manager.HasMachine(1))
 		require.False(manager.HasMachine(2))
 		require.True(manager.HasMachine(3))
-	})
-}
-
-func (s *MachineManagerSuite) TestSnapshotStartingStateVerification() {
-	newApp := func(id int64, processed uint64) *model.Application {
-		return &model.Application{
-			ID:                  id,
-			Name:                "SnapshotApp",
-			IApplicationAddress: common.BigToAddress(new(big.Int).SetInt64(id)),
-			Enabled:             true,
-			Status:              model.ApplicationStatus_OK,
-			ProcessedInputs:     processed,
-			ExecutionParameters: model.ExecutionParameters{
-				AdvanceMaxDeadline:    time.Second,
-				InspectMaxDeadline:    time.Second,
-				LoadDeadline:          time.Second,
-				MaxConcurrentInspects: 3,
-			},
-		}
-	}
-	prepareRepo := func(
-		app *model.Application,
-		snapshot *model.Input,
-		snapshotErr error,
-	) *MockMachineRepository {
-		repo := &MockMachineRepository{
-			replayApplicationID: app.ID,
-			replayConsensus:     app.ConsensusType,
-		}
-		repo.On("ListApplications", mock.Anything, mock.Anything, mock.Anything, false).
-			Return([]*model.Application{app}, uint64(1), nil)
-		repo.On("GetLastSnapshot", mock.Anything, app.IApplicationAddress.String()).
-			Return(snapshot, snapshotErr).Once()
-		return repo
-	}
-	configureReplay := func(repo *MockMachineRepository, app *model.Application) common.Hash {
-		machineHash := newHash(1)
-		outputsHash := newHash(2)
-		repo.replayCount = app.ProcessedInputs
-		repo.replayRecords = []*model.ReplayRecord{{
-			Input: model.ReplayInput{
-				ApplicationID:     app.ID,
-				EpochIndex:        0,
-				InputIndex:        0,
-				RawData:           []byte("replayed input"),
-				Status:            model.InputCompletionStatus_Accepted,
-				MachineHash:       &machineHash,
-				TxBufferDataBlock: &outputsHash,
-			},
-		}}
-		return machineHash
-	}
-	newReplayTemplate := func(app *model.Application) MachineInstance {
-		base := &MockRollupsMachine{
-			HashReturn: newHash(0),
-		}
-		base.ForkReturn = newForkableMock()
-		instance, err := NewMachineInstanceWithFactory(
-			context.Background(), app, 0,
-			slog.New(slog.NewTextHandler(io.Discard, nil)),
-			&MockMachineRuntimeFactory{RuntimeToReturn: base},
-		)
-		s.Require().NoError(err)
-		return instance
-	}
-	assertTemplateReplay := func(
-		require *require.Assertions,
-		manager *MachineManager,
-		repo *MockMachineRepository,
-		app *model.Application,
-		expectedHash common.Hash,
-	) {
-		machineInstance, exists := manager.GetMachine(app.ID)
-		require.True(exists)
-		require.Equal(app.ProcessedInputs, machineInstance.ProcessedInputs())
-		actualHash, err := machineInstance.Hash(context.Background())
-		require.NoError(err)
-		require.Equal([32]byte(expectedHash), actualHash)
-		require.Positive(repo.replayListCalls, "template fallback must replay canonical inputs")
-	}
-
-	s.Run("MatchingCaughtUpSnapshotIsAccepted", func() {
-		require := s.Require()
-		app := newApp(81, 3)
-		path := s.T().TempDir()
-		hash := common.HexToHash("0x81")
-		snapshot := &model.Input{Index: 2, SnapshotURI: &path, MachineHash: &hash}
-		repo := prepareRepo(app, snapshot, nil)
-		repo.replayCount = 3
-		snapshotInstance := &DummyMachineInstanceMock{
-			application: app, processedInputs: 3, hashReturn: [32]byte(hash),
-		}
-		factory := &MockMachineInstanceFactory{SnapshotInstance: snapshotInstance}
-		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
-			WithInstanceFactory(factory),
-		)
-
-		require.NoError(manager.UpdateMachines(context.Background()))
-		require.Equal(1, factory.SnapshotCalls)
-		require.Zero(factory.TemplateCalls)
-		require.Equal(1, snapshotInstance.hashCalls)
-		require.Equal(1, snapshotInstance.replayCalls)
-		require.True(manager.HasMachine(app.ID))
-		manager.Close()
-	})
-
-	fallbackTests := []struct {
-		name          string
-		snapshot      func(path string, expectedHash common.Hash) *model.Input
-		repositoryErr error
-		candidate     func(app *model.Application, expectedHash common.Hash) *DummyMachineInstanceMock
-		factoryErr    error
-		wantCalls     int
-		wantHashCalls int
-	}{
-		{
-			name: "missing persisted hash",
-			snapshot: func(path string, _ common.Hash) *model.Input {
-				return &model.Input{Index: 0, SnapshotURI: &path}
-			},
-			wantCalls: 0,
-		},
-		{
-			name: "repository result accompanied by error",
-			snapshot: func(path string, expectedHash common.Hash) *model.Input {
-				return &model.Input{Index: 0, SnapshotURI: &path, MachineHash: &expectedHash}
-			},
-			repositoryErr: errors.New("snapshot query failed"),
-			wantCalls:     0,
-		},
-		{
-			name: "snapshot input index cannot be incremented",
-			snapshot: func(path string, expectedHash common.Hash) *model.Input {
-				return &model.Input{Index: math.MaxUint64, SnapshotURI: &path, MachineHash: &expectedHash}
-			},
-			wantCalls: 0,
-		},
-		{
-			name: "matching hash with wrong processed input count",
-			snapshot: func(path string, expectedHash common.Hash) *model.Input {
-				return &model.Input{Index: 0, SnapshotURI: &path, MachineHash: &expectedHash}
-			},
-			candidate: func(app *model.Application, expectedHash common.Hash) *DummyMachineInstanceMock {
-				return &DummyMachineInstanceMock{
-					application: app, processedInputs: 0, hashReturn: [32]byte(expectedHash),
-				}
-			},
-			wantCalls: 1,
-		},
-		{
-			name: "manager boundary hash mismatch",
-			snapshot: func(path string, expectedHash common.Hash) *model.Input {
-				return &model.Input{Index: 0, SnapshotURI: &path, MachineHash: &expectedHash}
-			},
-			candidate: func(app *model.Application, _ common.Hash) *DummyMachineInstanceMock {
-				return &DummyMachineInstanceMock{application: app, processedInputs: 1, hashReturn: newHash(99)}
-			},
-			wantCalls:     1,
-			wantHashCalls: 1,
-		},
-		{
-			name: "manager boundary hash read error",
-			snapshot: func(path string, expectedHash common.Hash) *model.Input {
-				return &model.Input{Index: 0, SnapshotURI: &path, MachineHash: &expectedHash}
-			},
-			candidate: func(app *model.Application, expectedHash common.Hash) *DummyMachineInstanceMock {
-				return &DummyMachineInstanceMock{
-					application: app, processedInputs: 1, hashReturn: [32]byte(expectedHash),
-					hashError: errors.New("snapshot hash unavailable"),
-				}
-			},
-			wantCalls:     1,
-			wantHashCalls: 1,
-		},
-		{
-			name: "factory returns partial candidate with error",
-			snapshot: func(path string, expectedHash common.Hash) *model.Input {
-				return &model.Input{Index: 0, SnapshotURI: &path, MachineHash: &expectedHash}
-			},
-			candidate: func(app *model.Application, expectedHash common.Hash) *DummyMachineInstanceMock {
-				return &DummyMachineInstanceMock{
-					application: app, processedInputs: 1, hashReturn: [32]byte(expectedHash),
-				}
-			},
-			factoryErr: errors.New("factory failed after creating candidate"),
-			wantCalls:  1,
-		},
-	}
-
-	for i, tt := range fallbackTests {
-		s.Run(tt.name, func() {
-			require := s.Require()
-			app := newApp(82+int64(i), 1)
-			path := s.T().TempDir()
-			expectedHash := newHash(1)
-			snapshot := tt.snapshot(path, expectedHash)
-			repo := prepareRepo(app, snapshot, tt.repositoryErr)
-			require.Equal(expectedHash, configureReplay(repo, app))
-			candidate := (*DummyMachineInstanceMock)(nil)
-			if tt.candidate != nil {
-				candidate = tt.candidate(app, expectedHash)
-			}
-			template := newReplayTemplate(app)
-			factory := &MockMachineInstanceFactory{
-				Instance: template, SnapshotInstance: candidate, SnapshotErr: tt.factoryErr,
-			}
-			manager := NewMachineManager(
-				repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
-				WithInstanceFactory(factory),
-			)
-
-			require.NoError(manager.UpdateMachines(context.Background()))
-			require.Equal(tt.wantCalls, factory.SnapshotCalls)
-			require.Equal(1, factory.TemplateCalls)
-			require.Equal([]bool{false}, factory.TemplateChecks)
-			if candidate != nil {
-				require.Equal(1, candidate.closeCalls)
-				require.Equal(tt.wantHashCalls, candidate.hashCalls)
-				require.Zero(candidate.replayCalls)
-			}
-			assertTemplateReplay(require, manager, repo, app, expectedHash)
-			manager.Close()
-		})
-	}
-
-	s.Run("SnapshotFactoryNilResultFallsBackToTemplate", func() {
-		require := s.Require()
-		app := newApp(90, 1)
-		path := s.T().TempDir()
-		expectedHash := common.Hash{}
-		snapshot := &model.Input{Index: 0, SnapshotURI: &path, MachineHash: &expectedHash}
-		repo := prepareRepo(app, snapshot, nil)
-		expectedHash = configureReplay(repo, app)
-		snapshot.MachineHash = &expectedHash
-		template := newReplayTemplate(app)
-		factory := &MockMachineInstanceFactory{Instance: template, ReturnNilSnapshot: true}
-		manager := NewMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
-			WithInstanceFactory(factory),
-		)
-
-		require.NoError(manager.UpdateMachines(context.Background()))
-		require.Equal(1, factory.SnapshotCalls)
-		require.Equal(1, factory.TemplateCalls)
-		assertTemplateReplay(require, manager, repo, app, expectedHash)
-		manager.Close()
 	})
 }
 
@@ -1429,8 +1156,7 @@ func (s *MachineManagerSuite) TestTemplateFactoryResultHandling() {
 			repo := &MockMachineRepository{}
 			repo.On("ListApplications", mock.Anything, mock.Anything, mock.Anything, false).
 				Return([]*model.Application{app}, uint64(1), nil)
-			repo.On("GetLastSnapshot", mock.Anything, app.IApplicationAddress.String()).
-				Return(nil, nil).Once()
+
 			factory := &MockMachineInstanceFactory{Err: tt.factoryErr}
 			if tt.candidate != nil {
 				factory.Instance = tt.candidate
@@ -1446,7 +1172,7 @@ func (s *MachineManagerSuite) TestTemplateFactoryResultHandling() {
 				WithInstanceFactory(factory),
 			)
 
-			require.NoError(manager.UpdateMachines(context.Background()))
+			require.NoError(manager.UpdateMachines(context.Background(), nil))
 			require.Equal(1, factory.TemplateCalls)
 			require.False(manager.HasMachine(app.ID))
 			if tt.factoryErr != nil {
@@ -1466,8 +1192,6 @@ func (s *MachineManagerSuite) TestGetMachine() {
 	require := s.Require()
 
 	repo := &MockMachineRepository{}
-	repo.On("GetLastSnapshot", mock.Anything, mock.Anything).
-		Return(nil, nil)
 
 	manager := newTestMachineManager(repo, nil, false, 500)
 	machine := &DummyMachineInstanceMock{application: &model.Application{ID: 1}}
@@ -1489,8 +1213,6 @@ func (s *MachineManagerSuite) TestHasMachine() {
 	require := s.Require()
 
 	repo := &MockMachineRepository{}
-	repo.On("GetLastSnapshot", mock.Anything, mock.Anything).
-		Return(nil, nil)
 
 	manager := newTestMachineManager(repo, nil, false, 500)
 	machine := &DummyMachineInstanceMock{application: &model.Application{ID: 1}}
@@ -1509,8 +1231,6 @@ func (s *MachineManagerSuite) TestAddMachine() {
 	require := s.Require()
 
 	repo := &MockMachineRepository{}
-	repo.On("GetLastSnapshot", mock.Anything, mock.Anything).
-		Return(nil, nil)
 
 	manager := newTestMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 500)
 	machine1 := &DummyMachineInstanceMock{application: &model.Application{ID: 1}}
@@ -1578,46 +1298,9 @@ func (s *MachineManagerSuite) TestUpdateMachinesErrors() {
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		manager := newTestMachineManager(repo, testLogger, false, 500)
 
-		err := manager.UpdateMachines(context.Background())
+		err := manager.UpdateMachines(context.Background(), nil)
 		require.Error(err)
 		require.Contains(err.Error(), "db error")
-	})
-
-	s.Run("SnapshotCreationFailureFallsBackToTemplate", func() {
-		require := s.Require()
-
-		app := &model.Application{
-			ID:                  1,
-			Name:                testApplicationName,
-			IApplicationAddress: common.HexToAddress("0x1"),
-			Status:              model.ApplicationStatus_OK,
-			ExecutionParameters: model.ExecutionParameters{
-				AdvanceMaxDeadline:    100,
-				InspectMaxDeadline:    100,
-				MaxConcurrentInspects: 3,
-			},
-		}
-
-		snapshotPath := "/fake/snapshot/path"
-		snapshotInput := &model.Input{
-			Index:       2,
-			SnapshotURI: &snapshotPath,
-		}
-
-		repo := &MockMachineRepository{}
-		repo.On("ListApplications", mock.Anything, mock.Anything, mock.Anything, false).
-			Return([]*model.Application{app}, uint64(1), nil)
-		repo.On("GetLastSnapshot", mock.Anything, mock.Anything).
-			Return(snapshotInput, nil)
-		// The snapshot path doesn't exist, so it should fall back to template
-		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		mockInstance := &DummyMachineInstanceMock{application: app}
-		factory := &MockMachineInstanceFactory{Instance: mockInstance}
-		manager := newTestMachineManager(repo, testLogger, false, 500, WithInstanceFactory(factory))
-
-		err := manager.UpdateMachines(context.Background())
-		require.NoError(err)
-		require.True(manager.HasMachine(1))
 	})
 
 	s.Run("TemplateCreationFailureMarksAppFailed", func() {
@@ -1638,8 +1321,6 @@ func (s *MachineManagerSuite) TestUpdateMachinesErrors() {
 		repo := &MockMachineRepository{}
 		repo.On("ListApplications", mock.Anything, mock.Anything, mock.Anything, false).
 			Return([]*model.Application{app}, uint64(1), nil)
-		repo.On("GetLastSnapshot", mock.Anything, mock.Anything).
-			Return(nil, nil)
 
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		factory := &MockMachineInstanceFactory{Err: errors.New("machine creation failed")}
@@ -1649,7 +1330,7 @@ func (s *MachineManagerSuite) TestUpdateMachinesErrors() {
 			})).Return(nil).Once()
 		manager := newTestMachineManager(repo, testLogger, false, 500, WithInstanceFactory(factory))
 
-		err := manager.UpdateMachines(context.Background())
+		err := manager.UpdateMachines(context.Background(), nil)
 		require.NoError(err)
 		require.False(manager.HasMachine(1))
 		require.Equal(model.ApplicationStatus_Failed, app.Status)
@@ -1675,8 +1356,7 @@ func (s *MachineManagerSuite) TestUpdateMachinesErrors() {
 		repo := &MockMachineRepository{}
 		repo.On("ListApplications", mock.Anything, mock.Anything, mock.Anything, false).
 			Return([]*model.Application{app}, uint64(1), nil)
-		repo.On("GetLastSnapshot", mock.Anything, mock.Anything).
-			Return(nil, nil)
+
 		repo.replayCountError = errors.New("db connection lost")
 
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -1691,7 +1371,7 @@ func (s *MachineManagerSuite) TestUpdateMachinesErrors() {
 		realFactory := &realMachineInstanceFactory{runtimeFactory: runtimeFactory}
 		manager := NewMachineManager(repo, testLogger, false, 500, WithInstanceFactory(realFactory))
 
-		err := manager.UpdateMachines(context.Background())
+		err := manager.UpdateMachines(context.Background(), nil)
 		require.NoError(err)
 		// Machine should NOT have been added due to sync failure
 		require.False(manager.HasMachine(1))
@@ -1736,8 +1416,6 @@ func (s *MachineManagerSuite) TestApplications() {
 	require := s.Require()
 
 	repo := &MockMachineRepository{}
-	repo.On("GetLastSnapshot", mock.Anything, mock.Anything).
-		Return(nil, nil)
 
 	manager := newTestMachineManager(repo, nil, false, 500)
 
@@ -1837,16 +1515,6 @@ func (m *MockMachineRepository) HasUnpublishedEpochBeforeBlock(
 	return args.Bool(0), args.Error(1)
 }
 
-func (m *MockMachineRepository) GetLastSnapshot(
-	ctx context.Context,
-	nameOrAddress string) (*model.Input, error) {
-	args := m.Called(ctx, nameOrAddress)
-	if args.Get(0) == nil {
-		return nil, args.Error(1)
-	}
-	return args.Get(0).(*model.Input), args.Error(1)
-}
-
 func (m *MockMachineRepository) GetApplication(
 	ctx context.Context,
 	nameOrAddress string,
@@ -1872,15 +1540,15 @@ func (m *MockMachineRepository) UpdateApplicationStatus(
 // MockMachineInstanceFactory implements MachineInstanceFactory for testing.
 // It returns the same instance for every call, ignoring the app/path arguments.
 type MockMachineInstanceFactory struct {
-	Instance          MachineInstance
-	SnapshotInstance  MachineInstance
-	Err               error
-	SnapshotErr       error
-	TemplateFn        func(*model.Application) (MachineInstance, error)
-	ReturnNilSnapshot bool
-	TemplateCalls     int
-	SnapshotCalls     int
-	TemplateChecks    []bool
+	Instance MachineInstance
+
+	Err error
+
+	TemplateFn func(*model.Application) (MachineInstance, error)
+
+	TemplateCalls int
+
+	TemplateChecks []bool
 }
 
 func (f *MockMachineInstanceFactory) NewFromTemplate(
@@ -1894,27 +1562,9 @@ func (f *MockMachineInstanceFactory) NewFromTemplate(
 	return f.Instance, f.Err
 }
 
-func (f *MockMachineInstanceFactory) NewFromSnapshot(
-	_ context.Context, _ *model.Application, _ *slog.Logger,
-	_ string, _ common.Hash, _ uint64,
-) (MachineInstance, error) {
-	f.SnapshotCalls++
-	if f.ReturnNilSnapshot {
-		return nil, nil
-	}
-	if f.SnapshotErr != nil {
-		return f.SnapshotInstance, f.SnapshotErr
-	}
-	if f.SnapshotInstance != nil {
-		return f.SnapshotInstance, nil
-	}
-	return f.Instance, f.Err
-}
-
 // realMachineInstanceFactory builds real MachineInstanceImpl values using the
 // provided MachineRuntimeFactory. This lets tests exercise the real Synchronize
-// path while still mocking the machine runtime. Unlike MockMachineInstanceFactory,
-// snapshot path and hash are ignored — it always creates from the runtime factory.
+// path while still mocking the machine runtime.
 type realMachineInstanceFactory struct {
 	runtimeFactory MachineRuntimeFactory
 }
@@ -1923,16 +1573,6 @@ func (f *realMachineInstanceFactory) NewFromTemplate(
 	ctx context.Context, app *model.Application, logger *slog.Logger, _ bool,
 ) (MachineInstance, error) {
 	return NewMachineInstanceWithFactory(ctx, app, 0, logger, f.runtimeFactory)
-}
-
-func (f *realMachineInstanceFactory) NewFromSnapshot(
-	ctx context.Context, app *model.Application, logger *slog.Logger,
-	_ string, _ common.Hash, inputIndex uint64,
-) (MachineInstance, error) {
-	if inputIndex == math.MaxUint64 {
-		return nil, ErrInvalidSnapshotPoint
-	}
-	return NewMachineInstanceWithFactory(ctx, app, inputIndex+1, logger, f.runtimeFactory)
 }
 
 // ------------------------------------------------------------------------------------------------
