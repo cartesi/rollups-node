@@ -4,11 +4,12 @@
 package postgres
 
 import (
-	"context"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,26 +62,110 @@ func TestIORPublicationPagesFilterBeforeApplicationAndEpochLimits(t *testing.T) 
 	}
 }
 
-func TestInvalidOutputsRootFilterRequiresPresentUnequalRoots(t *testing.T) {
+func TestEpochOutputsRootCertificateMatchesQueries(t *testing.T) {
+	const lengthCause = "length"
+	ctx := t.Context()
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
-	app, epochs := seedProblemEpochs(t, r)
-	first := storeTestIORClaim(t, r, app, 0)
-	check := func() {
-		got, total, err := r.ListEpochs(t.Context(), app.Name, repository.EpochFilter{InvalidOutputsRoot: true},
+	app := repotest.NewApplicationBuilder().Create(ctx, t, r)
+
+	accepted := [8]byte{32, 0, 0, 0, 1, 0, 1, 2}
+	short := [8]byte{31, 0, 0, 0, 1, 0, 1, 2}
+	zero := common.Hash{}
+	other := common.Hash{1}
+	cases := []struct {
+		name       string
+		iflags     byte
+		tohost     [8]byte
+		calculated *common.Hash
+		matching   bool
+		cause      string
+	}{
+		{name: "wrong length, matching roots", iflags: 1, tohost: short, calculated: &zero, cause: lengthCause},
+		{name: "valid zero roots", iflags: 1, tohost: accepted, calculated: &zero, matching: true},
+		{name: "missing calculation", iflags: 1, tohost: accepted},
+		{name: "wrong value", iflags: 1, tohost: accepted, calculated: &other, cause: "value"},
+		{name: "wrong length and value", iflags: 1, tohost: short, calculated: &other, cause: lengthCause},
+		{name: "wrong high byte of length", iflags: 1, tohost: [8]byte{32, 0, 1, 0, 1, 0, 1, 2},
+			calculated: &zero, cause: lengthCause},
+		{name: "stopped with stale accepted tohost", tohost: accepted, calculated: &zero},
+		{name: "stopped with stale unequal root", tohost: accepted, calculated: &other},
+		{name: "manual exception", iflags: 1, tohost: [8]byte{32, 0, 0, 0, 4, 0, 1, 2}, calculated: &other},
+		{name: "wrong high byte of reason", iflags: 1, tohost: [8]byte{32, 0, 0, 0, 1, 1, 1, 2}, calculated: &other},
+		{name: "automatic command", iflags: 1, tohost: [8]byte{32, 0, 0, 0, 1, 0, 0, 2}, calculated: &other},
+		{name: "wrong device", iflags: 1, tohost: [8]byte{32, 0, 0, 0, 1, 0, 1, 1}, calculated: &other},
+		{name: "valid later epoch", iflags: 128, tohost: accepted, calculated: &zero, matching: true},
+	}
+	rows := make(map[*model.Epoch][]*model.Input, len(cases))
+	epochs := make([]*model.Epoch, len(cases))
+	for i := range cases {
+		index := uint64(i)
+		epochs[i] = repotest.NewEpochBuilder(app.ID).WithIndex(index).WithStatus(model.EpochStatus_Closed).
+			WithBlocks(index*10, index*10+9).WithInputBounds(index, index+1).Build()
+		rows[epochs[i]] = []*model.Input{
+			repotest.NewInputBuilder().WithIndex(index).WithBlockNumber(index*10 + 5).Build(),
+		}
+	}
+	require.NoError(t, r.CreateEpochsAndInputs(ctx, app.Name, rows, uint64(len(epochs))*10))
+	for i, test := range cases {
+		epoch := epochs[i]
+		proof := repotest.DummyStateProof()
+		proof.TxBufferDataBlock = zero
+		// Only bytes 8 to 15 belong to iflags_Y. A high byte alone is sufficient.
+		proof.IflagsYDataBlock = common.Hash{7: 1, 15: test.iflags, 16: 1}
+		proof.HtifTohostDataBlock = common.Hash{15: 0xff, 24: 0xff}
+		copy(proof.HtifTohostDataBlock[16:24], test.tohost[:])
+		require.NoError(t, r.StoreAdvanceResult(ctx, app.ID, &model.AdvanceResult{
+			EpochIndex: epoch.Index, InputIndex: epoch.Index, Status: model.InputCompletionStatus_Accepted, StateProof: *proof,
+		}), test.name)
+		require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, proof,
+			repotest.SnapshotBoundary(epoch.InputIndexUpperBound)), test.name)
+		if test.calculated != nil {
+			epoch.CalculatedOutputsRoot = test.calculated
+			require.NoError(t, r.StoreClaimAndProofs(ctx, epoch, nil), test.name)
+		}
+	}
+
+	all, total, err := r.ListEpochs(ctx, app.Name, repository.EpochFilter{}, repository.Pagination{}, false)
+	require.NoError(t, err)
+	require.EqualValues(t, len(cases), total)
+	require.Len(t, all, len(cases))
+	var wantPublish, wantInvalid []uint64
+	for i, test := range cases {
+		epoch := all[i]
+		require.Equal(t, uint64(i), epoch.Index)
+		require.Equal(t, test.matching, epoch.HasMatchingOutputsRoot(), test.name)
+		require.Equal(t, test.cause != "", epoch.HasInvalidOutputsRoot(), test.name)
+		require.Equal(t, test.cause, epoch.InvalidOutputsRootCause(), test.name)
+		if test.matching {
+			wantPublish = append(wantPublish, epoch.Index)
+		}
+		if test.cause != "" {
+			wantInvalid = append(wantInvalid, epoch.Index)
+		}
+	}
+
+	page, err := r.SelectClaimsToSubmitPage(ctx, repository.ClaimCursor{PublishableOnly: true}, uint64(len(cases)))
+	require.NoError(t, err)
+	published := make([]uint64, 0, len(page.Work))
+	for _, work := range page.Work {
+		published = append(published, work.Epoch.Index)
+	}
+	require.Equal(t, wantPublish, published)
+
+	checkInvalid := func() {
+		t.Helper()
+		rows, total, err := r.ListEpochs(ctx, app.Name, repository.EpochFilter{InvalidOutputsRoot: true},
 			repository.Pagination{}, false)
 		require.NoError(t, err)
-		require.EqualValues(t, 1, total)
-		require.Len(t, got, 1)
-		require.Equal(t, uint64(0), got[0].Index)
-		require.Equal(t, first.CalculatedOutputsRoot, got[0].CalculatedOutputsRoot)
-		require.True(t, got[0].HasInvalidOutputsRoot())
+		require.EqualValues(t, len(wantInvalid), total)
+		invalid := make([]uint64, 0, len(rows))
+		for _, epoch := range rows {
+			invalid = append(invalid, epoch.Index)
+		}
+		require.Equal(t, wantInvalid, invalid)
 	}
-	check() // The next INPUTS_PROCESSED row has a declared root but no calculated root.
-	require.NoError(t, r.StoreClaimAndProofs(t.Context(), epochs[1], nil))
-	check() // Matching roots are not IOR.
-	require.NoError(t, r.UpdateEpochWithAcceptedClaim(t.Context(), app.ID, 0, nil))
-	check() // Acceptance does not erase the durable mismatch.
-	all, _, err := r.ListEpochs(context.Background(), app.Name, repository.EpochFilter{}, repository.Pagination{}, false)
-	require.NoError(t, err)
-	require.Len(t, all, 3, "default discovery does not apply the mismatch filter")
+	checkInvalid()
+	// The chain can accept a wrong length. The local verdict remains visible.
+	require.NoError(t, r.UpdateEpochWithAcceptedClaim(ctx, app.ID, wantInvalid[0], nil))
+	checkInvalid()
 }

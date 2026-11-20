@@ -1052,7 +1052,8 @@ func (r *PostgresRepository) ListEpochs(
 		conditions = append(conditions, table.Epoch.LastBlock.LT(uint64Expr(*f.BeforeBlock)))
 	}
 	if f.InvalidOutputsRoot {
-		conditions = append(conditions, table.Epoch.CalculatedOutputsRoot.NOT_EQ(table.Epoch.TxBufferDataBlock))
+		domain, matches := epochOutputsRootExpressions()
+		conditions = append(conditions, domain.AND(postgres.NOT(matches)))
 	}
 	if f.HasTournament != nil {
 		if *f.HasTournament {

@@ -20,22 +20,36 @@ import (
 
 const invalidRootsCase = "IOR"
 
-func TestPRTFinalIORCanJoinWithoutSettlement(t *testing.T) {
+var prtUncertifiedSources = []struct {
+	name    string
+	set     func(*model.Epoch)
+	missing bool
+}{
+	{name: "different root value", set: func(epoch *model.Epoch) {
+		epoch.CalculatedOutputsRoot = new(common.HexToHash("0xbad"))
+	}},
+	{name: "wrong length with equal roots", set: func(epoch *model.Epoch) {
+		tohost := *epoch.HtifTohostDataBlock
+		tohost[16] = 31
+		epoch.HtifTohostDataBlock = &tohost
+	}},
+	{name: "stop with an accepted header and equal roots", set: func(epoch *model.Epoch) {
+		epoch.IflagsYDataBlock = new(common.Hash)
+	}},
+	{name: "unknown source", set: func(epoch *model.Epoch) {
+		epoch.CalculatedOutputsRoot = nil
+	}, missing: true},
+}
+
+func TestPRTUncertifiedResultCanJoinWithCompleteEvidence(t *testing.T) {
 	for _, kind := range []actionKind{joinTournament, stageTournament, acceptTournament} {
-		for _, missing := range []bool{false, true} {
-			name := invalidRootsCase
-			if missing {
-				name = "unknown source"
-			}
-			t.Run(actionName(kind)+"/"+name, func(t *testing.T) {
+		for _, source := range prtUncertifiedSources {
+			t.Run(actionName(kind)+"/"+source.name, func(t *testing.T) {
 				f, held, _ := preparePRTAction(t, kind)
-				f.epoch.CalculatedOutputsRoot = new(common.HexToHash("0xbad"))
-				if missing {
-					f.epoch.CalculatedOutputsRoot = nil
-				}
+				source.set(f.epoch)
 				call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
 				switch {
-				case missing:
+				case source.missing:
 					require.ErrorIs(t, err, txsender.ErrInconclusive)
 					require.Nil(t, call)
 				case kind == joinTournament:
@@ -50,7 +64,7 @@ func TestPRTFinalIORCanJoinWithoutSettlement(t *testing.T) {
 				// A synthetic retained consumer fixture also rejects inadequate source evidence.
 				eligibility, checkErr := f.d.Recheck(t.Context(), f.block, held.Key)
 				switch {
-				case missing:
+				case source.missing:
 					require.ErrorIs(t, checkErr, txsender.ErrInconclusive)
 				case kind == joinTournament:
 					require.NoError(t, checkErr)
@@ -59,7 +73,7 @@ func TestPRTFinalIORCanJoinWithoutSettlement(t *testing.T) {
 					require.NoError(t, checkErr)
 					require.Equal(t, txsender.Obsolete, eligibility)
 				}
-				if missing || kind != joinTournament {
+				if source.missing || kind != joinTournament {
 					require.Empty(t, f.backend.published)
 				}
 				require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
@@ -68,14 +82,10 @@ func TestPRTFinalIORCanJoinWithoutSettlement(t *testing.T) {
 	}
 }
 
-func TestPRTFinalReloadRefusesIORAndUnknownSettlement(t *testing.T) {
+func TestPRTFinalReloadRefusesUncertifiedSettlement(t *testing.T) {
 	for _, kind := range []actionKind{stageTournament, acceptTournament} {
-		for _, missing := range []bool{false, true} {
-			name := invalidRootsCase
-			if missing {
-				name = "unknown source"
-			}
-			t.Run(actionName(kind)+"/"+name, func(t *testing.T) {
+		for _, source := range prtUncertifiedSources {
+			t.Run(actionName(kind)+"/"+source.name, func(t *testing.T) {
 				f, _, _ := preparePRTAction(t, kind)
 				reads := 0
 				f.repo.deploymentCompletion = func(ctx context.Context, key repository.DeploymentIdentity, index uint64) (
@@ -86,10 +96,7 @@ func TestPRTFinalReloadRefusesIORAndUnknownSettlement(t *testing.T) {
 					row, err := f.repo.GetDeploymentAdmissionState(ctx, key)
 					require.NoError(t, err)
 					current := *completion.Epoch
-					current.CalculatedOutputsRoot = new(common.HexToHash("0xbad"))
-					if missing {
-						current.CalculatedOutputsRoot = nil
-					}
+					source.set(&current)
 					completion.Epoch = &current
 					reads++
 					return &repository.DeploymentCompletionState{Completion: completion, Deployment: row}, nil
@@ -97,7 +104,7 @@ func TestPRTFinalReloadRefusesIORAndUnknownSettlement(t *testing.T) {
 				// This rejection fixture simulates an incomplete or invalid final read, not a mutable canonical result.
 				call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
 				require.Nil(t, call)
-				if missing {
+				if source.missing {
 					require.ErrorIs(t, err, txsender.ErrInconclusive)
 				} else {
 					require.ErrorIs(t, err, txsender.ErrIneligible)
