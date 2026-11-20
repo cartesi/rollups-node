@@ -540,13 +540,15 @@ func (r *PostgresRepository) nextClaimApplication(
 // suffix with no permitted epoch. The domain rechecks the coherent source
 // before signing and again before POST.
 func claimPublicationCondition() postgres.BoolExpression {
+	domain, matches := epochOutputsRootExpressions()
 	return table.Application.Status.IN(enum.ApplicationStatus.Ok, enum.ApplicationStatus.GuestException,
 		enum.ApplicationStatus.MachineHalted, enum.ApplicationStatus.McycleOverflow,
 		enum.ApplicationStatus.UnexpectedYield, enum.ApplicationStatus.InvalidOutputsRoot).
 		AND(table.Application.ForecloseBlock.EQ(uint64Expr(0))).
 		AND(table.Application.ProblemEpochIndex.IS_NULL().AND(table.Application.Status.EQ(enum.ApplicationStatus.Ok)).
 			OR(table.Epoch.Index.LT(table.Application.ProblemEpochIndex))).
-		AND(table.Epoch.CalculatedOutputsRoot.EQ(table.Epoch.TxBufferDataBlock))
+		AND(domain).
+		AND(matches)
 }
 
 func claimWindowRows(

@@ -18,7 +18,7 @@ func KeccakStateProof(outputsRoot common.Hash) StateProof {
 		iflagsYDataBlockAddress    uint64 = 0x300
 		htifTohostDataBlockAddress uint64 = 0x320
 		txBufferDataBlockAddress          = 0x60800000
-		acceptedHtifTohost         uint64 = 2<<56 | 1<<48 | 1<<32
+		acceptedHtifTohost         uint64 = 2<<56 | 1<<48 | 1<<32 | 32
 	)
 	var iflagsYDataBlock common.Hash
 	binary.LittleEndian.PutUint64(iflagsYDataBlock[8:], 1)

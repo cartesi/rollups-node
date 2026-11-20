@@ -208,7 +208,9 @@ func rootValidationFixture() (*Mockrepo, *Service, *model.Application, *model.Ep
 	epoch := &model.Epoch{
 		ApplicationID: app.ID, Index: 0, VirtualIndex: 0, FirstBlock: 0, LastBlock: 9,
 		Status: model.EpochStatus_InputsProcessed, MachineHash: &app.TemplateHash,
-		TxBufferDataBlock: &validator.pristineRootHash,
+		TxBufferDataBlock:   &validator.pristineRootHash,
+		IflagsYDataBlock:    new(common.Hash{8: 1}),
+		HtifTohostDataBlock: new(common.Hash{16: 32, 20: 1, 22: 1, 23: 2}),
 	}
 	repo.application = app
 	return repo, validator, app, epoch
@@ -234,7 +236,8 @@ func TestValidateNoOutputSuccessorCarriesCalculatedRoot(t *testing.T) {
 			epoch.InputIndexLowerBound = 1
 			bad := common.HexToHash("0xbad")
 			previous := &model.Epoch{ApplicationID: app.ID, Index: 0, VirtualIndex: 0,
-				MachineHash: epoch.MachineHash, TxBufferDataBlock: &bad, CalculatedOutputsRoot: &validator.pristineRootHash}
+				MachineHash: epoch.MachineHash, TxBufferDataBlock: &bad, CalculatedOutputsRoot: &validator.pristineRootHash,
+				IflagsYDataBlock: epoch.IflagsYDataBlock, HtifTohostDataBlock: epoch.HtifTohostDataBlock}
 			require.True(t, previous.HasInvalidOutputsRoot())
 			reads := 1
 			var input *model.Input
