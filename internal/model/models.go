@@ -5,6 +5,7 @@ package model
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -768,17 +769,63 @@ type Epoch struct {
 	UpdatedAt             time.Time       `json:"updated_at"`
 }
 
-// HasMatchingOutputsRoot requires a calculated root and the same declared root.
-func (e *Epoch) HasMatchingOutputsRoot() bool {
-	return e.CalculatedOutputsRoot != nil && e.TxBufferDataBlock != nil &&
-		*e.CalculatedOutputsRoot == *e.TxBufferDataBlock
+const (
+	// Register offsets within the 32-byte state proof data blocks.
+	epochIflagsYOffset = 8
+	epochTohostOffset  = 16
+	// HTIF device yield (2), command manual (1), and reason RX_ACCEPTED (1).
+	acceptedManualYieldHeader = 0x02010001
+)
+
+// Settles reports whether the epoch's final machine state has the yield
+// required by the consensus contracts.
+func (e *Epoch) Settles() bool {
+	return e.IflagsYDataBlock != nil && e.HtifTohostDataBlock != nil &&
+		binary.LittleEndian.Uint64(e.IflagsYDataBlock[epochIflagsYOffset:]) != 0 &&
+		binary.LittleEndian.Uint32(e.HtifTohostDataBlock[epochTohostOffset+4:]) == acceptedManualYieldHeader
 }
 
-// HasInvalidOutputsRoot identifies a declared root that differs from local outputs.
-// Missing local computation is not evidence of an invalid declaration.
+// DeclaredOutputsRootLength reads the length in the final HTIF header, if present.
+func (e *Epoch) DeclaredOutputsRootLength() (uint32, bool) {
+	if e.HtifTohostDataBlock == nil {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint32(e.HtifTohostDataBlock[epochTohostOffset:]), true
+}
+
+// HasMatchingOutputsRoot reports whether the epoch meets the local outputs
+// root requirements for settlement.
+func (e *Epoch) HasMatchingOutputsRoot() bool {
+	cause, computedAndSettling := e.outputsRootVerdict()
+	return computedAndSettling && cause == ""
+}
+
+// HasInvalidOutputsRoot reports a length or value failure for a computed
+// epoch whose state permits settlement.
 func (e *Epoch) HasInvalidOutputsRoot() bool {
-	return e.CalculatedOutputsRoot != nil && e.TxBufferDataBlock != nil &&
-		*e.CalculatedOutputsRoot != *e.TxBufferDataBlock
+	return e.InvalidOutputsRootCause() != ""
+}
+
+// InvalidOutputsRootCause returns "length" or "value" for a computed epoch
+// that fails the local outputs root rule. An empty cause gives no verdict
+// by itself.
+func (e *Epoch) InvalidOutputsRootCause() string {
+	cause, _ := e.outputsRootVerdict()
+	return cause
+}
+
+func (e *Epoch) outputsRootVerdict() (cause string, computedAndSettling bool) {
+	if e.CalculatedOutputsRoot == nil || e.TxBufferDataBlock == nil || !e.Settles() {
+		return "", false
+	}
+	length, _ := e.DeclaredOutputsRootLength()
+	if length != common.HashLength {
+		return "length", true
+	}
+	if *e.CalculatedOutputsRoot != *e.TxBufferDataBlock {
+		return "value", true
+	}
+	return "", true
 }
 
 func (e *Epoch) MarshalJSON() ([]byte, error) {
