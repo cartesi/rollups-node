@@ -97,6 +97,19 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 			errs = append(errs, err)
 			continue
 		}
+		if err := s.snapshots.Release(ctx, app); err != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return false, errors.Join(append(errs, ctx.Err())...)
+			}
+			s.Logger.Error("Snapshot retention deferred", "application", app.Name,
+				"address", app.IApplicationAddress, "phase", "retention", "error", err)
+			// Retention can invalidate preparation in this same tick. Resolve
+			// an uncertain catalog or public rename before touching the machine.
+			if err := s.prepareSnapshots(ctx, app); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
 
 		hadWork, err := s.stepApp(ctx, app)
 		if err != nil {

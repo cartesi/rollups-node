@@ -22,6 +22,7 @@ type snapshotWriter interface {
 	Prepare(context.Context, *model.Application) error
 	Publish(context.Context, *model.Application, uint64, common.Hash, func(context.Context, string) error) (string, error)
 	Verify(context.Context, *model.Application, repository.SnapshotReference) error
+	Release(context.Context, *model.Application) error
 	Invalidate(int64)
 }
 

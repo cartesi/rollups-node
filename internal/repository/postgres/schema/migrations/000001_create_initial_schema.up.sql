@@ -409,6 +409,8 @@ CREATE TABLE "epoch"
 
 CREATE INDEX "epoch_last_block_idx" ON "epoch"("application_id", "last_block");
 CREATE INDEX "epoch_status_idx" ON "epoch"("application_id", "status");
+CREATE INDEX "epoch_accepted_snapshot_idx" ON "epoch"("application_id", "index")
+    WHERE "status" = 'CLAIM_ACCEPTED';
 -- Seek an unvalidated predecessor without scanning a future suffix.
 CREATE INDEX "epoch_unvalidated_idx" ON "epoch"("application_id", "first_block")
     WHERE NOT "claim_validated";

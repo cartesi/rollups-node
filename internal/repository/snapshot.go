@@ -14,6 +14,7 @@ import (
 var (
 	ErrSnapshotReferenceChanged = errors.New("snapshot reference changed")
 	ErrSnapshotBoundaryRequired = errors.New("epoch requires a registered snapshot boundary")
+	ErrSnapshotReleaseUncertain = errors.New("snapshot release commit outcome is unknown")
 )
 
 // SnapshotProofRootMismatch reports disagreement with the canonical input or template.
@@ -60,4 +61,6 @@ type SnapshotRepository interface {
 	SnapshotReader
 	SnapshotCadence(ctx context.Context, appID int64, epochIndex uint64) (SnapshotCadence, error)
 	WithSnapshotReferences(ctx context.Context, appID int64, reconcile func(map[uint64]string) error) error
+	SnapshotReleaseReference(ctx context.Context, appID int64) (*SnapshotReference, error)
+	ReleaseSnapshots(ctx context.Context, appID int64, reference SnapshotReference) ([]SnapshotBoundary, error)
 }
