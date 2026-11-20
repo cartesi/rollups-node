@@ -115,18 +115,11 @@ func WithInstanceFactory(f MachineInstanceFactory) Option {
 	return func(m *MachineManager) { m.instanceFactory = f }
 }
 
-func snapshotProcessedInputs(app *model.Application, snapshot *model.Input) (uint64, error) {
+func snapshotProcessedInputs(snapshot *model.Input) (uint64, error) {
 	if snapshot.Index == math.MaxUint64 {
 		return 0, fmt.Errorf("%w: snapshot input index cannot be incremented", ErrInvalidSnapshotPoint)
 	}
-	processedInputs := snapshot.Index + 1
-	if processedInputs > app.ProcessedInputs {
-		return 0, fmt.Errorf(
-			"%w: snapshot represents %d processed inputs, application has %d",
-			ErrInvalidSnapshotPoint, processedInputs, app.ProcessedInputs,
-		)
-	}
-	return processedInputs, nil
+	return snapshot.Index + 1, nil
 }
 
 func closeMachineCandidate(
@@ -171,7 +164,7 @@ func (m *MachineManager) tryLoadSnapshotInstance(
 		return nil
 	}
 
-	expectedProcessedInputs, err := snapshotProcessedInputs(app, snapshot)
+	expectedProcessedInputs, err := snapshotProcessedInputs(snapshot)
 	if err != nil {
 		snapshotLogger.Warn(
 			"Snapshot input is not a valid application starting point; falling back to template",
@@ -373,12 +366,12 @@ func (m *MachineManager) UpdateMachines(ctx context.Context) error {
 		// Canonical verification is the normal reconstruction policy: replay all
 		// completed inputs after the candidate's starting point and compare each
 		// status, exception payload, machine root, and cumulative outputs root.
-		_, err = m.replayRun(ctx, m.repository, instance, replay.Options{
-			Application:      app,
-			FromInput:        instance.ProcessedInputs(),
-			ToInputExclusive: app.ProcessedInputs,
-			BatchSize:        m.inputBatchSize,
-			Verification:     repository.ReplayVerificationCanonical,
+		replayed, err := m.replayRun(ctx, m.repository, instance, replay.Options{
+			Application:  app,
+			FromInput:    instance.ProcessedInputs(),
+			ToHead:       true,
+			BatchSize:    m.inputBatchSize,
+			Verification: repository.ReplayVerificationCanonical,
 		})
 		if err != nil {
 			var appPersistenceErr error
@@ -399,6 +392,12 @@ func (m *MachineManager) UpdateMachines(ctx context.Context) error {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return errors.Join(persistenceErr, ctxErr)
 			}
+			continue
+		}
+
+		if replayed.Terminal {
+			// The terminal input may have committed after the application list was read.
+			closeMachineCandidate(appLogger, instance, "Failed to close machine after terminal replay")
 			continue
 		}
 
