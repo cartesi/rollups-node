@@ -174,6 +174,12 @@ func (s *AdvancerSuite) TestSnapshotCadenceStartsAtFirstInputOfEpoch() {
 	s.Equal(uint64(4), processed)
 	s.False(terminal)
 	s.Equal([]uint64{5, 7}, writer.positions)
+	s.Require().Len(env.repo.StoredResults, 4)
+	s.Require().NotNil(env.repo.StoredResults[0].SnapshotGapInputs)
+	s.Equal(uint64(2), *env.repo.StoredResults[0].SnapshotGapInputs)
+	for _, result := range env.repo.StoredResults[1:] {
+		s.Nil(result.SnapshotGapInputs)
+	}
 	s.Nil(env.repo.StoredResults[0].SnapshotURI)
 	s.Equal("boundary/5", *env.repo.StoredResults[1].SnapshotURI)
 	s.Nil(env.repo.StoredResults[2].SnapshotURI)
@@ -272,6 +278,34 @@ func (s *AdvancerSuite) TestEpochSnapshotVerificationPreservesOrFencesApplicatio
 			}
 		})
 	}
+}
+
+func (s *AdvancerSuite) TestRegisteredSnapshotRootDisagreementStopsBeforeOpeningImage() {
+	env := s.setupOneApp()
+	writer := enableSnapshotTest(env, 0)
+	app := env.app.Application
+	app.Status = model.ApplicationStatus_OK
+	app.ProcessedInputs, env.app.processedInputs = 2, 2
+	proofRoot := env.app.StateProofReturn.MachineHash
+	registeredRoot := proofRoot
+	registeredRoot[0] ^= 1
+	env.repo.TestSnapshotReferences = map[uint64]repository.SnapshotReference{
+		2: {SnapshotBoundary: repository.SnapshotBoundary{URI: positionTwoURI, Position: 2}, MachineHash: registeredRoot},
+	}
+	epoch := &model.Epoch{ApplicationID: app.ID, Index: 4, Status: model.EpochStatus_Closed,
+		InputIndexLowerBound: 1, InputIndexUpperBound: 2}
+
+	err := env.service.finalizeEpoch(s.T().Context(), app, epoch)
+
+	var mismatch *repository.SnapshotProofRootMismatch
+	s.Require().ErrorAs(err, &mismatch)
+	s.Equal(proofRoot, mismatch.Proof)
+	s.Equal(registeredRoot, mismatch.Canonical)
+	s.Equal(model.ApplicationStatus_Corrupted, env.repo.LastApplicationStatus)
+	s.Equal(1, env.mm.Map[app.ID].closeCalls)
+	s.Empty(writer.verified)
+	s.Empty(writer.positions)
+	s.Zero(env.repo.EpochInputsProcessedCount)
 }
 
 func (s *AdvancerSuite) TestForeclosureRaceSkipsStaleEpochPageForOnlyThatApplication() {
