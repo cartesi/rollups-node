@@ -140,9 +140,12 @@ func TestClaimEventScansMatchCurrentEpochAfterLaterEpochFirst(t *testing.T) {
 				var matches, complete bool
 				switch name {
 				case "ClaimAccepted":
-					_, current, _, err := cb.findClaimAcceptedEventAndSucc(t.Context(), app, epoch, epoch.LastBlock+1, 100)
+					_, current, covering, err := cb.findClaimAcceptedEventAndSucc(t.Context(), app, epoch, epoch.LastBlock+1, 100)
 					require.NoError(t, err)
 					require.NotNil(t, current)
+					require.NotNil(t, covering)
+					require.Equal(t, uint64(30), covering.LastProcessedBlockNumber.Uint64())
+					require.Equal(t, uint64(40), covering.Raw.BlockNumber)
 					lastBlock = current.LastProcessedBlockNumber
 					currentRoot, eventBlock = current.OutputsMerkleRoot, current.Raw.BlockNumber
 					matches, complete = claimAcceptedEventMatches(app, epoch, current)

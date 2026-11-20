@@ -24,8 +24,11 @@ func (s *Service) warnZeroStagingPeriod(app *Application) {
 	if _, warned := s.zeroStagingWarnings[app.ID]; warned {
 		return
 	}
+	if s.zeroStagingWarnings == nil {
+		s.zeroStagingWarnings = make(map[int64]struct{})
+	}
 	s.zeroStagingWarnings[app.ID] = struct{}{}
-	s.Logger.Warn("Application has no claim staging delay; without sentries, a staged result can be accepted immediately",
-		"application", app.Name, "address", app.IApplicationAddress,
-		"claim_staging_period", app.ClaimStagingPeriod)
+	s.Logger.Warn("The claim staging period is zero. A claim can be accepted in its staging block, without a guardian reaction window.",
+		"condition", "zero_claim_staging_period", "application", app.Name, "address", app.IApplicationAddress,
+		"consensus", app.ConsensusType, "claim_staging_period", app.ClaimStagingPeriod)
 }

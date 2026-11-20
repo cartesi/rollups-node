@@ -6,6 +6,7 @@ package model
 import (
 	"encoding/binary"
 	"encoding/json"
+	"strconv"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -66,6 +67,16 @@ func TestEpochOutputsRootPresenceAndComparison(t *testing.T) {
 			require.Equal(t, test.matching, epoch.HasMatchingOutputsRoot())
 			require.Equal(t, test.cause, epoch.InvalidOutputsRootCause())
 			require.Equal(t, test.cause != "", epoch.HasInvalidOutputsRoot())
+			encoded, err := json.Marshal(epoch)
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(encoded, &fields))
+			require.Contains(t, fields, "invalid_outputs_root")
+			expected := "null"
+			if test.cause != "" {
+				expected = strconv.Quote(test.cause)
+			}
+			require.JSONEq(t, expected, string(fields["invalid_outputs_root"]))
 		})
 	}
 }

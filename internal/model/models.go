@@ -840,6 +840,7 @@ func (e *Epoch) MarshalJSON() ([]byte, error) {
 		InputIndexUpperBound string  `json:"input_index_upper_bound"`
 		StagedAtBlock        *string `json:"staged_at_block"`
 		VirtualIndex         string  `json:"virtual_index"`
+		InvalidOutputsRoot   *string `json:"invalid_outputs_root"`
 		*Alias
 	}{
 		Index:                fmt.Sprintf("0x%x", e.Index),
@@ -853,6 +854,9 @@ func (e *Epoch) MarshalJSON() ([]byte, error) {
 	if e.StagedAtBlock != nil {
 		s := fmt.Sprintf("0x%x", *e.StagedAtBlock)
 		aux.StagedAtBlock = &s
+	}
+	if cause := e.InvalidOutputsRootCause(); cause != "" {
+		aux.InvalidOutputsRoot = &cause
 	}
 	return json.Marshal(aux)
 }

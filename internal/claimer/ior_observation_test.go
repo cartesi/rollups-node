@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math/big"
 	"testing"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/txsender"
@@ -20,10 +21,12 @@ import (
 )
 
 const (
-	claimerIORStage         = "ior_result_staged"
-	claimerIORAccepted      = "ior_result_accepted"
-	claimerIORObservedBlock = uint64(100)
-	claimerIORRootState     = "IOR"
+	claimerIORInputsFinalized = "ior_inputs_finalized"
+	claimerIORStage           = "ior_result_staged"
+	claimerIORAccepted        = "ior_result_accepted"
+	claimerIORObservedBlock   = uint64(100)
+	claimerIORRootState       = "IOR"
+	claimerHealthyRootState   = "healthy"
 )
 
 func claimerIORRecords(t *testing.T, logs *bytes.Buffer, condition string) []map[string]any {
@@ -42,7 +45,7 @@ func claimerIORRecords(t *testing.T, logs *bytes.Buffer, condition string) []map
 
 func TestIORSubmittedClaimObservationReportsVerifiedStage(t *testing.T) {
 	for _, invalid := range []bool{false, true} {
-		t.Run(map[bool]string{false: "healthy", true: "invalid root"}[invalid], func(t *testing.T) {
+		t.Run(map[bool]string{false: claimerHealthyRootState, true: "invalid root"}[invalid], func(t *testing.T) {
 			s, repo, chain := newServiceMock(t)
 			var logs bytes.Buffer
 			s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
@@ -114,7 +117,8 @@ func TestIORStoredStageObservationPrecedesWaitAndReaderReturns(t *testing.T) {
 					Return(app.IConsensusAddress, nil).Times(iterations * len(epochs))
 				for range iterations {
 					for _, epoch := range epochs {
-						_, result, done := s.stagedClaimReadyForAccept(t.Context(), app, epoch, new(big.Int).SetUint64(block))
+						work := claimWork{app: app, epoch: epoch}
+						_, result, done := s.stagedClaimReadyForAccept(t.Context(), work, new(big.Int).SetUint64(block))
 						require.True(t, done)
 						require.NoError(t, result.err)
 						require.Zero(t, result.progress)
@@ -137,7 +141,7 @@ func TestIORStoredStageObservationPrecedesWaitAndReaderReturns(t *testing.T) {
 func TestIORClaimStatusDiagnosticsRequireSuccessfulProjection(t *testing.T) {
 	const stagedAt = uint64(80)
 	for _, accepted := range []bool{false, true} {
-		for _, rootState := range []string{"healthy", claimerIORRootState, "unknown"} {
+		for _, rootState := range []string{claimerHealthyRootState, claimerIORRootState, "unknown"} {
 			for _, writeFails := range []bool{false, true} {
 				name := "stage/" + rootState
 				if accepted {
@@ -230,15 +234,217 @@ func TestIORStoredStageDiagnosticsFollowChangedBlock(t *testing.T) {
 				Return(app.IConsensusAddress, nil).Times(len(stages))
 			for index, stagedAt := range stages {
 				epoch.StagedAtBlock = new(stagedAt)
-				_, result, _ := s.stagedClaimReadyForAccept(t.Context(), app, epoch,
+				_, result, _ := s.stagedClaimReadyForAccept(t.Context(), claimWork{app: app, epoch: epoch},
 					new(big.Int).SetUint64(claimerIORObservedBlock))
 				require.NoError(t, result.err)
 				records := claimerIORRecords(t, &logs, claimerIORStage)
+				if foreclosed {
+					require.Empty(t, records, "foreclosure ends the stage alarm")
+					continue
+				}
 				require.Len(t, records, counts[index], "same block stays quiet; a newly observed staging block reports")
 				require.Equal(t, float64(stagedAt), records[len(records)-1]["staged_at_block"])
 				require.Equal(t, float64(app.ForecloseBlock), records[len(records)-1]["foreclose_block"])
 			}
 			chain.AssertExpectations(t)
 		})
+	}
+}
+
+func TestIORStageRepeatsUntilCoveringAcceptance(t *testing.T) {
+	s, repo, chain := newServiceMock(t)
+	s.defaultBlock = model.DefaultBlock_Finalized
+	var logs bytes.Buffer
+	s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	app := makeApplication()
+	app.ClaimStagingPeriod = 30
+	epoch := makeStagedEpoch(app, 3, 80)
+	epoch.HtifTohostDataBlock[16] = 31
+	head := new(big.Int).SetUint64(claimerIORObservedBlock)
+
+	s.reportStagedIOR(app, epoch, 80, "stored", head.Uint64())
+	s.reportStagedIOR(app, epoch, 80, "stored", head.Uint64())
+	require.Len(t, claimerIORRecords(t, &logs, claimerIORStage), 1)
+	key := iorStageKey{app.ID, epoch.Index}
+	s.iorStages[key] = iorStageNotice{block: 80, reportedAt: time.Now().Add(-30 * time.Second)}
+	s.reportStagedIOR(app, epoch, 80, "stored", head.Uint64())
+	records := claimerIORRecords(t, &logs, claimerIORStage)
+	require.Len(t, records, 2)
+	require.Equal(t, "110", records[1]["acceptance_from_contract_block"])
+	require.Equal(t, "length", records[1]["cause"])
+
+	later := makeAcceptedEvent(app, makeComputedEpoch(app, epoch.Index+1))
+	later.Raw.BlockNumber = head.Uint64() - 1
+	ref := txsender.BlockRef{Number: head.Uint64(), Hash: deliveryHeader(head.Uint64()).Hash()}
+	chain.On("getConsensusAddress", mock.Anything, app, head).Return(app.IConsensusAddress, nil).Twice()
+	chain.On("claimReference", mock.Anything, head.Uint64()).Return(ref, nil).Once()
+	chain.On("getClaimStatus", mock.Anything, app, epoch, head).
+		Return(makeClaimStatus(claimStatusStaged, epoch, 80), nil).Once()
+	chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, head.Uint64()).
+		Return(&iconsensus.IConsensus{}, (*iconsensus.IConsensusClaimAccepted)(nil), later, nil).Once()
+	chain.On("checkClaimReference", mock.Anything, ref).Return(nil).Twice()
+	got := s.processAcceptedClaimEvent(t.Context(), claimWork{app: app, epoch: epoch}, head)
+	require.NoError(t, got.err)
+	require.Zero(t, got.progress)
+	require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
+	records = claimerIORRecords(t, &logs, claimerIORInputsFinalized)
+	require.Len(t, records, 1)
+	require.Equal(t, float64(epoch.Index), records[0]["epoch_index"])
+	require.Equal(t, float64(later.LastProcessedBlockNumber.Uint64()), records[0]["accepted_last_block"])
+	s.reportCoveredIOR(app, epoch, later, head.Uint64())
+	s.reportStagedIOR(app, epoch, 80, "stored", head.Uint64())
+	require.Len(t, claimerIORRecords(t, &logs, claimerIORInputsFinalized), 1)
+	require.Len(t, claimerIORRecords(t, &logs, claimerIORStage), 2)
+	repo.AssertNotCalled(t, "UpdateEpochWithAcceptedClaim", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+
+	// The original claim can still be accepted after the later window covered its inputs.
+	own := makeAcceptedEvent(app, epoch)
+	own.Raw.BlockNumber = *epoch.StagedAtBlock + app.ClaimStagingPeriod
+	newHead := new(big.Int).SetUint64(own.Raw.BlockNumber)
+	newRef := txsender.BlockRef{Number: newHead.Uint64(), Hash: deliveryHeader(newHead.Uint64()).Hash()}
+	chain.On("getConsensusAddress", mock.Anything, app, newHead).Return(app.IConsensusAddress, nil).Once()
+	chain.On("claimReference", mock.Anything, newHead.Uint64()).Return(newRef, nil).Once()
+	chain.On("getClaimStatus", mock.Anything, app, epoch, newHead).
+		Return(makeClaimStatus(claimStatusAccepted, epoch, 80), nil).Once()
+	chain.On("checkClaimReference", mock.Anything, ref).Return(nil).Once()
+	chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, epoch, head.Uint64()+1, newHead.Uint64()).
+		Return(&iconsensus.IConsensus{}, own, (*iconsensus.IConsensusClaimAccepted)(nil), nil).Once()
+	chain.On("checkClaimReference", mock.Anything, newRef).Return(nil).Once()
+	repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, epoch.Index, &own.Raw.TxHash).Return(nil).Once()
+	got = s.processAcceptedClaimEvent(t.Context(), claimWork{app: app, epoch: epoch}, newHead)
+	require.NoError(t, got.err)
+	require.Equal(t, 1, got.progress)
+	records = claimerIORRecords(t, &logs, claimerIORAccepted)
+	require.Len(t, records, 1)
+	require.Equal(t, "Accepted invalid outputs-root result.", records[0]["msg"])
+	require.Len(t, claimerIORRecords(t, &logs, claimerIORInputsFinalized), 1)
+	require.Empty(t, s.iorStages)
+	repo.AssertExpectations(t)
+	chain.AssertExpectations(t)
+}
+
+func TestIORForeclosureEndsStageNoticeAfterProjection(t *testing.T) {
+	s, repo, _ := newServiceMock(t)
+	var logs bytes.Buffer
+	s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	app := makeApplication()
+	epoch := makeStagedEpoch(app, 3, 80)
+	epoch.HtifTohostDataBlock[16] = 31
+	s.reportStagedIOR(app, epoch, 80, "stored", 90)
+	app.ForecloseBlock = 95
+
+	writeErr := errors.New("foreclosure projection unavailable")
+	repo.On("UpdateEpochWithForeclosedClaim", mock.Anything, app.ID, epoch.Index).Return(writeErr).Once()
+	require.ErrorIs(t, s.forecloseClaim(t.Context(), app, epoch, 100, "test"), writeErr)
+	require.Empty(t, claimerIORRecords(t, &logs, "ior_result_foreclosed"))
+
+	repo.On("UpdateEpochWithForeclosedClaim", mock.Anything, app.ID, epoch.Index).Return(nil).Once()
+	require.NoError(t, s.forecloseClaim(t.Context(), app, epoch, 100, "test"))
+	records := claimerIORRecords(t, &logs, "ior_result_foreclosed")
+	require.Len(t, records, 1)
+	require.Equal(t, float64(95), records[0]["foreclose_block"])
+	require.Empty(t, claimerIORRecords(t, &logs, claimerIORInputsFinalized))
+	require.Empty(t, s.iorStages)
+	s.reportStagedIOR(app, epoch, 80, "stored", 100)
+	require.Len(t, claimerIORRecords(t, &logs, claimerIORStage), 1)
+	repo.AssertExpectations(t)
+}
+
+func TestClaimObserverWarnsOnceForZeroStagingPeriod(t *testing.T) {
+	observer, _, _, app := observerFixture(t)
+	var logs bytes.Buffer
+	observer.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	app.ClaimStagingPeriod = 0
+	observer.warnZeroStagingPeriod(app)
+	observer.warnZeroStagingPeriod(app)
+	app.ClaimStagingPeriod = 1
+	observer.warnZeroStagingPeriod(app)
+	records := claimerIORRecords(t, &logs, "zero_claim_staging_period")
+	require.Len(t, records, 1)
+	require.Equal(t, "WARN", records[0]["level"])
+	require.Equal(t, float64(0), records[0]["claim_staging_period"])
+}
+
+func TestIORAcceptanceCannotCloseNoticeWithoutCoherentReference(t *testing.T) {
+	for _, laterWindow := range []bool{false, true} {
+		name := "different result for the same epoch"
+		if laterWindow {
+			name = "later window"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, repo, chain := newServiceMock(t)
+			s.defaultBlock = model.DefaultBlock_Finalized
+			var logs bytes.Buffer
+			s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			app := makeApplication()
+			epoch := makeStagedEpoch(app, 3, 80)
+			epoch.HtifTohostDataBlock[16] = 31
+			head := new(big.Int).SetUint64(claimerIORObservedBlock)
+			ref := txsender.BlockRef{Number: head.Uint64(), Hash: deliveryHeader(head.Uint64()).Hash()}
+			event := makeAcceptedEvent(app, epoch)
+			event.Raw.BlockNumber = head.Uint64() - 1
+			event.OutputsMerkleRoot = common.HexToHash("0xbeef")
+			var current, covering *iconsensus.IConsensusClaimAccepted
+			if laterWindow {
+				event.LastProcessedBlockNumber = new(big.Int).SetUint64(epoch.LastBlock + 10)
+				covering = event
+			} else {
+				current = event
+			}
+
+			chain.On("getConsensusAddress", mock.Anything, app, head).Return(app.IConsensusAddress, nil).Once()
+			chain.On("claimReference", mock.Anything, head.Uint64()).Return(ref, nil).Once()
+			chain.On("getClaimStatus", mock.Anything, app, epoch, head).
+				Return(makeClaimStatus(claimStatusStaged, epoch, 80), nil).Once()
+			chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, head.Uint64()).
+				Return(&iconsensus.IConsensus{}, current, covering, nil).Once()
+			chain.On("checkClaimReference", mock.Anything, ref).Return(txsender.ErrInconclusive).Once()
+
+			result := s.processAcceptedClaimEvent(t.Context(), claimWork{app: app, epoch: epoch}, head)
+
+			require.ErrorIs(t, result.err, txsender.ErrInconclusive)
+			require.Empty(t, claimerIORRecords(t, &logs, claimerIORInputsFinalized))
+			require.Empty(t, claimerIORRecords(t, &logs, claimerIORAccepted))
+			require.Len(t, claimerIORRecords(t, &logs, claimerIORStage), 1, "the stored stage remains visible")
+			require.False(t, s.iorStages[iorStageKey{app.ID, epoch.Index}].finalized)
+			require.Empty(t, s.iorScans)
+			require.Empty(t, repo.Calls)
+			chain.AssertExpectations(t)
+		})
+	}
+}
+
+func TestIORProvisionalUnstagedReadSuppressesStoredStageReminder(t *testing.T) {
+	for _, policy := range []model.DefaultBlock{model.DefaultBlock_Safe, model.DefaultBlock_Latest} {
+		for _, scanFails := range []bool{false, true} {
+			name := policy.String() + "/complete scan"
+			if scanFails {
+				name = policy.String() + "/incomplete scan"
+			}
+			t.Run(name, func(t *testing.T) {
+				s, repo, chain, app, epoch, logs := newIORScanFixture(t, claimAcceptPage)
+				s.defaultBlock, s.submissionEnabled = policy, true
+				app.ClaimStagingPeriod = 0
+				chain.pointStatus = claimStatusUnstaged
+				wantErr := txsender.ErrInconclusive
+				if scanFails {
+					wantErr = errors.New("accepted history incomplete")
+					chain.scanErrors[iorAcceptedStream] = wantErr
+				}
+				result := runIORScan(t.Context(), s, claimAcceptPage, app, epoch, chain.head)
+				require.ErrorIs(t, result.err, wantErr)
+				require.Empty(t, claimerIORRecords(t, logs, claimerIORStage))
+				require.Empty(t, repo.Calls)
+				require.Empty(t, s.iorStages)
+
+				delete(chain.scanErrors, iorAcceptedStream)
+				s.submissionEnabled = false
+				chain.pointStatus = claimStatusStaged
+				chain.pointBlock = iorScanTestStage
+				result = runIORScan(t.Context(), s, claimAcceptPage, app, epoch, chain.head)
+				require.NoError(t, result.err)
+				require.Len(t, claimerIORRecords(t, logs, claimerIORStage), 1)
+			})
+		}
 	}
 }
