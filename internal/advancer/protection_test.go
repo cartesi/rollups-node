@@ -56,8 +56,7 @@ func (s *AdvancerSuite) TestProtectionDeadlineConsumers() {
 				env.app.AdvanceError = errors.New("runtime failed")
 				env.repo.UpdateApplicationStatusError = errors.New("status write failed")
 			case "snapshot failure":
-				app.ExecutionParameters.SnapshotPolicy = model.SnapshotPolicy_EveryInput
-				env.service.snapshotsDir = s.T().TempDir()
+				enableSnapshotTest(env, 1)
 				instance := env.mm.Map[app.ID]
 				instance.createSnapshotError = errors.New("snapshot failed")
 				instance.destroyAfterSnapshotError = true

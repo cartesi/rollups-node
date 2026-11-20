@@ -569,6 +569,9 @@ CREATE TABLE "input"
     -- cannot replace the unique key required by that foreign key.
     CONSTRAINT "input_epoch_index_unique" UNIQUE ("epoch_application_id", "epoch_index", "index"),
     CONSTRAINT "input_application_id_tx_hash_log_index_unique" UNIQUE ("epoch_application_id", "transaction_hash", "log_index"),
+    CONSTRAINT "input_snapshot_completion_check" CHECK (
+        "snapshot_uri" IS NULL OR "status" IN ('ACCEPTED', 'REJECTED')
+    ),
     CONSTRAINT "input_completed_hashes_check" CHECK (
         ("status" = 'NONE' AND "machine_hash" IS NULL AND "tx_buffer_data_block" IS NULL)
         OR
@@ -582,6 +585,9 @@ CREATE INDEX "input_status_idx" ON "input"("epoch_application_id", "status");
 CREATE INDEX "input_unprocessed_idx" ON "input"("epoch_application_id", "epoch_index", "index")
     WHERE "status" = 'NONE';
 
+CREATE INDEX "input_snapshot_idx" ON "input"("epoch_application_id", "index")
+    WHERE "snapshot_uri" IS NOT NULL;
+
 CREATE INDEX "input_sender_idx" ON "input" ("epoch_application_id", substring("raw_data" FROM 81 FOR 20));
 
 -- The input table has a hot update pattern: status changes from NONE to a
@@ -592,6 +598,12 @@ ALTER TABLE "input" SET (autovacuum_vacuum_scale_factor = 0.02);
 CREATE FUNCTION enforce_input_completion_immutability()
 RETURNS TRIGGER AS $$
 BEGIN
+    IF OLD.snapshot_uri IS NOT NULL AND NEW.snapshot_uri IS NOT NULL
+        AND OLD.snapshot_uri IS DISTINCT FROM NEW.snapshot_uri THEN
+        RAISE EXCEPTION 'cannot replace an input snapshot reference'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
     IF OLD.status <> 'NONE' AND (
         NEW.epoch_application_id IS DISTINCT FROM OLD.epoch_application_id
         OR NEW.epoch_index IS DISTINCT FROM OLD.epoch_index
@@ -612,7 +624,7 @@ $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER "input_completion_immutability_check"
     BEFORE UPDATE OF "epoch_application_id", "epoch_index", "index", "raw_data",
-        "status", "exception_data", "machine_hash", "tx_buffer_data_block" ON "input"
+        "status", "exception_data", "machine_hash", "tx_buffer_data_block", "snapshot_uri" ON "input"
     FOR EACH ROW
     EXECUTE FUNCTION enforce_input_completion_immutability();
 
@@ -725,6 +737,9 @@ CREATE TABLE "node_config"
     "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+INSERT INTO "node_config" ("key", "value")
+    VALUES ('snapshot_database_id', to_jsonb(gen_random_uuid()));
 
 CREATE TRIGGER "config_set_updated_at" BEFORE UPDATE ON "node_config"
 FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();

@@ -45,8 +45,10 @@ func (s *ValidatorRepositoryIntegrationSuite) TestStreamingOutputsAgainstWholeHi
 			counts := []int{page + 7, 2*page + 9}
 			app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Authority).Create(s.ctx, s.T(), s.repository)
 			epochs := []*model.Epoch{
-				repotest.NewEpochBuilder(app.ID).WithIndex(0).WithStatus(model.EpochStatus_Closed).WithBlocks(0, 9).Build(),
-				repotest.NewEpochBuilder(app.ID).WithIndex(2).WithStatus(model.EpochStatus_Closed).WithBlocks(20, 29).Build(),
+				repotest.NewEpochBuilder(app.ID).WithIndex(0).WithStatus(model.EpochStatus_Closed).
+					WithBlocks(0, 9).WithInputBounds(0, 1).Build(),
+				repotest.NewEpochBuilder(app.ID).WithIndex(2).WithStatus(model.EpochStatus_Closed).
+					WithBlocks(20, 29).WithInputBounds(1, 2).Build(),
 			}
 			inputs := []*model.Input{
 				repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(9).Build(),
@@ -76,9 +78,10 @@ func (s *ValidatorRepositoryIntegrationSuite) TestStreamingOutputsAgainstWholeHi
 				}
 				result := &model.AdvanceResult{EpochIndex: epoch.Index, InputIndex: inputs[i].Index,
 					Status: model.InputCompletionStatus_Accepted, Outputs: raw[offset:end],
-					StateProof: completeStateProof(crypto.Keccak256Hash([]byte{byte(i), 42}), declared)}
+					StateProof: repotest.KeccakStateProof(declared)}
 				s.Require().NoError(s.repository.StoreAdvanceResult(s.ctx, app.ID, result))
-				s.Require().NoError(s.repository.UpdateEpochInputsProcessed(s.ctx, app.Name, epoch.Index, &result.StateProof))
+				s.Require().NoError(s.repository.UpdateEpochInputsProcessed(s.ctx, app.Name, epoch.Index, &result.StateProof,
+					repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 				offset = end
 			}
 			tracked := &outputsStatusWrites{Repository: s.repository}

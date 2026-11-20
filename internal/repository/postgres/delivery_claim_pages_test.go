@@ -48,8 +48,8 @@ func seedClaimPageEpochs(
 	for i := range statuses {
 		index := uint64(i)
 		epochs[i] = repotest.NewEpochBuilder(app.ID).WithIndex(index).WithStatus(model.EpochStatus_Closed).
-			WithBlocks(index*10, index*10+9).WithInputBounds(index, index).Build()
-		inputs[epochs[i]] = []*model.Input{repotest.NewInputBuilder().WithIndex(index).WithBlockNumber(index*10 + 5).Build()}
+			WithBlocks(index*10, index*10+9).Build()
+		inputs[epochs[i]] = nil
 	}
 	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, inputs, uint64(len(statuses))*10))
 	for i, status := range statuses {

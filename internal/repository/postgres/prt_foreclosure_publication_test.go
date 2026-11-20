@@ -39,11 +39,12 @@ func TestClaimerForeclosureDrainPreservesConcurrentPublication(t *testing.T) {
 			}))
 			require.Equal(t, model.EpochStatus_Closed, selected.Status)
 			require.NoError(t, r.UpdateApplicationForeclosure(ctx, app.ID, 20, repotest.UniqueHash(), 20))
-			proof := repotest.DummyStateProof()
+			proof := repotest.SnapshotStateProof(ctx, t, r, app.Name, selected.InputIndexUpperBound)
 			if wait {
 				publishWhileDrainWaits(ctx, t, r, app, selected, proof)
 			} else {
-				require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.Name, selected.Index, proof))
+				require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.Name, selected.Index, proof,
+					repotest.SnapshotBoundary(selected.InputIndexUpperBound)))
 				require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(ctx, app.ID, selected.Index), repository.ErrNoUpdate)
 			}
 			stored, err := r.GetEpoch(ctx, app.Name, selected.Index)
@@ -72,6 +73,8 @@ func publishWhileDrainWaits(
 	tx, err := control.Begin(ctx)
 	require.NoError(t, err)
 	defer rollbackDeliveryTx(tx)
+	var appID int64
+	require.NoError(t, tx.QueryRow(ctx, "SELECT id FROM application WHERE id=$1 FOR NO KEY UPDATE", app.ID).Scan(&appID))
 	var locked uint64
 	require.NoError(t, tx.QueryRow(ctx, "SELECT index FROM epoch WHERE application_id=$1 AND index=$2 FOR UPDATE",
 		app.ID, epoch.Index).Scan(&locked))
@@ -91,6 +94,8 @@ func publishWhileDrainWaits(
 		proof.MachineHash[:], proof.TxBufferDataBlock[:], encodeSiblings(proof.TxBufferProof), proof.IflagsYDataBlock[:],
 		encodeSiblings(proof.IflagsYProof), proof.HtifTohostDataBlock[:], encodeSiblings(proof.HtifTohostProof))
 	require.NoError(t, err)
+	boundary := repotest.SnapshotBoundary(epoch.InputIndexUpperBound)
+	require.NoError(t, registerSnapshot(ctx, tx, app.ID, boundary.Position, boundary.URI, proof.MachineHash))
 	require.NoError(t, tx.Commit(ctx))
 	select {
 	case err = <-result:
