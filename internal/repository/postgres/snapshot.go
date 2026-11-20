@@ -145,6 +145,115 @@ func (r *PostgresRepository) WithSnapshotReferences(
 	return tx.Commit(ctx)
 }
 
+const latestAcceptedSnapshot = `
+	SELECT input_index_upper_bound, index, machine_hash
+	FROM epoch
+	WHERE application_id = $1 AND status = 'CLAIM_ACCEPTED'
+	ORDER BY index DESC LIMIT 1`
+
+func (r *PostgresRepository) SnapshotReleaseReference(ctx context.Context, appID int64) (*repository.SnapshotReference, error) {
+	// Avoid rebuilding an image when there are no older references to remove.
+	return scanReleaseReference(r.db.QueryRow(ctx, `
+		SELECT ref.input_index_upper_bound, ref.index, ref.machine_hash
+		FROM (`+latestAcceptedSnapshot+`) AS ref
+		WHERE ref.input_index_upper_bound > 1
+		  AND EXISTS (SELECT FROM application WHERE id = $1 AND status = 'OK')
+		  AND EXISTS (
+			SELECT FROM input WHERE epoch_application_id = $1
+			  AND snapshot_uri IS NOT NULL AND index < ref.input_index_upper_bound - 1
+		)`, appID))
+}
+
+func scanReleaseReference(row pgx.Row) (*repository.SnapshotReference, error) {
+	var ref repository.SnapshotReference
+	if err := row.Scan(&ref.Position, &ref.EpochIndex, &ref.MachineHash); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &ref, nil
+}
+
+func (r *PostgresRepository) ReleaseSnapshots(
+	ctx context.Context, appID int64, reference repository.SnapshotReference,
+) (_ []repository.SnapshotBoundary, err error) {
+	defer classifySnapshotLock(&err)
+	ctx, cancel := beginDatabaseOperation(ctx)
+	defer cancel()
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadWrite})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := setLocalLockTimeout(ctx, tx); err != nil {
+		return nil, err
+	}
+	var id int64
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM application WHERE id = $1 AND status = 'OK' FOR NO KEY UPDATE
+	`, appID).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, repository.ErrApplicationNotRunnable
+		}
+		return nil, err
+	}
+
+	ref, err := scanReleaseReference(tx.QueryRow(ctx, latestAcceptedSnapshot, appID))
+	if err != nil {
+		return nil, err
+	}
+	if ref == nil || reference.Position == 0 || ref.Position != reference.Position ||
+		ref.EpochIndex != reference.EpochIndex || ref.MachineHash != reference.MachineHash {
+		return nil, repository.ErrSnapshotReferenceChanged
+	}
+
+	// Check the replacement's exact registered URI and root again before
+	// clearing the old ones. The only writer holds the same application lock.
+	var exists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT FROM input
+			WHERE epoch_application_id = $1 AND index = $2::text::uint64
+			  AND snapshot_uri = $3 AND machine_hash = $4
+		)`, appID, unsignedText(reference.Position-1), reference.URI, reference.MachineHash.Bytes()).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, repository.ErrSnapshotReferenceChanged
+	}
+
+	rows, err := tx.Query(ctx, `
+		WITH older AS MATERIALIZED (
+			SELECT index, snapshot_uri FROM input
+			WHERE epoch_application_id = $1 AND index < $2::text::uint64 AND snapshot_uri IS NOT NULL
+		)
+		UPDATE input i SET snapshot_uri = NULL FROM older
+		WHERE i.epoch_application_id = $1 AND i.index = older.index
+		RETURNING i.index, older.snapshot_uri
+	`, appID, unsignedText(reference.Position-1))
+	if err != nil {
+		return nil, err
+	}
+	released, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (repository.SnapshotBoundary, error) {
+		var uri string
+		var index uint64
+		err := row.Scan(&index, &uri)
+		return repository.SnapshotBoundary{Position: index + 1, URI: uri}, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.Is(err, pgx.ErrTxCommitRollback) || (errors.As(err, &pgErr) && pgErr.Code == "40001") {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", repository.ErrSnapshotReleaseUncertain, err)
+	}
+	return released, nil
+}
+
 func classifySnapshotLock(err *error) {
 	var failure *pgconn.PgError
 	if errors.As(*err, &failure) && failure.Code == "55P03" {

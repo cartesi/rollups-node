@@ -4,6 +4,7 @@
 package machine
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cartesi/rollups-node/internal/errutil"
 	"github.com/cartesi/rollups-node/pkg/emulator"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -136,4 +138,45 @@ func TestVerifiedSnapshotLoadCalculatesRootBeforeMachineIdentity(t *testing.T) {
 	require.Nil(t, loaded)
 	require.Equal(t, runtime, *config.RuntimeConfig)
 	remote.AssertExpectations(t)
+}
+
+func TestVerifiedSnapshotLoadReportsCallerCancellation(t *testing.T) {
+	archiveErr := errors.New("read archive: I/O error")
+	for _, test := range []struct {
+		name    string
+		loadErr error // The archive load result. The caller cancels during the load.
+	}{
+		{"canceled", nil},
+		{"failed while canceled", archiveErr},
+		{"backend reports cancellation and a read failure", errors.Join(context.Canceled, archiveErr)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := DefaultConfig("/snapshot")
+			config.RuntimeConfig = new(`{}`)
+			config.ExpectedSnapshotRoot = new(Hash{1})
+			remote := new(MockRemoteMachine)
+			config.BackendFactoryFn = func(string, time.Duration) (Backend, string, uint32, error) {
+				return &LibCartesiBackend{inner: remote}, "", 0, nil
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			remote.On("SetTimeout", mock.Anything).Return(nil)
+			remote.On("Load", config.Path, mock.Anything).Run(func(mock.Arguments) { cancel() }).Return(test.loadErr).Once()
+			remote.On("ShutdownServer").Return(nil).Once()
+			remote.On("Delete").Once()
+
+			loaded, err := Load(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), config)
+			require.Nil(t, loaded)
+			if test.loadErr == nil {
+				require.ErrorIs(t, err, ErrCanceled)
+				require.True(t, errutil.IsOnlyCancellation(err), "a canceled load is not a machine fault: %v", err)
+			} else {
+				require.ErrorIs(t, err, test.loadErr)
+				require.ErrorIs(t, err, archiveErr)
+				require.ErrorIs(t, err, ErrMachineInternal)
+				require.False(t, errutil.IsOnlyCancellation(err))
+			}
+			remote.AssertExpectations(t)
+		})
+	}
 }

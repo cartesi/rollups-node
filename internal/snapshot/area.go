@@ -325,6 +325,23 @@ func (a *Area) setAside(name string) (string, error) {
 	return trash, nil
 }
 
+// Retire moves a released image out of the public namespace. The caller can
+// delete the returned private directory after the rename is durable.
+func (a *Area) Retire(position uint64) (string, error) {
+	name := strconv.FormatUint(position, 10)
+	info, err := a.root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if position == 0 || !info.IsDir() {
+		return "", fmt.Errorf("invalid directory for snapshot position %d", position)
+	}
+	return a.setAside(name)
+}
+
 func (a *Area) RemoveTrash(name string) error {
 	if !privateName(name, "trash-") {
 		return fmt.Errorf("invalid snapshot removal name %q", name)

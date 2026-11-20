@@ -14,6 +14,7 @@ import (
 var (
 	ErrSnapshotReferenceChanged = errors.New("snapshot reference changed")
 	ErrSnapshotBoundaryRequired = errors.New("epoch requires a registered snapshot boundary")
+	ErrSnapshotReleaseUncertain = errors.New("snapshot release commit outcome is unknown")
 )
 
 // SnapshotProofRootMismatch reports disagreement with the canonical input or template.
@@ -63,4 +64,6 @@ type SnapshotRepository interface {
 	// lock. reconcile gets the bounded operation context and must stop when
 	// that context ends, so that the lock is not held after the deadline.
 	WithSnapshotReferences(ctx context.Context, appID int64, reconcile func(context.Context, map[uint64]string) error) error
+	SnapshotReleaseReference(ctx context.Context, appID int64) (*SnapshotReference, error)
+	ReleaseSnapshots(ctx context.Context, appID int64, reference SnapshotReference) ([]SnapshotBoundary, error)
 }
