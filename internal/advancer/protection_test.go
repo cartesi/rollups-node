@@ -63,7 +63,8 @@ func (s *AdvancerSuite) TestProtectionDeadlineConsumers() {
 			case executionTerminal:
 				result.Status = model.InputCompletionStatus_MachineHalted
 			case invalidOutputsLength:
-				result.Status = model.InputCompletionStatus_InvalidOutputsRoot
+				result.Status = model.InputCompletionStatus_Accepted
+				result.HtifTohostDataBlock = common.Hash{16: 31, 20: 1, 22: 1, 23: 2}
 			case unconfirmedPersistence:
 				env.repo.StoreAdvanceError = errors.New("commit outcome unavailable")
 			case proofFailure:
@@ -91,7 +92,11 @@ func (s *AdvancerSuite) TestProtectionDeadlineConsumers() {
 				require.Empty(s.T(), env.repo.TournamentReads)
 				require.Empty(s.T(), env.repo.EpochFilters)
 				require.True(s.T(), env.supervisor.StopCalled.Load())
-			case executionTerminal, invalidOutputsLength:
+			case invalidOutputsLength:
+				require.Empty(s.T(), env.repo.TournamentReads)
+				require.NotContains(s.T(), logs, "PRT protection stopped")
+				require.Contains(s.T(), logs, "condition=outputs_root_length")
+			case executionTerminal:
 				require.Len(s.T(), env.repo.TournamentReads, 2)
 				require.NotContains(s.T(), logs, "root_tournament="+epochs[0].TournamentAddress.Hex())
 				require.Contains(s.T(), logs, "join_close_block=151")

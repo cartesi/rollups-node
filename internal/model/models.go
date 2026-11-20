@@ -317,10 +317,9 @@ func (a *Application) IsDaveConsensus() bool {
 //
 //	OK ⇄ FAILED                                 (FAILED is recoverable)
 //	OK, FAILED → DIVERGED, CORRUPTED              (integrity terminal)
-//	OK         → INVALID_OUTPUTS_ROOT            (legacy input terminal)
 //	OK         → GUEST_EXCEPTION, MACHINE_HALTED  (execution terminal)
 //	             MCYCLE_OVERFLOW, UNEXPECTED_YIELD
-//	execution/legacy input terminal → DIVERGED, CORRUPTED (integrity escalation)
+//	execution terminal → DIVERGED, CORRUPTED (integrity escalation)
 //
 // FAILED is recoverable and suspends execution, but enabled applications in
 // every status continue L1 observation. Consequently, later evidence may
@@ -334,23 +333,18 @@ func (a *Application) IsDaveConsensus() bool {
 // establishes an integrity failure. The input retains its original
 // completion status and terminal state proof. Foreclosure is orthogonal and
 // may coexist with any application status.
-// INVALID_OUTPUTS_ROOT records the legacy accepted-root length failure at an input.
-// It may escalate to DIVERGED or CORRUPTED; the typed stop boundary retains the
-// original finding. Final epoch root mismatches are stored on the epoch and do
-// not set application health.
 type ApplicationStatus string
 
 //nolint:revive // Public enum names preserve the generated/API naming convention.
 const (
-	ApplicationStatus_OK                 ApplicationStatus = "OK"        // healthy; eligible for work when enabled and not foreclosed
-	ApplicationStatus_Failed             ApplicationStatus = "FAILED"    // recoverable failure (e.g., OOM, process crash)
-	ApplicationStatus_Diverged           ApplicationStatus = "DIVERGED"  // computed claim disagrees with the chain (terminal)
-	ApplicationStatus_Corrupted          ApplicationStatus = "CORRUPTED" // local state missing or inconsistent (terminal)
-	ApplicationStatus_GuestException     ApplicationStatus = "GUEST_EXCEPTION"
-	ApplicationStatus_MachineHalted      ApplicationStatus = "MACHINE_HALTED"
-	ApplicationStatus_McycleOverflow     ApplicationStatus = "MCYCLE_OVERFLOW"
-	ApplicationStatus_UnexpectedYield    ApplicationStatus = "UNEXPECTED_YIELD"
-	ApplicationStatus_InvalidOutputsRoot ApplicationStatus = "INVALID_OUTPUTS_ROOT"
+	ApplicationStatus_OK              ApplicationStatus = "OK"        // healthy; eligible for work when enabled and not foreclosed
+	ApplicationStatus_Failed          ApplicationStatus = "FAILED"    // recoverable failure (e.g., OOM, process crash)
+	ApplicationStatus_Diverged        ApplicationStatus = "DIVERGED"  // computed claim disagrees with the chain (terminal)
+	ApplicationStatus_Corrupted       ApplicationStatus = "CORRUPTED" // local state missing or inconsistent (terminal)
+	ApplicationStatus_GuestException  ApplicationStatus = "GUEST_EXCEPTION"
+	ApplicationStatus_MachineHalted   ApplicationStatus = "MACHINE_HALTED"
+	ApplicationStatus_McycleOverflow  ApplicationStatus = "MCYCLE_OVERFLOW"
+	ApplicationStatus_UnexpectedYield ApplicationStatus = "UNEXPECTED_YIELD"
 )
 
 var ApplicationStatusAllValues = []ApplicationStatus{
@@ -362,7 +356,6 @@ var ApplicationStatusAllValues = []ApplicationStatus{
 	ApplicationStatus_MachineHalted,
 	ApplicationStatus_McycleOverflow,
 	ApplicationStatus_UnexpectedYield,
-	ApplicationStatus_InvalidOutputsRoot,
 }
 
 func (e ApplicationStatus) IsTerminal() bool {
@@ -372,8 +365,7 @@ func (e ApplicationStatus) IsTerminal() bool {
 		ApplicationStatus_GuestException,
 		ApplicationStatus_MachineHalted,
 		ApplicationStatus_McycleOverflow,
-		ApplicationStatus_UnexpectedYield,
-		ApplicationStatus_InvalidOutputsRoot:
+		ApplicationStatus_UnexpectedYield:
 		return true
 	case ApplicationStatus_OK, ApplicationStatus_Failed:
 		return false
@@ -382,8 +374,7 @@ func (e ApplicationStatus) IsTerminal() bool {
 }
 
 // IsExecutionTerminal identifies the four execution outcomes stored atomically
-// with an input result. Legacy input INVALID_OUTPUTS_ROOT has a separate stop
-// rule. A genuine integrity finding can replace either status and reason while
+// with an input result. A genuine integrity finding can replace the status and reason while
 // retaining the typed epoch stop boundary.
 func (e ApplicationStatus) IsExecutionTerminal() bool {
 	switch e {
@@ -395,8 +386,7 @@ func (e ApplicationStatus) IsExecutionTerminal() bool {
 	case ApplicationStatus_OK,
 		ApplicationStatus_Failed,
 		ApplicationStatus_Diverged,
-		ApplicationStatus_Corrupted,
-		ApplicationStatus_InvalidOutputsRoot:
+		ApplicationStatus_Corrupted:
 		return false
 	}
 	return false
@@ -790,7 +780,7 @@ func (e *Epoch) DeclaredOutputsRootLength() (uint32, bool) {
 	if e.HtifTohostDataBlock == nil {
 		return 0, false
 	}
-	return binary.LittleEndian.Uint32(e.HtifTohostDataBlock[epochTohostOffset:]), true
+	return declaredOutputsRootLength(e.HtifTohostDataBlock), true
 }
 
 // HasMatchingOutputsRoot reports whether the epoch meets the local outputs
@@ -1077,14 +1067,13 @@ type InputCompletionStatus string
 
 //nolint:revive // Public enum names preserve the generated/API naming convention.
 const (
-	InputCompletionStatus_None               InputCompletionStatus = "NONE"
-	InputCompletionStatus_Accepted           InputCompletionStatus = "ACCEPTED"
-	InputCompletionStatus_Rejected           InputCompletionStatus = "REJECTED"
-	InputCompletionStatus_Exception          InputCompletionStatus = "EXCEPTION"
-	InputCompletionStatus_MachineHalted      InputCompletionStatus = "MACHINE_HALTED"
-	InputCompletionStatus_Overflow           InputCompletionStatus = "OVERFLOW"
-	InputCompletionStatus_UnexpectedYield    InputCompletionStatus = "UNEXPECTED_YIELD"
-	InputCompletionStatus_InvalidOutputsRoot InputCompletionStatus = "INVALID_OUTPUTS_ROOT"
+	InputCompletionStatus_None            InputCompletionStatus = "NONE"
+	InputCompletionStatus_Accepted        InputCompletionStatus = "ACCEPTED"
+	InputCompletionStatus_Rejected        InputCompletionStatus = "REJECTED"
+	InputCompletionStatus_Exception       InputCompletionStatus = "EXCEPTION"
+	InputCompletionStatus_MachineHalted   InputCompletionStatus = "MACHINE_HALTED"
+	InputCompletionStatus_Overflow        InputCompletionStatus = "OVERFLOW"
+	InputCompletionStatus_UnexpectedYield InputCompletionStatus = "UNEXPECTED_YIELD"
 )
 
 var InputCompletionStatusAllValues = []InputCompletionStatus{
@@ -1095,7 +1084,6 @@ var InputCompletionStatusAllValues = []InputCompletionStatus{
 	InputCompletionStatus_MachineHalted,
 	InputCompletionStatus_Overflow,
 	InputCompletionStatus_UnexpectedYield,
-	InputCompletionStatus_InvalidOutputsRoot,
 }
 
 // IsCompleted reports whether the status is a deterministic completed result
@@ -1107,8 +1095,7 @@ func (e InputCompletionStatus) IsCompleted() bool {
 		InputCompletionStatus_Exception,
 		InputCompletionStatus_MachineHalted,
 		InputCompletionStatus_Overflow,
-		InputCompletionStatus_UnexpectedYield,
-		InputCompletionStatus_InvalidOutputsRoot:
+		InputCompletionStatus_UnexpectedYield:
 		return true
 	case InputCompletionStatus_None:
 		return false
@@ -1137,8 +1124,6 @@ func (e InputCompletionStatus) TerminalApplicationStatus() (ApplicationStatus, b
 		return ApplicationStatus_McycleOverflow, true
 	case InputCompletionStatus_UnexpectedYield:
 		return ApplicationStatus_UnexpectedYield, true
-	case InputCompletionStatus_InvalidOutputsRoot:
-		return ApplicationStatus_InvalidOutputsRoot, true
 	case InputCompletionStatus_None,
 		InputCompletionStatus_Accepted,
 		InputCompletionStatus_Rejected:
@@ -1388,6 +1373,15 @@ type StateProof struct {
 	IflagsYProof        [][32]byte
 	HtifTohostDataBlock common.Hash
 	HtifTohostProof     [][32]byte
+}
+
+// DeclaredOutputsRootLength reads the byte length in the proved HTIF header.
+func (p *StateProof) DeclaredOutputsRootLength() uint32 {
+	return declaredOutputsRootLength(&p.HtifTohostDataBlock)
+}
+
+func declaredOutputsRootLength(tohost *common.Hash) uint32 {
+	return binary.LittleEndian.Uint32(tohost[epochTohostOffset:])
 }
 
 // ErrIncompleteStateProof means an epoch does not contain every persisted

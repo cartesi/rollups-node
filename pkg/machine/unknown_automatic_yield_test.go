@@ -51,7 +51,7 @@ func automaticYieldTestMachine(
 		completionLength = uint32(len(exception))
 	case CompletionStatusHalted:
 		breakReason = Halted
-	case CompletionStatusUnknown, CompletionStatusOverflow, CompletionStatusUnexpectedYield, CompletionStatusInvalidOutputsRoot:
+	case CompletionStatusUnknown, CompletionStatusOverflow, CompletionStatusUnexpectedYield:
 		t.Fatalf("unsupported automatic-yield test completion: %d", status)
 	}
 	var previous *HashCollectorState

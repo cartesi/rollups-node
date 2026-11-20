@@ -47,11 +47,7 @@ func (s *ImplementationSuite) TestAdvanceOutputsRootLength() {
 				result, err := machine.Advance(context.Background(), []byte("input"), Hash{}, collect)
 				s.Require().NoError(err)
 				s.Require().NotNil(result)
-				want := CompletionStatusInvalidOutputsRoot
-				if length == HashSize {
-					want = CompletionStatusAccepted
-				}
-				s.Equal(want, result.Status)
+				s.Equal(CompletionStatusAccepted, result.Status)
 				s.Nil(result.ExceptionData)
 				if collect {
 					s.Empty(result.PeriodicStateHashes)

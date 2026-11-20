@@ -597,7 +597,7 @@ func (s *ImplementationSuite) TestAdvance() {
 	require.Equal(CompletionStatusOverflow, resp.Status)
 	mockBackendOverflow.AssertExpectations(s.T())
 
-	// Test advance with invalid hash length
+	// Accept a completed advance with a wrong declaration length.
 	mockBackend5 := NewMockBackend()
 	mockBackend5.On("CmioRxBufferSize").Return(uint64(1024))
 	mockBackend5.SetupRequestYield()
@@ -621,7 +621,7 @@ func (s *ImplementationSuite) TestAdvance() {
 	resp, err = machine5.Advance(ctx, input, expectedHash, false)
 	require.NoError(err)
 	require.NotNil(resp)
-	require.Equal(CompletionStatusInvalidOutputsRoot, resp.Status)
+	require.Equal(CompletionStatusAccepted, resp.Status)
 	mockBackend5.AssertExpectations(s.T())
 }
 

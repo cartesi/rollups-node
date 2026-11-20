@@ -20,7 +20,6 @@ import (
 var executionStopStatusExpressions = []postgres.Expression{
 	enum.ApplicationStatus.GuestException, enum.ApplicationStatus.MachineHalted,
 	enum.ApplicationStatus.McycleOverflow, enum.ApplicationStatus.UnexpectedYield,
-	enum.ApplicationStatus.InvalidOutputsRoot,
 }
 
 type rowQueryer interface {
@@ -34,7 +33,7 @@ func decodeApplicationProblem(epoch *uint64, kind *model.ApplicationStatus, inpu
 		}
 		return nil, nil
 	}
-	if kind == nil || input == nil || !kind.IsExecutionTerminal() && *kind != model.ApplicationStatus_InvalidOutputsRoot {
+	if kind == nil || input == nil || !kind.IsExecutionTerminal() {
 		return nil, fmt.Errorf("epoch %d has inconsistent stop metadata", *epoch)
 	}
 	return &model.ApplicationProblem{EpochIndex: *epoch, Kind: *kind, InputIndex: input}, nil

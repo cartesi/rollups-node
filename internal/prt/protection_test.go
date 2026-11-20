@@ -184,7 +184,7 @@ func TestProtectionUnavailableClockRetainsExactIdentity(t *testing.T) {
 }
 
 func TestProtectionExecutionStopKeepsValidPrefix(t *testing.T) {
-	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot} {
+	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException} {
 		t.Run(status.String(), func(t *testing.T) {
 			f := newObserverCheckpointFixture(t)
 			f.app.Status = status

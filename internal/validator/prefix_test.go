@@ -23,7 +23,6 @@ func TestValidatorCompletesEpochBeforeTerminalBoundary(t *testing.T) {
 		for _, status := range []model.ApplicationStatus{
 			model.ApplicationStatus_GuestException, model.ApplicationStatus_MachineHalted,
 			model.ApplicationStatus_McycleOverflow, model.ApplicationStatus_UnexpectedYield,
-			model.ApplicationStatus_InvalidOutputsRoot,
 		} {
 			t.Run(consensus.String()+"/"+status.String(), func(t *testing.T) {
 				repo, validator, app, epoch := rootValidationFixture()
@@ -82,9 +81,6 @@ func TestValidatorReloadsPrefixBeforeComputation(t *testing.T) {
 	}{
 		{name: "runtime stopped after discovery", status: model.ApplicationStatus_MachineHalted, wantClaim: true,
 			problem: &model.ApplicationProblem{EpochIndex: 2, Kind: model.ApplicationStatus_MachineHalted, InputIndex: new(uint64(2))}},
-		{name: "legacy input IOR after discovery", status: model.ApplicationStatus_InvalidOutputsRoot, wantClaim: true,
-			problem: &model.ApplicationProblem{EpochIndex: 2,
-				Kind: model.ApplicationStatus_InvalidOutputsRoot, InputIndex: new(uint64(2))}},
 		{name: "failed after discovery", status: model.ApplicationStatus_Failed},
 		{name: "diverged after discovery", status: model.ApplicationStatus_Diverged},
 		{name: "corrupted after discovery", status: model.ApplicationStatus_Corrupted},

@@ -93,7 +93,16 @@ func (s *TerminalMachineStatesSuite) requireHealthyPrtPublication(ctx context.Co
 		claimStagingPeriodFlag, strconv.FormatUint(iorClaimStagingPeriod, 10))
 	s.Require().NoError(err)
 	tournament := waitForTournamentAndCommitment(ctx, s.T(), s.Require(), name, 0)
-	_, err = mineForTournamentTimeout(ctx, client, tournament.Address)
+	s.settleHealthyFirstPrtEpoch(ctx, client, name, tournament.Address)
+	s.Require().NoError(disableApplication(ctx, name), "disable completed healthy publication control")
+	disabled = true
+}
+
+func (s *TerminalMachineStatesSuite) settleHealthyFirstPrtEpoch(
+	ctx context.Context, client *ethclient.Client, name string, tournament common.Address,
+) {
+	s.T().Helper()
+	_, err := mineForTournamentTimeout(ctx, client, tournament)
 	s.Require().NoError(err)
 	waitForTournamentWinner(ctx, s.T(), s.Require(), client, name, 0)
 	staged, err := waitForEpochStatus(ctx, s.T(), name, 0, model.EpochStatus_ClaimStaged)
@@ -101,10 +110,8 @@ func (s *TerminalMachineStatesSuite) requireHealthyPrtPublication(ctx context.Co
 	s.Require().True(staged.HasMatchingOutputsRoot())
 	s.Require().NotNil(staged.StagedAtBlock)
 	mineIORAcceptanceBoundary(ctx, s.T(), client, *staged.StagedAtBlock)
-	accepted := waitForPrtEpochAcceptedAndBondRecovered(ctx, s.T(), s.Require(), client, name, 0, tournament.Address)
+	accepted := waitForPrtEpochAcceptedAndBondRecovered(ctx, s.T(), s.Require(), client, name, 0, tournament)
 	s.Require().True(accepted.HasMatchingOutputsRoot())
-	s.Require().NoError(disableApplication(ctx, name), "disable completed healthy publication control")
-	disabled = true
 }
 
 func mineIORAcceptanceBoundary(ctx context.Context, t testing.TB, client *ethclient.Client, stagingBlock uint64) {

@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func (s *MachineInstanceSuite) TestInvalidOutputsRootPreservesFinalEvidence() {
+func (s *MachineInstanceSuite) TestNonstandardRootLengthPreservesFinalEvidence() {
 	for _, collect := range []bool{false, true} {
 		name := "authority"
 		if collect {
@@ -24,7 +24,6 @@ func (s *MachineInstanceSuite) TestInvalidOutputsRootPreservesFinalEvidence() {
 		}
 		s.Run(name, func() {
 			inner, fork, instance := s.setupAdvance()
-			fork.CompletionStatusReturn = machine.CompletionStatusInvalidOutputsRoot
 			fork.CloseError = nil
 			preProof := acceptedStateProof(newHash(0x11), newHash(0x12))
 			postProof := acceptedStateProof(newHash(0x21), newHash(0x22))
@@ -50,7 +49,7 @@ func (s *MachineInstanceSuite) TestInvalidOutputsRootPreservesFinalEvidence() {
 			result, err := instance.Advance(context.Background(), []byte("input"), 3, 5, collect)
 			s.Require().NoError(err)
 			s.Require().NotNil(result)
-			s.Equal(model.InputCompletionStatus_InvalidOutputsRoot, result.Status)
+			s.Equal(model.InputCompletionStatus_Accepted, result.Status)
 			wantProof, err := stateProofFromMachine(postProof)
 			s.Require().NoError(err)
 			s.Equal(*wantProof, result.StateProof)
@@ -58,26 +57,20 @@ func (s *MachineInstanceSuite) TestInvalidOutputsRootPreservesFinalEvidence() {
 			s.Equal(fork.AdvanceLeafsReturn, result.PeriodicStateHashes)
 			s.Equal(fork.AdvanceRemainingReturn, result.PaddingRepetitions)
 			s.Equal(collect, result.IsDaveConsensus)
-			s.Empty(result.Outputs)
+			s.Equal(expectedOutputs, result.Outputs)
 			s.Equal(expectedReports1, result.Reports)
 			s.Nil(result.ExceptionData)
 			s.Equal(2, proofCalls)
 			s.Equal(uint64(6), instance.ProcessedInputs())
-			s.Nil(instance.runtime)
+			s.Same(fork, instance.runtime)
 			s.Equal(int64(1), inner.CloseCalls.Load())
-			s.Equal(int64(1), fork.CloseCalls.Load())
-
-			next, err := instance.Advance(context.Background(), []byte("next"), 3, 6, collect)
-			s.ErrorIs(err, ErrMachineClosed)
-			s.Nil(next)
-			s.Equal(uint64(6), instance.ProcessedInputs())
+			s.Zero(fork.CloseCalls.Load())
 		})
 	}
 }
 
-func (s *MachineInstanceSuite) TestInvalidOutputsRootNeedsFinalProof() {
+func (s *MachineInstanceSuite) TestAcceptedAdvanceNeedsFinalProof() {
 	inner, fork, instance := s.setupAdvance()
-	fork.CompletionStatusReturn = machine.CompletionStatusInvalidOutputsRoot
 	fork.CloseError = nil
 	proofErr := errors.New("could not read final machine proof")
 	proofCalls := 0
@@ -98,7 +91,7 @@ func (s *MachineInstanceSuite) TestInvalidOutputsRootNeedsFinalProof() {
 	s.Zero(inner.CloseCalls.Load())
 }
 
-func TestInvalidOutputsRootExcludedFromMachineWorkAndDrain(t *testing.T) {
+func TestMachineWorkAndDrainSelectHealthyApplications(t *testing.T) {
 	repo := &MockMachineRepository{}
 	queries := 0
 	repo.On("ListApplications", mock.Anything, mock.Anything, mock.Anything, false).
@@ -106,14 +99,13 @@ func TestInvalidOutputsRootExcludedFromMachineWorkAndDrain(t *testing.T) {
 			filter := args.Get(1).(repository.ApplicationFilter)
 			require.NotNil(t, filter.Status)
 			require.Equal(t, model.ApplicationStatus_OK, *filter.Status)
-			require.NotEqual(t, model.ApplicationStatus_InvalidOutputsRoot, *filter.Status)
 			queries++
 		}).Return([]*model.Application{}, uint64(0), nil).Twice()
 
 	apps, err := getMachineApplications(context.Background(), repo)
 	require.NoError(t, err)
 	require.Empty(t, apps)
-	require.Equal(t, 2, queries, "both normal execution and foreclosure drain must exclude the new status")
+	require.Equal(t, 2, queries, "normal execution and foreclosure drain use healthy application filters")
 	repo.AssertNotCalled(t, "HasUndrainedEpochsBeforeBlock", mock.Anything, mock.Anything, mock.Anything)
 	repo.AssertExpectations(t)
 }

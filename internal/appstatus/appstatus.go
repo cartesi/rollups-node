@@ -162,10 +162,10 @@ func writeTerminalStatus(
 	ctx context.Context, logger *slog.Logger, repo Repository, app *Application, status ApplicationStatus, reason string,
 ) error {
 	// A genuine integrity finding must veto earlier work reopened under an
-	// execution/root stop. Its reason replaces the earlier reason; the typed
+	// execution stop. Its reason replaces the earlier reason; the typed
 	// stop boundary is retained. The database trigger also preserves the first
 	// DIVERGED/CORRUPTED status and reason against stale callers.
-	integrityEscalation := (app.Status.IsExecutionTerminal() || app.Status == ApplicationStatus_InvalidOutputsRoot) &&
+	integrityEscalation := app.Status.IsExecutionTerminal() &&
 		(status == ApplicationStatus_Diverged || status == ApplicationStatus_Corrupted)
 	preserveExistingTerminal := app.Status.IsTerminal() && !integrityEscalation
 	if preserveExistingTerminal {

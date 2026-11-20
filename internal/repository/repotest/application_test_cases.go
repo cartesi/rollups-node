@@ -146,7 +146,6 @@ func (s *ApplicationSuite) TestListApplications() {
 			ApplicationStatus_MachineHalted,
 			ApplicationStatus_McycleOverflow,
 			ApplicationStatus_UnexpectedYield,
-			ApplicationStatus_InvalidOutputsRoot,
 		} {
 			app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
 			reason := "terminal machine outcome"
@@ -411,7 +410,6 @@ func (s *ApplicationSuite) TestTerminalStatusIsTerminal() {
 		ApplicationStatus_MachineHalted,
 		ApplicationStatus_McycleOverflow,
 		ApplicationStatus_UnexpectedYield,
-		ApplicationStatus_InvalidOutputsRoot,
 	}
 
 	for _, status := range terminalStatuses {

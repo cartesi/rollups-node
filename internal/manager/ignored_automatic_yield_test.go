@@ -58,7 +58,6 @@ func (s *MachineInstanceSuite) TestAdvanceLogsIgnoredAutomaticYields() {
 	}{
 		{"accepted", machine.CompletionStatusAccepted},
 		{"rejected", machine.CompletionStatusRejected},
-		{"invalid root", machine.CompletionStatusInvalidOutputsRoot},
 	} {
 		for _, hashes := range []bool{false, true} {
 			s.Run(fmt.Sprintf("%s/hashes=%t", test.name, hashes), func() {

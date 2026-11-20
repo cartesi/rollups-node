@@ -27,7 +27,7 @@ const (
 func TestPublisherMissingPersistedStageBeforeObserver(t *testing.T) {
 	for _, policy := range []model.DefaultBlock{model.DefaultBlock_Finalized, model.DefaultBlock_Latest, model.DefaultBlock_Safe} {
 		for _, status := range []model.ApplicationStatus{model.ApplicationStatus_OK,
-			model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot} {
+			model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException} {
 			t.Run(policy.String()+"/"+status.String(), func(t *testing.T) {
 				s, backend, lookup := newDeliveryFixture(t, policy)
 				app, epoch := queueDelivery(t, backend, lookup, 1)
@@ -56,7 +56,7 @@ func TestPublisherMissingPersistedStageBeforeObserver(t *testing.T) {
 // its own rules. The observer outcome is covered separately below.
 func TestFinalizedMissingPersistedStageIsLeftForObserver(t *testing.T) {
 	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_OK,
-		model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot} {
+		model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException} {
 		for _, entry := range []string{claimFreshEntry, claimRetainedEntry, claimRecheckEntry} {
 			t.Run(status.String()+"/"+entry, func(t *testing.T) {
 				s, backend, lookup := newDeliveryFixture(t, model.DefaultBlock_Finalized)
@@ -118,7 +118,7 @@ func TestSubmittedClaimWithoutPersistedStageCanBeRepublished(t *testing.T) {
 }
 
 func TestUnknownClaimStatusPreservesStopAndRefusesPublication(t *testing.T) {
-	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot} {
+	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException} {
 		t.Run(status.String(), func(t *testing.T) {
 			s, backend, lookup := newDeliveryFixture(t)
 			app, epoch := queueDelivery(t, backend, lookup, 1)
@@ -139,11 +139,11 @@ func TestUnknownClaimStatusPreservesStopAndRefusesPublication(t *testing.T) {
 
 func TestStagingContradictionRecoveryReason(t *testing.T) {
 	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_OK,
-		model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot} {
+		model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException} {
 		t.Run(status.String(), func(t *testing.T) {
 			s, _, _ := newDeliveryFixture(t)
 			app := makeApplication()
-			app.Status, app.Reason = status, new("original execution or root diagnosis")
+			app.Status, app.Reason = status, new("original execution diagnosis")
 			epoch := makeStagedEpoch(app, 3, 30)
 			expected := model.ApplicationStatus_Corrupted
 			if status == model.ApplicationStatus_OK {

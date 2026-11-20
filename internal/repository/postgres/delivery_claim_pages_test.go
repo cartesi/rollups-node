@@ -357,7 +357,7 @@ func TestClaimPublisherPageMembershipChangesAcrossWrap(t *testing.T) {
 }
 
 func TestClaimPublisherPagesSelectOnlyTerminalPrefix(t *testing.T) {
-	for _, kind := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot} {
+	for _, kind := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_McycleOverflow} {
 		for _, status := range []model.EpochStatus{model.EpochStatus_ClaimComputed,
 			model.EpochStatus_ClaimSubmitted, model.EpochStatus_ClaimStaged} {
 			t.Run(kind.String()+"/"+status.String(), func(t *testing.T) {

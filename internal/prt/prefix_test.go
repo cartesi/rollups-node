@@ -25,7 +25,7 @@ const (
 
 func prtTestProblem(kind model.ApplicationStatus, cutoff uint64) *model.ApplicationProblem {
 	p := &model.ApplicationProblem{EpochIndex: cutoff, Kind: kind}
-	if kind.IsExecutionTerminal() || kind == model.ApplicationStatus_InvalidOutputsRoot {
+	if kind.IsExecutionTerminal() {
 		p.InputIndex = new(uint64(99))
 	}
 	return p
@@ -39,7 +39,7 @@ func setPRTTestStop(f *deliveryFixture, kind model.ApplicationStatus, cutoff uin
 func TestPRTCompletesTerminalEpochPrefix(t *testing.T) {
 	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_GuestException,
 		model.ApplicationStatus_MachineHalted, model.ApplicationStatus_McycleOverflow,
-		model.ApplicationStatus_UnexpectedYield, model.ApplicationStatus_InvalidOutputsRoot} {
+		model.ApplicationStatus_UnexpectedYield} {
 		for _, kind := range []actionKind{joinTournament, stageTournament, acceptTournament} {
 			t.Run(status.String()+"/"+actionName(kind), func(t *testing.T) {
 				f, _, _ := preparePRTAction(t, kind)
@@ -150,7 +150,7 @@ func TestPRTPostSignRechecksTerminalPrefix(t *testing.T) {
 }
 
 func TestPRTObserverStagesValidPrefixAfterExecutionStop(t *testing.T) {
-	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot} {
+	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException} {
 		t.Run(status.String(), func(t *testing.T) {
 			f := newObserverCheckpointFixture(t)
 			f.app.Status = status

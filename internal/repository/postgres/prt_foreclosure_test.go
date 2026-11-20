@@ -426,7 +426,6 @@ func TestPRTForeclosureInputStopPreservesBoundaryWithoutInventedValidation(t *te
 		{model.InputCompletionStatus_MachineHalted, model.ApplicationStatus_MachineHalted},
 		{model.InputCompletionStatus_Overflow, model.ApplicationStatus_McycleOverflow},
 		{model.InputCompletionStatus_UnexpectedYield, model.ApplicationStatus_UnexpectedYield},
-		{model.InputCompletionStatus_InvalidOutputsRoot, model.ApplicationStatus_InvalidOutputsRoot},
 	} {
 		for _, generation := range []bool{false, true} {
 			for _, suffix := range []bool{false, true} {
@@ -624,7 +623,7 @@ func TestPRTForeclosureRootRetiredBeforeLocalValidation(t *testing.T) {
 func TestPRTForeclosureInputStopClosesOpenSuffix(t *testing.T) {
 	for _, generation := range []bool{false, true} {
 		t.Run("generation="+strconv.FormatBool(generation), func(t *testing.T) {
-			r, app, _, _ := prtInputStopFixture(t, model.InputCompletionStatus_InvalidOutputsRoot)
+			r, app, _, _ := prtInputStopFixture(t, model.InputCompletionStatus_MachineHalted)
 			suffix := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithBlocks(10, 30).Build()
 			pending := repotest.NewInputBuilder().WithIndex(2).WithBlockNumber(15).Build()
 			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
