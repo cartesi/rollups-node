@@ -16,9 +16,12 @@ import (
 	"github.com/cartesi/rollups-node/internal/manager/pmutex"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/machine"
+	"github.com/cartesi/rollups-node/pkg/service"
 	"github.com/ethereum/go-ethereum/common"
 	"golang.org/x/sync/semaphore"
 )
+
+const truncatedExceptionCondition = "cmio_exception_truncated"
 
 var (
 	ErrMachineClosed          = errors.New("machine is closed")
@@ -247,6 +250,13 @@ func (m *MachineInstanceImpl) Advance(
 			ignoredAutomaticYieldAttr(advanceResp.IgnoredAutomaticYields))
 	}
 
+	if advanceResp.ExceptionDataDeclaredLength > uint64(len(advanceResp.ExceptionData)) {
+		m.logger.Warn("CMIO exception data was truncated",
+			"condition", truncatedExceptionCondition, "request", "advance",
+			"epoch_index", epochIndex, "input_index", index,
+			"declared_length", advanceResp.ExceptionDataDeclaredLength, "limit", len(advanceResp.ExceptionData))
+	}
+
 	// Create the result
 	result := &model.AdvanceResult{
 		EpochIndex:          epochIndex,
@@ -439,6 +449,12 @@ func (m *MachineInstanceImpl) Inspect(ctx context.Context, query []byte) (*Inspe
 		ProcessedInputs: processedInputs,
 	}
 	if inspectResponse != nil {
+		if inspectResponse.ExceptionDataDeclaredLength > uint64(len(inspectResponse.ExceptionData)) {
+			m.logger.Warn("CMIO exception data was truncated",
+				"condition", truncatedExceptionCondition, "request", "inspect",
+				"processed_inputs", processedInputs, "request_id", service.RequestIDFromContext(ctx),
+				"declared_length", inspectResponse.ExceptionDataDeclaredLength, "limit", len(inspectResponse.ExceptionData))
+		}
 		result.Status = inspectResponse.Status
 		result.ExceptionData = inspectResponse.ExceptionData
 		result.Reports = inspectResponse.Reports

@@ -4,6 +4,7 @@
 package machine
 
 import (
+	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
@@ -102,8 +103,8 @@ func TestLoadPrtMachineIdentity(t *testing.T) {
 			backend.On("HashFunction", config.ExecutionParameters.FastDeadline).Return(testKeccakHashFunction, nil).Once()
 			backend.On("MachineIdentity", config.ExecutionParameters.FastDeadline).Return(tc.identity, tc.readErr).Once()
 			backend.On("IsAtManualYield", config.ExecutionParameters.FastDeadline).Return(true, nil).Maybe()
-			backend.On("ReceiveCmioRequest", config.ExecutionParameters.FastDeadline).
-				Return(uint8(0), uint16(ManualYieldReasonAccepted), make([]byte, HashSize), nil).Maybe()
+			backend.On("ReadMemory", htifTohostAddress, uint64(8), config.ExecutionParameters.FastDeadline).
+				Return(binary.LittleEndian.AppendUint64(nil, acceptedTohostTestValue()|HashSize), nil).Maybe()
 			backend.On("ShutdownServer", config.ExecutionParameters.FastDeadline).Return(tc.closeErr).Once()
 			backend.On("Delete").Return().Once()
 			loaded, err := Load(t.Context(), slog.New(slog.NewTextHandler(io.Discard, nil)), config)

@@ -163,6 +163,11 @@ func (m *MachineManager) tryLoadTemplateInstance(
 			logger.Debug("NewFromTemplate canceled during shutdown", "error", err)
 			return nil, nil
 		}
+		if errors.Is(err, machine.ErrNotAtManualYield) || errors.Is(err, machine.ErrRejected) ||
+			errors.Is(err, machine.ErrException) || errors.Is(err, machine.ErrUnexpectedYield) {
+			err = fmt.Errorf("template must wait at a manual RX_ACCEPTED yield. No true epoch result can be accepted. "+
+				"The guardian must foreclose before a false result is accepted: %w", err)
+		}
 		logger.Error("Failed to create machine instance", "error", err)
 		return nil, err
 	}

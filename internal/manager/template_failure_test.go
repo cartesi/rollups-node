@@ -224,3 +224,40 @@ func TestTemplateFailureCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestTemplateBoundaryFailureExplainsGuardianAction(t *testing.T) {
+	app := &model.Application{
+		ID: 1, Name: "bad-boundary", IApplicationAddress: common.HexToAddress("0x123"),
+		Enabled: true, Status: model.ApplicationStatus_OK, ConsensusType: model.Consensus_Authority,
+	}
+	repo := &MockMachineRepository{}
+	repo.On("ListApplications", mock.Anything, repository.ExecutableApplicationsFilter(), repository.Pagination{}, false).
+		Return([]*model.Application{app}, uint64(1), nil).Once()
+	repo.On("ListApplications", mock.Anything, foreclosedMachineDrainFilter(), repository.Pagination{}, false).
+		Return([]*model.Application{}, uint64(0), nil).Once()
+
+	var reason *string
+	repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).
+		Run(func(args mock.Arguments) { reason = args.Get(3).(*string) }).Return(nil).Once()
+	factory := &MockMachineInstanceFactory{Err: fmt.Errorf("load template: %w", machine.ErrRejected)}
+	var output bytes.Buffer
+	manager := newTestMachineManager(repo, captureLogger(&output), false, 10, WithInstanceFactory(factory))
+	t.Cleanup(manager.Close)
+
+	require.NoError(t, manager.UpdateMachines(t.Context(), nil))
+	require.False(t, manager.HasMachine(app.ID))
+	require.Equal(t, model.ApplicationStatus_Failed, app.Status)
+	require.NotNil(t, reason)
+	require.Equal(t, reason, app.Reason)
+	require.Contains(t, output.String(), "level=ERROR")
+	for _, message := range []string{
+		"template must wait at a manual RX_ACCEPTED yield",
+		"No true epoch result can be accepted",
+		"The guardian must foreclose before a false result is accepted",
+		machine.ErrRejected.Error(),
+	} {
+		require.Contains(t, *reason, message)
+		require.Contains(t, output.String(), message)
+	}
+	repo.AssertExpectations(t)
+}

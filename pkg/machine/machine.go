@@ -94,12 +94,14 @@ type AdvanceResponse struct {
 	Status                 CompletionStatus
 	Outputs                []Output
 	Reports                []Report
-	// ExceptionData is the raw CMIO payload supplied by the guest when Status
-	// is CompletionStatusException. It is nil for every other status; an
-	// exception with an empty payload is represented by a non-nil empty slice.
-	ExceptionData       []byte
-	PeriodicStateHashes []Hash
-	PaddingRepetitions  uint64
+	// ExceptionData contains the exception payload, limited to the CMIO TX
+	// buffer capacity. It is nil for other statuses. An empty exception
+	// has a non-nil empty slice.
+	ExceptionData []byte
+	// ExceptionDataDeclaredLength is the number of bytes declared by the guest.
+	ExceptionDataDeclaredLength uint64
+	PeriodicStateHashes         []Hash
+	PaddingRepetitions          uint64
 	// FinalStateEntry is the collector's entry of repeated final-state roots.
 	// It is zero when collection is disabled.
 	FinalStateEntry Hash
@@ -115,7 +117,9 @@ type InspectResponse struct {
 	// ExceptionData has the same status-dependent meaning as
 	// AdvanceResponse.ExceptionData.
 	ExceptionData []byte
-	Reports       []Report
+	// ExceptionDataDeclaredLength has the same meaning as in AdvanceResponse.
+	ExceptionDataDeclaredLength uint64
+	Reports                     []Report
 }
 
 // Common errors
@@ -330,19 +334,8 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 		}
 	}
 
-	// Ensures that the machine is at a manual yield.
-	isAtManualYield, err := machine.isAtManualYield(ctx)
-	if err != nil {
-		machine.Close()
-		return nil, err
-	}
-	if !isAtManualYield {
-		machine.Close()
-		return nil, ErrNotAtManualYield
-	}
-
-	// Ensures that the last request left the machine in an accepted manual yield.
-	manualResult, err := machine.readManualYieldResult(ctx)
+	// Require an accepted manual yield before the next request.
+	manualResult, err := machine.readManualYieldHeader(ctx)
 	if err != nil {
 		machine.Close()
 		return nil, err
