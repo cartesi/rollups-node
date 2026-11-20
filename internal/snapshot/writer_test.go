@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
@@ -211,4 +213,48 @@ func changeSnapshotRAM(t *testing.T, area *Area, position uint64) {
 	original[0] ^= 1
 	_, err = ram.WriteAt(original[:], offset)
 	require.NoError(t, err)
+}
+
+type slowRetentionCatalog struct {
+	retentionCatalog
+	lookups int
+}
+
+func (c *slowRetentionCatalog) SnapshotAtOrBefore(
+	ctx context.Context, appID int64, minimum, target uint64,
+) (*repository.SnapshotReference, error) {
+	c.lookups++
+	time.Sleep(2 * retentionRetryInterval)
+	return c.catalogStub.SnapshotAtOrBefore(ctx, appID, minimum, target)
+}
+
+func TestRetentionWaitsAfterSlowFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app := &model.Application{ID: 3, Name: "retention"}
+		directory := t.TempDir()
+		area, err := OpenArea(directory, testDatabaseID, app, true)
+		require.NoError(t, err)
+		catalog := &slowRetentionCatalog{}
+		catalog.references = map[uint64]repository.SnapshotReference{
+			2: {SnapshotBoundary: repository.SnapshotBoundary{Position: 2, URI: area.URI(2)}, EpochIndex: 1},
+			3: {SnapshotBoundary: repository.SnapshotBoundary{Position: 3, URI: area.URI(3)}, EpochIndex: 2},
+		}
+		require.NoError(t, area.Close())
+		catalog.accepted = catalog.references[2]
+		writer := NewWriter(catalog, directory, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+		require.NoError(t, writer.Release(t.Context(), app))
+		time.Sleep(retentionRetryInterval - time.Nanosecond)
+		require.NoError(t, writer.Release(t.Context(), app))
+		require.Equal(t, 1, catalog.lookups, "the full interval starts when the failed attempt ends")
+
+		time.Sleep(time.Nanosecond)
+		require.NoError(t, writer.Release(t.Context(), app))
+		require.Equal(t, 2, catalog.lookups, "the same reference can be checked when the interval ends")
+
+		catalog.accepted = catalog.references[3]
+		require.NoError(t, writer.Release(t.Context(), app))
+		require.Equal(t, 3, catalog.lookups, "a different accepted epoch can be checked immediately")
+		require.Zero(t, catalog.releases)
+	})
 }

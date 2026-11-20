@@ -141,7 +141,10 @@ func (w *Writer) Release(ctx context.Context, app *model.Application) error {
 	if retry, exists := w.retry[app.ID]; exists && retry.reference == *reference && time.Now().Before(retry.after) {
 		return nil
 	}
-	wait := retentionRetry{reference: *reference, after: time.Now().Add(retentionRetryInterval)}
+	accepted := *reference
+	retryLater := func() {
+		w.retry[app.ID] = retentionRetry{reference: accepted, after: time.Now().Add(retentionRetryInterval)}
+	}
 	logger := w.logger.With("application", app.Name, "address", app.IApplicationAddress,
 		"epoch_index", reference.EpochIndex, "position", reference.Position, "expected_machine_root", reference.MachineHash)
 	replacement, err := w.repository.SnapshotAtOrBefore(ctx, app.ID, reference.Position, reference.Position)
@@ -152,14 +155,14 @@ func (w *Writer) Release(ctx context.Context, app *model.Application) error {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return ctx.Err()
 		}
-		w.retry[app.ID] = wait
+		retryLater()
 		logger.Error("Accepted epoch has no matching registered snapshot", "action", "keep all snapshots")
 		return nil
 	}
 	reference.URI = replacement.URI
 	area, err := w.openArea(ctx, app, false)
 	if err != nil {
-		w.retry[app.ID] = wait
+		retryLater()
 		return err
 	}
 	defer area.Close()
@@ -171,7 +174,7 @@ func (w *Writer) Release(ctx context.Context, app *model.Application) error {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return ctx.Err()
 		}
-		w.retry[app.ID] = wait
+		retryLater()
 		logger.Error("Accepted epoch snapshot could not be verified", "path", path, "snapshot_uri", reference.URI,
 			"action", "keep all snapshots", "error", err)
 		return nil
@@ -188,7 +191,7 @@ func (w *Writer) Release(ctx context.Context, app *model.Application) error {
 			// Re-read the catalog under the application lock before advancing.
 			w.Invalidate(app.ID)
 		}
-		w.retry[app.ID] = wait
+		retryLater()
 		return err
 	}
 	var removalErrors []error
