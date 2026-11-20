@@ -335,7 +335,7 @@ func (s *Service) planComputedClaim(
 	// epoch eligibility check. A later execution stop must not hide a DC finding.
 	status := app.Status
 	if !app.Enabled || app.ForecloseBlock != 0 ||
-		(status != model.ApplicationStatus_OK && !status.IsExecutionTerminal() && status != model.ApplicationStatus_InvalidOutputsRoot) {
+		(status != model.ApplicationStatus_OK && !status.IsExecutionTerminal()) {
 		return claimNoProgress()
 	}
 	_, err := currEpoch.StateProof()

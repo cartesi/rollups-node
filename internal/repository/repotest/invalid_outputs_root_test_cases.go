@@ -9,95 +9,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-func (s *ApplicationSuite) TestInvalidOutputsRootStatus() {
-	const diagnosis = "epoch 0: declared outputs root differs from calculated root"
-	for _, current := range model.ApplicationStatusAllValues {
-		s.Run("EnterFrom/"+current.String(), func() {
-			app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
-			var oldReason *string
-			if current != model.ApplicationStatus_OK {
-				reason := "earlier diagnosis"
-				oldReason = &reason
-				s.Require().NoError(s.Repo.UpdateApplicationStatus(s.Ctx, app.ID, current, oldReason))
-			}
-			// The caller still has its original OK object. The stored status,
-			// not that stale snapshot, must decide whether this write is valid.
-			s.Equal(model.ApplicationStatus_OK, app.Status)
-			reason := diagnosis
-			err := s.Repo.UpdateApplicationStatus(s.Ctx, app.ID, model.ApplicationStatus_InvalidOutputsRoot, &reason)
-			allowed := current == model.ApplicationStatus_OK
-			if allowed {
-				s.Require().NoError(err)
-			} else {
-				s.Require().Error(err)
-			}
-			stored, err := s.Repo.GetApplication(s.Ctx, app.Name)
-			s.Require().NoError(err)
-			if allowed {
-				s.Equal(model.ApplicationStatus_InvalidOutputsRoot, stored.Status)
-				s.Equal(&reason, stored.Reason)
-			} else {
-				s.Equal(current, stored.Status)
-				s.Equal(oldReason, stored.Reason)
-			}
-		})
-	}
-	for _, target := range model.ApplicationStatusAllValues {
-		s.Run("CannotReplaceWith/"+target.String(), func() {
-			app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
-			reason := diagnosis
-			s.Require().NoError(s.Repo.UpdateApplicationStatus(s.Ctx, app.ID, model.ApplicationStatus_InvalidOutputsRoot, &reason))
-			newReason := "later finding"
-			err := s.Repo.UpdateApplicationStatus(s.Ctx, app.ID, target, &newReason)
-			escalates := target == model.ApplicationStatus_Diverged || target == model.ApplicationStatus_Corrupted
-			if escalates {
-				s.Require().NoError(err)
-			} else {
-				s.Require().Error(err)
-			}
-			stored, err := s.Repo.GetApplication(s.Ctx, app.Name)
-			s.Require().NoError(err)
-			if escalates {
-				s.Equal(target, stored.Status)
-				s.Equal(&newReason, stored.Reason)
-			} else {
-				s.Equal(model.ApplicationStatus_InvalidOutputsRoot, stored.Status)
-				s.Equal(&reason, stored.Reason)
-			}
-		})
-	}
-	for _, missing := range []struct {
-		name   string
-		reason *string
-	}{
-		{name: "null"},
-		{name: "empty", reason: new("")},
-	} {
-		s.Run("RequiresReason/"+missing.name, func() {
-			app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
-			err := s.Repo.UpdateApplicationStatus(s.Ctx, app.ID, model.ApplicationStatus_InvalidOutputsRoot, missing.reason)
-			s.Require().Error(err)
-			stored, err := s.Repo.GetApplication(s.Ctx, app.Name)
-			s.Require().NoError(err)
-			s.Equal(model.ApplicationStatus_OK, stored.Status)
-			s.Nil(stored.Reason)
-		})
-	}
-	s.Run("EnablePreservesDiagnosis", func() {
-		app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
-		reason := diagnosis
-		s.Require().NoError(s.Repo.UpdateApplicationStatus(s.Ctx, app.ID, model.ApplicationStatus_InvalidOutputsRoot, &reason))
-		s.Require().NoError(s.Repo.UpdateApplicationEnabled(s.Ctx, app.ID, false))
-		s.Require().NoError(s.Repo.EnableApplicationAndResetDeployment(s.Ctx, app.ID, true))
-		stored, err := s.Repo.GetApplication(s.Ctx, app.Name)
-		s.Require().NoError(err)
-		s.True(stored.Enabled)
-		s.Equal(model.ApplicationStatus_InvalidOutputsRoot, stored.Status)
-		s.Equal(&reason, stored.Reason)
-	})
-}
-
-func (s *BulkOperationsSuite) TestInvalidOutputsRootAdvance() {
+func (s *BulkOperationsSuite) TestAcceptedInputWithShortOutputsRoot() {
 	const (
 		stateHashPageSize = 10
 		epochLength       = 10
@@ -113,12 +25,15 @@ func (s *BulkOperationsSuite) TestInvalidOutputsRootAdvance() {
 				WithBlocks(0, epochLength-1).WithInputBounds(0, uint64(len(inputs))).Build()
 			s.Require().NoError(s.Repo.CreateEpochsAndInputs(
 				s.Ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: inputs}, epochLength))
+			proof := DummyStateProof()
+			proof.HtifTohostDataBlock[16] = 31
 			result := &model.AdvanceResult{
 				EpochIndex:      epoch.Index,
 				InputIndex:      input.Index,
-				Status:          model.InputCompletionStatus_InvalidOutputsRoot,
-				StateProof:      *DummyStateProof(),
+				Status:          model.InputCompletionStatus_Accepted,
+				StateProof:      *proof,
 				IsDaveConsensus: consensus == model.Consensus_PRT,
+				Outputs:         [][]byte{[]byte("first output")},
 			}
 			if result.IsDaveConsensus {
 				result.PeriodicStateHashes = [][32]byte{UniqueHash()}
@@ -127,21 +42,23 @@ func (s *BulkOperationsSuite) TestInvalidOutputsRootAdvance() {
 			s.Require().NoError(s.Repo.StoreAdvanceResult(s.Ctx, app.ID, result))
 			storedInput, err := s.Repo.GetInput(s.Ctx, app.Name, input.Index)
 			s.Require().NoError(err)
-			s.Equal(model.InputCompletionStatus_InvalidOutputsRoot, storedInput.Status)
+			s.Equal(model.InputCompletionStatus_Accepted, storedInput.Status)
 			s.Equal(&result.MachineHash, storedInput.MachineHash)
 			s.Equal(&result.TxBufferDataBlock, storedInput.TxBufferDataBlock)
 			s.Nil(storedInput.ExceptionData)
 			storedEpoch, err := s.Repo.GetEpoch(s.Ctx, app.Name, epoch.Index)
 			s.Require().NoError(err)
-			proof, err := storedEpoch.StateProof()
+			storedProof, err := storedEpoch.StateProof()
 			s.Require().NoError(err)
-			s.Equal(result.StateProof, proof)
+			s.Equal(result.StateProof, storedProof)
 			storedApp, err := s.Repo.GetApplication(s.Ctx, app.Name)
 			s.Require().NoError(err)
 			s.Equal(uint64(1), storedApp.ProcessedInputs)
-			s.Equal(model.ApplicationStatus_InvalidOutputsRoot, storedApp.Status)
-			s.Require().NotNil(storedApp.Reason)
-			s.Equal("input 0 completed with INVALID_OUTPUTS_ROOT: an accepted yield must declare exactly 32 bytes", *storedApp.Reason)
+			s.Equal(model.ApplicationStatus_OK, storedApp.Status)
+			s.Nil(storedApp.Reason)
+			completion, err := s.Repo.GetEpochCompletionState(s.Ctx, app.Name, epoch.Index)
+			s.Require().NoError(err)
+			s.Nil(completion.Problem)
 			summary, err := s.Repo.ReplaySummary(s.Ctx, app.IApplicationAddress, repository.ReplayVerificationFull)
 			s.Require().NoError(err)
 			s.Equal(uint64(1), summary.ProcessedInputs)
@@ -173,49 +90,60 @@ func (s *BulkOperationsSuite) TestInvalidOutputsRootAdvance() {
 			} else {
 				s.Empty(records[0].StateHashes)
 			}
-			// A repeated save cannot consume the input twice, and a stale
-			// writer cannot append an accepted result for its successor.
-			s.Require().ErrorIs(s.Repo.StoreAdvanceResult(s.Ctx, app.ID, result), repository.ErrAdvanceAfterTerminal)
-			result.InputIndex = next.Index
-			result.Status = model.InputCompletionStatus_Accepted
-			result.Outputs = [][]byte{[]byte("must not be stored")}
-			s.Require().ErrorIs(s.Repo.StoreAdvanceResult(s.Ctx, app.ID, result), repository.ErrAdvanceAfterTerminal)
-			pending, err := s.Repo.GetInput(s.Ctx, app.Name, next.Index)
+			s.Require().ErrorIs(s.Repo.StoreAdvanceResult(s.Ctx, app.ID, result), repository.ErrAdvanceCursorMismatch)
+			successor := *result
+			successor.InputIndex = next.Index
+			successor.StateProof = *DummyStateProof()
+			successor.Outputs = [][]byte{[]byte("second output")}
+			s.Require().NoError(s.Repo.StoreAdvanceResult(s.Ctx, app.ID, &successor))
+
+			storedNext, err := s.Repo.GetInput(s.Ctx, app.Name, next.Index)
 			s.Require().NoError(err)
-			s.Equal(model.InputCompletionStatus_None, pending.Status)
+			s.Equal(model.InputCompletionStatus_Accepted, storedNext.Status)
+			storedEpoch, err = s.Repo.GetEpoch(s.Ctx, app.Name, epoch.Index)
+			s.Require().NoError(err)
+			storedProof, err = storedEpoch.StateProof()
+			s.Require().NoError(err)
+			s.Equal(successor.StateProof, storedProof)
+
+			const acceptedInputs = 2
 			outputs, total, err := s.Repo.ListOutputs(s.Ctx, app.Name, repository.OutputFilter{}, repository.Pagination{}, false)
 			s.Require().NoError(err)
-			s.Empty(outputs)
-			s.Zero(total)
+			s.Equal(uint64(acceptedInputs), total)
+			s.Require().Len(outputs, acceptedInputs)
+			s.Equal(result.Outputs[0], outputs[0].RawData)
+			s.Equal(successor.Outputs[0], outputs[1].RawData)
 			storedApp, err = s.Repo.GetApplication(s.Ctx, app.Name)
 			s.Require().NoError(err)
-			s.Equal(uint64(1), storedApp.ProcessedInputs)
+			s.Equal(uint64(acceptedInputs), storedApp.ProcessedInputs)
+			s.Equal(model.ApplicationStatus_OK, storedApp.Status)
+			s.Nil(storedApp.Reason)
 		})
 	}
-	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_Failed, model.ApplicationStatus_InvalidOutputsRoot} {
-		s.Run("RejectsStaleResult/"+status.String(), func() {
-			seed := Seed(s.Ctx, s.T(), s.Repo)
-			reason := "another service stopped the application"
-			s.Require().NoError(s.Repo.UpdateApplicationStatus(s.Ctx, seed.App.ID, status, &reason))
-			err := s.Repo.StoreAdvanceResult(s.Ctx, seed.App.ID, &model.AdvanceResult{
-				EpochIndex: seed.Epoch.Index,
-				InputIndex: seed.Input.Index,
-				Status:     model.InputCompletionStatus_InvalidOutputsRoot,
-				StateProof: *DummyStateProof(),
-			})
-			s.Require().ErrorIs(err, repository.ErrApplicationNotRunnable)
-			input, err := s.Repo.GetInput(s.Ctx, seed.App.Name, seed.Input.Index)
-			s.Require().NoError(err)
-			s.Equal(model.InputCompletionStatus_None, input.Status)
-			s.Nil(input.MachineHash)
-			epoch, err := s.Repo.GetEpoch(s.Ctx, seed.App.Name, seed.Epoch.Index)
-			s.Require().NoError(err)
-			s.False(epoch.HasCompleteStateProof())
-			app, err := s.Repo.GetApplication(s.Ctx, seed.App.Name)
-			s.Require().NoError(err)
-			s.Zero(app.ProcessedInputs)
-			s.Equal(status, app.Status)
-			s.Equal(&reason, app.Reason)
+	s.Run("RejectsStaleResultAfterFailure", func() {
+		seed := Seed(s.Ctx, s.T(), s.Repo)
+		reason := "another service stopped the application"
+		s.Require().NoError(s.Repo.UpdateApplicationStatus(s.Ctx, seed.App.ID, model.ApplicationStatus_Failed, &reason))
+		proof := DummyStateProof()
+		proof.HtifTohostDataBlock[16] = 31
+		err := s.Repo.StoreAdvanceResult(s.Ctx, seed.App.ID, &model.AdvanceResult{
+			EpochIndex: seed.Epoch.Index,
+			InputIndex: seed.Input.Index,
+			Status:     model.InputCompletionStatus_Accepted,
+			StateProof: *proof,
 		})
-	}
+		s.Require().ErrorIs(err, repository.ErrApplicationNotRunnable)
+		input, err := s.Repo.GetInput(s.Ctx, seed.App.Name, seed.Input.Index)
+		s.Require().NoError(err)
+		s.Equal(model.InputCompletionStatus_None, input.Status)
+		s.Nil(input.MachineHash)
+		epoch, err := s.Repo.GetEpoch(s.Ctx, seed.App.Name, seed.Epoch.Index)
+		s.Require().NoError(err)
+		s.False(epoch.HasCompleteStateProof())
+		app, err := s.Repo.GetApplication(s.Ctx, seed.App.Name)
+		s.Require().NoError(err)
+		s.Zero(app.ProcessedInputs)
+		s.Equal(model.ApplicationStatus_Failed, app.Status)
+		s.Equal(&reason, app.Reason)
+	})
 }

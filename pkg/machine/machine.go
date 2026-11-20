@@ -28,8 +28,7 @@ type (
 )
 
 // CompletionStatus identifies how a guest-machine request completed. Advance
-// and Inspect share the execution outcomes; invalid outputs-root declarations
-// apply only to Advance. Callers decide how completion affects canonical state.
+// and Inspect share the execution outcomes. Callers decide how completion affects canonical state.
 // If execution does not complete, the operation returns CompletionStatusUnknown
 // with an error.
 type CompletionStatus uint8
@@ -44,7 +43,6 @@ const (
 	CompletionStatusHalted
 	CompletionStatusOverflow
 	CompletionStatusUnexpectedYield
-	CompletionStatusInvalidOutputsRoot
 )
 
 // IsCompleted reports whether the status is a completed guest-machine outcome.
@@ -55,8 +53,7 @@ func (s CompletionStatus) IsCompleted() bool {
 		CompletionStatusException,
 		CompletionStatusHalted,
 		CompletionStatusOverflow,
-		CompletionStatusUnexpectedYield,
-		CompletionStatusInvalidOutputsRoot:
+		CompletionStatusUnexpectedYield:
 		return true
 	case CompletionStatusUnknown:
 		return false
@@ -362,7 +359,7 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 	case CompletionStatusUnexpectedYield:
 		machine.Close()
 		return nil, ErrUnexpectedYield
-	case CompletionStatusUnknown, CompletionStatusHalted, CompletionStatusOverflow, CompletionStatusInvalidOutputsRoot:
+	case CompletionStatusUnknown, CompletionStatusHalted, CompletionStatusOverflow:
 		machine.Close()
 		return nil, fmt.Errorf(
 			"invalid initial completion status %d: %w",

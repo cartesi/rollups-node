@@ -617,10 +617,9 @@ of earlier accepted epochs.
 ## Execution stops and integrity findings
 
 An execution stop (`GUEST_EXCEPTION`, `MACHINE_HALTED`, `MCYCLE_OVERFLOW` or
-`UNEXPECTED_YIELD`) or `INVALID_OUTPUTS_ROOT` at epoch P stops further execution.
+`UNEXPECTED_YIELD`) at epoch P stops further execution.
 An enabled application can still validate and complete a valid, complete epoch
 before P: Authority/Quorum submit or accept, and PRT join, stage or accept.
-An invalid root found in an earlier epoch moves P back, including after restart.
 The earlier work still needs valid proofs, signer authorization, time for
 inclusion, and all foreclosure and protocol checks. This does not provide active
 dispute defense or discovery of every other party's claim.
@@ -649,8 +648,6 @@ do not change the stored result or application status.
 If the declared outputs root includes an output missing from the stored outputs,
 the validator detects the mismatch when it validates the epoch.
 
-During advance, an accepted manual yield with an outputs-root length other
-than 32 bytes stops execution at that input with `INVALID_OUTPUTS_ROOT`.
 While the advancer is active, a known automatic output or report with a declared
 length above the TX buffer capacity makes the application `FAILED`. The raw
 input remains stored. The node does not store its advance result, including
@@ -688,7 +685,7 @@ If it sees the contradiction then, a healthy application becomes `FAILED`.
 Restore a coherent endpoint for the registered chain before re-enabling. If the
 persisted history no longer matches that chain, rebuild and re-ingest into a
 fresh database; do not edit individual saved facts to force progress.
-An application already stopped by execution or an invalid root becomes
+An application already stopped by execution becomes
 `CORRUPTED`, which also stops foreclosure drain. Re-enabling cannot clear
 `CORRUPTED`: correct the cause and re-ingest into a fresh database.
 Recorded foreclosure can instead terminalize the claim as `CLAIM_FORECLOSED`

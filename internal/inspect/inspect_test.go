@@ -308,9 +308,9 @@ func (s *InspectSuite) TestPostResponseMatchesGeneratedClientContract() {
 			wantError:  inspectFailureMessage,
 		},
 		{
-			name: "advance-only invalid outputs root",
+			name: "unsupported completion status",
 			result: manager.InspectResult{
-				Status: pkgmachine.CompletionStatusInvalidOutputsRoot,
+				Status: pkgmachine.CompletionStatus(255),
 			},
 			wantStatus: inspectclient.Failed,
 			wantError:  inspectFailureMessage,

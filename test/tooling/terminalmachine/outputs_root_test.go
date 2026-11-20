@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
@@ -42,15 +43,19 @@ func TestInvalidOutputsRootFixtureAdvance(t *testing.T) {
 				require.NoError(t, err)
 				response, err := machine.Advance(ctx, []byte("input"), before, collect)
 				require.NoError(t, err)
-				want := pkgmachine.CompletionStatusAccepted
-				if kind == rootKindLength {
-					want = pkgmachine.CompletionStatusInvalidOutputsRoot
-				}
-				require.Equal(t, want, response.Status)
+				require.Equal(t, pkgmachine.CompletionStatusAccepted, response.Status)
 				proof, err := machine.StateProof(ctx)
 				require.NoError(t, err)
+				require.NoError(t, pkgmachine.ValidateAcceptedState(proof))
 				require.NotEqual(t, before, proof.MachineHash)
-				require.Equal(t, pkgmachine.Hash{}, proof.TxBufferProof.DataBlock)
+				expectedRoot := pkgmachine.Hash{}
+				expectedLength := uint32(outputsRootSize)
+				if kind == rootKindLength {
+					expectedRoot = pkgmachine.Hash(independentEmptyOutputsRoot())
+					expectedLength--
+				}
+				require.Equal(t, expectedRoot, proof.TxBufferProof.DataBlock)
+				require.Equal(t, expectedLength, binary.LittleEndian.Uint32(proof.HtifTohostProof.DataBlock[16:]))
 				if collect {
 					require.Equal(t, pkgmachine.Hash(model.FinalStateEntry(proof.MachineHash)), response.FinalStateEntry)
 					require.NoError(t, model.ValidateInputHashCollectionSpan(
@@ -95,9 +100,9 @@ func TestInvalidOutputsRootFixtures(t *testing.T) {
 					expectedLength--
 				}
 				expectedRoot := make([]byte, expectedLength)
-				if kind == rootKindRecovery && input > 0 {
+				if kind == rootKindLength || kind == rootKindRecovery && input > 0 {
 					empty := independentEmptyOutputsRoot()
-					expectedRoot = empty[:]
+					expectedRoot = empty[:expectedLength]
 				}
 				require.Equal(t, expectedRoot, root)
 			}

@@ -567,10 +567,8 @@ func (m *machineImpl) readManualYieldResult(ctx context.Context) (completionResu
 	}
 }
 
-// readAdvanceYieldResult checks the accepted root declaration before asking the
-// emulator to retrieve a guest-sized payload. A malformed length is a completed
-// advance, including when it exceeds the TX-buffer capacity. Load and Inspect
-// do not use this advance-specific rule.
+// readAdvanceYieldResult reads the accepted status from the HTIF header.
+// StateProof retains the declared root and length for the epoch certificate.
 func (m *machineImpl) readAdvanceYieldResult(ctx context.Context) (completionResult, error) {
 	if err := checkContext(ctx); err != nil {
 		return completionResult{}, err
@@ -580,11 +578,6 @@ func (m *machineImpl) readAdvanceYieldResult(ctx context.Context) (completionRes
 		return completionResult{}, err
 	}
 	if isAcceptedManualYield(tohost) {
-		// The accepted root is retained by StateProof, not by this response.
-		// HTIF's low 32 bits declare its byte length.
-		if tohost&math.MaxUint32 != HashSize {
-			return completionResult{status: CompletionStatusInvalidOutputsRoot}, nil
-		}
 		return completionResult{status: CompletionStatusAccepted}, nil
 	}
 	return m.readManualYieldResult(ctx)
