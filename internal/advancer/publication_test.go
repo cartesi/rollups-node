@@ -33,7 +33,7 @@ func (s *AdvancerSuite) TestFinalizeEpochPublicationOutcome() {
 
 			err := env.service.finalizeEpoch(context.Background(), env.app.Application, epoch)
 
-			if test.obsolete || test.storeErr == nil {
+			if test.storeErr == nil {
 				s.Require().NoError(err)
 			} else {
 				s.Require().ErrorIs(err, test.storeErr)
