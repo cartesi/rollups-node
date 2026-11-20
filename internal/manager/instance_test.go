@@ -1347,6 +1347,7 @@ type MockRollupsMachine struct {
 
 	CompletionStatusReturn       machine.CompletionStatus
 	ExceptionDataReturn          []byte
+	ExceptionDataDeclaredLength  uint64
 	AdvanceOutputsReturn         []machine.Output
 	AdvanceReportsReturn         []machine.Report
 	AdvanceLeafsReturn           []machine.Hash
@@ -1413,14 +1414,15 @@ func (m *MockRollupsMachine) Advance(
 		}
 	}
 	return &machine.AdvanceResponse{
-		FinalStateEntry:        finalEntry,
-		Status:                 m.CompletionStatusReturn,
-		ExceptionData:          m.ExceptionDataReturn,
-		Outputs:                m.AdvanceOutputsReturn,
-		Reports:                m.AdvanceReportsReturn,
-		PeriodicStateHashes:    m.AdvanceLeafsReturn,
-		PaddingRepetitions:     m.AdvanceRemainingReturn,
-		IgnoredAutomaticYields: m.AdvanceIgnoredYieldsReturn,
+		FinalStateEntry:             finalEntry,
+		Status:                      m.CompletionStatusReturn,
+		ExceptionData:               m.ExceptionDataReturn,
+		ExceptionDataDeclaredLength: m.ExceptionDataDeclaredLength,
+		Outputs:                     m.AdvanceOutputsReturn,
+		Reports:                     m.AdvanceReportsReturn,
+		PeriodicStateHashes:         m.AdvanceLeafsReturn,
+		PaddingRepetitions:          m.AdvanceRemainingReturn,
+		IgnoredAutomaticYields:      m.AdvanceIgnoredYieldsReturn,
 	}, nil
 }
 

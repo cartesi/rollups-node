@@ -148,9 +148,7 @@ func (s *MachineSuite) TestLoad() {
 		mock.AnythingOfType("string"),
 		mock.AnythingOfType("time.Duration"),
 	).Return(nil).Once()
-	mockBackend.On("IsAtManualYield", mock.AnythingOfType("time.Duration")).Return(true, nil).Once()
-	mockBackend.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).Return(
-		uint8(0), uint16(ManualYieldReasonRejected), make([]byte, HashSize), nil).Once()
+	mockBackend.SetupManualYield(ManualYieldReasonRejected, 1<<21+1)
 	mockBackend.SetupForCleanup()
 	config = DefaultConfig("some/path")
 	config.BackendFactoryFn = MockBackendFactory(mockBackend)
@@ -169,9 +167,7 @@ func (s *MachineSuite) TestLoad() {
 		mock.AnythingOfType("string"),
 		mock.AnythingOfType("time.Duration"),
 	).Return(nil).Once()
-	mockBackend.On("IsAtManualYield", mock.AnythingOfType("time.Duration")).Return(true, nil).Once()
-	mockBackend.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).Return(
-		uint8(0), uint16(9), make([]byte, HashSize), nil).Once()
+	mockBackend.SetupManualYield(manualYieldReason(9), 1<<21+1)
 	mockBackend.SetupForCleanup()
 	config = DefaultConfig("some/path")
 	config.BackendFactoryFn = MockBackendFactory(mockBackend)

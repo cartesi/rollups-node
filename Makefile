@@ -394,6 +394,8 @@ halt-loop-dapp: applications/halt-loop-dapp ## Halt loop dapp
 
 mcycle-overflow-dapp: applications/mcycle-overflow-dapp ## MCYCLE overflow dapp
 
+rejected-template-dapps: applications/rejected-templates/1 applications/rejected-templates/2 ## Rejected template images
+
 unexpected-yield-dapp: applications/unexpected-yield-dapp ## Unexpected-yield dapp
 
 invalid-outputs-root-dapps: ## Invalid outputs-root test dapps
@@ -422,6 +424,9 @@ applications/halt-loop-dapp: ## Create halt-loop-dapp test application
 applications/mcycle-overflow-dapp: applications/echo-dapp ## Create MCYCLE overflow test application
 	@echo "Creating mcycle-overflow-dapp test application"
 	@go run $(GO_BUILD_PARAMS) ./test/tooling/terminalmachine mcycle-overflow --source=$< --output=$@
+
+applications/rejected-templates/%:
+	@go run $(GO_BUILD_PARAMS) ./test/tooling/terminalmachine rejected-template --marker=$* --output=$@
 
 applications/unexpected-yield-dapp: ## Create unexpected-yield test application
 	@echo "Creating unexpected-yield-dapp test application"
@@ -841,7 +846,7 @@ test-with-compose: ## Run all tests using docker compose with auto-shutdown
 	@$(MAKE) unit-test-with-compose
 	@$(MAKE) integration-test-with-compose
 
-integration-test-local: build cartesi-rollups-machine-tool echo-dapp reject-loop-dapp exception-loop-dapp halt-loop-dapp mcycle-overflow-dapp unexpected-yield-dapp invalid-outputs-root-dapps applications/oversized-automatic-yields-match-dapp erc20-withdrawal-dapp erc20-withdrawal-nvram-dapp ## Run integration tests on the host (NODE_TOPOLOGY=, SHARD=, DEFAULT_BLOCK=; requires: make start && eval $$(make env); CLEAN_STALE_LOCAL_NODE=true to stop test-port listeners)
+integration-test-local: build cartesi-rollups-machine-tool echo-dapp reject-loop-dapp exception-loop-dapp halt-loop-dapp mcycle-overflow-dapp unexpected-yield-dapp invalid-outputs-root-dapps applications/oversized-automatic-yields-match-dapp erc20-withdrawal-dapp erc20-withdrawal-nvram-dapp rejected-template-dapps ## Run integration tests on the host (NODE_TOPOLOGY=, SHARD=, DEFAULT_BLOCK=; requires: make start && eval $$(make env); CLEAN_STALE_LOCAL_NODE=true to stop test-port listeners)
 	@set -e; first=1; for t in $(TOPOLOGIES_SELECTED); do \
 		if [ "$$first" = 1 ]; then first=0; else echo "=== resetting dev DB + devnet between topologies ==="; $(MAKE) restart; fi; \
 		$(MAKE) _local-topology-$$t; \
@@ -879,6 +884,7 @@ _local-topology-%:
 		export CARTESI_TEST_EXCEPTION_DAPP_PATH=$(CURDIR)/applications/exception-loop-dapp; \
 		export CARTESI_TEST_HALT_DAPP_PATH=$(CURDIR)/applications/halt-loop-dapp; \
 		export CARTESI_TEST_MCYCLE_OVERFLOW_DAPP_PATH=$(CURDIR)/applications/mcycle-overflow-dapp; \
+		export CARTESI_TEST_REJECTED_TEMPLATES_PATH=$(CURDIR)/applications/rejected-templates; \
 		export CARTESI_TEST_UNEXPECTED_YIELD_DAPP_PATH=$(CURDIR)/applications/unexpected-yield-dapp; \
 		export CARTESI_TEST_INVALID_OUTPUTS_ROOT_DAPP_PATH=$(CURDIR)/applications/invalid-outputs-root-dapp; \
 		export CARTESI_TEST_INVALID_OUTPUTS_ROOT_LENGTH_DAPP_PATH=$(CURDIR)/applications/invalid-outputs-root-length-dapp; \

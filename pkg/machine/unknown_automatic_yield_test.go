@@ -101,12 +101,10 @@ func automaticYieldTestMachine(
 	}
 	backend.On("ReadMCycle", mock.Anything).Return(finish, nil).Once()
 	if breakReason == YieldedManually {
-		if request == AdvanceStateRequest {
-			backend.SetupManualYield(manualReason, completionLength)
-		}
-		if request == InspectStateRequest || manualReason != ManualYieldReasonAccepted {
-			backend.On("ReceiveCmioRequest", mock.Anything).
-				Return(uint8(0), uint16(manualReason), completionData, nil).Once()
+		backend.SetupManualYield(manualReason, completionLength)
+		if manualReason == ManualYieldReasonException && completionLength > 0 {
+			backend.On("ReadMemory", TxBufferAddress, uint64(completionLength), mock.Anything).
+				Return(completionData, nil).Once()
 		}
 	}
 	t.Cleanup(func() { backend.AssertExpectations(t) })

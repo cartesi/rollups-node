@@ -41,7 +41,8 @@ var unexpectedYieldProgram = []uint32{
 
 func main() {
 	if len(os.Args) < minimumArgumentCount {
-		fatalf("usage: terminalmachine <mcycle-overflow|unexpected-yield|invalid-outputs-root|oversized-automatic-yields> [options]")
+		fatalf("usage: terminalmachine " +
+			"<mcycle-overflow|unexpected-yield|invalid-outputs-root|oversized-automatic-yields|rejected-template> [options]")
 	}
 
 	var err error
@@ -50,6 +51,8 @@ func main() {
 		err = runMcycleOverflow(os.Args[2:])
 	case "unexpected-yield":
 		err = runUnexpectedYield(os.Args[2:])
+	case "rejected-template":
+		err = runRejectedTemplate(os.Args[2:])
 	case "invalid-outputs-root":
 		err = runInvalidOutputsRoot(os.Args[2:])
 	case "oversized-automatic-yields":
@@ -121,23 +124,9 @@ func runUnexpectedYield(args []string) error {
 		return err
 	}
 
-	config, err := json.Marshal(map[string]any{
-		"processor": map[string]any{
-			"registers": map[string]any{"pc": ramStart},
-		},
-		"ram": map[string]any{"length": unexpectedYieldRAMSize},
-		"cmio": map[string]any{
-			"rx_buffer": map[string]any{},
-			"tx_buffer": map[string]any{},
-		},
-	})
+	machine, err := createMinimalCMIOMachine()
 	if err != nil {
-		return fmt.Errorf("encode machine config: %w", err)
-	}
-
-	machine, err := emulator.CreateMachine(string(config), "", "")
-	if err != nil {
-		return fmt.Errorf("create machine: %w", err)
+		return err
 	}
 	defer machine.Delete()
 	defer func() { _ = machine.Destroy() }()
@@ -191,6 +180,28 @@ func runUnexpectedYield(args []string) error {
 			unexpectedYieldReason, command, reason)
 	}
 	return nil
+}
+
+func createMinimalCMIOMachine() (*emulator.Machine, error) {
+	config, err := json.Marshal(map[string]any{
+		"processor": map[string]any{
+			"registers": map[string]any{"pc": ramStart},
+		},
+		"ram": map[string]any{"length": unexpectedYieldRAMSize},
+		"cmio": map[string]any{
+			"rx_buffer": map[string]any{},
+			"tx_buffer": map[string]any{},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode machine config: %w", err)
+	}
+
+	machine, err := emulator.CreateMachine(string(config), "", "")
+	if err != nil {
+		return nil, fmt.Errorf("create machine: %w", err)
+	}
+	return machine, nil
 }
 
 func sendAdvanceAndRun(machine *emulator.Machine, expected emulator.BreakReason) error {
