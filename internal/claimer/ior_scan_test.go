@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/big"
 	"testing"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
@@ -39,6 +40,7 @@ func (*eventChain) checkClaimReference(ctx context.Context, _ txsender.BlockRef)
 }
 
 const (
+	iorPointRead              = "point"
 	iorScanTestHead    uint64 = 100
 	iorScanTestStage   uint64 = 80
 	iorAcceptedStream         = "accepted"
@@ -62,6 +64,7 @@ type iorScanTestChain struct {
 	pointErr                    error
 	pointBlock                  uint64
 	accepted                    *iconsensus.IConsensusClaimAccepted
+	covering                    *iconsensus.IConsensusClaimAccepted
 	submitted                   []*iconsensus.IConsensusClaimSubmitted
 	staged                      *iconsensus.IConsensusClaimStaged
 	scanErrors                  map[string]error
@@ -79,7 +82,7 @@ func (c *iorScanTestChain) getClaimStatus(
 	ctx context.Context, _ *model.Application, epoch *model.Epoch, block *big.Int,
 ) (iconsensus.IConsensusClaim, error) {
 	require.Equal(c.t, new(big.Int).SetUint64(c.head), block, "the point read must use the selected observation height")
-	c.order = append(c.order, "point")
+	c.order = append(c.order, iorPointRead)
 	return makeClaimStatus(c.pointStatus, epoch, c.pointBlock), errors.Join(c.pointErr, ctx.Err())
 }
 
@@ -117,10 +120,14 @@ func (c *iorScanTestChain) findClaimAcceptedEventAndSucc(
 	if err := c.scan(ctx, iorAcceptedStream, from, to); err != nil {
 		return nil, nil, nil, err
 	}
-	if c.accepted != nil && c.accepted.Raw.BlockNumber >= from && c.accepted.Raw.BlockNumber <= to {
-		return nil, c.accepted, nil, nil
+	current, covering := c.accepted, c.covering
+	if current != nil && (current.Raw.BlockNumber < from || current.Raw.BlockNumber > to) {
+		current = nil
 	}
-	return nil, nil, nil, nil
+	if covering != nil && (covering.Raw.BlockNumber < from || covering.Raw.BlockNumber > to) {
+		covering = nil
+	}
+	return nil, current, covering, nil
 }
 
 func (c *iorScanTestChain) findClaimSubmittedEventAndSucc(
@@ -197,7 +204,7 @@ func TestIORFinalizedScanRetainsCompletedPrefixAndReadsExactSuffix(t *testing.T)
 			require.Zero(t, first.progress)
 			initial := append([]iorScanWindow(nil), chain.windows...)
 			require.NotEmpty(t, initial)
-			require.Equal(t, "point", chain.order[0])
+			require.Equal(t, iorPointRead, chain.order[0])
 			for _, window := range initial {
 				require.Equal(t, epoch.LastBlock+1, window.from)
 				require.Equal(t, chain.head, window.to)
@@ -227,6 +234,8 @@ func TestIORScanDetectsAcceptanceAtFirstUnreadBlockAndKeepsEventHash(t *testing.
 	event := makeAcceptedEvent(app, epoch)
 	event.Raw.BlockNumber, event.Raw.TxHash = chain.head, common.HexToHash("0xfeed")
 	chain.accepted = event
+	chain.covering = makeAcceptedEvent(app, makeComputedEpoch(app, epoch.Index+1))
+	chain.covering.Raw.BlockNumber = chain.head
 	repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, epoch.Index, new(event.Raw.TxHash)).Return(nil).Once()
 	result := runIORScan(t.Context(), s, claimSubmitPage, app, epoch, chain.head)
 	require.NoError(t, result.err)
@@ -237,6 +246,7 @@ func TestIORScanDetectsAcceptanceAtFirstUnreadBlockAndKeepsEventHash(t *testing.
 	require.Len(t, records, 1)
 	require.Equal(t, "claim_accepted_event", records[0]["observation_source"])
 	require.Equal(t, event.Raw.TxHash.Hex(), records[0]["event_transaction"])
+	require.Empty(t, claimerIORRecords(t, logs, claimerIORInputsFinalized), "the exact accept has precedence over the covering event")
 	repo.AssertExpectations(t)
 }
 
@@ -293,7 +303,11 @@ func TestIORScanFailureStillProjectsPointEvidence(t *testing.T) {
 				result := runIORScan(t.Context(), s, phase, app, epoch, chain.head)
 				require.ErrorIs(t, result.err, scanErr)
 				require.Equal(t, 1, result.progress)
-				require.Equal(t, []string{"point", stream}, chain.order)
+				wantOrder := []string{iorPointRead, stream}
+				if phase == claimStagePage {
+					wantOrder = []string{iorPointRead, iorAcceptedStream, stream}
+				}
+				require.Equal(t, wantOrder, chain.order)
 				require.Len(t, claimerIORRecords(t, logs, condition), 1)
 				require.Empty(t, s.iorScans)
 				require.Equal(t, model.ApplicationStatus_OK, app.Status)
@@ -383,7 +397,7 @@ func TestIORProvisionalObservationsAlwaysReplayFullHistory(t *testing.T) {
 					result := runIORScan(t.Context(), s, phase, app, epoch, chain.head)
 					require.NoError(t, result.err, step)
 					require.Zero(t, result.progress, step)
-					require.Equal(t, "point", chain.order[0], step)
+					require.Equal(t, iorPointRead, chain.order[0], step)
 					require.Len(t, chain.windows, before+len(initial), step)
 					for _, window := range chain.windows[before:] {
 						require.Equal(t, epoch.LastBlock+1, window.from, step)
@@ -507,7 +521,7 @@ func TestIORReaderQuorumTickKeepsSubmittedScanAndObservesExternalStage(t *testin
 	progressed, err = s.Tick(t.Context())
 	require.NoError(t, err)
 	require.False(t, progressed)
-	require.Equal(t, []string{"point"}, chain.order, "the combined staged pass must read the point exactly once")
+	require.Equal(t, []string{iorPointRead}, chain.order, "the combined staged pass must read the point exactly once")
 	require.Equal(t, before, len(chain.windows), "retained staged IOR must reuse its accepted-event prefix")
 	require.Empty(t, backend.published)
 	require.Equal(t, model.ApplicationStatus_OK, app.Status)
@@ -676,6 +690,7 @@ func TestIORSubmittedProvisionalAuditReplaysAndFindsEarlierLocalVote(t *testing.
 				require.NoError(t, runIORScan(t.Context(), s, claimStagePage, app, epoch, chain.head).err)
 				initial := append([]iorScanWindow(nil), chain.windows...)
 				require.Equal(t, []iorScanWindow{
+					{iorAcceptedStream, epoch.LastBlock + 1, chain.head},
 					{iorStagedStream, epoch.LastBlock + 1, chain.head},
 					{iorSubmittedStream, epoch.LastBlock + 1, chain.head},
 				}, initial)
@@ -691,7 +706,7 @@ func TestIORSubmittedProvisionalAuditReplaysAndFindsEarlierLocalVote(t *testing.
 				delete(chain.scanErrors, iorSubmittedStream)
 				before := len(chain.windows)
 				require.NoError(t, runIORScan(t.Context(), s, claimStagePage, app, epoch, chain.head).err)
-				require.Len(t, chain.windows, before+2)
+				require.Len(t, chain.windows, before+3)
 				for _, window := range chain.windows[before:] {
 					require.Equal(t, epoch.LastBlock+1, window.from, "failed provisional audit must remain fully retryable")
 				}
@@ -776,4 +791,164 @@ func TestIORForeignQuorumVoteContextDoesNotRepeatOldVotes(t *testing.T) {
 	chain.submitted = append(chain.submitted, &next)
 	require.NoError(t, runIORScan(t.Context(), s, claimSubmitPage, app, epoch, chain.head).err)
 	require.Len(t, records(), 2, "a new vote must remain visible")
+}
+
+func TestIORCoveringAcceptancePrecedesStageProjection(t *testing.T) {
+	for _, phase := range []int{claimSubmitPage, claimStagePage} {
+		t.Run(iorScanPhaseName(phase), func(t *testing.T) {
+			s, repo, chain, app, epoch, logs := newIORScanFixture(t, phase)
+			// After restart, only the chain contains the later acceptance.
+			chain.covering = makeAcceptedEvent(app, makeComputedEpoch(app, epoch.Index+1))
+			chain.covering.Raw.BlockNumber = chain.head - 1
+
+			first := runIORScan(t.Context(), s, phase, app, epoch, chain.head)
+			require.NoError(t, first.err)
+			require.Zero(t, first.progress, "a covering event does not accept the local claim")
+			records := claimerIORRecords(t, logs, claimerIORInputsFinalized)
+			require.Len(t, records, 1)
+			require.Equal(t, float64(epoch.Index), records[0]["epoch_index"])
+			require.Equal(t, float64(chain.covering.LastProcessedBlockNumber.Uint64()), records[0]["accepted_last_block"])
+
+			chain.head++
+			chain.pointStatus = claimStatusStaged
+			chain.pointBlock = chain.head
+			if phase == claimStagePage {
+				chain.staged = makeStagedEvent(app, epoch)
+				chain.staged.Raw.BlockNumber = chain.head
+				repo.On("UpdateEpochToStaged", mock.Anything, app.ID, epoch.Index, chain.head).Return(nil).Once()
+			} else {
+				repo.On("UpdateEpochReconciledStaged", mock.Anything, app.ID, epoch.Index, chain.head).Return(nil).Once()
+			}
+			stage := runIORScan(t.Context(), s, phase, app, epoch, chain.head)
+			require.NoError(t, stage.err)
+			require.Equal(t, 1, stage.progress, "a later stage of this claim still updates epoch status")
+			require.Empty(t, claimerIORRecords(t, logs, claimerIORStage))
+			require.Len(t, claimerIORRecords(t, logs, claimerIORInputsFinalized), 1)
+
+			key := iorStageKey{app.ID, epoch.Index}
+			notice := s.iorStages[key]
+			notice.reportedAt = time.Now().Add(-time.Minute)
+			s.iorStages[key] = notice
+			epoch.Status = model.EpochStatus_ClaimStaged
+			epoch.StagedAtBlock = new(chain.head)
+			chain.head++
+			require.NoError(t, runIORScan(t.Context(), s, claimAcceptPage, app, epoch, chain.head).err)
+			require.Empty(t, claimerIORRecords(t, logs, claimerIORStage), "a covered stage stays quiet after the interval")
+			require.Len(t, claimerIORRecords(t, logs, claimerIORInputsFinalized), 1)
+			repo.AssertExpectations(t)
+		})
+	}
+}
+
+func TestIORExactAcceptancePrecedesCoveringAcceptance(t *testing.T) {
+	for _, phase := range []int{claimSubmitPage, claimStagePage, claimAcceptPage} {
+		t.Run(iorScanPhaseName(phase), func(t *testing.T) {
+			s, repo, chain, app, epoch, logs := newIORScanFixture(t, phase)
+			// The scan confirms both events even when the independent claim lookup fails.
+			chain.pointErr = errors.New("claim lookup unavailable")
+			accepted := makeAcceptedEvent(app, epoch)
+			accepted.Raw.BlockNumber, accepted.Raw.TxHash = chain.head, common.HexToHash("0xfeed")
+			chain.accepted = accepted
+			chain.covering = makeAcceptedEvent(app, makeComputedEpoch(app, epoch.Index+1))
+			chain.covering.Raw.BlockNumber = chain.head - 1
+			repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, epoch.Index, &accepted.Raw.TxHash).
+				Return(nil).Once()
+
+			result := runIORScan(t.Context(), s, phase, app, epoch, chain.head)
+
+			require.ErrorIs(t, result.err, chain.pointErr)
+			require.Equal(t, 1, result.progress)
+			records := claimerIORRecords(t, logs, claimerIORAccepted)
+			require.Len(t, records, 1)
+			require.Equal(t, accepted.Raw.TxHash.Hex(), records[0]["event_transaction"])
+			require.Empty(t, claimerIORRecords(t, logs, claimerIORInputsFinalized))
+			require.Empty(t, claimerIORRecords(t, logs, claimerIORStage))
+			repo.AssertExpectations(t)
+		})
+	}
+}
+
+func TestIORCoveringAcceptanceSuppressesStoredStageAfterRestart(t *testing.T) {
+	s, repo, chain, app, epoch, logs := newIORScanFixture(t, claimAcceptPage)
+	chain.covering = makeAcceptedEvent(app, makeComputedEpoch(app, epoch.Index+1))
+	chain.covering.Raw.BlockNumber = chain.head - 1
+
+	result := runIORScan(t.Context(), s, claimAcceptPage, app, epoch, chain.head)
+
+	require.NoError(t, result.err)
+	require.Zero(t, result.progress)
+	records := claimerIORRecords(t, logs, claimerIORInputsFinalized)
+	require.Len(t, records, 1)
+	require.Equal(t, float64(chain.covering.LastProcessedBlockNumber.Uint64()), records[0]["accepted_last_block"])
+	require.Empty(t, claimerIORRecords(t, logs, claimerIORStage), "a covered stored stage must not report a deadline")
+	require.Empty(t, claimerIORRecords(t, logs, claimerIORAccepted))
+	repo.AssertExpectations(t)
+}
+
+func TestIORUnstagedDivergentAcceptanceReportsCoverageBeforeDivergence(t *testing.T) {
+	for _, phase := range []int{claimSubmitPage, claimStagePage} {
+		t.Run(iorScanPhaseName(phase), func(t *testing.T) {
+			s, repo, chain, app, epoch, logs := newIORScanFixture(t, phase)
+			app.ConsensusType = model.Consensus_Quorum
+			accepted := makeAcceptedEvent(app, epoch)
+			accepted.MachineMerkleRoot[0] ^= 1
+			accepted.Raw.BlockNumber = chain.head
+			chain.accepted = accepted
+			repo.On("RejectEpochAndSetApplicationDiverged", mock.Anything, app.ID, epoch.Index, mock.Anything).
+				Run(func(mock.Arguments) {
+					records := claimerIORRecords(t, logs, claimerIORInputsFinalized)
+					require.Len(t, records, 1, "the coverage report must precede the divergence write")
+					require.Equal(t, float64(epoch.Index), records[0]["epoch_index"])
+					require.Equal(t, accepted.Raw.TxHash.Hex(), records[0]["event_transaction"])
+				}).
+				Return(repository.RejectEpochAndDivergeResult{EpochRejected: true, ApplicationDiverged: true}, nil).Once()
+
+			result := runIORScan(t.Context(), s, phase, app, epoch, chain.head)
+
+			require.ErrorContains(t, result.err, "divergent ClaimAccepted")
+			require.Equal(t, model.ApplicationStatus_Diverged, app.Status)
+			require.Equal(t, model.EpochStatus_ClaimRejected, epoch.Status)
+			require.Empty(t, claimerIORRecords(t, logs, claimerIORAccepted))
+			repo.AssertExpectations(t)
+		})
+	}
+}
+
+func TestIORDivergentAcceptanceUsesIndependentScanEvidence(t *testing.T) {
+	for _, coherentScan := range []bool{false, true} {
+		name := "unconfirmed scan"
+		if coherentScan {
+			name = "confirmed scan"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, repo, chain, app, epoch, logs := newIORScanFixture(t, claimAcceptPage)
+			app.ConsensusType = model.Consensus_Quorum
+			chain.pointErr = errors.New("getClaim temporarily unavailable")
+			chain.referenceError = func(txsender.BlockRef) error { return txsender.ErrInconclusive }
+			event := makeAcceptedEvent(app, epoch)
+			event.MachineMerkleRoot[0] ^= 1
+			event.Raw.BlockNumber = chain.head
+			chain.accepted = event
+			if coherentScan {
+				repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Diverged, mock.Anything).
+					Return(nil).Once()
+			} else {
+				chain.scanErrors[iorAcceptedStream] = txsender.ErrNonCanonical
+			}
+			result := runIORScan(t.Context(), s, claimAcceptPage, app, epoch, chain.head)
+			require.ErrorIs(t, result.err, chain.pointErr)
+			if coherentScan {
+				require.Equal(t, model.ApplicationStatus_Diverged, app.Status)
+				require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
+				require.Len(t, claimerIORRecords(t, logs, claimerIORInputsFinalized), 1)
+			} else {
+				require.ErrorIs(t, result.err, txsender.ErrNonCanonical)
+				require.Equal(t, model.ApplicationStatus_OK, app.Status)
+				require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
+				require.Empty(t, repo.Calls)
+				require.Empty(t, claimerIORRecords(t, logs, claimerIORInputsFinalized))
+			}
+			repo.AssertExpectations(t)
+		})
+	}
 }

@@ -173,21 +173,28 @@ func (s *Service) validateResultEpoch(ctx context.Context, app *model.Applicatio
 	return nil
 }
 
-func matchConsensusSnapshotToEpoch(epoch *model.Epoch, snapshot daveConsensusSnapshot) error {
-	if epoch.InputIndexLowerBound != snapshot.sealed.InputIndexLowerBound ||
-		epoch.InputIndexUpperBound != snapshot.sealed.InputIndexUpperBound {
+func matchSealedEpochIdentity(epoch *model.Epoch, sealed CurrentSealedEpoch) error {
+	if epoch.InputIndexLowerBound != sealed.InputIndexLowerBound ||
+		epoch.InputIndexUpperBound != sealed.InputIndexUpperBound {
 		return fmt.Errorf(
 			"epoch %d has input bounds inconsistent with DaveConsensus: local=[%d,%d] on-chain=[%d,%d]",
 			epoch.Index,
 			epoch.InputIndexLowerBound,
 			epoch.InputIndexUpperBound,
-			snapshot.sealed.InputIndexLowerBound,
-			snapshot.sealed.InputIndexUpperBound)
+			sealed.InputIndexLowerBound,
+			sealed.InputIndexUpperBound)
 	}
-	if *epoch.TournamentAddress != snapshot.sealed.Tournament {
+	if *epoch.TournamentAddress != sealed.Tournament {
 		return fmt.Errorf(
 			"epoch %d has inconsistent root tournament between off-chain (%s) and on-chain (%s)",
-			epoch.Index, epoch.TournamentAddress, snapshot.sealed.Tournament)
+			epoch.Index, epoch.TournamentAddress, sealed.Tournament)
+	}
+	return nil
+}
+
+func matchConsensusSnapshotToEpoch(epoch *model.Epoch, snapshot daveConsensusSnapshot) error {
+	if err := matchSealedEpochIdentity(epoch, snapshot.sealed); err != nil {
+		return err
 	}
 	if snapshot.stage.IsTournamentFailed {
 		return nil

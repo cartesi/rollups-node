@@ -103,7 +103,7 @@ func TestUnrelatedClaimEventCannotSetDivergenceForTheSelectedEpoch(t *testing.T)
 					}
 					chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, uint64(60)).
 						Return(&iconsensus.IConsensus{}, event, (*iconsensus.IConsensusClaimAccepted)(nil), nil).Once()
-					result, done := s.reconcileComputedAcceptedEvent(t.Context(), claimWork{app: app, epoch: epoch}, big.NewInt(60))
+					result, done := s.reconcileUnstagedClaimAcceptance(t.Context(), claimWork{app: app, epoch: epoch}, big.NewInt(60))
 					require.NoError(t, result.err)
 					require.False(t, done)
 				} else {

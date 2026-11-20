@@ -4,7 +4,7 @@
 package prt
 
 import (
-	"math/big"
+	"log/slog"
 	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -13,63 +13,62 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
-const iorApplicationField = "application"
-
-type iorStageKey struct {
-	applicationID int64
-	epochIndex    uint64
-}
-
-type iorStageIdentity struct {
-	tournament common.Address
-	block      uint64
-}
-
-type iorStageNotice struct {
-	identity   iorStageIdentity
-	reportedAt time.Time
-	finalized  bool
-}
-
-// The observer owns this emission marker. It is reconstructed after restart.
 func (s *Service) reportStagedIOR(
 	app *model.Application, epoch *model.Epoch, snapshot daveConsensusSnapshot, observed txsender.BlockRef,
 ) {
-	if app.IsForeclosed() || !epoch.HasInvalidOutputsRoot() || epoch.StagedAtBlock == nil || epoch.TournamentAddress == nil {
+	if !app.IsForeclosed() {
+		s.logStagedIOR(app, epoch, snapshot, observed, false)
+	}
+}
+
+// The observer owns this emission marker. It is reconstructed after restart.
+func (s *Service) logStagedIOR(app *model.Application, epoch *model.Epoch,
+	snapshot daveConsensusSnapshot, observed txsender.BlockRef, foreclosureUnconfirmed bool,
+) {
+	if !epoch.HasInvalidOutputsRoot() || epoch.StagedAtBlock == nil || epoch.TournamentAddress == nil {
 		return
 	}
-	key := iorStageKey{app.ID, epoch.Index}
-	identity := iorStageIdentity{*epoch.TournamentAddress, *epoch.StagedAtBlock}
-	previous := s.iorStages[key]
-	if previous.finalized || previous.identity == identity && !warningDue(previous.reportedAt) {
+	key := stagedResultKey{app.ID, epoch.Index}
+	identity := stagedResultIdentity{*epoch.TournamentAddress, *epoch.StagedAtBlock}
+	previous := s.stagedResults[key]
+	if previous.finalized || previous.closedAt != (txsender.BlockRef{}) && !s.defaultBlock.Provisional() {
+		return
+	}
+	if previous.identity != identity || previous.closedAt != (txsender.BlockRef{}) {
+		previous = stagedResultNotice{identity: identity}
+	}
+	if previous.comparison != 0 {
+		previous.comparison = 0
+		previous.reportedAt = time.Time{}
+	}
+	clock := s.stageAcceptanceFields(app, &previous, snapshot, observed, foreclosureUnconfirmed)
+	if s.stagedResults == nil {
+		s.stagedResults = make(map[stagedResultKey]stagedResultNotice)
+	}
+	if !warningDue(previous.reportedAt) {
+		s.stagedResults[key] = previous
 		return
 	}
 	length, _ := epoch.DeclaredOutputsRootLength()
-	deadline := new(big.Int).Add(new(big.Int).SetUint64(identity.block), new(big.Int).SetUint64(app.ClaimStagingPeriod))
-	attrs := []any{"condition", "ior_result_staged", iorApplicationField, app.Name, "address", app.IApplicationAddress,
-		"epoch_index", epoch.Index, "cause", epoch.InvalidOutputsRootCause(), "declared_length", length,
+	attrs := []any{"condition", "ior_result_staged", stageApplicationField, app.Name, stageAddressField, app.IApplicationAddress,
+		stageEpochIndexField, epoch.Index, "cause", epoch.InvalidOutputsRootCause(), "declared_length", length,
 		"declared_outputs_root", epoch.TxBufferDataBlock, "calculated_outputs_root", epoch.CalculatedOutputsRoot,
-		"root_tournament", identity.tournament, "staged_at_block", identity.block,
-		"staging_period", app.ClaimStagingPeriod, "acceptance_from_contract_block", deadline.String(),
-		"sentries_agree", snapshot.accept.DoAllSentriesAgreeWithStagedTournamentResult,
-		"staging_period_over", snapshot.accept.IsClaimStagingPeriodOver, "foreclose_block", app.ForecloseBlock,
-		"observation_source", "consensus_snapshot",
-		"observation_policy", s.defaultBlock, "observation_block", observed.Number, "observation_hash", observed.Hash}
-	if snapshot.accept.DoAllSentriesAgreeWithStagedTournamentResult || snapshot.accept.IsClaimStagingPeriodOver {
-		attrs = append(attrs, "acceptance_observed_eligible_block", observed.Number)
+		"root_tournament", identity.tournament}
+	attrs = append(attrs, clock...)
+	if app.Status == model.ApplicationStatus_Failed {
+		attrs = append(attrs, "local_result", "equal", "staged_machine_hash", snapshot.sealed.StagedPostEpochMachineStateHash,
+			"staged_outputs_root", snapshot.sealed.StagedPostEpochOutputsMerkleRoot)
 	}
 	s.Logger.Error("Observed staged result with invalid outputs root", attrs...)
-	if s.iorStages == nil {
-		s.iorStages = make(map[iorStageKey]iorStageNotice)
-	}
-	s.iorStages[key] = iorStageNotice{identity: identity, reportedAt: time.Now()}
+	previous.reportedAt = time.Now()
+	s.stagedResults[key] = previous
 }
 
 func (s *Service) reportAcceptedIOR(app *model.Application, epoch *model.Epoch, event *types.Log) {
 	s.reportEarlierFinalizedIOR(app, epoch.Index, event)
-	key := iorStageKey{app.ID, epoch.Index}
-	previous := s.iorStages[key]
-	delete(s.iorStages, key)
+	key := stagedResultKey{app.ID, epoch.Index}
+	previous := s.stagedResults[key]
+	delete(s.stagedResults, key)
 	if winner, ok := s.iorWinners[app.ID]; ok && winner.epochIndex == epoch.Index {
 		delete(s.iorWinners, app.ID)
 	}
@@ -77,24 +76,24 @@ func (s *Service) reportAcceptedIOR(app *model.Application, epoch *model.Epoch, 
 		return
 	}
 	message := "Accepted invalid outputs-root result."
-	if !previous.finalized {
+	if !previous.finalized && previous.closedAt == (txsender.BlockRef{}) {
 		message += " Its inputs are finalized and their refunds are unavailable."
 	}
 	s.Logger.Error(message,
 		"condition", "ior_result_accepted",
-		iorApplicationField, app.Name, "address", app.IApplicationAddress, "epoch_index", epoch.Index,
+		stageApplicationField, app.Name, stageAddressField, app.IApplicationAddress, stageEpochIndexField, epoch.Index,
 		"declared_outputs_root", epoch.TxBufferDataBlock, "calculated_outputs_root", epoch.CalculatedOutputsRoot,
 		"foreclose_block", app.ForecloseBlock, "observation_source", "epoch_sealed_event", "observation_policy", s.defaultBlock,
 		"event_block", event.BlockNumber, "event_block_hash", event.BlockHash, "event_transaction", event.TxHash)
 }
 
 func (s *Service) reportEarlierFinalizedIOR(app *model.Application, acceptedEpoch uint64, event *types.Log) {
-	for key, notice := range s.iorStages {
+	for key, notice := range s.stagedResults {
 		if key.applicationID != app.ID || key.epochIndex >= acceptedEpoch {
 			continue
 		}
-		delete(s.iorStages, key)
-		if !notice.finalized {
+		delete(s.stagedResults, key)
+		if notice.comparison == 0 && !notice.finalized && notice.closedAt == (txsender.BlockRef{}) {
 			s.reportIORInputsFinalized(app, key.epochIndex, acceptedEpoch, event)
 		}
 	}
@@ -102,38 +101,40 @@ func (s *Service) reportEarlierFinalizedIOR(app *model.Application, acceptedEpoc
 
 func (s *Service) reportDivergentAcceptanceIOR(app *model.Application, epoch *model.Epoch, event *types.Log) {
 	s.reportEarlierFinalizedIOR(app, epoch.Index, event)
-	key := iorStageKey{app.ID, epoch.Index}
-	previous := s.iorStages[key]
-	if previous.finalized || epoch.Status != model.EpochStatus_ClaimStaged || !epoch.HasInvalidOutputsRoot() {
+	key := stagedResultKey{app.ID, epoch.Index}
+	previous := s.stagedResults[key]
+	if previous.finalized || previous.closedAt != (txsender.BlockRef{}) ||
+		epoch.Status != model.EpochStatus_ClaimStaged || !epoch.HasInvalidOutputsRoot() {
 		return
 	}
 	s.reportIORInputsFinalized(app, epoch.Index, epoch.Index, event)
-	if s.iorStages == nil {
-		s.iorStages = make(map[iorStageKey]iorStageNotice)
+	if s.stagedResults == nil {
+		s.stagedResults = make(map[stagedResultKey]stagedResultNotice)
 	}
 	previous.finalized = true
-	s.iorStages[key] = previous
+	s.stagedResults[key] = previous
 }
 
 func (s *Service) reportIORInputsFinalized(app *model.Application, epochIndex, acceptedEpoch uint64, event *types.Log) {
-	s.Logger.Error("An accepted epoch finalized the inputs of this withheld epoch. Their refunds are unavailable.",
-		"condition", "ior_inputs_finalized", iorApplicationField, app.Name, "address", app.IApplicationAddress,
-		"epoch_index", epochIndex, "accepted_epoch_index", acceptedEpoch,
-		"event_block", event.BlockNumber, "event_block_hash", event.BlockHash, "event_transaction", event.TxHash,
-		"observation_policy", s.defaultBlock)
+	s.logStageEnd(app, epochIndex, "ior_inputs_finalized", stageEndAccepted, slog.LevelError,
+		"accepted_epoch_index", acceptedEpoch,
+		"event_block", event.BlockNumber, "event_block_hash", event.BlockHash, "event_transaction", event.TxHash)
 }
 
 func (s *Service) reportForeclosedIOR(app *model.Application, epoch *model.Epoch, observedBlock uint64) {
-	key := iorStageKey{app.ID, epoch.Index}
-	previous := s.iorStages[key]
-	delete(s.iorStages, key)
-	if previous.finalized || epoch.Status != model.EpochStatus_ClaimStaged || !epoch.HasInvalidOutputsRoot() {
+	key := stagedResultKey{app.ID, epoch.Index}
+	previous := s.stagedResults[key]
+	delete(s.stagedResults, key)
+	if previous.finalized || previous.closedAt != (txsender.BlockRef{}) ||
+		epoch.Status != model.EpochStatus_ClaimStaged || !epoch.HasInvalidOutputsRoot() {
 		return
 	}
-	s.Logger.Error("Foreclosure ended the staging window for the withheld result. Refunds remain available for unfinalized inputs.",
-		"condition", "ior_result_foreclosed", iorApplicationField, app.Name, "address", app.IApplicationAddress,
-		"epoch_index", epoch.Index, "foreclose_block", app.ForecloseBlock, "foreclose_transaction", app.ForecloseTransaction,
-		"observation_policy", s.defaultBlock, "observation_block", observedBlock)
+	s.logIORForeclosure(app, epoch, observedBlock, "foreclose_block", app.ForecloseBlock, "foreclose_transaction", app.ForecloseTransaction)
+}
+
+func (s *Service) logIORForeclosure(app *model.Application, epoch *model.Epoch, observedBlock uint64, evidence ...any) {
+	s.logStageEnd(app, epoch.Index, "ior_result_foreclosed", stageEndForeclosed, slog.LevelError,
+		append([]any{"observation_block", observedBlock}, evidence...)...)
 }
 
 // Only the existing observer of the current sealed epoch owns this marker.
@@ -159,8 +160,8 @@ func (s *Service) reportUnstagedIORWinner(
 	}
 	s.Logger.Error("Current epoch has a compatible winner with invalid outputs root; local settlement is withheld. "+
 		"If no other actor settles, the next sealed epoch cannot start. Ask the guardian to review foreclosure.",
-		"condition", "ior_winner_settlement_withheld", iorApplicationField, app.Name, "address", app.IApplicationAddress,
-		"epoch_index", epoch.Index, "root_tournament", snapshot.sealed.Tournament,
+		"condition", "ior_winner_settlement_withheld", stageApplicationField, app.Name, stageAddressField, app.IApplicationAddress,
+		stageEpochIndexField, epoch.Index, "root_tournament", snapshot.sealed.Tournament,
 		"winner_commitment", snapshot.stage.WinnerCommitment,
 		"declared_outputs_root", epoch.TxBufferDataBlock, "calculated_outputs_root", epoch.CalculatedOutputsRoot,
 		"foreclose_block", app.ForecloseBlock, "observation_source", "consensus_snapshot",

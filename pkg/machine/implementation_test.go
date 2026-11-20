@@ -451,7 +451,11 @@ func (s *ImplementationSuite) TestAdvance() {
 
 	// Test advance with exception
 	mockBackend3 := NewMockBackend()
-	mockBackend3.SetupException(AdvanceStateRequest)
+	const exceptionCapacity = 1 << 21
+	const exceptionDeclaredLength = exceptionCapacity + 9
+	exceptionPayload := make([]byte, exceptionCapacity)
+	exceptionPayload[0], exceptionPayload[exceptionCapacity-1] = 0x4c, 0xe7
+	mockBackend3.SetupException(AdvanceStateRequest, exceptionDeclaredLength, exceptionPayload)
 	machine3 := &machineImpl{
 		backend: mockBackend3,
 		logger:  s.logger,
@@ -466,7 +470,8 @@ func (s *ImplementationSuite) TestAdvance() {
 	require.NoError(err)
 	require.NotNil(resp)
 	require.Equal(CompletionStatusException, resp.Status)
-	require.Equal([]byte("exception data"), resp.ExceptionData)
+	require.Equal(exceptionPayload, resp.ExceptionData)
+	require.Equal(uint64(exceptionDeclaredLength), resp.ExceptionDataDeclaredLength)
 	mockBackend3.AssertExpectations(s.T())
 
 	// Halting is also a completed deterministic status and retains
@@ -1570,7 +1575,11 @@ func (s *ImplementationSuite) TestInspect() {
 
 	// Test inspect with exception
 	mockBackend3 := NewMockBackend()
-	mockBackend3.SetupException(InspectStateRequest)
+	const exceptionCapacity = 1 << 21
+	const exceptionDeclaredLength = exceptionCapacity + 9
+	exceptionPayload := make([]byte, exceptionCapacity)
+	exceptionPayload[0], exceptionPayload[exceptionCapacity-1] = 0x4c, 0xe7
+	mockBackend3.SetupException(InspectStateRequest, exceptionDeclaredLength, exceptionPayload)
 	machine3 := &machineImpl{
 		backend: mockBackend3,
 		logger:  s.logger,
@@ -1584,7 +1593,8 @@ func (s *ImplementationSuite) TestInspect() {
 	response, err = machine3.Inspect(ctx, query)
 	require.NoError(err)
 	require.Equal(CompletionStatusException, response.Status)
-	require.Equal([]byte("exception data"), response.ExceptionData)
+	require.Equal(exceptionPayload, response.ExceptionData)
+	require.Equal(uint64(exceptionDeclaredLength), response.ExceptionDataDeclaredLength)
 	require.Empty(response.Reports)
 	mockBackend3.AssertExpectations(s.T())
 

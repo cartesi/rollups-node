@@ -28,7 +28,9 @@ func (s *Service) warnZeroStagingPeriod(app *Application) {
 		s.zeroStagingWarnings = make(map[int64]struct{})
 	}
 	s.zeroStagingWarnings[app.ID] = struct{}{}
-	s.Logger.Warn("The claim staging period is zero. A claim can be accepted in its staging block, without a guardian reaction window.",
+	s.Logger.Warn("The claim staging period is zero. A claim can be accepted in its staging block. "+
+		"The guardian cannot rely on foreclosure after observing the stage, even if this node gave a wrong result. "+
+		"A finalized observation can first report the stage after acceptance.",
 		"condition", "zero_claim_staging_period", "application", app.Name, "address", app.IApplicationAddress,
 		"consensus", app.ConsensusType, "claim_staging_period", app.ClaimStagingPeriod)
 }
