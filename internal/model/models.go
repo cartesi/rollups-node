@@ -430,27 +430,9 @@ func (e Consensus) String() string {
 	return string(e)
 }
 
-type SnapshotPolicy string
-
-const (
-	SnapshotPolicy_None       SnapshotPolicy = "NONE"
-	SnapshotPolicy_EveryInput SnapshotPolicy = "EVERY_INPUT"
-	SnapshotPolicy_EveryEpoch SnapshotPolicy = "EVERY_EPOCH"
-)
-
-var SnapshotPolicyAllValues = []SnapshotPolicy{
-	SnapshotPolicy_None,
-	SnapshotPolicy_EveryInput,
-	SnapshotPolicy_EveryEpoch,
-}
-
-func (e *SnapshotPolicy) Scan(value any) error {
-	return scanEnum(e, value, SnapshotPolicyAllValues, "SnapshotPolicy")
-}
-
-func (e SnapshotPolicy) String() string {
-	return string(e)
-}
+// PrtDefaultSnapshotGapInputs is the default number of inputs between
+// snapshots within a PRT epoch.
+const PrtDefaultSnapshotGapInputs uint64 = 64
 
 // PRT uses longer advance deadlines for the 2^18-mcycle sampling period.
 const (
@@ -459,22 +441,22 @@ const (
 )
 
 type ExecutionParameters struct {
-	ApplicationID         int64          `sql:"primary_key" json:"-"`
-	SnapshotPolicy        SnapshotPolicy `json:"snapshot_policy"`
-	AdvanceIncCycles      uint64         `json:"advance_inc_cycles"`
-	AdvanceMaxCycles      uint64         `json:"advance_max_cycles"`
-	InspectIncCycles      uint64         `json:"inspect_inc_cycles"`
-	InspectMaxCycles      uint64         `json:"inspect_max_cycles"`
-	AdvanceIncDeadline    time.Duration  `json:"advance_inc_deadline"`
-	AdvanceMaxDeadline    time.Duration  `json:"advance_max_deadline"`
-	InspectIncDeadline    time.Duration  `json:"inspect_inc_deadline"`
-	InspectMaxDeadline    time.Duration  `json:"inspect_max_deadline"`
-	LoadDeadline          time.Duration  `json:"load_deadline"`
-	StoreDeadline         time.Duration  `json:"store_deadline"`
-	FastDeadline          time.Duration  `json:"fast_deadline"`
-	MaxConcurrentInspects uint32         `json:"max_concurrent_inspects"`
-	CreatedAt             time.Time      `json:"created_at"`
-	UpdatedAt             time.Time      `json:"updated_at"`
+	ApplicationID         int64         `sql:"primary_key" json:"-"`
+	SnapshotGapInputs     uint64        `json:"snapshot_gap_inputs"`
+	AdvanceIncCycles      uint64        `json:"advance_inc_cycles"`
+	AdvanceMaxCycles      uint64        `json:"advance_max_cycles"`
+	InspectIncCycles      uint64        `json:"inspect_inc_cycles"`
+	InspectMaxCycles      uint64        `json:"inspect_max_cycles"`
+	AdvanceIncDeadline    time.Duration `json:"advance_inc_deadline"`
+	AdvanceMaxDeadline    time.Duration `json:"advance_max_deadline"`
+	InspectIncDeadline    time.Duration `json:"inspect_inc_deadline"`
+	InspectMaxDeadline    time.Duration `json:"inspect_max_deadline"`
+	LoadDeadline          time.Duration `json:"load_deadline"`
+	StoreDeadline         time.Duration `json:"store_deadline"`
+	FastDeadline          time.Duration `json:"fast_deadline"`
+	MaxConcurrentInspects uint32        `json:"max_concurrent_inspects"`
+	CreatedAt             time.Time     `json:"created_at"`
+	UpdatedAt             time.Time     `json:"updated_at"`
 }
 
 func (e *ExecutionParameters) MarshalJSON() ([]byte, error) {
@@ -482,6 +464,7 @@ func (e *ExecutionParameters) MarshalJSON() ([]byte, error) {
 	type Alias ExecutionParameters
 	// Define a new structure that embeds the alias but overrides the hex fields.
 	aux := &struct {
+		SnapshotGapInputs  string `json:"snapshot_gap_inputs"`
 		AdvanceIncCycles   string `json:"advance_inc_cycles"`
 		AdvanceMaxCycles   string `json:"advance_max_cycles"`
 		InspectIncCycles   string `json:"inspect_inc_cycles"`
@@ -495,6 +478,7 @@ func (e *ExecutionParameters) MarshalJSON() ([]byte, error) {
 		FastDeadline       string `json:"fast_deadline"`
 		*Alias
 	}{
+		SnapshotGapInputs:  fmt.Sprintf("0x%x", e.SnapshotGapInputs),
 		AdvanceIncCycles:   fmt.Sprintf("0x%x", e.AdvanceIncCycles),
 		AdvanceMaxCycles:   fmt.Sprintf("0x%x", e.AdvanceMaxCycles),
 		InspectIncCycles:   fmt.Sprintf("0x%x", e.InspectIncCycles),
@@ -516,6 +500,7 @@ func (e *ExecutionParameters) UnmarshalJSON(data []byte) error {
 	type Alias ExecutionParameters
 	// Define a new structure that embeds the alias but overrides the hex fields.
 	aux := &struct {
+		SnapshotGapInputs  string `json:"snapshot_gap_inputs"`
 		AdvanceIncCycles   string `json:"advance_inc_cycles"`
 		AdvanceMaxCycles   string `json:"advance_max_cycles"`
 		InspectIncCycles   string `json:"inspect_inc_cycles"`
@@ -534,6 +519,14 @@ func (e *ExecutionParameters) UnmarshalJSON(data []byte) error {
 
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
+	}
+
+	if aux.SnapshotGapInputs != "" {
+		gap, err := ParseHexUint64(aux.SnapshotGapInputs)
+		if err != nil {
+			return fmt.Errorf("invalid snapshot_gap_inputs: %w", err)
+		}
+		e.SnapshotGapInputs = gap
 	}
 
 	if aux.AdvanceIncCycles != "" {
@@ -694,17 +687,6 @@ func (e *ExecutionParameters) Validate() error {
 	// Validate max_concurrent_inspects
 	if e.MaxConcurrentInspects > maxConcurrentInspects {
 		return fmt.Errorf("max_concurrent_inspects must be between 0 and 1000")
-	}
-
-	// Validate snapshot policy
-	validPolicy := false
-	switch e.SnapshotPolicy {
-	case SnapshotPolicy_None, SnapshotPolicy_EveryInput, SnapshotPolicy_EveryEpoch:
-		validPolicy = true
-	}
-
-	if !validPolicy {
-		return fmt.Errorf("invalid snapshot policy: %s. Valid values are: NONE, EVERY_INPUT, EVERY_EPOCH", e.SnapshotPolicy)
 	}
 
 	return nil
