@@ -20,11 +20,15 @@ const (
 	protectionBoundaryDiscovery
 	protectionForeclosureWait
 	protectionForeclosureRefusal
+	protectionStopWinner
+	protectionDifferentStopStage
+	protectionDifferentStopAccept
 )
 
 type protectionNoticeKey struct {
-	root common.Address
-	kind protectionNoticeKind
+	root       common.Address
+	kind       protectionNoticeKind
+	commitment common.Hash
 }
 
 type protectionNoticeIdentity struct {

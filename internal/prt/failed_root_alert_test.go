@@ -38,6 +38,8 @@ func TestFailedRootAlertRepeatsAcrossTicksRestartAndForeclosure(t *testing.T) {
 			f.repo.storedTournaments = []*model.Tournament{root}
 			f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
 				repository.Pagination{}, false).Return([]*model.Epoch{f.epoch}, uint64(1), nil)
+			f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything,
+				repository.Pagination{}, false).Return([]*model.Commitment{}, uint64(0), nil)
 			view := resultTestSnapshot(f.epoch, false)
 			view.stage.IsTournamentFailed = true
 			view.stage.WinnerCommitment, view.stage.WinnerPostEpochMachineStateHash = common.Hash{}, common.Hash{}
@@ -207,6 +209,8 @@ func TestFailedRootAlertSurvivesConsensusReadFailures(t *testing.T) {
 			f.repo.storedTournaments = []*model.Tournament{root}
 			f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
 				repository.Pagination{}, false).Return([]*model.Epoch{f.epoch}, uint64(1), nil)
+			f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything,
+				repository.Pagination{}, false).Return([]*model.Commitment{}, uint64(0), nil).Maybe()
 			view := resultTestSnapshot(f.epoch, false)
 			view.stage.IsTournamentFailed = true
 			view.stage.WinnerCommitment, view.stage.WinnerPostEpochMachineStateHash = common.Hash{}, common.Hash{}

@@ -190,6 +190,11 @@ func TestDeliveryObservesEnabledTerminalApplicationButStopsDisabledApplication(t
 			f.checkpoint.epochs(f.epoch)
 			f.levels(1)
 			f.checkpoint.tournament(f.epoch, *f.epoch.TournamentAddress, 0, 1, 90, 100, &TournamentEvents{}, nil)
+			// The rival report also runs under FAILED and reads the root's commitments.
+			root := f.epoch.TournamentAddress.Hex()
+			f.repo.On("ListCommitments", mock.Anything, f.app.Name,
+				repository.CommitmentFilter{EpochIndex: &f.epoch.Index, TournamentAddress: &root}, repository.Pagination{}, false).
+				Return([]*model.Commitment{}, uint64(0), nil).Once()
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.facts, f.epoch)
 			expectFailedStageView(f.deliveryFixture, f.facts, resultTestSnapshot(f.epoch, false), 1)
 			require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.facts))

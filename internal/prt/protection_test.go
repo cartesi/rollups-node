@@ -188,6 +188,7 @@ func TestProtectionExecutionStopKeepsValidPrefix(t *testing.T) {
 		t.Run(status.String(), func(t *testing.T) {
 			f := newObserverCheckpointFixture(t)
 			f.app.Status = status
+			f.app.MachineStop = prtTestProblem(status, 1)
 			first, second := checkpointEpoch(0, "0x100"), checkpointEpoch(1, "0x101")
 			facts := observerFacts(100)
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, facts, first, second)
@@ -197,8 +198,8 @@ func TestProtectionExecutionStopKeepsValidPrefix(t *testing.T) {
 			f.s.Logger = slog.New(slog.NewTextHandler(&output, nil))
 			clocks := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{first, second}, f.consensus, facts, nil)
 			f.s.reportProtectionStops(t.Context(), f.app, clocks, facts, deploymentCompatible, 0, nil)
-			require.Equal(t, 1, strings.Count(output.String(), "PRT protection stopped"))
-			require.Contains(t, output.String(), "epoch_index=1 root_tournament="+second.TournamentAddress.Hex())
+			require.Len(t, clocks, 2, "execution terminality preserves both root clocks")
+			require.NotContains(t, output.String(), "PRT protection stopped")
 			require.Equal(t, status, f.app.Status)
 		})
 	}

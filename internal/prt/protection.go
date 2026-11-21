@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -163,7 +164,10 @@ func (s *Service) protectionStopBoundary(ctx context.Context, app *model.Applica
 	if _, err := state.AllowsEpochCompletion(); err != nil {
 		return nil, err
 	}
-	return new(state.Problem.EpochIndex), nil
+	if state.Problem == nil || state.Problem.EpochIndex == math.MaxUint64 {
+		return nil, nil
+	}
+	return new(state.Problem.EpochIndex + 1), nil
 }
 
 // The publication latch is set before this diagnostic scan. Failed root reads

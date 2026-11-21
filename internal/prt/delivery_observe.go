@@ -144,6 +144,12 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	}
 	state, generation, admissionErr := s.deploymentVerdictState(ctx, app)
 	deploymentErr = errors.Join(deploymentErr, admissionErr)
+	canCompare := completionStatusAllowed(app.Status) && deploymentAllowsVerdict(state)
+	for key := range s.protectionNotices[app.ID] {
+		if key.kind == protectionStopWinner && (app.IsForeclosed() || !canCompare) {
+			delete(s.protectionNotices[app.ID], key)
+		}
+	}
 	s.reportProtectionStops(ctx, app, clocks, facts, state, generation, deploymentErr)
 	if ctx.Err() != nil {
 		return errors.Join(epochErr, err, ctx.Err())
@@ -187,12 +193,21 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	observeErr := eligibilityErr
 	if deployment.Alpha6Shape && storedErr == nil {
 		observeErr = errors.Join(observeErr, s.observeStoredTournaments(ctx, app, epochs, consensus, facts, stored))
+		// The rival report reads stored rows and writes nothing. It also runs
+		// while the application is FAILED (STAT-6 has no exception for FAILED).
+		if canCompare || app.Status == model.ApplicationStatus_Failed && deploymentAllowsVerdict(state) {
+			observeErr = errors.Join(observeErr, s.reportDifferentRootJoins(ctx, app, epochs, facts))
+		}
 	}
 	if ctx.Err() != nil {
 		return errors.Join(observeErr, ctx.Err())
 	}
 	if app.Status == model.ApplicationStatus_Failed && deploymentErr == nil && deploymentAllowsVerdict(state) {
 		return errors.Join(observeErr, s.observeFailedStage(ctx, app, epochs, consensus, facts))
+	}
+	if app.Status == model.ApplicationStatus_Diverged && app.MachineStop != nil && deploymentErr == nil &&
+		deploymentAllowsVerdict(state) {
+		return errors.Join(observeErr, s.observeDivergedStopResult(ctx, app, epochs, consensus, facts))
 	}
 	// Existing committed roots remain independently usable even if another root
 	// failed. Reconciliation uses each owning root's durable endpoint below.
@@ -202,7 +217,8 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	if app.IsForeclosed() {
 		return errors.Join(observeErr, s.drainForeclosedClaims(ctx, app, epochs, consensus, facts.Number))
 	}
-	deferred, reconcileErr := s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, facts.Number)
+	deferred, reconcileErr := s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, facts.Number,
+		&currentDaveObservation{snapshot: view, block: facts})
 	if reconcileErr != nil || deferred || len(epochs) == 0 {
 		return errors.Join(observeErr, reconcileErr)
 	}
@@ -387,8 +403,8 @@ func completionStatusAllowed(status model.ApplicationStatus) bool {
 }
 
 // Healthy observation retains its existing reconciliation path. Continuing it
-// after an execution stop requires positive, coherent evidence that this epoch precedes the
-// stop. Tournament interval observation itself remains independent of that gate.
+// after an execution stop requires positive local evidence for the healthy prefix or a stopped epoch.
+// Tournament interval observation itself remains independent of that gate.
 func (s *Service) observerCompletionEpoch(ctx context.Context, app *model.Application, epoch *model.Epoch) (*model.Epoch, error) {
 	if !completionStatusAllowed(app.Status) {
 		return nil, txsender.ErrIneligible
@@ -404,7 +420,7 @@ func (s *Service) observerCompletionEpoch(ctx context.Context, app *model.Applic
 		!completionStatusAllowed(state.Application.Status) {
 		return nil, txsender.ErrIneligible
 	}
-	allowed, err := state.AllowsEpochCompletion()
+	allowed, err := state.AllowsEpochComputation()
 	if err != nil {
 		return nil, fmt.Errorf("%w: application %s epoch %d: %w", txsender.ErrInconclusive, app.Name, epoch.Index, err)
 	}
