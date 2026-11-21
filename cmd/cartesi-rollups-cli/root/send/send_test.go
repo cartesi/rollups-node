@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"math/big"
 	"net/http/httptest"
 	"sync/atomic"
@@ -65,7 +66,7 @@ func runSendInputBoxTest(t *testing.T, byName bool) {
 		repo, err := factory.NewRepositoryFromConnectionString(t.Context(), endpoint)
 		require.NoError(t, err)
 		t.Cleanup(repo.Close)
-		_, err = repo.CreateApplication(t.Context(), app, false)
+		_, err = repo.CreateApplication(t.Context(), app, repository.ApplicationCreateOptions{})
 		require.NoError(t, err)
 		t.Setenv(config.DATABASE_CONNECTION, endpoint)
 		appReference = app.Name

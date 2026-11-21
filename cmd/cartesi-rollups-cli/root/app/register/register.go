@@ -88,6 +88,7 @@ func init() {
 
 	Cmd.Flags().StringVarP(&executionParametersFileParam, "execution-parameters-file", "", "",
 		"JSON encoded execution parameters of the application. Default values will be used if not defined.")
+	cli.AddSnapshotGapInputsFlag(Cmd)
 
 	Cmd.Flags().BoolVar(&enableMachineHashCheck, "machine-hash-check", true,
 		"Enable or disable machine hash check (DO NOT DISABLE IN PRODUCTION)")
@@ -246,11 +247,9 @@ func run(cmd *cobra.Command, _ []string) {
 		LastWithdrawalCheckBlock:          0,
 	}
 
-	withExecutionParameters := cmd.Flags().Changed("execution-parameters-file")
-	if withExecutionParameters {
-		application.ExecutionParameters, err = cli.ReadExecutionParametersFile(executionParametersFileParam, consensusType)
-		cobra.CheckErr(err)
-	}
+	params, registration, err := cli.ApplicationExecutionParameters(cmd, executionParametersFileParam, consensusType)
+	cobra.CheckErr(err)
+	application.ExecutionParameters = params
 
 	// Open the repository after the blockchain checks and close it before reporting errors.
 	dsn, err := config.GetDatabaseConnection()
@@ -260,7 +259,7 @@ func run(cmd *cobra.Command, _ []string) {
 
 	err = func() error {
 		defer repo.Close()
-		appID, err := repo.CreateApplication(ctx, &application, withExecutionParameters)
+		appID, err := repo.CreateApplication(ctx, &application, registration)
 		if err != nil || !printAsJSON {
 			return err
 		}
