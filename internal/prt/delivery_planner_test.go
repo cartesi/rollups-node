@@ -10,12 +10,15 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/cartesi/rollups-node/pkg/ethutil"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -202,7 +205,7 @@ func TestPRTHeldActionEligibilityUsesCurrentContractState(t *testing.T) {
 				}
 				report, err := f.d.sender.PublishNext(t.Context(), f.d)
 				require.NoError(t, err)
-				if change != "epoch advanced" && change != "contract foreclosed" {
+				if change != "epoch advanced" {
 					require.False(t, report.Attempted)
 					require.False(t, report.Current.Neutral)
 					require.Len(t, f.backend.published, 1)
@@ -365,7 +368,7 @@ func TestPRTUrgentJoinReplacesOnlyLaterDeadlineCurrent(t *testing.T) {
 func TestPRTNeutralReplacementIsNotSticky(t *testing.T) {
 	f, call, _ := preparePRTAction(t, stageTournament)
 	submitPRTAction(t, f, call)
-	f.backend.foreclosure = true
+	updatePRTView(f, f.block.Number, resultTestSnapshot(f.epoch, true))
 	report, err := f.d.sender.PublishNext(t.Context(), f.d)
 	require.NoError(t, err)
 	require.True(t, report.Current.Neutral)
@@ -415,7 +418,7 @@ func TestPRTUnfundedJoinFallsThroughToAffordableAction(t *testing.T) {
 	require.Len(t, f.backend.published, 1)
 	require.Equal(t, f.app.IConsensusAddress, *f.backend.published[0].To())
 	require.NotEqual(t, other.IConsensusAddress, *f.backend.published[0].To())
-	require.NotEmpty(t, f.d.candidateCooldown)
+	require.NotEmpty(t, f.d.previousRefusals)
 }
 
 func TestPRTIncludedLostRacesDoNotPauseLaterEpochs(t *testing.T) {
@@ -488,4 +491,302 @@ func TestJoinWaitsForPolicyHashOnTheActionBranch(t *testing.T) {
 	require.ErrorIs(t, err, txsender.ErrInconclusive)
 	require.ErrorContains(t, err, "verify root join policy ancestry")
 	require.Empty(t, f.backend.published)
+}
+
+func TestJoinRefusesForeignPolicyHashAfterSigning(t *testing.T) {
+	f, call, _ := preparePRTAction(t, joinTournament)
+	ctx := t.Context()
+	opts, err := f.d.txOptsFactory.NewTransactOpts(ctx)
+	require.NoError(t, err)
+	sign := opts.Signer
+	signed := false
+	opts.Signer = func(addr common.Address, tx *types.Transaction) (*types.Transaction, error) {
+		result, err := sign(addr, tx)
+		require.NoError(t, err)
+		foreign := types.CopyHeader(f.backend.headers[100])
+		foreign.Extra = []byte("foreign policy replica")
+		f.backend.headers[100] = foreign
+		f.d.observedFacts = f.chainRef(100)
+		signed = true
+		return result, nil
+	}
+	f.d.txOptsFactory = ethutil.NewStaticTransactOptsFactory(opts)
+	f.d.sender, err = txsender.New[actionID](f.backend, f.d.txOptsFactory, 31337, f.d.deliveryPolicy, f.d.guardPublication, f.d.Logger)
+	require.NoError(t, err)
+	report, err := f.d.sender.PublishNext(ctx, singleAction{f.d, call})
+	require.ErrorIs(t, err, txsender.ErrInconclusive)
+	require.ErrorContains(t, err, "verify root join policy ancestry")
+	require.True(t, signed)
+	require.False(t, report.Attempted)
+	require.Empty(t, f.backend.published)
+}
+
+func TestRecheckRetainsFreshPriorityAndSkipsARefusedDefense(t *testing.T) {
+	f, first, _ := preparePRTAction(t, stageTournament)
+	other := addSecondStageApplication(f)
+	ctx := t.Context()
+	second, err := f.d.planAction(ctx, other, stageTournament, f.block, f.chainRef(100))
+	require.NoError(t, err)
+	require.NotNil(t, second)
+	urgent := plannedAction{Key: actionID{ApplicationID: 100, Kind: defendDispute}, Deadline: f.block.Number + 2}
+	f.d.defensesScannedAt = f.block
+	f.d.freshDefenses = []plannedAction{urgent}
+	for _, candidate := range []plannedAction{first, *second} {
+		report, err := f.d.sender.PublishNext(ctx, singleAction{f.d, candidate})
+		require.ErrorIs(t, err, txsender.ErrInconclusive)
+		require.False(t, report.Attempted)
+	}
+	require.Empty(t, f.backend.published)
+	pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{*second},
+		refused: map[actionID]struct{}{urgent.Key: {}}}
+	report, err := f.d.sender.PublishNext(ctx, pass)
+	require.NoError(t, err)
+	require.True(t, report.Attempted)
+	require.Equal(t, second.Key, report.Current.Action)
+}
+
+func TestIncompleteDisputeInventoryWithholdsUntimedPublication(t *testing.T) {
+	for _, listFailed := range []bool{false, true} {
+		f, stage, _ := preparePRTAction(t, stageTournament)
+		cause := errors.New("dispute inventory unavailable")
+		if listFailed {
+			f.repo.pageError = cause
+		} else {
+			f.repo.boundaryError = cause
+		}
+		f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
+		report, err := f.d.sender.PublishNext(t.Context(), singleAction{f.d, stage})
+		require.ErrorIs(t, err, cause)
+		require.False(t, report.Attempted)
+		require.Empty(t, f.backend.published)
+
+		pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block}
+		current := &txsender.Current[actionID]{Action: stage.Key, Neutral: true}
+		_, err = pass.nextForTest(t.Context(), f.block, current)
+		require.ErrorIs(t, err, cause, "the same incomplete inventory also withholds neutral cancellation")
+	}
+}
+
+func TestIncompleteDisputeInventoryAllowsTimedJoin(t *testing.T) {
+	f, join, _ := preparePRTAction(t, joinTournament)
+	f.repo.boundaryError = errors.New("dispute inventory unavailable")
+	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
+	require.NotZero(t, join.Deadline)
+	submitPRTAction(t, f, join)
+}
+
+func TestRefusedHeldActionYieldsToIndependentCandidate(t *testing.T) {
+	f, held, _ := preparePRTAction(t, stageTournament)
+	other := addSecondStageApplication(f)
+	candidate, err := f.d.planAction(t.Context(), other, stageTournament, f.block, f.chainRef(100))
+	require.NoError(t, err)
+	require.NotNil(t, candidate)
+	pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{*candidate},
+		refused: map[actionID]struct{}{held.Key: {}}}
+	decision, err := pass.nextForTest(t.Context(), f.block, &txsender.Current[actionID]{Action: held.Key})
+	require.NoError(t, err)
+	require.Equal(t, txsender.Publish(candidate.Key, candidate.Request), decision)
+}
+
+// The first publication fixes the pending bytes in the real sender. The
+// fixture then exercises the domain planner after its evidence becomes unusable.
+type previouslyEligibleDispute struct{ singleAction }
+
+func (previouslyEligibleDispute) Recheck(context.Context, txsender.BlockRef, actionID) (txsender.Eligibility, error) {
+	return txsender.Useful, nil
+}
+
+func TestPendingDisputeRetainsPriorityUntilItsDeadline(t *testing.T) {
+	const pathReadFailure = "path read failure"
+	for _, state := range []string{"inconclusive", pathReadFailure, disabledApplicationCase, "stopped locally"} {
+		t.Run(state, func(t *testing.T) {
+			f, stage, view := preparePRTAction(t, stageTournament)
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			other := addSecondStageApplication(f)
+			cause := txsender.ErrInconclusive
+			if state == pathReadFailure {
+				cause = errors.New("dispute path read failed")
+			}
+			f.factory.On("CreateDaveConsensusAdapter", other.IConsensusAddress).Unset()
+			f.factory.On("CreateDaveConsensusAdapter", other.IConsensusAddress).Return(nil, cause)
+			held := stage
+			held.Key.Application, held.Key.ApplicationID = other.IApplicationAddress, other.ID
+			held.Key.Kind, held.Key.Move = defendDispute, proveDisputeLeaf
+			held.Deadline = f.block.Number + 4
+			report, err := f.d.sender.PublishNext(t.Context(), previouslyEligibleDispute{singleAction{f.d, held}})
+			require.NoError(t, err)
+			require.True(t, report.Attempted)
+			f.d.recordLiveProgress(report, &held, nil, err)
+			f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
+			switch state {
+			case disabledApplicationCase:
+				other.Enabled = false
+			case "stopped locally":
+				other.Status = model.ApplicationStatus_Corrupted
+			}
+
+			publish := func(block txsender.BlockRef, candidates ...plannedAction) txsender.Report[actionID] {
+				f.d.defensesScannedAt = block
+				pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: block, candidates: candidates}
+				report, err := f.d.sender.PublishNext(t.Context(), pass)
+				if (state == "inconclusive" || state == pathReadFailure) && (block.Number < held.Deadline || len(candidates) == 0) {
+					require.ErrorIs(t, err, cause)
+				} else {
+					require.NoError(t, err)
+				}
+				f.d.recordLiveProgress(report, pass.selected, pass.held, err)
+				return report
+			}
+			report = publish(f.block, stage)
+			require.False(t, report.Attempted, "a stage cannot replace a posted defense before its deadline")
+			require.Equal(t, held.Key, report.Current.Action)
+
+			updatePRTView(f, held.Deadline, view)
+			report = publish(f.block)
+			require.False(t, report.Attempted, "there is no eligible replacement in this pass")
+			require.Equal(t, held.Key, report.Current.Action)
+
+			updatePRTView(f, held.Deadline+1, view)
+			report = publish(f.block, stage)
+			require.Equal(t, 1, strings.Count(logs.String(), "condition=prt_pending_priority_released reason=deadline_passed"))
+			require.True(t, report.Attempted, "after expiry the pending defense no longer protects the nonce")
+			require.Equal(t, stage.Key, report.Current.Action)
+		})
+	}
+}
+
+// A provider can repeat request bytes in its error text, and a STEP request
+// holds the leaf witness. While a STEP is the pending action, tick returns and
+// logs a failed publication pass with a fixed text. The error keeps its causes,
+// so the callers still classify it. Here the account read of the pass fails,
+// so the pass selects no action. A pending stage keeps the full text.
+func TestPendingStepHidesPublicationErrorText(t *testing.T) {
+	const echoed = "deadbeefcafebabe"
+	for _, step := range []bool{true, false} {
+		name := "pending stage"
+		if step {
+			name = "pending STEP"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, pending, _ := preparePRTAction(t, stageTournament)
+			if step {
+				// Only the key makes the action a STEP for tick. The backend fake
+				// simulates a stage, so the request keeps the stage calldata.
+				pending.Key.Kind, pending.Key.Move = defendDispute, proveDisputeLeaf
+			}
+			report, err := f.d.sender.PublishNext(t.Context(), previouslyEligibleDispute{singleAction{f.d, pending}})
+			require.NoError(t, err)
+			require.Equal(t, pending.Key, report.Current.Action)
+
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			reply := errors.New("provider reply repeats calldata 0x" + echoed)
+			f.backend.headerError = reply
+			err = f.d.tick(t.Context())
+			require.ErrorIs(t, err, reply)
+			require.ErrorIs(t, err, txsender.ErrInconclusive)
+			require.Contains(t, logs.String(), "level=WARN")
+			if !step {
+				require.ErrorContains(t, err, echoed)
+				require.Contains(t, logs.String(), echoed)
+				return
+			}
+			require.ErrorContains(t, err, "PRT STEP publication failed")
+			require.NotContains(t, err.Error(), echoed)
+			require.Contains(t, logs.String(), `condition=prt_dispute_publication_refused`)
+			require.Contains(t, logs.String(), `error="PRT STEP publication failed"`)
+			require.NotContains(t, logs.String(), echoed)
+		})
+	}
+}
+
+func TestRefusedDefenseStaysUnavailableDuringFallbackSignature(t *testing.T) {
+	f, join, _ := preparePRTAction(t, joinTournament)
+	earlier := plannedAction{Key: actionID{ApplicationID: 100, Kind: defendDispute}, Deadline: f.block.Number + 2}
+	require.Greater(t, join.Deadline, earlier.Deadline)
+	f.d.defensesScannedAt = f.block
+	f.d.freshDefenses = []plannedAction{earlier}
+	pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{join},
+		planningPolicy: f.d.observedFacts, refused: map[actionID]struct{}{earlier.Key: {}}}
+	report, err := f.d.sender.PublishNext(t.Context(), pass)
+	require.NoError(t, err)
+	require.True(t, report.Attempted)
+	require.Equal(t, join.Key, report.Current.Action)
+}
+
+// A timed defense that the sender refuses at each pass comes first at each pass.
+// A pass plans untimed work only when the defense was refused in the previous
+// pass; that work can then use the signer after this pass refuses the defense again.
+func TestRefusedDefenseAdmitsUntimedWorkFromTheNextPass(t *testing.T) {
+	f, stage, _ := preparePRTAction(t, stageTournament)
+	defense := plannedAction{Key: actionID{ApplicationID: 100, Kind: defendDispute}, Deadline: f.block.Number + 2}
+	f.d.defensesScannedAt, f.d.freshDefenses = f.block, []plannedAction{defense}
+	for _, previous := range []bool{false, true} {
+		f.d.previousRefusals = nil
+		if previous {
+			f.d.previousRefusals = map[actionID]struct{}{defense.Key: {}}
+		}
+		// This pass has already refused the defense.
+		pass := &deliveryPass{delivery: f.d, refused: map[actionID]struct{}{defense.Key: {}}}
+		pass.capturePolicy(t.Context())
+		report, err := f.d.sender.PublishNext(t.Context(), pass)
+		require.NoError(t, err)
+		if !previous {
+			require.False(t, report.Attempted, "the first refusal pass did not plan untimed work")
+			require.Empty(t, f.backend.published)
+			continue
+		}
+		require.True(t, report.Attempted, "the pass after a refusal plans untimed work")
+		require.Equal(t, stage.Key, report.Current.Action)
+	}
+}
+
+func TestIncompleteRootEvidenceReportsLastVerifiedChildClock(t *testing.T) {
+	f := newDeliveryFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	app := f.app
+	scope := actionID{ApplicationID: app.ID, Application: app.IApplicationAddress, Epoch: f.epoch.Index,
+		Kind: defendDispute, Target: common.HexToAddress("0x61")}
+	child := scope
+	child.Target, child.Match = common.HexToAddress("0x62"), common.HexToHash("0x63")
+	f.d.disputeClocks = map[actionID]disputeClock{child: {asOf: f.chainRef(100), deadline: 123, running: true}}
+	err := &disputeEvidenceError{scope: scope, cause: txsender.ErrInconclusive, includesChildren: true}
+	f.d.reportDisputeEvidence(scope, f.block, err)
+	f.d.reportDisputeEvidence(scope, f.block, err)
+	logged := logs.String()
+	require.Equal(t, 1, strings.Count(logged, "condition=prt_tournament_evidence_incomplete"))
+	require.Contains(t, logged, "level=WARN")
+	require.Contains(t, logged, "deadline_block=123")
+	require.Contains(t, logged, "as_of_block=100")
+	require.Contains(t, logged, child.Target.Hex())
+}
+
+func TestConsumedParentReleasesReplayDespiteUnavailableSibling(t *testing.T) {
+	f := newDeliveryFixture(t)
+	parentID := common.HexToHash("0x61")
+	rootAddress := common.HexToAddress("0x62")
+	canceled := false
+	f.d.disputeWorker = &disputeWorker{active: &activeDisputeWork{
+		request: disputeWorkRequest{key: disputeWorkKey{application: f.app.ID, epoch: f.epoch.Index, parentMatch: parentID}},
+		cancel:  func() { canceled = true },
+	}}
+	path := disputePath{app: f.app, epoch: f.epoch, head: f.block}
+	sibling := &model.Match{IDHash: common.HexToHash("0x63"),
+		Snapshot: model.MatchSnapshot{AsOfBlock: f.block.Number, Phase: model.MatchPhaseSealed}}
+	root := recentTournament{batch: &repository.TournamentEventBatch{Tournament: &model.Tournament{Address: rootAddress},
+		Matches: []*model.Match{
+			{IDHash: parentID, Snapshot: model.MatchSnapshot{AsOfBlock: f.block.Number, Phase: model.MatchPhaseUninitialized}},
+			sibling,
+		},
+	}}
+	failure := errors.New("could not read other children")
+	filter := repository.TournamentFilter{EpochIndex: &f.epoch.Index, ParentTournamentAddress: &rootAddress}
+	f.repo.On("ListTournaments", mock.Anything, f.app.IApplicationAddress.Hex(), filter, repository.Pagination{}, false).
+		Return([]*model.Tournament(nil), uint64(0), failure)
+	_, err := f.d.planDisputeChildren(t.Context(), path, root, disputeOpening{}, common.Hash{}, nil)
+	require.ErrorIs(t, err, failure)
+	require.True(t, canceled, "the complete root proves that this preparation has no live parent")
 }

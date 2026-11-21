@@ -144,6 +144,12 @@ type RootBondRecoveryCandidate struct {
 	Tournament common.Address
 }
 
+// ChildBondRecoveryCandidate identifies a published child with an owned bond.
+type ChildBondRecoveryCandidate struct {
+	EpochIndex uint64
+	Tournament common.Address
+}
+
 type CommitmentFilter struct {
 	EpochIndex        *uint64
 	TournamentAddress *string
@@ -389,6 +395,10 @@ type TournamentRepository interface {
 	// limit must be positive and fit in a PostgreSQL signed integer. No count is read.
 	ListRecoverableRootBonds(ctx context.Context, appID int64, claimer common.Address,
 		afterEpoch *uint64, throughEpoch uint64, limit uint64) ([]RootBondRecoveryCandidate, error)
+	// ListRecoverableChildBonds visits published unpaid children by address.
+	// after is exclusive. As for roots, a fresh chain read decides whether to send.
+	ListRecoverableChildBonds(ctx context.Context, appID int64, claimer common.Address,
+		after *common.Address, limit uint64) ([]ChildBondRecoveryCandidate, error)
 }
 
 type CommitmentRepository interface {

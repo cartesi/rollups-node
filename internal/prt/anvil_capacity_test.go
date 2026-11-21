@@ -295,7 +295,8 @@ func newPRTCapacityService(
 	t.Helper()
 	svc, err := Create(ctx, &CreateInfo{
 		Config: config.PrtConfig{
-			PrtPollingInterval: prtCapacityPoll, BlockchainId: chainID.Uint64(), BlockchainDefaultBlock: model.DefaultBlock_Finalized,
+			PrtDisputeReadTimeout: 30 * time.Second,
+			PrtPollingInterval:    prtCapacityPoll, BlockchainId: chainID.Uint64(), BlockchainDefaultBlock: model.DefaultBlock_Finalized,
 			FeatureClaimSubmissionEnabled: true, BlockchainHttpRequestTimeout: 10 * time.Second, BlockchainTxMaxFeePerGas: "1000000000000"},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), EthClient: client, Repository: repo, DeliveryBackend: backend,
 		TransactOptsFactory: ethutil.NewStaticTransactOptsFactory(signer),

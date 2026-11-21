@@ -13,8 +13,9 @@ import (
 
 const (
 	keepApplicationEnabled = "Keep the application enabled."
-	prtAdvanceLimitEffect  = "While the application is FAILED, the node does not join, stage or accept any epoch of the application." +
-		" The PRT service reports join-close blocks for open roots when it knows their clocks."
+	prtAdvanceLimitEffect  = "While the application is FAILED, this version of the node sends no new root join, stage or accept" +
+		" for any epoch. Moves, child-tournament joins with their bonds, cleanup calls and bond recovery continue for a commitment" +
+		" that the node computed and checked, whoever joined it. Cleanup calls can also serve roots without that commitment."
 )
 
 // AdvanceLimitFailureReason gives recovery instructions only for a local

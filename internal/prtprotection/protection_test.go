@@ -182,3 +182,24 @@ func TestOtherConsensusDoesNotReadProtectionMetadata(t *testing.T) {
 		require.Empty(t, repo.reads)
 	}
 }
+
+func TestReportFailedStopDefersComputedCommitmentsToObserver(t *testing.T) {
+	repo, app := clockFixture()
+	repo.epochs[1].Commitment, repo.epochs[1].MachineHash = new(common.Hash{3}), new(common.Hash{4})
+	repo.epochs[2].Commitment, repo.epochs[2].MachineHash = new(common.Hash{5}), new(common.Hash{6})
+	repo.epochs[2].SubmittedAtBlock = new(repo.epochs[2].LastBlock)
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	ReportFailedStop(t.Context(), logger, repo, app, errors.New("advance timeout"))
+	require.Equal(t, []common.Address{*repo.epochs[0].TournamentAddress}, repo.reads)
+	var alert map[string]any
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &alert))
+	require.Equal(t, "PRT protection stopped", alert["msg"])
+	require.EqualValues(t, 0, alert["epoch_index"])
+	require.Equal(t, repo.epochs[0].TournamentAddress.Hex(), alert["root_tournament"])
+
+	logs.Reset()
+	app.ForecloseBlock = 200
+	ReportFailedStop(t.Context(), logger, repo, app, errors.New("advance timeout"))
+	require.Empty(t, logs.String())
+}

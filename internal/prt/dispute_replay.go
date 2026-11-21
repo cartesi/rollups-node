@@ -26,6 +26,13 @@ type disputeBoundaryLoader interface {
 	OpenTemplate(context.Context, *model.Application) (machine.Machine, error)
 }
 
+type disputeReplaySource interface {
+	openSampleEntry(context.Context, *model.Application, *model.Epoch, uint64, uint64) (*merkle.Tree, error)
+	buildChildTree(context.Context, *model.Application, *model.Epoch, *model.Tournament, common.Hash) (*childDisputeTree, error)
+	checkChildInterior(context.Context, *model.Application, *model.Epoch, *model.Tournament, *childDisputeTree) error
+	buildLeafWitness(context.Context, *model.Application, *model.Epoch, *model.Tournament, *model.Match, common.Hash) ([]byte, error)
+}
+
 type disputeReplay struct {
 	inputs disputeInputReader
 	loader disputeBoundaryLoader

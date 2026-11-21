@@ -109,8 +109,8 @@ func TestCreateRejectsInvalidRegisteredConfig(t *testing.T) {
 			client.On("ChainID", mock.Anything).Return(big.NewInt(42), nil).Once()
 			info := &CreateInfo{
 				Config: config.PrtConfig{
-					PrtPollingInterval: time.Hour,
-					BlockchainId:       42, BlockchainDefaultBlock: model.DefaultBlock_Finalized,
+					PrtDisputeReadTimeout: 30 * time.Second, PrtPollingInterval: time.Hour,
+					BlockchainId: 42, BlockchainDefaultBlock: model.DefaultBlock_Finalized,
 					FeatureClaimSubmissionEnabled: test.requestedEnabled, BlockchainHttpRequestTimeout: time.Second,
 				},
 				EthClient: client, Repository: repo,

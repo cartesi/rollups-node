@@ -31,6 +31,8 @@ type Clock struct {
 	Commitment   *common.Hash
 	Source       string
 	Err          error
+	// A FAILED stop requires evidence that the local commitment is absent.
+	LocalJoinErr error
 }
 
 // ClosingBlock derives the exclusive end of the root's join window.
@@ -44,6 +46,12 @@ func ClosingBlock(start, allowance uint64) (uint64, error) {
 // StoredClocks reads each open obligation without discarding siblings on error.
 // Stored metadata does not establish current chain canonicality or freshness.
 func StoredClocks(ctx context.Context, repo Repository, app *model.Application, firstEpoch uint64) ([]Clock, error) {
+	return storedClocks(ctx, repo, app, firstEpoch, false)
+}
+
+func storedClocks(
+	ctx context.Context, repo Repository, app *model.Application, firstEpoch uint64, unjoinedOnly bool,
+) ([]Clock, error) {
 	statuses := model.NonTerminalEpochStatuses()
 	epochs, _, err := repo.ListEpochs(ctx, app.IApplicationAddress.Hex(), repository.EpochFilter{
 		HasTournament: new(true), Status: statuses,
@@ -55,6 +63,11 @@ func StoredClocks(ctx context.Context, repo Repository, app *model.Application, 
 	for _, epoch := range epochs {
 		if epoch.Index < firstEpoch || epoch.TournamentAddress == nil || epoch.AcceptedAtBlock != nil ||
 			!slices.Contains(statuses, epoch.Status) {
+			continue
+		}
+		// The saved view can lag a join by another party. Leave epochs with
+		// a local commitment to the observer's pinned standing check.
+		if unjoinedOnly && epoch.Commitment != nil {
 			continue
 		}
 		clocks = append(clocks, storedRootClock(ctx, repo, app, epoch))
@@ -174,10 +187,24 @@ func ReportUnavailable(logger *slog.Logger, app *model.Application, cause error)
 
 // ReportStop reports the affected open obligations without changing service state.
 func ReportStop(ctx context.Context, logger *slog.Logger, repo Repository, app *model.Application, firstEpoch uint64, cause error) {
+	reportStop(ctx, logger, repo, app, firstEpoch, cause, false)
+}
+
+// ReportFailedStop reports the loss of new root joins while the application is
+// fenced as FAILED. A verified join by any party can still be defended.
+func ReportFailedStop(ctx context.Context, logger *slog.Logger, repo Repository, app *model.Application, cause error) {
+	if !app.IsForeclosed() {
+		reportStop(ctx, logger, repo, app, 0, cause, true)
+	}
+}
+
+func reportStop(
+	ctx context.Context, logger *slog.Logger, repo Repository, app *model.Application, firstEpoch uint64, cause error, unjoinedOnly bool,
+) {
 	if !app.IsDaveConsensus() {
 		return
 	}
-	clocks, err := StoredClocks(ctx, repo, app, firstEpoch)
+	clocks, err := storedClocks(ctx, repo, app, firstEpoch, unjoinedOnly)
 	if err != nil {
 		ReportUnavailable(logger, app, errors.Join(cause, err))
 	}

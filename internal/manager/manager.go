@@ -196,15 +196,23 @@ func replayContradictionReason(err error) string {
 	return reason
 }
 
-func classifyReplayFailure(err error) (reason, logMessage string, shouldFence bool) {
+func classifyReplayFailure(err error, prt bool) (reason, logMessage string, shouldFence bool) {
 	switch {
 	case errors.Is(err, replay.ErrContradiction):
 		// A contradiction proves that this local reconstruction is incompatible
 		// with the stored result, but not that the database itself is corrupt. A
 		// repaired template or runtime may recover it, so fence it as FAILED. An
 		// unresolved contradiction is detected and fenced again on re-enable.
-		return replayContradictionReason(err),
-			"Machine replay contradicts stored input result; marking application failed", true
+		reason = replayContradictionReason(err)
+		logMessage = "Machine replay contradicts stored input result; marking application failed"
+		if prt {
+			const disputeEffect = "The stored input result and the result of its re-execution differ. " +
+				"Dispute moves that use stored rows can continue. A child join requires dispute replay to reproduce " +
+				"the stored hash. Compare the stored result with an independent replay to identify which result is wrong."
+			reason += ". " + disputeEffect
+			logMessage += ". " + disputeEffect
+		}
+		return reason, logMessage, true
 	case machine.IsExecutionLimitError(err):
 		return fmt.Sprintf("machine replay reached execution limit: %v", err),
 			"Machine replay reached an execution limit; marking application failed", true
@@ -308,7 +316,7 @@ func (m *MachineManager) UpdateMachines(ctx context.Context, prepare func(contex
 			if err != nil {
 				reason := fmt.Sprintf("failed to create machine instance: %v", err)
 				m.FenceApplicationFailure(app, reason)
-				m.ReportProtectionStop(ctx, app, err)
+				prtprotection.ReportFailedStop(ctx, m.logger, m.repository, app, err)
 				fenced[app.ID] = struct{}{}
 				persistenceErr = errors.Join(persistenceErr, m.persistApplicationFailure(ctx, app.ID))
 			}
@@ -334,7 +342,7 @@ func (m *MachineManager) UpdateMachines(ctx context.Context, prepare func(contex
 		})
 		if err != nil {
 			var appPersistenceErr error
-			reason, logMessage, shouldFence := classifyReplayFailure(err)
+			reason, logMessage, shouldFence := classifyReplayFailure(err, app.IsDaveConsensus())
 			if !shouldFence && errors.Is(ctx.Err(), context.Canceled) {
 				// A stop cancels the input that the machine runs, and the replay
 				// reports it as an execution error that the classifier does not
@@ -349,7 +357,7 @@ func (m *MachineManager) UpdateMachines(ctx context.Context, prepare func(contex
 					reason = limitReason + " Replay failure: " + reason
 				}
 				m.FenceApplicationFailure(app, reason)
-				m.ReportProtectionStop(ctx, app, errors.New(reason))
+				prtprotection.ReportFailedStop(ctx, m.logger, m.repository, app, errors.New(reason))
 				fenced[app.ID] = struct{}{}
 				appPersistenceErr = m.persistApplicationFailure(ctx, app.ID)
 			}

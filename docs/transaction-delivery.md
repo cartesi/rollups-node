@@ -363,11 +363,14 @@ ordering across all applications. The sixteen-candidate pass budget bounds
 planning attempts, not RPC count, inclusion delay or unlimited backlog capacity.
 New arrivals do not reset the positions of applications already being visited.
 
-A failed preflight candidate gets a bounded cooldown and the publisher can try
-another candidate. Normal protocol maturity waits stay quiet. Persistent named
-refusals report the application and cause. A contract race after simulation can
-still revert on chain and cost gas. The publisher has no application-wide
-cumulative execution stop and provides no total spending guarantee.
+A failed preflight candidate waits, and the publisher can try another candidate.
+In the Claimer, the candidate waits for a bounded cooldown. In PRT, it waits for
+the next publication pass. The polling interval starts a PRT pass, and a
+finished dispute preparation can also start one. Normal protocol maturity waits
+stay quiet. Persistent named refusals report the application and cause. A
+contract race after simulation can still revert on chain and cost gas. The
+publisher has no application-wide cumulative execution stop and provides no
+total spending guarantee.
 
 A useful current action keeps its nonce while simulation fails or required funds
 are absent. Other applications on that role can wait behind it. A failed read
@@ -375,8 +378,13 @@ does not prove the action obsolete. PRT can still choose a verified earlier-dead
 join according to its priority rule.
 
 PRT discovers its bounded candidate list once per publication pass. A refused
-preparation consumes that candidate's turn. Every selected action still receives
-fresh protected validation before POST, including after a head change.
+preparation consumes that candidate's turn. A pass tries candidates with an
+earlier deadline first, and the sixteen-candidate pass budget limits its turns.
+Thus if sixteen or more candidates with an earlier deadline are refused, a later
+candidate gets no turn in that pass. Each pass tries the refused candidates
+again, so a later candidate can wait for as long as those refusals continue.
+Repair the cause of these refusals. Every selected action still receives fresh
+protected validation before POST, including after a head change.
 
 ## Size observation and deadline capacity
 
@@ -615,8 +623,9 @@ An execution stop (`GUEST_EXCEPTION`, `MACHINE_HALTED`, `MCYCLE_OVERFLOW` or
 An enabled application can still validate and complete a valid, complete epoch
 before P: Authority/Quorum submit or accept, and PRT join, stage or accept.
 The earlier work still needs valid proofs, signer authorization, time for
-inclusion, and all foreclosure and protocol checks. This does not provide active
-dispute defense or discovery of every other party's claim.
+inclusion, and all foreclosure and protocol checks. In PRT, the node
+defends its commitment of that epoch with dispute moves, also when another
+account joined it. This work does not discover every claim of other parties.
 
 A failed runtime closes. During epoch finalization, a snapshot failure that
 closes the runtime requires `FAILED`, unless shutdown cancellation was observed. These Advancer rules apply to Authority, Quorum and PRT.

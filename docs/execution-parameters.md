@@ -114,9 +114,8 @@ to act on a staged claim in any consensus type.
 
 Set limits from measurements for every application on a shared node. A
 limit applies to one input. A series of inputs that each finish just
-before the limit can still delay other applications. One input that
-reaches a limit on a PRT application can stop the PRT actions for that
-application. To remove the delay that other applications cause, run the
+before the limit can still delay other applications. One input that reaches a limit can stop new root joins, stages and
+accepts for the PRT application. See the [FAILED rules](#respond-to-a-limit-failure). To remove the delay that other applications cause, run the
 PRT application on a node with no other applications.
 
 **Keep the application enabled.** This procedure applies to Authority,
@@ -169,13 +168,23 @@ staged for that epoch, the Claimer can log the WARN
 For Authority and Quorum, you can disable the application after the node
 observes the foreclosure.
 
-A `FAILED` PRT application cannot join, stage or accept any epoch of that
-application. The PRT service can still report the join-close block for an
-open root, also when that root seals after the failure. The ERROR
-`PRT protection stopped` with cause `application status FAILED` ends when
-the node observes foreclosure. If you disable the application, the EVM
-Reader stops its chain reads and the PRT service
-stops its observation, alerts and actions, including bond recovery.
+In this version, the node sends no new root join, stage or accept for any
+epoch of a `FAILED` PRT application. A transaction that the node sent before the
+failure can still land. The node continues eligible moves, child joins
+with their bonds, cleanup calls and bond recovery for a commitment that
+it computed and checked. Any party can have joined that commitment.
+Cleanup can also continue for eligible roots without that commitment.
+This limit ends when you clear `FAILED`. Then the node plans root joins,
+stages and accepts again, as for an `OK` application.
+
+The ERROR `PRT protection stopped` with cause `application status FAILED`
+only names roots without that commitment. If the clock is known, the
+PRT service gives the join-close block for those roots. It can report a
+root that seals after the failure. This ERROR ends when the node
+observes foreclosure or when you clear `FAILED`. If you disable the
+application, the EVM Reader
+stops its chain reads and the PRT service stops observation, alerts and
+actions, including bond recovery.
 Before you disable a PRT application, make sure the node has observed
 foreclosure and has recovered its bonds, or that no bond is owed to its
 signer. Check `bond_recovery.disposition` or the `BOND_RECOVERED` event in
@@ -183,9 +192,9 @@ signer. Check `bond_recovery.disposition` or the `BOND_RECOVERED` event in
 only that the node sent it. The backlog WARN can continue after foreclosure.
 
 If the application is wrong, do not clear `FAILED`. Ask the guardian to
-foreclose before the contracts accept a false result. Use the block that
-the PRT alert gives in `join_close_block` or `commitment_close_block` to
-plan the action.
+foreclose before the contracts accept a false result. Use `join_close_block`
+from the PRT alert. For a staged result, check `staged_at_block` and
+`accepted_at_block` with `cartesi_getEpoch`.
 
 If the application is correct, follow these steps.
 
@@ -208,7 +217,7 @@ disabled. No one can foreclose in that case.
 
 | Level | Message | Service | Block field |
 | --- | --- | --- | --- |
-| ERROR | `PRT protection stopped` | Advancer and PRT | `join_close_block` for a root without a join, `commitment_close_block` for a joined commitment |
+| ERROR | `PRT protection stopped` | Advancer and PRT | `join_close_block` for a root without the local commitment |
 | ERROR | `PRT protection deadline discovery unavailable` | Advancer and PRT | None. `clock_available=false`. |
 | WARN | `PRT sealed epoch is not locally ready for a root join` | PRT | `join_close_block` |
 | WARN or ERROR | `condition=prt_failed_result_staged` | PRT | `acceptance_from_contract_block`, `acceptance_observed_eligible_block` when observed |

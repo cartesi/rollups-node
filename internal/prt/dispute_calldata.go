@@ -64,6 +64,44 @@ func disputeCycle(tournament *model.Tournament, position uint64) *big.Int {
 	return offset.Add(offset, tournament.BaseCycle.ToBig())
 }
 
+// A stored worker can open whole entries or periods and root padding. Route
+// directly to replay only when every possible divergent branch needs it.
+func disputeMoveNeedsReplay(tree disputeTree, frontier *model.MatchBisectionSnapshot, move disputeMove) bool {
+	if frontier == nil {
+		return false
+	}
+	height, lowest := uint64(1), uint64(0)
+	switch move { //nolint:exhaustive // Only moves that open a frontier can use the stored worker.
+	case advanceDisputeMatch:
+		const openingDepth = 2 // Open the frontier and then its first divergent child.
+		if frontier.CurrentHeight == nil || *frontier.CurrentHeight < openingDepth {
+			return false
+		}
+		height = *frontier.CurrentHeight
+		lowest = height - openingDepth
+	case sealDisputeLeaf, sealDisputeInner:
+	default:
+		return false
+	}
+	switch t := tree.(type) {
+	case *childDisputeTree:
+		return lowest < disputePeriodHeight
+	case *rootDisputeTree:
+		start := frontier.SegmentStartPosition.ToBig()
+		if lowest >= model.Log2StateHashesPerEntry || !start.IsUint64() || t.validatePosition(start.Uint64(), height) != nil {
+			return false
+		}
+		// Even the rightmost sample must be from a real input. If the
+		// frontier touches padding, its opening or predecessor can depend
+		// on which side diverges, so let the stored worker try first.
+		last := start.Uint64() + (1 << height) - 1
+		inputOffset := (last >> model.Log2StateHashesPerEntry) / model.InputHashCollectionCapacity
+		return inputOffset < t.epoch.InputIndexUpperBound-t.epoch.InputIndexLowerBound
+	default:
+		return false
+	}
+}
+
 // prepareDisputeBisection opens the revealing side and, on an advance, opens
 // its first divergent child. A seal includes the verified predecessor leaf.
 func prepareDisputeBisection(

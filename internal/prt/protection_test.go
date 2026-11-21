@@ -38,6 +38,13 @@ func expectProtectionReads(t *testing.T, repo *mock.Mock, factory *adapterFactor
 	facts txsender.BlockRef, epochs ...*model.Epoch,
 ) *mock.Call {
 	t.Helper()
+	return expectProtectionReadsWithStanding(t, repo, factory, consensus, facts, false, epochs...)
+}
+
+func expectProtectionReadsWithStanding(t *testing.T, repo *mock.Mock, factory *adapterFactoryMock, consensus *daveConsensusAdapterMock,
+	facts txsender.BlockRef, readStanding bool, epochs ...*model.Epoch,
+) *mock.Call {
+	t.Helper()
 	var sealed CurrentSealedEpoch
 	if len(epochs) == 0 {
 		// A current root can predate its local ingestion.
@@ -68,6 +75,13 @@ func expectProtectionReads(t *testing.T, repo *mock.Mock, factory *adapterFactor
 			Return((*model.Tournament)(nil), nil).Once()
 		repo.ExpectedCalls = append([]*mock.Call{lookup}, repo.ExpectedCalls[:len(repo.ExpectedCalls)-1]...)
 		adapter := &tournamentAdapterMock{}
+		if readStanding && epoch.LastBlock <= facts.Number && epoch.SubmittedAtBlock == nil &&
+			epoch.Commitment != nil && epoch.MachineHash != nil {
+			standing := factory.On("CreateTournamentAdapter", *epoch.TournamentAddress).Return(adapter, nil).Once()
+			factory.ExpectedCalls = append([]*mock.Call{standing}, factory.ExpectedCalls[:len(factory.ExpectedCalls)-1]...)
+			adapter.On("CommitmentStanding", protectionOpts(facts), [32]byte(*epoch.Commitment)).
+				Return(CommitmentStanding{}, nil).Once()
+		}
 		call := factory.On("CreateTournamentAdapter", *epoch.TournamentAddress).Return(adapter, nil).Once()
 		factory.ExpectedCalls = append([]*mock.Call{call}, factory.ExpectedCalls[:len(factory.ExpectedCalls)-1]...)
 		adapter.On("Descriptor", protectionOpts(facts)).Return(TournamentDescriptor{
@@ -112,7 +126,9 @@ func TestProtectionIndependentPinnedClocksKeepSiblingAfterFailure(t *testing.T) 
 		f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
 			Return((*model.Tournament)(nil), nil).Once()
 		adapter := &tournamentAdapterMock{}
-		f.factory.On("CreateTournamentAdapter", *epoch.TournamentAddress).Return(adapter, nil).Once()
+		f.factory.On("CreateTournamentAdapter", *epoch.TournamentAddress).Return(adapter, nil).Twice()
+		adapter.On("CommitmentStanding", protectionOpts(facts), [32]byte(*epoch.Commitment)).
+			Return(CommitmentStanding{}, nil).Once()
 		if epoch == first {
 			adapter.On("Descriptor", protectionOpts(facts)).Return(TournamentDescriptor{}, errors.New("descriptor unavailable")).Once()
 		} else {

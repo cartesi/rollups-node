@@ -337,7 +337,7 @@ func TestPendingJoinDoesNotUseALaterLocalCommitmentAsProofOfObsolescence(t *test
 func TestPendingNeutralWaitsDuringIncompleteTimedDiscovery(t *testing.T) {
 	f, pending, _ := preparePRTAction(t, stageTournament)
 	submitPRTAction(t, f, pending)
-	f.backend.foreclosure = true
+	updatePRTView(f, f.block.Number, resultTestSnapshot(f.epoch, true))
 	report, err := f.d.sender.PublishNext(t.Context(), f.d)
 	require.NoError(t, err)
 	require.True(t, report.Current.Neutral)

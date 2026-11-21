@@ -258,7 +258,7 @@ func TestFailedPRTObserverReportsStagedIORWithoutCompleting(t *testing.T) {
 		Return([]*model.Epoch{f.epoch}, uint64(1), nil).Twice()
 	for range 2 {
 		facts := observerFacts(100)
-		expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, facts, f.epoch)
+		expectProtectionReadsWithStanding(t, &f.repo.Mock, f.factory, f.consensus, facts, true, f.epoch)
 		f.consensus.On("GetCurrentSealedEpoch", protectionOpts(facts)).Return(view.sealed, nil).Once()
 		f.consensus.On("CanStageTournamentResult", protectionOpts(facts)).Return(view.stage, nil).Once()
 		f.consensus.On("CanAcceptStagedTournamentResult", protectionOpts(facts)).Return(view.accept, nil).Once()
@@ -322,7 +322,7 @@ func TestFailedPRTObserverRequiresCompatibleDeployment(t *testing.T) {
 	f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
 		Return([]*model.Epoch{f.epoch}, uint64(1), nil).Once()
 	facts := observerFacts(100)
-	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, facts, f.epoch)
+	expectProtectionReadsWithStanding(t, &f.repo.Mock, f.factory, f.consensus, facts, true, f.epoch)
 	require.NoError(t, f.d.observeApplication(t.Context(), f.app, facts))
 	require.Empty(t, prtIORRecords(t, &logs, stagedIORCondition))
 	f.consensus.AssertNotCalled(t, "CanStageTournamentResult", mock.Anything)

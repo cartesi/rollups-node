@@ -147,14 +147,21 @@ used-by = ["claimer", "node"]
 default = "3"
 go-type = "Duration"
 description = """
-How many seconds the node will wait before trying to finish epochs for all applications."""
+Seconds between PRT passes. A refused candidate comes back at the next pass, which a finished dispute preparation can start earlier. The interval also sets the cadence for replay retries and receipt polling."""
+used-by = ["prt", "node"]
+
+[rollups.CARTESI_PRT_DISPUTE_READ_TIMEOUT]
+default = "30"
+go-type = "Duration"
+description = """
+Time limit in seconds for each PRT defense read and each application join or bond recovery plan that has a read limit. The value must be positive. The default of 30 seconds has no measurements from a live RPC provider. A pass can perform several reads in sequence."""
 used-by = ["prt", "node"]
 
 [rollups.CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS]
 default = "2"
 go-type = "uint64"
 description = """
-Estimated blocks to prepare a leaf proof that is not ready. The planner adds the proof publication estimate."""
+Estimated blocks for one dispute preparation that is not ready, for example a sample bundle or a leaf proof. The planner adds the publication estimate of the move."""
 used-by = ["prt", "node"]
 
 [rollups.CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS]

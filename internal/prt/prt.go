@@ -333,9 +333,14 @@ func (s *Service) refreshTournament(
 }
 
 func (s *Service) warnIfDisputeActive(app *Application, epoch uint64, t *Tournament) {
-	if t.Snapshot.Standing == TournamentStandingMatchesActive {
-		s.warnUnsupportedDispute(app, epoch, t)
+	if t.Snapshot.Standing != TournamentStandingMatchesActive {
+		return
 	}
+	if s.submissionEnabled && s.delivery != nil && s.delivery.disputeWorker != nil &&
+		t.MaxLevel == TournamentLevelCount && IsCanonicalTournamentLevel(t.Level, t.Height, t.Log2Step) {
+		return
+	}
+	s.warnUnsupportedDispute(app, epoch, t)
 }
 
 func (s *Service) refreshTournamentProjection(

@@ -24,7 +24,6 @@ func TestPRTHeldPublicationErrorsWarnWithBackoff(t *testing.T) {
 	failure := errors.New("provider execution read unavailable")
 	f.backend.preflightError = failure
 	for range 7 {
-		clear(f.d.candidateCooldown)
 		err := f.d.tick(t.Context())
 		require.ErrorIs(t, err, failure)
 		f.d.reportPublicationError(t.Context(), err)

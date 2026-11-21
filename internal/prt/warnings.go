@@ -13,7 +13,7 @@ func (s *Service) warnUnsupportedDispute(app *Application, epochIndex uint64, to
 		return
 	}
 	s.disputeWarnings[tournament.Address] = struct{}{}
-	message := "This node release sends no dispute moves. The commitment can lose by timeout."
+	message := "This node sends no dispute moves for this tournament. The commitment can lose by timeout."
 	if isRootTournament(tournament) && !app.IsForeclosed() {
 		message += " This node does not defend this root. A different result can win." +
 			" If a different result can be accepted, the guardian must foreclose before acceptance."

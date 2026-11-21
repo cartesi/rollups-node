@@ -365,8 +365,8 @@ func TestPRTTickWaitsForApplicationLinks(t *testing.T) {
 		{name: "refusal without a known root", linkErr: refused},
 		{name: "refusal with an open root", linkErr: refused, root: true},
 		{name: "refusal with a live commitment", linkErr: refused, root: true, joined: true},
-		{name: "unconfirmed backwards link", linkErr: txsender.ErrInconclusive},
-		{name: "unconfirmed backwards link with an open root", linkErr: txsender.ErrInconclusive, root: true},
+		{name: "unconfirmed Dave application link", linkErr: txsender.ErrInconclusive},
+		{name: "unconfirmed Dave application link with an open root", linkErr: txsender.ErrInconclusive, root: true},
 		{name: "refusal with a failed read", linkErr: errors.Join(refused, readErr)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -407,7 +407,7 @@ func TestPRTTickWaitsForApplicationLinks(t *testing.T) {
 						Return(TournamentDescriptor{StartInstant: f.epoch.LastBlock, Allowance: deadline - f.epoch.LastBlock}, nil).Twice()
 				}
 			} else if !test.root && test.linkErr != refused {
-				// This case still has a bound forward link and may read its seal.
+				// An unconfirmed read still allows the observer to look for a protection clock.
 				f.epoch.AcceptedAtBlock = new(head)
 			}
 

@@ -5,10 +5,12 @@ package prt
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -122,6 +124,94 @@ func TestProtectionNoticesStopReportingFailedAfterForeclosure(t *testing.T) {
 	require.Contains(t, output.String(), "PRT protection stopped")
 	require.Contains(t, output.String(), "publication failed")
 	require.NotContains(t, output.String(), "application status FAILED")
+}
+
+func TestProtectionNoticesStopReportingFailedAfterClear(t *testing.T) {
+	type stopLog struct {
+		Level            string `json:"level"`
+		Message          string `json:"msg"`
+		Application      string `json:"application"`
+		Address          string `json:"address"`
+		EpochIndex       uint64 `json:"epoch_index"`
+		RootTournament   string `json:"root_tournament"`
+		Cause            string `json:"cause"`
+		ClockAvailable   bool   `json:"clock_available"`
+		JoinCloseBlock   uint64 `json:"join_close_block"`
+		ObservationBlock uint64 `json:"observation_block"`
+	}
+	for _, tc := range []struct {
+		name  string
+		clear bool
+	}{
+		{name: "remains_failed"},
+		{name: "cleared", clear: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newObserverCheckpointFixture(t)
+				admitTestDeployment(f.s, f.repo, f.app)
+				f.app.Status, f.app.Reason = model.ApplicationStatus_Failed, new("advance limit")
+
+				var output bytes.Buffer
+				f.s.Logger = slog.New(slog.NewJSONHandler(&output, nil))
+				clock := prtprotection.Clock{
+					EpochIndex: 1, Root: common.HexToAddress("0x123"), ClosingBlock: new(uint64(110)),
+					Source: "stored root descriptor",
+				}
+				clocks := []prtprotection.Clock{clock}
+				facts := observerFacts(100)
+				key := protectionNoticeKey{root: clock.Root, kind: protectionRootStop}
+				report := func() {
+					output.Reset()
+					f.s.reportProtectionStops(t.Context(), f.app, clocks, facts, deploymentCompatible, nil)
+				}
+				requireFailedStop := func() {
+					t.Helper()
+					var notice stopLog
+					require.NoError(t, json.Unmarshal(output.Bytes(), &notice), "expected exactly one log record: %s", &output)
+					require.Equal(t, stopLog{
+						Level:            slog.LevelError.String(),
+						Message:          "PRT protection stopped",
+						Application:      f.app.Name,
+						Address:          f.app.IApplicationAddress.Hex(),
+						EpochIndex:       clock.EpochIndex,
+						RootTournament:   clock.Root.Hex(),
+						Cause:            "application status FAILED: advance limit",
+						ClockAvailable:   true,
+						JoinCloseBlock:   *clock.ClosingBlock,
+						ObservationBlock: facts.Number,
+					}, notice)
+				}
+
+				require.Empty(t, f.s.protectionNotices)
+				firstReport := time.Now()
+				report()
+				requireFailedStop()
+				previous, present := f.s.protectionNotices[f.app.ID][key]
+				require.True(t, present)
+				require.Equal(t, firstReport, previous.warnedAt)
+
+				time.Sleep(publicationWarningInterval - time.Nanosecond)
+				report()
+				require.Empty(t, output.String(), "the notice must stay quiet before the repeat is due")
+				require.Equal(t, previous, f.s.protectionNotices[f.app.ID][key])
+				time.Sleep(time.Nanosecond)
+				require.Equal(t, publicationWarningInterval, time.Since(previous.warnedAt))
+
+				if tc.clear {
+					f.app.Status, f.app.Reason = model.ApplicationStatus_OK, nil
+					report()
+					require.Empty(t, output.String(), "the cleared application must stop reporting FAILED")
+					require.NotContains(t, f.s.protectionNotices[f.app.ID], key)
+					return
+				}
+
+				report()
+				requireFailedStop()
+				require.Equal(t, time.Now(), f.s.protectionNotices[f.app.ID][key].warnedAt)
+			})
+		})
+	}
 }
 
 func TestProtectionNoticesKeepSiblingClocksOnOneHead(t *testing.T) {

@@ -76,13 +76,19 @@ func (s *Service) observeProtection(ctx context.Context, app *model.Application,
 	if txsender.ShutdownOnly(ctx, errors.Join(discoveryErr, sealedErr)) {
 		return nil, current, errors.Join(ctx.Err(), sealedErr)
 	}
-	s.reportProtectionDiscovery(app, protectionClockDiscovery, errors.Join(discoveryErr, sealedErr))
+	reportErr := errors.Join(discoveryErr, sealedErr)
+	defer func() {
+		if !txsender.ShutdownOnly(ctx, reportErr) {
+			s.reportProtectionDiscovery(app, protectionClockDiscovery, reportErr)
+		}
+	}()
 	clocks := make([]prtprotection.Clock, 0, len(targets))
 	for _, target := range targets {
 		clock := s.readProtectionClock(ctx, app, target, facts)
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return clocks, current, sealedErr
 		}
+		reportErr = errors.Join(reportErr, clock.LocalJoinErr)
 		clocks = append(clocks, clock)
 		s.reportSealBacklog(app, target, clock, facts)
 	}
@@ -109,6 +115,18 @@ func (s *Service) readProtectionClock(ctx context.Context, app *model.Applicatio
 			return s.readUncoveredCommitmentClock(ctx, target.epoch, clock, facts)
 		}
 		return clock
+	}
+	if app.Status == model.ApplicationStatus_Failed && !app.IsForeclosed() && target.epoch != nil &&
+		target.epoch.Commitment != nil && target.epoch.MachineHash != nil {
+		// FAILED observation does not fill submission locators. A third-party
+		// join can protect the root before the local epoch has a locator.
+		standing, err := s.readPinnedLocalStanding(ctx, target.epoch, clock.Root, facts)
+		if err != nil {
+			clock.LocalJoinErr = fmt.Errorf("read local commitment at root %s: %w", clock.Root, err)
+		} else if standing.Joined {
+			clock.Commitment = target.epoch.Commitment
+			return pinnedCommitmentClock(clock, standing, facts)
+		}
 	}
 	var descriptor TournamentDescriptor
 	var err error
@@ -152,27 +170,41 @@ func (s *Service) readProtectionClock(ctx context.Context, app *model.Applicatio
 func (s *Service) readUncoveredCommitmentClock(ctx context.Context, epoch *model.Epoch, clock prtprotection.Clock,
 	facts txsender.BlockRef,
 ) prtprotection.Clock {
-	if facts.Hash == (common.Hash{}) {
-		clock.Err = errors.New("observation block hash is unavailable")
-		return clock
-	}
-	if epoch.TournamentAddress == nil || *epoch.TournamentAddress != clock.Root || epoch.LastBlock > facts.Number ||
-		epoch.MachineHash == nil || clock.Commitment == nil || *clock.Commitment == (common.Hash{}) {
-		clock.Err = errors.New("sealed epoch cannot authenticate the joined commitment")
-		return clock
-	}
 	clock.Source = fmt.Sprintf("pinned commitment standing at block %d (%s)", facts.Number, facts.Hash)
-	adapter, err := s.adapterFactory.CreateTournamentAdapter(clock.Root)
+	standing, err := s.readPinnedLocalStanding(ctx, epoch, clock.Root, facts)
 	if err != nil {
 		clock.Err = err
 		return clock
 	}
+	return pinnedCommitmentClock(clock, standing, facts)
+}
+
+func (s *Service) readPinnedLocalStanding(
+	ctx context.Context, epoch *model.Epoch, root common.Address, facts txsender.BlockRef,
+) (CommitmentStanding, error) {
+	if facts.Hash == (common.Hash{}) {
+		return CommitmentStanding{}, errors.New("observation block hash is unavailable")
+	}
+	if epoch.TournamentAddress == nil || *epoch.TournamentAddress != root || epoch.LastBlock > facts.Number ||
+		epoch.MachineHash == nil || epoch.Commitment == nil || *epoch.Commitment == (common.Hash{}) {
+		return CommitmentStanding{}, errors.New("sealed epoch cannot authenticate the local commitment")
+	}
+	adapter, err := s.adapterFactory.CreateTournamentAdapter(root)
+	if err != nil {
+		return CommitmentStanding{}, err
+	}
 	ctx = withLiveBlock(ctx, facts.Number, facts.Hash)
-	standing, err := adapter.CommitmentStanding(pinnedCallOpts(ctx, facts.Number), *clock.Commitment)
+	standing, err := adapter.CommitmentStanding(pinnedCallOpts(ctx, facts.Number), *epoch.Commitment)
+	if err == nil && standing.Joined && (standing.FinalState != *epoch.MachineHash || standing.Claimer == (common.Address{})) {
+		err = errors.New("pinned standing does not identify a live joined commitment")
+	}
+	return standing, err
+}
+
+func pinnedCommitmentClock(clock prtprotection.Clock, standing CommitmentStanding, facts txsender.BlockRef) prtprotection.Clock {
+	clock.Source = fmt.Sprintf("pinned commitment standing at block %d (%s)", facts.Number, facts.Hash)
 	switch {
-	case err != nil:
-		clock.Err = err
-	case !standing.Joined || standing.FinalState != *epoch.MachineHash || standing.Claimer == (common.Address{}):
+	case !standing.Joined:
 		clock.Err = errors.New("pinned standing does not identify a live joined commitment")
 	case !standing.ClockRunning || standing.ClockDeadline == 0:
 		clock.Err = errors.New("joined commitment clock is stopped or paused")
