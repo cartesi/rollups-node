@@ -325,6 +325,11 @@ func (s *Service) observeStoredTournaments(
 		}
 		batches, readErr := s.gatherTournamentData(ctx, app, epoch, TournamentLevel(target.Level), target.ParentMatchIDHash,
 			target.ParentTournamentAddress, target.Address, levels, facts.Number, nil, nil)
+		if errors.Is(readErr, txsender.ErrStale) {
+			// An interior block can become stale. If the protected endpoint
+			// also changed, apply the configured policy's contradiction rule.
+			readErr = errors.Join(readErr, s.validateObservationBlock(ctx, facts))
+		}
 		if readErr == nil && len(batches) > 0 {
 			// Revalidate after all reads and before publishing this complete unit.
 			readErr = s.validateObservationBlock(ctx, facts)

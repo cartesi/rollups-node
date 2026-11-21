@@ -12,11 +12,59 @@ import (
 	"slices"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/ethutil"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/ethclient"
 )
 
-func (a *ITournamentAdapterImpl) findEventBlocks(ctx context.Context, interval TournamentEventQuery) ([]uint64, error) {
+// tournamentEventWindow pins the counter samples and log blocks to identities
+// and verifies those identities against the canonical branch before returning.
+type tournamentEventWindow struct {
+	client *ethclient.Client
+	hashes map[uint64]common.Hash
+}
+
+func (w *tournamentEventWindow) canonicalHash(ctx context.Context, number uint64) (common.Hash, error) {
+	header, err := w.client.HeaderByNumber(ctx, new(big.Int).SetUint64(number))
+	if err != nil {
+		return common.Hash{}, fmt.Errorf("read tournament window block %d: %w", number, err)
+	}
+	if header == nil || header.Number == nil || !header.Number.IsUint64() || header.Number.Uint64() != number {
+		return common.Hash{}, fmt.Errorf("%w: tournament window header at block %d has a different height", txsender.ErrInconclusive, number)
+	}
+	return header.Hash(), nil
+}
+
+func (w *tournamentEventWindow) hashAt(ctx context.Context, number uint64) (common.Hash, error) {
+	if hash, found := w.hashes[number]; found {
+		return hash, nil
+	}
+	hash, err := w.canonicalHash(ctx, number)
+	if err == nil {
+		w.hashes[number] = hash
+	}
+	return hash, err
+}
+
+func (w *tournamentEventWindow) recheck(ctx context.Context) error {
+	for _, number := range slices.Sorted(maps.Keys(w.hashes)) {
+		current, err := w.canonicalHash(ctx, number)
+		if err != nil {
+			return err
+		}
+		if expected := w.hashes[number]; current != expected {
+			return fmt.Errorf("%w: tournament window block %d changed from %s to %s",
+				txsender.ErrStale, number, expected, current)
+		}
+	}
+	return nil
+}
+
+func (a *ITournamentAdapterImpl) findEventBlocks(
+	ctx context.Context, interval TournamentEventQuery, window *tournamentEventWindow,
+) ([]uint64, error) {
 	hits := make(map[uint64]struct{})
 	onHit := func(block uint64) error {
 		hits[block] = struct{}{}
@@ -38,7 +86,11 @@ func (a *ITournamentAdapterImpl) findEventBlocks(ctx context.Context, interval T
 			a.tournament.GetNewInnerTournamentCount},
 	} {
 		query := func(ctx context.Context, block uint64) (*big.Int, error) {
-			return counter.read(&bind.CallOpts{Context: ctx, BlockNumber: new(big.Int).SetUint64(block)})
+			hash, err := window.hashAt(ctx, block)
+			if err != nil {
+				return nil, err
+			}
+			return counter.read(&bind.CallOpts{Context: ctx, BlockHash: hash})
 		}
 		if err := findTournamentTransitions(ctx, interval, counter.previous, counter.head, query, onHit); err != nil {
 			return nil, fmt.Errorf("discovering %s events: %w", counter.name, err)
@@ -46,7 +98,11 @@ func (a *ITournamentAdapterImpl) findEventBlocks(ctx context.Context, interval T
 	}
 	if interval.FindRecovery {
 		query := func(ctx context.Context, block uint64) (*big.Int, error) {
-			recovery, err := a.BondRecovery(&bind.CallOpts{Context: ctx, BlockNumber: new(big.Int).SetUint64(block)})
+			hash, err := window.hashAt(ctx, block)
+			if err != nil {
+				return nil, err
+			}
+			recovery, err := a.BondRecovery(&bind.CallOpts{Context: ctx, BlockHash: hash})
 			if err != nil {
 				return nil, err
 			}

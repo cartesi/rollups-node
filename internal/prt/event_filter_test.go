@@ -12,7 +12,6 @@ import (
 
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -35,11 +34,13 @@ func TestAllTournamentEventsFilter(t *testing.T) {
 	contractABI, err := itournament.ITournamentMetaData.GetAbi()
 	require.NoError(t, err)
 	address := common.HexToAddress("0x1234")
-	query, err := buildAllEventsFilterQuery(10, address, contractABI)
+	block := common.HexToHash("0xa1")
+	query, err := buildAllEventsFilterQuery(block, address, contractABI)
 	require.NoError(t, err)
 	require.Equal(t, []common.Address{address}, query.Addresses)
-	require.Equal(t, uint64(10), query.FromBlock.Uint64())
-	require.Equal(t, uint64(10), query.ToBlock.Uint64())
+	require.Equal(t, &block, query.BlockHash)
+	require.Nil(t, query.FromBlock)
+	require.Nil(t, query.ToBlock)
 	require.Len(t, query.Topics, 1)
 	names := []string{testCommitmentJoinedEvent, testMatchAdvancedEvent, testMatchCreatedEvent, "MatchDeleted",
 		testNewInnerTournamentEvent, testLeafMatchSealedEvent, "PartialBondRefund", "BondRecovered", testStandingChangedEvent}
@@ -50,7 +51,7 @@ func TestAllTournamentEventsFilter(t *testing.T) {
 			incompleteABI := *contractABI
 			incompleteABI.Events = maps.Clone(contractABI.Events)
 			delete(incompleteABI.Events, name)
-			_, err := buildAllEventsFilterQuery(10, address, &incompleteABI)
+			_, err := buildAllEventsFilterQuery(block, address, &incompleteABI)
 			require.ErrorContains(t, err, "missing monitored event "+name)
 		})
 	}
@@ -60,23 +61,17 @@ func TestAllTournamentEventsFilter(t *testing.T) {
 type tournamentLogsSource struct {
 	logs       []types.Log
 	unfiltered bool
+	numbers    map[common.Hash]uint64
 }
 
-func (s *tournamentLogsSource) GetLogs(_ context.Context, query map[string]any) ([]types.Log, error) {
+func (s *tournamentLogsSource) GetLogs(_ context.Context, query tournamentHashQuery) ([]types.Log, error) {
 	if s.unfiltered {
 		return s.logs, nil
 	}
-	from, err := hexutil.DecodeUint64(query["fromBlock"].(string))
-	if err != nil {
-		return nil, err
-	}
-	to, err := hexutil.DecodeUint64(query["toBlock"].(string))
-	if err != nil {
-		return nil, err
-	}
+	number, byNumber := s.numbers[query.BlockHash]
 	var logs []types.Log
 	for _, entry := range s.logs {
-		if from <= entry.BlockNumber && entry.BlockNumber <= to {
+		if (byNumber && entry.BlockNumber == number) || (!byNumber && entry.BlockHash == query.BlockHash) {
 			logs = append(logs, entry)
 		}
 	}
@@ -131,6 +126,7 @@ func TestRetrieveAllTournamentEventsParsesCurrentABI(t *testing.T) {
 	pair := crypto.Keccak256Hash(two[:], three[:])
 	large := new(big.Int).Lsh(big.NewInt(1), 200)
 	source := &tournamentLogsSource{logs: currentTournamentLogs(t)}
+	valid := source.logs[0]
 	server := rpc.NewServer()
 	require.NoError(t, server.RegisterName("eth", source))
 	t.Cleanup(server.Stop)
@@ -138,7 +134,7 @@ func TestRetrieveAllTournamentEventsParsesCurrentABI(t *testing.T) {
 	t.Cleanup(client.Close)
 	adapter, err := NewITournamentAdapter(address, client)
 	require.NoError(t, err)
-	events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []uint64{10})
+	events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []tournamentEventBlock{{10, valid.BlockHash}})
 	require.NoError(t, err)
 	require.Len(t, events.CommitmentJoined, 1)
 	require.Len(t, events.MatchCreated, 1)
@@ -250,7 +246,7 @@ func TestRetrieveTournamentEventsRejectsInvalidLogs(t *testing.T) {
 			t.Cleanup(client.Close)
 			adapter, err := NewITournamentAdapter(address, client)
 			require.NoError(t, err)
-			events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []uint64{10})
+			events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []tournamentEventBlock{{10, valid.BlockHash}})
 			require.Error(t, err)
 			require.Nil(t, events, "a rejected range must not return partial events")
 		})
@@ -269,6 +265,7 @@ func TestRetrieveTournamentEventsOrdersLogsAndChecksCrossLogIdentity(t *testing.
 		Topics: []common.Hash{definition.ID, common.HexToHash("0x22"), {}}, Data: data}
 	second := first
 	second.Index = 1
+	nextHash := common.HexToHash("0xb2")
 	for _, test := range []struct {
 		name      string
 		mutate    func(*types.Log)
@@ -276,9 +273,10 @@ func TestRetrieveTournamentEventsOrdersLogsAndChecksCrossLogIdentity(t *testing.
 	}{
 		{name: "same block order"},
 		{name: "different block hashes", mutate: func(log *types.Log) { log.BlockHash = common.HexToHash("0xb1") },
-			wantError: "disagree on the block hash"},
+			wantError: "differs from requested hash"},
 		{name: "same transaction identity in different blocks", mutate: func(log *types.Log) {
 			log.BlockNumber = 11
+			log.BlockHash = nextHash
 			log.Index = 0
 		}, wantError: "transaction log identity"},
 	} {
@@ -288,13 +286,15 @@ func TestRetrieveTournamentEventsOrdersLogsAndChecksCrossLogIdentity(t *testing.
 				test.mutate(&entry)
 			}
 			server := rpc.NewServer()
-			require.NoError(t, server.RegisterName("eth", &tournamentLogsSource{logs: []types.Log{entry, first}}))
+			require.NoError(t, server.RegisterName("eth", &tournamentLogsSource{
+				logs: []types.Log{entry, first}, numbers: map[common.Hash]uint64{first.BlockHash: 10, nextHash: 11},
+			}))
 			t.Cleanup(server.Stop)
 			client := ethclient.NewClient(rpc.DialInProc(server))
 			t.Cleanup(client.Close)
 			adapter, err := NewITournamentAdapter(address, client)
 			require.NoError(t, err)
-			events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []uint64{10, 11})
+			events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []tournamentEventBlock{{10, first.BlockHash}, {11, nextHash}})
 			if test.wantError != "" {
 				require.ErrorContains(t, err, test.wantError)
 				require.Nil(t, events)
