@@ -5,6 +5,7 @@ package postgres
 
 import (
 	"context"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -33,7 +34,7 @@ func TestApplicationCreationRollsBackWhenControlFails(t *testing.T) {
 		require.NoError(t, err)
 	})
 	app := repotest.NewApplicationBuilder().Build()
-	_, err = r.CreateApplication(t.Context(), app, false)
+	_, err = r.CreateApplication(t.Context(), app, repository.ApplicationCreateOptions{})
 	var failure *pgconn.PgError
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, "control_creation_rejected", failure.ConstraintName)
