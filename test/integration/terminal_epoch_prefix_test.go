@@ -7,6 +7,8 @@ package integration
 
 import (
 	"context"
+	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +26,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/validator"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/service"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/stretchr/testify/require"
 )
@@ -321,6 +324,84 @@ func (s *EchoQuorumSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 	f.closeExecution()
 	startSharedNode(s.T())
 	f.acceptClaim(s.appName, earlier.EpochIndex)
+	s.requireStoppedQuorumAcceptance(f, deployment, computed, terminal.EpochIndex)
+}
+
+func (s *EchoQuorumSuite) requireStoppedQuorumAcceptance(
+	f *terminalPrefixFixture, deployment quorumAppDeployment, earlier *model.Epoch, stopEpoch uint64,
+) {
+	t, r := s.T(), s.Require()
+	t.Helper()
+	target, err := f.repo.GetEpoch(s.ctx, s.appName, stopEpoch)
+	r.NoError(err)
+	r.NotNil(target)
+	f.minePast(target.LastBlock)
+	target = f.waitEpoch(s.appName, stopEpoch, func(epoch *model.Epoch) bool {
+		return epoch.Status == model.EpochStatus_ClaimComputed
+	})
+	r.True(target.MachineStopped)
+	r.NotEqual(earlier.MachineHash, target.MachineHash)
+
+	stopLog := terminalPrefixStopLog(s.appName)
+	_, stops, err := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{stopLog})
+	r.NoError(err)
+	r.Equal([]int{1}, stops, "the first node reports the persisted stop once")
+	// A new process can report the same persisted stop before it sees the acceptance.
+	stopLog.ExactlyOnce = false
+	s.SetExpectedLogs(t, anvilBlockOutOfRangeAllowlist, stopLog)
+
+	// Give the observer both events in one read by completing the external
+	// stage and accept while the node is stopped.
+	stopSharedNode(t)
+	first, err := s.client.TransactionReceipt(s.ctx, s.submitQuorumClaim(deployment, target, quorumValidatorIndexA, earlier))
+	r.NoError(err)
+	stage, err := s.client.TransactionReceipt(s.ctx, s.submitQuorumClaim(deployment, target, quorumValidatorIndexB, earlier))
+	r.NoError(err)
+	r.Less(first.BlockNumber.Uint64(), stage.BlockNumber.Uint64())
+	f.minePast(stage.BlockNumber.Uint64() + quorumClaimStagingPeriod)
+	actor := transactorForMnemonicIndex(s.ctx, t, s.client, quorumValidatorIndexA)
+	tx, err := deployment.quorum.AcceptClaim(actor, deployment.appAddress, new(big.Int).SetUint64(target.LastBlock), *earlier.MachineHash)
+	r.NoError(err, "accept the earlier valid proof for the stopped window")
+	accepted := waitReceipt(s.ctx, t, s.client, tx)
+	r.Equal(types.ReceiptStatusSuccessful, accepted.Status)
+	var event *types.Log
+	for _, raw := range accepted.Logs {
+		claim, parseErr := deployment.quorum.ParseClaimAccepted(*raw)
+		if parseErr == nil && raw.Address == deployment.consensusAddress && claim.AppContract == deployment.appAddress {
+			r.Equal(target.LastBlock, claim.LastProcessedBlockNumber.Uint64())
+			r.EqualValues(*earlier.MachineHash, claim.MachineMerkleRoot)
+			event = raw
+		}
+	}
+	r.NotNil(event, "the receipt must accept the stale proof for the target window")
+	observed, err := advanceFixtureFinality(s.ctx, s.client, f.cfg.BlockchainDefaultBlock)
+	r.NoError(err)
+	r.GreaterOrEqual(observed, accepted.BlockNumber.Uint64())
+
+	name := regexp.QuoteMeta(s.appName)
+	acceptanceLog := ExpectedLog{
+		Pattern: regexp.MustCompile(fmt.Sprintf(`(?i)\bsource=independent_claim_observer application=%s .*`+
+			`\bcovered_block=%d .*\bphase=accepted .*\bmachine_stopped=true .*\bacceptance_block=%d .*`+
+			`\bacceptance_tx=%s .*\bstop_kind=MACHINE_HALTED stop_input_index=1(?: |$)`,
+			name, target.LastBlock, accepted.BlockNumber.Uint64(), accepted.TxHash.Hex())),
+		Level: LevelError, Required: true, Reason: "the acceptance diagnostic gives the stop input index as a number",
+	}
+	s.SetExpectedLogs(t, append(s.expectedLogs, acceptanceLog, ExpectedLog{
+		Pattern: regexp.MustCompile(`marking application as diverged \(terminal\) service=claimer application=` + name +
+			fmt.Sprintf(` .*\breason="independent_claim_mismatch: covered block %d,`, target.LastBlock)),
+		Level: LevelError, Reason: "the stopped window took a different result on chain",
+	})...)
+	startSharedNode(t)
+	ctx, cancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
+	defer cancel()
+	r.NoError(pollUntil(ctx, 250*time.Millisecond, func() (bool, error) {
+		_, matches, err := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{acceptanceLog})
+		return err == nil && matches[0] != 0, err
+	}), "wait for Claimer to identify the accepted result and stop input")
+	r.NoError(waitForApplicationStatus(ctx, t, s.appName, "DIVERGED"))
+	_, stops, err = readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{stopLog})
+	r.NoError(err)
+	r.LessOrEqual(stops[0], 2, "each process reports the persisted stop at most once")
 }
 
 func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {

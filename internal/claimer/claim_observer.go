@@ -17,6 +17,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
+	"github.com/ethereum/go-ethereum/core/types"
 )
 
 type claimObservationRepository interface {
@@ -41,6 +42,13 @@ type pendingObservedClaim struct {
 	cause   string
 }
 
+func (c *pendingObservedClaim) firstEvent() *types.Log {
+	if c.Stage != nil {
+		return c.Stage
+	}
+	return c.Acceptance
+}
+
 type claimObservationPhase uint8
 
 const (
@@ -53,17 +61,18 @@ const (
 // All volatile facts belong to this unit. Eviction discards the unit; its next
 // visit reloads the durable safe prefix and reconstructs every later claim.
 type claimObservation struct {
-	safe          uint64
-	loaded        bool
-	read          *claimRead
-	pending       map[observedClaimKey]*pendingObservedClaim
-	order         list.List
-	fresh         []observedClaimKey
-	verdict       *pendingObservedClaim
-	phase         claimObservationPhase
-	foreclosureAt txsender.BlockRef
-	foreclosed    bool
-	warnings      [claimWarningKinds]claimWarning
+	safe           uint64
+	loaded         bool
+	read           *claimRead
+	pending        map[observedClaimKey]*pendingObservedClaim
+	order          list.List
+	fresh          []observedClaimKey
+	verdict        *pendingObservedClaim
+	phase          claimObservationPhase
+	foreclosureAt  txsender.BlockRef
+	foreclosed     bool
+	machineStopped bool
+	warnings       [claimWarningKinds]claimWarning
 }
 
 type claimWarningKind uint8
@@ -264,7 +273,7 @@ func (o *independentClaimObserver) visit(ctx context.Context, app *model.Applica
 				return progressed, fmt.Errorf("scan claim events: %w", err)
 			}
 			if batch != nil {
-				if err = s.adopt(batch); err != nil {
+				if err = s.adopt(batch, app.MachineStop != nil || s.machineStopped); err != nil {
 					s.phase = claimObservationOld
 					return progressed, err
 				}
@@ -299,11 +308,12 @@ func (o *independentClaimObserver) visit(ctx context.Context, app *model.Applica
 				safe = s.read.At.Number
 			}
 			for _, claim := range s.pending {
-				if claim.Stage == nil || claim.Stage.BlockNumber == 0 {
+				first := claim.firstEvent()
+				if first == nil || first.BlockNumber == 0 {
 					return progressed, txsender.ErrInconclusive
 				}
-				if claim.Stage.BlockNumber <= safe {
-					safe = claim.Stage.BlockNumber - 1
+				if first.BlockNumber <= safe {
+					safe = first.BlockNumber - 1
 				}
 			}
 			if safe > s.safe {
@@ -320,7 +330,7 @@ func (o *independentClaimObserver) visit(ctx context.Context, app *model.Applica
 	}
 }
 
-func (s *claimObservation) adopt(batch *claimScan) error {
+func (s *claimObservation) adopt(batch *claimScan, observeStopAcceptance bool) error {
 	// Validate all cross-range merges before changing any cached fact or read.
 	for _, fact := range batch.Claims {
 		if old := s.pending[fact.Key]; old != nil && (old.Outputs != fact.Outputs || fact.Stage != nil ||
@@ -331,7 +341,7 @@ func (s *claimObservation) adopt(batch *claimScan) error {
 	s.fresh = nil
 	for _, fact := range batch.Claims {
 		claim := s.pending[fact.Key]
-		if claim == nil && fact.Stage != nil {
+		if claim == nil && (fact.Stage != nil || observeStopAcceptance && fact.Acceptance != nil) {
 			claim = &pendingObservedClaim{observedClaim: fact}
 			claim.element = s.order.PushBack(claim)
 			s.pending[fact.Key] = claim
@@ -369,6 +379,13 @@ func (o *independentClaimObserver) evaluate(ctx context.Context, app *model.Appl
 		return fmt.Errorf("read local roots for covered block %s: %w", claim.Key.Covered, err)
 	}
 	claim.reason, claim.cause = roots.Reason, roots.ReasonClass
+	s.machineStopped = s.machineStopped || roots.MachineStopped
+	// An acceptance can arrive after its stage left the pending queue.
+	// Report it here only for a stopped window with complete local evidence.
+	if claim.Stage == nil && !roots.MachineStopped && roots.ReasonClass != "stop_metadata" {
+		s.remove(claim)
+		return nil
+	}
 	switch {
 	case roots.Ready:
 		if roots.MachineHash == claim.Key.Machine && roots.OutputsRoot == claim.Outputs {
@@ -383,13 +400,37 @@ func (o *independentClaimObserver) evaluate(ctx context.Context, app *model.Appl
 		if claim.Acceptance != nil {
 			phase = "accepted"
 		}
-		o.logger.Error("Divergent on-chain claim observed", "source", "independent_claim_observer", "application", app.Name,
+		message := "Divergent on-chain claim observed"
+		if roots.MachineStopped {
+			message += ". The true epoch result cannot be accepted."
+			if claim.Acceptance != nil {
+				message += " The accepted result has finalized the covered inputs. Their refunds are unavailable."
+			} else if !app.IsForeclosed() {
+				message += " The guardian must foreclose before acceptance."
+			}
+		}
+		attrs := []any{"source", "independent_claim_observer", "application", app.Name,
 			"address", app.IApplicationAddress, "consensus", app.IConsensusAddress,
 			"covered_block", claim.Key.Covered, "machine_merkle_root", claim.Key.Machine, "outputs_merkle_root", claim.Outputs,
 			"comparison", "mismatch", "reason", claim.reason, "phase", phase, "observation_policy", o.policy,
-			"source_block", claim.Stage.BlockNumber, "source_block_hash", claim.Stage.BlockHash,
-			"source_transaction", claim.Stage.TxHash, "staging_contract_block", claim.StagingBlock,
-			"staging_period", claim.Period, "acceptance_from_contract_block", claim.acceptanceFrom())
+			"machine_stopped", roots.MachineStopped}
+		if claim.Stage != nil {
+			attrs = append(attrs, "source_block", claim.Stage.BlockNumber, "source_block_hash", claim.Stage.BlockHash,
+				"source_transaction", claim.Stage.TxHash, "staging_contract_block", claim.StagingBlock,
+				"staging_period", claim.Period, "acceptance_from_contract_block", claim.acceptanceFrom())
+		}
+		if claim.Acceptance != nil {
+			attrs = append(attrs, "acceptance_block", claim.Acceptance.BlockNumber,
+				"acceptance_block_hash", claim.Acceptance.BlockHash, "acceptance_tx", claim.Acceptance.TxHash)
+		}
+		if roots.MachineStopped && app.MachineStop != nil {
+			var inputIndex any
+			if app.MachineStop.InputIndex != nil {
+				inputIndex = *app.MachineStop.InputIndex
+			}
+			attrs = append(attrs, "stop_kind", app.MachineStop.Kind, "stop_input_index", inputIndex)
+		}
+		o.logger.Error(message, attrs...)
 	case claim.Acceptance == nil && o.policy == model.DefaultBlock_Finalized && app.ForecloseBlock != 0 && s.read != nil:
 		// Only the flag at the certified read excludes a later acceptance. The
 		// evmreader's stored foreclosure height is a hint, not a semantic bound.
@@ -440,8 +481,9 @@ func (o *independentClaimObserver) persistMismatch(ctx context.Context, app *mod
 func (s *claimObservation) example() *pendingObservedClaim {
 	var first *pendingObservedClaim
 	for _, claim := range s.pending {
-		if first == nil || claim.Stage.BlockNumber < first.Stage.BlockNumber ||
-			claim.Stage.BlockNumber == first.Stage.BlockNumber && (claim.Key.Covered < first.Key.Covered ||
+		block := claim.firstEvent().BlockNumber
+		if first == nil || block < first.firstEvent().BlockNumber ||
+			block == first.firstEvent().BlockNumber && (claim.Key.Covered < first.Key.Covered ||
 				claim.Key.Covered == first.Key.Covered && claim.Key.Machine.Hex() < first.Key.Machine.Hex()) {
 			first = claim
 		}
