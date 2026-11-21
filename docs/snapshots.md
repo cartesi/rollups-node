@@ -29,6 +29,12 @@ starts that input applies to the next epoch if the first result commits. A
 failed attempt can read the new interval when it runs again. Execution
 parameter JSON represents the interval as a hexadecimal unsigned integer.
 
+In the execution-parameters file for `deploy application` or `app register`,
+use `"snapshot_gap_inputs": "0x40"` for an interval of 64. If the file omits
+this key, the CLI applies the default for the consensus. Replace the legacy
+`snapshot_policy` key when you reuse a file. The deploy command checks these
+parameters before it sends the transaction.
+
 For PRT, measure the time to load a boundary, replay up to N minus one inputs,
 and execute the disputed input. Choose a value that leaves time for the other
 dispute operations. A smaller interval reduces replay and uses more disk space.
