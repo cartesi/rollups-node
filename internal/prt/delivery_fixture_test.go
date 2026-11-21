@@ -6,6 +6,7 @@ package prt
 import (
 	"context"
 	"github.com/cartesi/rollups-node/internal/config"
+	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/internal/txsender"
@@ -41,6 +42,7 @@ func newDeliveryFixture(t *testing.T) *deliveryFixture {
 	epoch := resultTestEpoch(model.EpochStatus_ClaimComputed)
 	applyPRTStateProof(epoch, repotest.KeccakStateProof(common.HexToHash("0x500")))
 	epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+	setFixtureCommitment(epoch)
 	key, err := crypto.GenerateKey()
 	require.NoError(t, err)
 	opts, err := bind.NewKeyedTransactorWithChainID(key, big.NewInt(31337))
@@ -72,6 +74,12 @@ func newDeliveryFixture(t *testing.T) *deliveryFixture {
 	d.sender, err = txsender.New[actionID](backend, service.txOptsFactory, 31337, policy, d.guardPublication, service.Logger)
 	require.NoError(t, err)
 	return &deliveryFixture{d, app, epoch, repo, backend, block, consensus, factory}
+}
+
+func setFixtureCommitment(epoch *model.Epoch) {
+	position := new(big.Int).SetUint64(1<<model.Log2EpochComputationHashLeafCount - 1)
+	proof := merkle.Proof{Pos: position, Node: *epoch.MachineHash, Siblings: epoch.CommitmentProof}
+	epoch.Commitment = new(proof.BuildRoot())
 }
 
 func (f *deliveryFixture) snapshot(view daveConsensusSnapshot) {
@@ -148,7 +156,8 @@ func (d *delivery) Next(ctx context.Context, block txsender.BlockRef,
 }
 
 func (d *delivery) Recheck(ctx context.Context, block txsender.BlockRef, action actionID) (txsender.Eligibility, error) {
-	pass := &deliveryPass{delivery: d, selected: new(action), selectedPolicy: d.observedFacts, planningPolicy: d.observedFacts}
+	pass := &deliveryPass{delivery: d, selected: new(action), selectedPolicy: d.observedFacts,
+		planningPolicy: d.observedFacts}
 	return pass.Recheck(ctx, block, action)
 }
 

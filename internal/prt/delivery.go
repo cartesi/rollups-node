@@ -538,10 +538,17 @@ func (s *delivery) joinCall(
 }
 
 func joinData(epoch *model.Epoch) ([]byte, error) {
+	if epoch.Commitment == nil || epoch.MachineHash == nil ||
+		uint64(len(epoch.CommitmentProof)) != model.Log2EpochComputationHashLeafCount {
+		return nil, fmt.Errorf("epoch %d lacks a complete root commitment opening", epoch.Index)
+	}
 	idx := uint64(1<<model.Log2EpochComputationHashLeafCount) - 1
 	left, right, err := merkle.RootChildrenFromProof(*epoch.MachineHash, epoch.CommitmentProof, idx)
 	if err != nil {
 		return nil, err
+	}
+	if rebuilt := crypto.Keccak256Hash(left[:], right[:]); rebuilt != *epoch.Commitment {
+		return nil, fmt.Errorf("epoch %d last leaf opens %s instead of commitment %s", epoch.Index, rebuilt, epoch.Commitment)
 	}
 	contract, err := itournament.ITournamentMetaData.GetAbi()
 	if err != nil {

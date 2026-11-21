@@ -430,6 +430,14 @@ func TestDeliveryRecoveryNeedsRecoverableConfiguredCodeFreeRecipient(t *testing.
 	}
 }
 
+func TestJoinDataRejectsAProofForAnotherRoot(t *testing.T) {
+	f := newDeliveryFixture(t)
+	f.epoch.CommitmentProof[0] = common.HexToHash("0xdead")
+	data, err := joinData(f.epoch)
+	require.ErrorContains(t, err, "instead of commitment")
+	require.Nil(t, data)
+}
+
 func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
 	cases := []string{"valid", "deadline next block", largerContractBondCase, "wrong geometry", "wrong kind", "wrong base",
 		"wrong start", "zero bond", "missing target code", alreadyJoinedCase}
