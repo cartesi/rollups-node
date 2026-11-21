@@ -45,13 +45,41 @@ type discoveryCall struct {
 
 type discoveryRPC struct {
 	segmentedTournamentLogs
-	abi         *abi.ABI
-	head        uint64
-	counts      map[string]func(uint64) *big.Int
-	outputs     map[string][]any
-	recoveredAt uint64
-	callError   error
-	calls       []discoveryCall
+	abi          *abi.ABI
+	head         uint64
+	counts       map[string]func(uint64) *big.Int
+	outputs      map[string][]any
+	recoveredAt  uint64
+	callError    error
+	calls        []discoveryCall
+	changedBlock *uint64
+	readHeaders  map[uint64]uint
+}
+
+func discoveryHeader(number uint64) *types.Header {
+	return &types.Header{Number: new(big.Int).SetUint64(number), Difficulty: new(big.Int)}
+}
+
+func (s *discoveryRPC) GetBlockByNumber(
+	_ context.Context, block rpc.BlockNumber, _ bool,
+) (*types.Header, error) {
+	if block < 0 {
+		return nil, errors.New("historical header used a moving block tag")
+	}
+	number := uint64(block)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readHeaders[number]++
+	header := discoveryHeader(number)
+	if s.changedBlock != nil && *s.changedBlock == number && s.readHeaders[number] > 1 {
+		header.Extra = []byte{1}
+	}
+	s.numbers[header.Hash()] = number
+	return header, nil
+}
+
+func (s *discoveryRPC) atHead(ctx context.Context) context.Context {
+	return withLiveBlock(ctx, s.head, discoveryHeader(s.head).Hash())
 }
 
 func (s *discoveryRPC) Call(
@@ -65,15 +93,19 @@ func (s *discoveryRPC) Call(
 	if err != nil {
 		return nil, err
 	}
-	block := s.head
-	if number, ok := at.Number(); ok {
-		if number < 0 {
-			return nil, errors.New("historical sample used a moving block tag")
-		}
-		block = uint64(number)
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	hash, ok := at.Hash()
+	if !ok || !at.RequireCanonical {
+		return nil, errors.New("counter or view read did not pin a canonical hash")
+	}
+	block, known := s.numbers[hash]
+	if !known {
+		if hash != discoveryHeader(s.head).Hash() {
+			return nil, errors.New("counter or view read used an unknown hash")
+		}
+		block = s.head
+	}
 	s.calls = append(s.calls, discoveryCall{method.Name, block})
 	if s.callError != nil {
 		return nil, s.callError
@@ -103,7 +135,11 @@ func newDiscoveryAdapter(t *testing.T, address common.Address) (TournamentAdapte
 	t.Helper()
 	contractABI, err := itournament.ITournamentMetaData.GetAbi()
 	require.NoError(t, err)
-	source := &discoveryRPC{abi: contractABI, head: 1000, counts: map[string]func(uint64) *big.Int{}, outputs: map[string][]any{}}
+	source := &discoveryRPC{
+		segmentedTournamentLogs: segmentedTournamentLogs{numbers: map[common.Hash]uint64{}},
+		abi:                     contractABI, head: 1000, counts: map[string]func(uint64) *big.Int{}, outputs: map[string][]any{},
+		readHeaders: map[uint64]uint{},
+	}
 	server := rpc.NewServer()
 	require.NoError(t, server.RegisterName("eth", source))
 	t.Cleanup(server.Stop)
@@ -133,7 +169,7 @@ func TestTournamentDiscoveryUnionsEveryCounterStream(t *testing.T) {
 	}
 	source.counts[testAdvancedCounterMethod] = stepCount(600, 0, 1)
 	current := StructuralEventCounts{big.NewInt(1), big.NewInt(1), big.NewInt(1), big.NewInt(1), big.NewInt(1), big.NewInt(1)}
-	_, err := adapter.RetrieveAllEvents(t.Context(), TournamentEventQuery{Start: 10, End: 1000,
+	_, err := adapter.RetrieveAllEvents(source.atHead(t.Context()), TournamentEventQuery{Start: 10, End: 1000,
 		Previous: zeroStructuralEventCounts(), Current: current})
 	require.NoError(t, err)
 	require.Equal(t, [][2]uint64{{10, 10}, {600, 600}}, source.queries)
@@ -153,7 +189,7 @@ func TestTournamentDiscoveryUsesEachCounterGetter(t *testing.T) {
 				current.LeafMatchSealed, current.MatchDeleted, current.NewInnerTournament}
 			fields[index].SetInt64(1)
 			source.counts[name] = stepCount(10, 0, 1)
-			_, err := adapter.RetrieveAllEvents(t.Context(), TournamentEventQuery{Start: 10, End: 1000,
+			_, err := adapter.RetrieveAllEvents(source.atHead(t.Context()), TournamentEventQuery{Start: 10, End: 1000,
 				Previous: zeroStructuralEventCounts(), Current: current})
 			require.NoError(t, err)
 			require.Equal(t, [][2]uint64{{10, 10}}, source.queries)
@@ -198,8 +234,9 @@ func TestTournamentDiscoveryContinuesCountedMovesAndOwnRecovery(t *testing.T) {
 			}
 			for i := range source.logs {
 				source.logs[i].BlockNumber = block
+				source.logs[i].BlockHash = discoveryHeader(block).Hash()
 			}
-			events, err := adapter.RetrieveAllEvents(t.Context(), TournamentEventQuery{Start: 51, End: 1000,
+			events, err := adapter.RetrieveAllEvents(source.atHead(t.Context()), TournamentEventQuery{Start: 51, End: 1000,
 				Previous: before, Current: current, FindRecovery: recovery})
 			require.NoError(t, err)
 			require.Equal(t, [][2]uint64{{block, block}}, source.queries)
@@ -222,7 +259,7 @@ func TestTournamentDiscoveryContinuesCountedMovesAndOwnRecovery(t *testing.T) {
 
 func TestTournamentDiscoverySkipsUnchangedHistory(t *testing.T) {
 	adapter, source := newDiscoveryAdapter(t, common.HexToAddress("0x1234"))
-	events, err := adapter.RetrieveAllEvents(t.Context(), TournamentEventQuery{Start: 51, End: 1000,
+	events, err := adapter.RetrieveAllEvents(source.atHead(t.Context()), TournamentEventQuery{Start: 51, End: 1000,
 		Previous: zeroStructuralEventCounts(), Current: zeroStructuralEventCounts()})
 	require.NoError(t, err)
 	require.Equal(t, &TournamentEvents{}, events)
@@ -270,9 +307,30 @@ func TestTournamentDiscoveryFailureReturnsNoPartialEvents(t *testing.T) {
 	source.failAt = new(uint64(600))
 	current := zeroStructuralEventCounts()
 	current.MatchAdvanced.SetInt64(1)
-	events, err := adapter.RetrieveAllEvents(t.Context(), TournamentEventQuery{Start: 10, End: 1000,
+	events, err := adapter.RetrieveAllEvents(source.atHead(t.Context()), TournamentEventQuery{Start: 10, End: 1000,
 		Previous: zeroStructuralEventCounts(), Current: current})
 	require.ErrorContains(t, err, "interval unavailable")
+	require.Nil(t, events)
+}
+
+func TestTournamentDiscoveryRejectsChangedCanonicalSample(t *testing.T) {
+	adapter, source := newDiscoveryAdapter(t, common.HexToAddress("0x1234"))
+	source.counts[testAdvancedCounterMethod] = stepCount(600, 0, 1)
+	source.changedBlock = new(uint64(600))
+	current := zeroStructuralEventCounts()
+	current.MatchAdvanced.SetInt64(1)
+	events, err := adapter.RetrieveAllEvents(source.atHead(t.Context()), TournamentEventQuery{Start: 10, End: 1000,
+		Previous: zeroStructuralEventCounts(), Current: current})
+	require.ErrorIs(t, err, txsender.ErrStale)
+	require.ErrorContains(t, err, "block 600 changed")
+	require.Nil(t, events)
+}
+
+func TestTournamentDiscoveryRejectsUnpinnedWindow(t *testing.T) {
+	adapter, _ := newDiscoveryAdapter(t, common.HexToAddress("0x1234"))
+	events, err := adapter.RetrieveAllEvents(t.Context(), TournamentEventQuery{Start: 10, End: 1000,
+		Previous: zeroStructuralEventCounts(), Current: zeroStructuralEventCounts()})
+	require.ErrorIs(t, err, errUnpinnedTournamentRead)
 	require.Nil(t, events)
 }
 
@@ -281,7 +339,7 @@ func TestTournamentDiscoveryCounterRPCErrorDoesNotFetchLogs(t *testing.T) {
 	source.callError = errors.New("historical count unavailable")
 	current := zeroStructuralEventCounts()
 	current.MatchAdvanced.SetInt64(1)
-	events, err := adapter.RetrieveAllEvents(t.Context(), TournamentEventQuery{Start: 10, End: 1000,
+	events, err := adapter.RetrieveAllEvents(source.atHead(t.Context()), TournamentEventQuery{Start: 10, End: 1000,
 		Previous: zeroStructuralEventCounts(), Current: current})
 	require.ErrorContains(t, err, "historical count unavailable")
 	require.Nil(t, events)
@@ -316,6 +374,7 @@ func TestCounterDiscoveryCommitsOnlyCompleteServiceInterval(t *testing.T) {
 			source.logs[1].Data = standingData
 			for i := range source.logs {
 				source.logs[i].BlockNumber = 51
+				source.logs[i].BlockHash = discoveryHeader(51).Hash()
 			}
 			switch missing {
 			case "join omitted":
