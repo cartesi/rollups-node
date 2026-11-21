@@ -130,6 +130,22 @@ type machineImpl struct {
 	pid     uint32 // process ID of the machine server
 	params  model.ExecutionParameters
 	logger  *slog.Logger
+
+	// dispute marks a private dispute machine (PrivateReplay). hashDebt is
+	// true when guest work or an input delivery changed pages after the last
+	// root read. For a dispute machine, that root read has no time limit
+	// (dispute_rpc.go).
+	dispute  bool
+	hashDebt bool
+}
+
+// rootReadLimit is load_deadline, except for a root read of a dispute machine
+// that pays a hash debt, which has no limit.
+func (m *machineImpl) rootReadLimit() time.Duration {
+	if m.dispute && m.hashDebt {
+		return noTimeLimit
+	}
+	return m.params.LoadDeadline
 }
 
 // Fork creates a new machine instance by forking the current one
@@ -164,12 +180,12 @@ func (m *machineImpl) Hash(ctx context.Context) (Hash, error) {
 		return Hash{}, err
 	}
 
-	hash, err := m.backend.GetRootHash(m.params.LoadDeadline)
+	hash, err := m.backend.GetRootHash(m.rootReadLimit())
 	if err != nil {
 		err := fmt.Errorf("could not get the machine's root hash: %w", err)
 		return hash, errors.Join(ErrMachineInternal, err)
 	}
-
+	m.hashDebt = false
 	return hash, nil
 }
 
@@ -342,6 +358,7 @@ func isAcceptedManualYield(tohost uint64) bool {
 
 // Advance sends an input to the machine and processes it
 func (m *machineImpl) Advance(ctx context.Context, input []byte, checkpointHash Hash, computeHashes bool) (*AdvanceResponse, error) {
+	m.hashDebt = true
 	// The limit covers the whole call, including the result read.
 	ctx, cancel := withAdvanceDeadline(ctx, m.params.AdvanceMaxDeadline)
 	defer cancel()
@@ -430,6 +447,12 @@ func (m *machineImpl) Close() error {
 		return nil
 	}
 
+	if backend, ok := m.backend.(*LibCartesiBackend); ok && backend.replay != nil {
+		err := backend.replay.close()
+		backend.Delete()
+		m.backend = nil
+		return err
+	}
 	err := m.backend.ShutdownServer(m.params.FastDeadline)
 	if err != nil {
 		// ShutdownServer can fail because SIGINT was delivered to the
