@@ -87,7 +87,7 @@ func (l *Loader) loadReference(
 	if err == nil {
 		return runtime, nil
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(err, machine.ErrOrphanServer) {
 		return nil, errors.Join(ctx.Err(), err)
 	}
 

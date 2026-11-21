@@ -290,17 +290,6 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 		return nil, errors.Join(ErrMachineInternal, err)
 	}
 
-	if config.RuntimeConfig == nil {
-		runtimeConf, err := backend.NewMachineRuntimeConfig()
-		if err != nil {
-			shutdownErr := backend.ShutdownServer(config.ExecutionParameters.FastDeadline)
-			backend.Delete()
-			err = fmt.Errorf("could not instantiate new machine runtime config: %w", err)
-			return nil, errors.Join(ErrMachineInternal, err, shutdownErr)
-		}
-		config.RuntimeConfig = &runtimeConf
-	}
-
 	machine := &machineImpl{
 		backend: backend,
 		address: address,
@@ -309,9 +298,17 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 		params:  config.ExecutionParameters,
 	}
 
+	if config.RuntimeConfig == nil {
+		runtimeConf, err := backend.NewMachineRuntimeConfig()
+		if err != nil {
+			err = fmt.Errorf("could not instantiate new machine runtime config: %w", err)
+			return nil, errors.Join(ErrMachineInternal, err, machine.Close())
+		}
+		config.RuntimeConfig = &runtimeConf
+	}
+
 	if err := checkContext(ctx); err != nil {
-		machine.Close()
-		return nil, err
+		return nil, errors.Join(err, machine.Close())
 	}
 
 	// Loads the machine stored at path into the server.
