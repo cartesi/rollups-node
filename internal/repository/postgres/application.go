@@ -24,7 +24,7 @@ import (
 func (r *PostgresRepository) CreateApplication(
 	ctx context.Context,
 	app *model.Application,
-	withExecutionParameters bool,
+	options repository.ApplicationCreateOptions,
 ) (int64, error) {
 
 	insertStmt := table.Application.
@@ -107,8 +107,16 @@ func (r *PostgresRepository) CreateApplication(
 		return 0, fmt.Errorf("unable to create database application: %w", err)
 	}
 
+	gap := app.ConsensusType.DefaultSnapshotGapInputs()
+	if options.WithExecutionParameters {
+		gap = app.ExecutionParameters.SnapshotGapInputs
+	}
+	if options.SnapshotGapInputs != nil {
+		gap = *options.SnapshotGapInputs
+	}
+
 	switch {
-	case !withExecutionParameters && app.ConsensusType == model.Consensus_PRT:
+	case !options.WithExecutionParameters && app.IsDaveConsensus():
 		sqlStr, args = table.ExecutionParameters.
 			INSERT(
 				table.ExecutionParameters.ApplicationID,
@@ -120,16 +128,12 @@ func (r *PostgresRepository) CreateApplication(
 				newID,
 				model.PrtAdvanceIncDeadline,
 				model.PrtAdvanceMaxDeadline,
-				model.PrtDefaultSnapshotGapInputs,
+				gap,
 			).Sql()
-	case !withExecutionParameters:
+	case !options.WithExecutionParameters:
 		sqlStr, args = table.ExecutionParameters.
-			INSERT(
-				table.ExecutionParameters.ApplicationID,
-			).
-			VALUES(
-				newID,
-			).Sql()
+			INSERT(table.ExecutionParameters.ApplicationID, table.ExecutionParameters.SnapshotGapInputs).
+			VALUES(newID, gap).Sql()
 	default:
 		sqlStr, args = table.ExecutionParameters.
 			INSERT(
@@ -150,7 +154,7 @@ func (r *PostgresRepository) CreateApplication(
 			).
 			VALUES(
 				newID,
-				app.ExecutionParameters.SnapshotGapInputs,
+				gap,
 				app.ExecutionParameters.AdvanceIncCycles,
 				app.ExecutionParameters.AdvanceMaxCycles,
 				app.ExecutionParameters.InspectIncCycles,

@@ -5,6 +5,7 @@ package validator
 
 import (
 	"bytes"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"log/slog"
 	"strings"
 
@@ -24,7 +25,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestIORRecoveryReconstructsAccepte
 			proof := repotest.KeccakStateProof(common.Hash{})
 			app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Build()
 			app.TemplateHash = proof.MachineHash
-			appID, err := s.repository.CreateApplication(s.ctx, app, false)
+			appID, err := s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 			s.Require().NoError(err)
 			app.ID = appID
 			tournament := repotest.NewTournamentBuilder(app.ID).Build()

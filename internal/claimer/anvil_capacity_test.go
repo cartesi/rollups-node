@@ -210,7 +210,7 @@ func seedCapacityApplications(
 			WithEpochLength(1).WithClaimStagingPeriod(stagingPeriod.Uint64()).WithWithdrawalConfig(model.WithdrawalConfig{}).Build()
 		app.IConsensusAddress, app.IInputBoxAddress, app.TemplateHash = consensus, inputBox, proof.MachineHash
 		app.IInputBoxBlock, app.LastInputCheckBlock = lastDeployment, lastDeployment
-		app.ID, err = repo.CreateApplication(ctx, app, false)
+		app.ID, err = repo.CreateApplication(ctx, app, repository.ApplicationCreateOptions{})
 		require.NoError(t, err)
 		epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
 			WithBlocks(lastDeployment, lastDeployment).WithInputBounds(0, 0).Build()

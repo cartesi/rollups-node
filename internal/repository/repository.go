@@ -161,8 +161,14 @@ type WithdrawalFilter struct {
 	AccountIndex *uint64
 }
 
+type ApplicationCreateOptions struct {
+	WithExecutionParameters bool
+	// SnapshotGapInputs overrides only the cadence, including when other parameters use defaults.
+	SnapshotGapInputs *uint64
+}
+
 type ApplicationRepository interface {
-	CreateApplication(ctx context.Context, app *Application, withExecutionParameters bool) (int64, error)
+	CreateApplication(ctx context.Context, app *Application, options ApplicationCreateOptions) (int64, error)
 	GetApplication(ctx context.Context, nameOrAddress string) (*Application, error)
 	GetProcessedInputCount(ctx context.Context, nameOrAddress string) (uint64, error)
 	UpdateApplication(ctx context.Context, app *Application) error

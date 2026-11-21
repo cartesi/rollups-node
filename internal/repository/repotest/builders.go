@@ -133,7 +133,7 @@ func (b *ApplicationBuilder) Create(
 ) *Application {
 	t.Helper()
 	a := *b.app
-	id, err := repo.CreateApplication(ctx, &a, b.withExecutionParameters)
+	id, err := repo.CreateApplication(ctx, &a, repository.ApplicationCreateOptions{WithExecutionParameters: b.withExecutionParameters})
 	require.NoError(t, err)
 	a.ID = id
 	return &a

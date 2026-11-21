@@ -266,7 +266,7 @@ func seedPRTCapacityApplications(
 		app.IConsensusAddress, app.TemplateHash = addresses.DaveConsensusAddress, proof.MachineHash
 		app.IInputBoxAddress = common.HexToAddress("0xEbE915623f5887426C23C89fbD1de5c497e0e08E")
 		app.IInputBoxBlock, app.LastInputCheckBlock = lastDeployment, lastDeployment
-		app.ID, err = repo.CreateApplication(ctx, app, false)
+		app.ID, err = repo.CreateApplication(ctx, app, repository.ApplicationCreateOptions{})
 		require.NoError(t, err)
 		epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
 			WithBlocks(lastDeployment, lastDeployment).

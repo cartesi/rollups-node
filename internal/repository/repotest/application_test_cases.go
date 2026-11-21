@@ -22,7 +22,7 @@ func NewApplicationSuite(factory RepositoryFactory) *ApplicationSuite {
 func (s *ApplicationSuite) TestCreateApplication() {
 	s.Run("ReturnsGeneratedID", func() {
 		app := NewApplicationBuilder().Build()
-		id, err := s.Repo.CreateApplication(s.Ctx, app, false)
+		id, err := s.Repo.CreateApplication(s.Ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().NoError(err)
 		s.Greater(id, int64(0))
 	})
