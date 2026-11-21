@@ -65,7 +65,7 @@ func TestPRTRefusalNamesTheSelectedActionWhileCancellationIsPending(t *testing.T
 		f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 		report := txsender.Report[actionID]{Nonce: 7, Block: f.block, Canceling: canceling,
 			Current: &txsender.Current[actionID]{Neutral: true}}
-		f.d.warnPublicationRefusal(call.Key, report, errors.New("replacement transaction underpriced"))
+		f.d.warnPublicationRefusal(call, report, errors.New("replacement transaction underpriced"))
 		require.Contains(t, logs.String(), f.app.IApplicationAddress.Hex())
 		require.Contains(t, logs.String(), "join tournament")
 		require.Equal(t, canceling, strings.Contains(logs.String(), "cancel obsolete"), logs.String())
@@ -94,15 +94,15 @@ func TestPRTIncompleteReportDoesNotResetProgress(t *testing.T) {
 	var logs bytes.Buffer
 	f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	current := &txsender.Current[actionID]{Action: call.Key}
-	f.d.recordLiveProgress(txsender.Report[actionID]{Block: f.block, Nonce: 7, Current: current}, nil, nil)
+	f.d.recordLiveProgress(txsender.Report[actionID]{Block: f.block, Nonce: 7, Current: current}, nil, nil, nil)
 	f.d.diagnostics.headSince = time.Now().Add(-2 * frozenLiveHeadInterval)
 	for range 3 {
-		f.d.recordLiveProgress(txsender.Report[actionID]{Current: current}, nil, nil)
+		f.d.recordLiveProgress(txsender.Report[actionID]{Current: current}, nil, nil, nil)
 	}
 	require.Equal(t, f.block, f.d.diagnostics.head)
 	require.EqualValues(t, 7, f.d.diagnostics.nonce)
 	require.Empty(t, logs.String(), "a failed account read is not evidence that block zero or nonce zero was observed")
-	f.d.recordLiveProgress(txsender.Report[actionID]{Block: f.block, Nonce: 7, Current: current}, nil, nil)
+	f.d.recordLiveProgress(txsender.Report[actionID]{Block: f.block, Nonce: 7, Current: current}, nil, nil, nil)
 	require.Contains(t, logs.String(), "PRT latest block has not advanced")
 	require.NotContains(t, logs.String(), "block=0")
 }

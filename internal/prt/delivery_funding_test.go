@@ -146,7 +146,7 @@ func TestPRTFundingErrorDoesNotMislabelOtherRefusals(t *testing.T) {
 			err := errors.Join(txsender.ErrLimit, &txsender.LimitError{
 				Limit: test.resource, Required: big.NewInt(2), Available: big.NewInt(1),
 			})
-			f.d.warnPublicationRefusal(call.Key, txsender.Report[actionID]{Canceling: test.canceling}, err)
+			f.d.warnPublicationRefusal(call, txsender.Report[actionID]{Canceling: test.canceling}, err)
 			require.Empty(t, fundingErrors(t, &logs))
 			require.Contains(t, logs.String(), "PRT transaction could not publish")
 		})

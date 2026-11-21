@@ -156,7 +156,7 @@ func (d *delivery) Next(ctx context.Context, block txsender.BlockRef,
 }
 
 func (d *delivery) Recheck(ctx context.Context, block txsender.BlockRef, action actionID) (txsender.Eligibility, error) {
-	pass := &deliveryPass{delivery: d, selected: new(action), selectedPolicy: d.observedFacts,
+	pass := &deliveryPass{delivery: d, selected: &plannedAction{Key: action}, selectedPolicy: d.observedFacts,
 		planningPolicy: d.observedFacts}
 	return pass.Recheck(ctx, block, action)
 }
