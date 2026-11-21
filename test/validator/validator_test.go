@@ -113,7 +113,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsPristineClaim() {
 			Status:              model.ApplicationStatus_OK,
 			ConsensusType:       model.Consensus_Authority,
 		}
-		appID, err := s.repository.CreateApplication(s.ctx, app, false)
+		appID, err := s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().Nil(err)
 		app.ID = appID
 
@@ -181,7 +181,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsPreviousClaim() {
 			Status:              model.ApplicationStatus_OK,
 			ConsensusType:       model.Consensus_Authority,
 		}
-		appID, err := s.repository.CreateApplication(s.ctx, app, false)
+		appID, err := s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().Nil(err)
 		app.ID = appID
 
@@ -292,7 +292,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 			Status:              model.ApplicationStatus_OK,
 			ConsensusType:       model.Consensus_Authority,
 		}
-		appID, err := s.repository.CreateApplication(s.ctx, app, false)
+		appID, err := s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().Nil(err)
 		app.ID = appID
 
@@ -381,7 +381,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 			Status:              model.ApplicationStatus_OK,
 			ConsensusType:       model.Consensus_Authority,
 		}
-		appID, err := s.repository.CreateApplication(s.ctx, app, false)
+		appID, err := s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().Nil(err)
 		app.ID = appID
 
@@ -561,7 +561,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestPagedDaveCommitments() {
 			TemplateURI: "/template/path", EpochLength: 10, Enabled: true,
 			Status: model.ApplicationStatus_OK, ConsensusType: model.Consensus_PRT,
 		}
-		_, err = s.repository.CreateApplication(s.ctx, app, false)
+		_, err = s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().NoError(err)
 		app, err = s.repository.GetApplication(s.ctx, app.Name)
 		s.Require().NoError(err)

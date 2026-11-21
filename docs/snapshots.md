@@ -35,6 +35,11 @@ this key, the CLI applies the default for the consensus. Replace the legacy
 `snapshot_policy` key when you reuse a file. The deploy command checks these
 parameters before it sends the transaction.
 
+Use `--snapshot-gap-inputs` on either command to set the interval at
+registration. An explicit flag overrides the file. Omit both settings to use
+the consensus default. The CLI validates the selected value, including an
+explicit zero, before registration or deployment.
+
 For PRT, measure the time to load a boundary, replay up to N minus one inputs,
 and execute the disputed input. Choose a value that leaves time for the other
 dispute operations. A smaller interval reduces replay and uses more disk space.

@@ -435,6 +435,13 @@ func (e Consensus) String() string {
 // snapshots within a PRT epoch.
 const PrtDefaultSnapshotGapInputs uint64 = 64
 
+func (e Consensus) DefaultSnapshotGapInputs() uint64 {
+	if e == Consensus_PRT {
+		return PrtDefaultSnapshotGapInputs
+	}
+	return 0
+}
+
 // PRT uses longer advance deadlines for the 2^18-mcycle sampling period.
 const (
 	PrtAdvanceIncDeadline = 60 * time.Second

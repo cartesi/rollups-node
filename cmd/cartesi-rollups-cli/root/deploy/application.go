@@ -101,6 +101,7 @@ func init() {
 		"Register the application into the database")
 	applicationCmd.Flags().StringVarP(&executionParametersFileParam, "execution-parameters-file", "", "",
 		"JSON encoded execution parameters of the application. Default values will be used if not defined.")
+	cli.AddSnapshotGapInputsFlag(applicationCmd)
 	applicationCmd.Flags().BoolVarP(&applicationEnableParam, "enable", "e", true,
 		"Start processing the application, requires 'register=true'.")
 	applicationCmd.Flags().StringVarP(&authorityOwnerAddressParam, "authority-owner", "O", "",
@@ -225,14 +226,11 @@ func runDeployApplication(cmd *cobra.Command, args []string) {
 	application.Status = model.ApplicationStatus_OK
 	application.ConsensusType = consensus
 
-	withExecutionParameters := cmd.Flags().Changed("execution-parameters-file")
-	if withExecutionParameters {
-		application.ExecutionParameters, err = cli.ReadExecutionParametersFile(executionParametersFileParam, consensus)
-		cobra.CheckErr(err)
-
-		if verboseParam {
-			fmt.Fprintln(os.Stderr, "loading execution parameters...success")
-		}
+	params, registration, err := cli.ApplicationExecutionParameters(cmd, executionParametersFileParam, consensus)
+	cobra.CheckErr(err)
+	application.ExecutionParameters = params
+	if registration.WithExecutionParameters && verboseParam {
+		fmt.Fprintln(os.Stderr, "loading execution parameters...success")
 	}
 
 	// factory check
@@ -301,7 +299,7 @@ func runDeployApplication(cmd *cobra.Command, args []string) {
 		}
 		defer repo.Close()
 
-		appID, err := repo.CreateApplication(ctx, &application, withExecutionParameters)
+		appID, err := repo.CreateApplication(ctx, &application, registration)
 		if err != nil {
 			cobra.CheckErr(fmt.Errorf("failed to register application: %w", err))
 		}
@@ -321,7 +319,7 @@ func runDeployApplication(cmd *cobra.Command, args []string) {
 			if templateURI != "" || verboseParam {
 				fmt.Fprintln(os.Stderr, "\tapplication path:          ", templateURI)
 			}
-			if withExecutionParameters {
+			if registration.WithExecutionParameters {
 				fmt.Fprintln(os.Stderr, "\texecution parameters file: ", executionParametersFileParam)
 			}
 		}

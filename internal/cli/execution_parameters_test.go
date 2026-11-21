@@ -5,10 +5,13 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -80,4 +83,56 @@ func TestApplicationJSONEncodesGapAndKeepsReportFields(t *testing.T) {
 	require.Equal(t, "0x40", output.Parameters.SnapshotGapInputs)
 	require.Equal(t, app.ExecutionParameters.AdvanceIncCycles, output.Parameters.AdvanceIncCycles)
 	require.NotEmpty(t, output.Transaction)
+}
+
+func TestApplicationExecutionParametersFlagPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		consensus model.Consensus
+		fileGap   string
+		flagGap   string
+		want      uint64
+		wantError string
+	}{
+		{name: "PRT default", consensus: model.Consensus_PRT, want: 64},
+		{name: "flag without a file", consensus: model.Consensus_PRT, flagGap: "8", want: 8},
+		{name: "file without a flag", consensus: model.Consensus_PRT, fileGap: "0x20", want: 32},
+		{name: "flag over the file", consensus: model.Consensus_PRT, fileGap: "0x40", flagGap: "8", want: 8},
+		{name: "validate after the override", consensus: model.Consensus_PRT, fileGap: "0x0", flagGap: "8", want: 8},
+		{name: "zero overrides the file", consensus: model.Consensus_Quorum, fileGap: "0x4", flagGap: "0"},
+		{name: "zero rejected after the override", consensus: model.Consensus_PRT, fileGap: "0x8", flagGap: "0",
+			wantError: "snapshot_gap_inputs must be at least 1 for a PRT application"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			cmd.Flags().String("execution-parameters-file", "", "")
+			AddSnapshotGapInputsFlag(cmd)
+			path := ""
+			if tc.fileGap != "" {
+				path = filepath.Join(t.TempDir(), "execution.json")
+				data := `{"advance_inc_cycles":"0x10","inspect_inc_cycles":"0x10","snapshot_gap_inputs":"` + tc.fileGap + `"}`
+				require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+				require.NoError(t, cmd.Flags().Set("execution-parameters-file", path))
+			}
+			if tc.flagGap != "" {
+				require.NoError(t, cmd.Flags().Set(snapshotGapInputsFlag, tc.flagGap))
+			}
+
+			params, options, err := ApplicationExecutionParameters(cmd, path, tc.consensus)
+
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, params.SnapshotGapInputs)
+			require.Equal(t, path != "", options.WithExecutionParameters)
+			if tc.flagGap != "" {
+				require.NotNil(t, options.SnapshotGapInputs)
+				require.Equal(t, tc.want, *options.SnapshotGapInputs)
+			} else {
+				require.Nil(t, options.SnapshotGapInputs)
+			}
+		})
+	}
 }
