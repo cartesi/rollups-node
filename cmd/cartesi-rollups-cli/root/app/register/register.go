@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"math/big"
 	"os"
-	"strings"
 
 	"github.com/cartesi/rollups-node/cmd/cartesi-rollups-cli/util"
 	"github.com/cartesi/rollups-node/internal/cli"
@@ -247,41 +246,35 @@ func run(cmd *cobra.Command, _ []string) {
 		LastWithdrawalCheckBlock:          0,
 	}
 
-	// load execution parameters from a file?
 	withExecutionParameters := cmd.Flags().Changed("execution-parameters-file")
-	if application.IsDaveConsensus() {
-		application.ExecutionParameters.SnapshotGapInputs = model.PrtDefaultSnapshotGapInputs
-	}
 	if withExecutionParameters {
-		filePath := executionParametersFileParam
-		if executionParametersFileParam == "-" {
-			filePath = os.Stdin.Name()
-		}
-		contents, err := os.ReadFile(filePath) //nolint:gosec // The CLI user explicitly supplies this path.
+		application.ExecutionParameters, err = cli.ReadExecutionParametersFile(executionParametersFileParam, consensusType)
 		cobra.CheckErr(err)
-
-		decoder := json.NewDecoder(strings.NewReader(string(contents)))
-		decoder.DisallowUnknownFields() // Prevent unexpected fields
-		err = decoder.Decode(&application.ExecutionParameters)
-		cobra.CheckErr(err)
-		cobra.CheckErr(application.ExecutionParameters.Validate())
 	}
 
-	// Open the database only after every blockchain read, and close it before
-	// anything can exit. The old code held the connection open across the RPC
-	// retries and then called os.Exit with the deferred Close still pending.
+	// Open the repository after the blockchain checks and close it before reporting errors.
 	dsn, err := config.GetDatabaseConnection()
 	cobra.CheckErr(err)
-
 	repo, err := cli.OpenRepository(ctx, dsn)
 	cobra.CheckErr(err)
 
-	_, err = repo.CreateApplication(ctx, &application, withExecutionParameters)
-	repo.Close()
+	err = func() error {
+		defer repo.Close()
+		appID, err := repo.CreateApplication(ctx, &application, withExecutionParameters)
+		if err != nil || !printAsJSON {
+			return err
+		}
+		params, err := repo.GetExecutionParameters(ctx, appID)
+		if err != nil {
+			return err
+		}
+		application.ExecutionParameters.SnapshotGapInputs = params.SnapshotGapInputs
+		return nil
+	}()
 	cobra.CheckErr(err)
 
 	if printAsJSON {
-		jsonData, err := json.Marshal(application)
+		jsonData, err := json.Marshal(cli.NewApplicationJSON(application))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error marshalling application to JSON: %v\n", err)
 			os.Exit(1)
