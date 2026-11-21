@@ -55,7 +55,19 @@ type deliveryRepoFake struct {
 	stateRead       func(context.Context, string, uint64) (*repository.EpochCompletionState, error)
 }
 
+func (r *deliveryRepoFake) expectBoundary(app *model.Application, epoch *model.Epoch) {
+	if epoch.InputIndexLowerBound == 0 {
+		return
+	}
+	position := epoch.InputIndexLowerBound - 1
+	r.On("GetInput", mock.Anything, app.IApplicationAddress.Hex(), position).Return(&model.Input{
+		EpochApplicationID: app.ID, EpochIndex: epoch.Index - 1, Index: position,
+		MachineHash: &app.TemplateHash, Status: model.InputCompletionStatus_Accepted,
+	}, nil).Maybe()
+}
+
 func (r *deliveryRepoFake) publishRoot(app *model.Application, epoch *model.Epoch, through uint64) {
+	r.expectBoundary(app, epoch)
 	if r.publishedRoots == nil {
 		r.publishedRoots = make(map[string]*model.Tournament)
 	}
@@ -440,7 +452,7 @@ func TestJoinDataRejectsAProofForAnotherRoot(t *testing.T) {
 
 func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
 	cases := []string{"valid", "deadline next block", largerContractBondCase, "wrong geometry", "wrong kind", "wrong base",
-		"wrong start", "zero bond", "missing target code", alreadyJoinedCase}
+		"wrong start", "zero bond", "missing target code", "wrong initial hash", alreadyJoinedCase}
 	for _, caseName := range cases {
 		t.Run(caseName, func(t *testing.T) {
 			f := newDeliveryFixture(t)
@@ -468,6 +480,8 @@ func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
 				descriptor.StartInstant--
 			case "zero bond":
 				bond = new(big.Int)
+			case "wrong initial hash":
+				descriptor.InitialHash = common.HexToHash("0x111")
 			case "missing target code":
 				f.backend.code[target] = nil
 			case alreadyJoinedCase:
@@ -479,7 +493,7 @@ func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
 			adapter.On("Standing", mock.Anything).Return(TournamentStanding{AcceptsJoins: true}, nil).Maybe()
 			adapter.On("BondValue", mock.Anything).Return(bond, nil).Maybe()
 			f.factory.On("CreateTournamentAdapter", target).Return(adapter, nil).Maybe()
-			call, err := f.d.joinCall(withLiveBlock(t.Context(), f.block.Number, f.block.Hash), f.app, f.epoch, f.block)
+			call, err := f.d.joinCall(withLiveBlock(t.Context(), f.block.Number, f.block.Hash), f.app, f.epoch, f.block, f.block)
 			switch caseName {
 			case "valid", largerContractBondCase:
 				require.NoError(t, err)
@@ -491,6 +505,9 @@ func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
 				method, err := abi.MethodById(call.Data[:4])
 				require.NoError(t, err)
 				require.Equal(t, "joinTournament", method.Name)
+			case "wrong initial hash":
+				require.ErrorContains(t, err, "differs from verified epoch start")
+				require.Zero(t, call.Key.Kind)
 			case alreadyJoinedCase:
 				require.NoError(t, err)
 				require.Zero(t, call.Key.Kind)

@@ -38,6 +38,7 @@ func preparePRTAction(t *testing.T, kind actionKind) (*deliveryFixture, plannedA
 	f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, mock.Anything).Return((*uint64)(nil), nil).Maybe()
 	if kind == joinTournament {
 		deliveryJoinAdapter(f, f.epoch, 50)
+		f.d.observedFacts = observerFacts(100)
 	}
 	call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
 	require.NoError(t, err)
