@@ -76,6 +76,7 @@ DROP INDEX IF EXISTS "epoch_unpublished_idx";
 DROP TABLE IF EXISTS "epoch";
 
 DROP FUNCTION IF EXISTS "enforce_epoch_status_transition";
+DROP FUNCTION IF EXISTS "enforce_epoch_machine_stop";
 
 DROP TRIGGER IF EXISTS "execution_parameters_set_updated_at" ON "execution_parameters";
 DROP TABLE IF EXISTS "execution_parameters";

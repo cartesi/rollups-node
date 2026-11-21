@@ -24,7 +24,8 @@ CREATE TYPE "InputCompletionStatus" AS ENUM (
     'EXCEPTION',
     'MACHINE_HALTED',
     'OVERFLOW',
-    'UNEXPECTED_YIELD');
+    'UNEXPECTED_YIELD',
+    'NOT_EXECUTED');
 
 CREATE TYPE "DefaultBlock" AS ENUM ('FINALIZED', 'LATEST', 'PENDING', 'SAFE');
 
@@ -536,6 +537,20 @@ CREATE TRIGGER "epoch_status_transition_check"
     BEFORE UPDATE OF "status", "calculated_outputs_root" ON "epoch"
     FOR EACH ROW
     EXECUTE FUNCTION enforce_epoch_status_transition();
+
+-- The advancer records the absorbing machine state for the stop and its suffix.
+ALTER TABLE "epoch" ADD COLUMN "machine_stopped" BOOLEAN NOT NULL DEFAULT false;
+
+CREATE FUNCTION enforce_epoch_machine_stop() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'cannot clear machine_stopped on an epoch';
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "epoch_machine_stop_check"
+    BEFORE UPDATE OF "machine_stopped" ON "epoch"
+    FOR EACH ROW WHEN (OLD.machine_stopped AND NOT NEW.machine_stopped)
+    EXECUTE FUNCTION enforce_epoch_machine_stop();
 
 CREATE TABLE "input"
 (
