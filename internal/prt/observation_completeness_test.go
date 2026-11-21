@@ -130,24 +130,25 @@ func TestIncompleteTournamentEventsRetryTheSameIntervalAndKeepPersistentAlarm(t 
 
 func TestFinancialEventLengthDisagreementsAreInconclusive(t *testing.T) {
 	for _, test := range []struct {
-		name          string
-		before, after model.BondDisposition
-		events        TournamentEvents
+		name      string
+		recovered bool
+		after     model.BondDisposition
+		events    TournamentEvents
 	}{
-		{"missing refund", model.BondDispositionTournamentRunning, model.BondDispositionTournamentRunning,
+		{"missing refund", false, model.BondDispositionTournamentRunning,
 			TournamentEvents{MatchDeleted: []*itournament.ITournamentMatchDeleted{{}}}},
-		{"extra refund", model.BondDispositionTournamentRunning, model.BondDispositionTournamentRunning,
+		{"extra refund", false, model.BondDispositionTournamentRunning,
 			TournamentEvents{PartialBondRefund: []*itournament.ITournamentPartialBondRefund{{}}}},
-		{"missing recovery", model.BondDispositionRecoverable, model.BondDispositionRecovered, TournamentEvents{}},
-		{"extra recovery", model.BondDispositionRecovered, model.BondDispositionRecovered,
+		{"missing recovery", false, model.BondDispositionRecovered, TournamentEvents{}},
+		{"extra recovery", true, model.BondDispositionRecovered,
 			TournamentEvents{BondRecovered: []*itournament.ITournamentBondRecovered{{}}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := validateTournamentFinancialEvents(test.before, test.after, &test.events)
+			err := validateTournamentFinancialEvents(test.recovered, test.after, &test.events)
 			require.ErrorIs(t, err, txsender.ErrInconclusive)
 		})
 	}
-	err := validateTournamentFinancialEvents(model.BondDispositionRecovered, model.BondDispositionRecoverable, &TournamentEvents{})
+	err := validateTournamentFinancialEvents(true, model.BondDispositionRecoverable, &TournamentEvents{})
 	require.ErrorContains(t, err, "disposition regressed")
 	require.NotErrorIs(t, err, txsender.ErrInconclusive)
 }

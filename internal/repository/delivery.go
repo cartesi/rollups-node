@@ -46,6 +46,10 @@ type DeliveryRepository interface {
 	GetTournamentEventCounts(
 		ctx context.Context, applicationID int64, epochIndex uint64, tournament common.Address, throughBlock uint64,
 	) (TournamentEventCounts, error)
+	// HasTournamentBondRecovered reports whether the tournament has a recovery event at or below throughBlock.
+	HasTournamentBondRecovered(
+		ctx context.Context, applicationID int64, epochIndex uint64, tournament common.Address, throughBlock uint64,
+	) (bool, error)
 	ListApplicationsByID(
 		ctx context.Context, filter ApplicationFilter, afterID, throughID int64, limit uint64,
 	) ([]*model.Application, error)

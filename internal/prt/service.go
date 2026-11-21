@@ -35,6 +35,7 @@ type Service struct {
 	reportedRivalJoins      map[rivalRoot]map[common.Hash]struct{}             // Owned by the observer.
 	warnedRivalWithoutJoin  map[rivalRoot]struct{}                             // Owned by the observer.
 	protectionNotices       map[int64]map[protectionNoticeKey]protectionNotice // Owned by the observer.
+	disputeBranches         [2]disputeBranch                                   // Owned by the publisher.
 	deployments             deploymentCache
 	observationHardWarnedAt time.Time
 	service.TickServiceTemplate

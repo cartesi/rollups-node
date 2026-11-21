@@ -78,3 +78,35 @@ func TestTournamentEventCountsExcludeUnsetOptionalEvents(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, repository.TournamentEventCounts{CommitmentJoined: 2, MatchCreated: 1}, counts)
 }
+
+func TestTournamentBondRecoveryUsesEventBlockAndExactScope(t *testing.T) {
+	r, app, batches := newTournamentInterval(t)
+	require.NoError(t, r.StoreTournamentInterval(t.Context(), app.ID, nil, batches))
+	root, child := batches[0].Tournament, batches[1].Tournament
+	recoveryBlock := batches[1].BondEvents[1].BlockNumber
+	for _, test := range []struct {
+		name  string
+		appID int64
+		epoch uint64
+		child bool
+		block uint64
+		want  bool
+	}{
+		{"refund precedes recovery", app.ID, child.EpochIndex, true, recoveryBlock - 1, false},
+		{"the recovery block is included", app.ID, child.EpochIndex, true, recoveryBlock, true},
+		{"recovery is below the cursor", app.ID, child.EpochIndex, true, observerCheckpoint, true},
+		{"other application", app.ID + 1, child.EpochIndex, true, observerCheckpoint, false},
+		{"other epoch", app.ID, child.EpochIndex + 1, true, observerCheckpoint, false},
+		{"other tournament", app.ID, root.EpochIndex, false, observerCheckpoint, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tournament := root
+			if test.child {
+				tournament = child
+			}
+			recovered, err := r.HasTournamentBondRecovered(t.Context(), test.appID, test.epoch, tournament.Address, test.block)
+			require.NoError(t, err)
+			require.Equal(t, test.want, recovered)
+		})
+	}
+}

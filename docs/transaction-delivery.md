@@ -405,6 +405,10 @@ common restart point.
 
 The publisher checks the seal and contract state for each action. A root
 join, stage or accept can proceed without a saved root projection.
+For a tournament window, the publisher uses events through the lower of its
+read block and the stored cursor. It reads the remaining window and compares
+each of the six event counts with its contract counter at the read block hash.
+It checks that hash again after the read.
 
 PRT finds event blocks with six cumulative contract counters and FindTransitions.
 It fetches all monitored topics once for each tournament address and discovered
