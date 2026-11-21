@@ -250,17 +250,11 @@ type EpochRepository interface {
 
 	ListEpochs(ctx context.Context, nameOrAddress string, f EpochFilter, p Pagination, descending bool) ([]*Epoch, uint64, error)
 
-	// HasUndrainedEpochsBeforeBlock reports whether any input for the given
-	// application has block_number <= blockBound and is still unprocessed
-	// in a non-terminal epoch and is still executable. An execution stop excludes NONE
-	// inputs at or beyond processed_inputs, independently of the epoch cutoff.
-	// The bound is inclusive because a valid InputAdded event in the same
-	// block as Foreclosure must have executed before the foreclosure
-	// transaction; post-foreclosure addInput calls revert and emit no event.
-	// PRT uses this gate to keep the post-foreclosure drain pending until
-	// the advancer has processed every executable pre-foreclosure input. It does NOT
-	// wait for CLAIM_ACCEPTED because PRT tournaments cannot settle on a
-	// foreclosed IApplication, so waiting would stall forever.
+	// HasUndrainedEpochsBeforeBlock reports whether a nonterminal epoch has an
+	// input with status NONE at or before the given block. It includes inputs
+	// after a machine stop until the advancer records them as NOT_EXECUTED.
+	// The foreclosure block is inclusive because InputAdded can precede
+	// Foreclosure in the same block.
 	HasUndrainedEpochsBeforeBlock(ctx context.Context, appID int64, blockBound uint64) (bool, error)
 
 	// HasUnpublishedEpochBeforeBlock keeps the machine available while a healthy,
@@ -286,11 +280,10 @@ type EpochRepository interface {
 	HasUnreconciledClaimsBeforeBlock(ctx context.Context, appID int64, blockBound uint64) (bool, error)
 
 	// ForecloseUnacceptedEpochsAtOrAfterBlock marks Authority/Quorum epochs
-	// that overlap the foreclosure block as CLAIM_FORECLOSED. Under an execution stop it
-	// also closes the suffix at or beyond the typed epoch cutoff: that suffix
-	// has no valid local claim path. Earlier epochs retain validation and
-	// reconciliation; CLAIM_ACCEPTED is preserved. FAILED/DC and disabled apps
-	// cannot authorize this terminalization.
+	// that overlap the foreclosure block as CLAIM_FORECLOSED. Earlier epochs
+	// retain validation and reconciliation. Accepted claims stay accepted.
+	// Failed, diverged, corrupted, and disabled applications cannot authorize
+	// this transition.
 	ForecloseUnacceptedEpochsAtOrAfterBlock(ctx context.Context, appID int64, blockBound uint64) (int64, error)
 }
 
@@ -454,6 +447,7 @@ type TournamentEventBatch struct {
 
 type BulkOperationsRepository interface {
 	StoreAdvanceResult(ctx context.Context, appID int64, result *AdvanceResult) error
+	StoreStoppedInputs(ctx context.Context, appID int64, limit uint64) (StoppedInputBatch, error)
 	StoreClaimAndProofs(ctx context.Context, epoch *Epoch, write ClaimProofWriteFunc) error
 }
 
@@ -464,11 +458,12 @@ type NodeConfigReader interface {
 // ClaimRoots is the result of one coherent local prefix read. Ready requires
 // input coverage and validation of every stored predecessor, including CF rows.
 type ClaimRoots struct {
-	Ready       bool
-	MachineHash common.Hash
-	OutputsRoot common.Hash
-	ReasonClass string // Stable warning class; numeric details belong in Reason.
-	Reason      string
+	MachineStopped bool
+	Ready          bool
+	MachineHash    common.Hash
+	OutputsRoot    common.Hash
+	ReasonClass    string // Stable warning class; numeric details belong in Reason.
+	Reason         string
 }
 
 // TODO: migrate ClaimRow -> Application + Epoch and use the other interfaces

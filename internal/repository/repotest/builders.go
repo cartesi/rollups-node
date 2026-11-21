@@ -718,6 +718,13 @@ func DummyStateProof() *StateProof {
 	return proof
 }
 
+// DummyTerminalStateProof returns a complete fixture with no pending manual yield.
+func DummyTerminalStateProof() *StateProof {
+	proof := DummyStateProof()
+	proof.IflagsYDataBlock = common.Hash{}
+	return proof
+}
+
 // setDummyClaimFields supplies local result fields for the
 // INPUTS_PROCESSED → CLAIM_COMPUTED transition.
 func setDummyClaimFields(

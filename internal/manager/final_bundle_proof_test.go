@@ -270,3 +270,43 @@ func (s *MachineInstanceSuite) TestAdvanceIgnoresFinalBundleProofWithPadding() {
 		})
 	}
 }
+
+func (s *MachineInstanceSuite) TestAdvanceRefusesSettlingTerminalsBeforeFinalBundleProof() {
+	for _, test := range []struct {
+		name   string
+		status machine.CompletionStatus
+	}{
+		{"halt", machine.CompletionStatusHalted},
+		{"overflow", machine.CompletionStatusOverflow},
+		{"exception", machine.CompletionStatusException},
+		{"unexpected yield", machine.CompletionStatusUnexpectedYield},
+	} {
+		s.Run(test.name, func() {
+			inner, fork, instance := s.setupAdvance()
+			check := s.Require()
+			// Both the terminal state and the missing siblings are invalid.
+			// On this path the terminal-state error takes precedence.
+			setBundleAdvanceProofs(fork, fork.StateProofReturn, acceptedStateProof(newHash(0x21), newHash(0x22)))
+			fork.CompletionStatusReturn = test.status
+			if test.status == machine.CompletionStatusException {
+				fork.ExceptionDataReturn = []byte("exception")
+			}
+			fork.AdvanceFillsInputSpan = true
+			fork.AdvanceLeafsReturn = []machine.Hash{newHash(0x36)}
+			closeErr := errors.New("fork close failed")
+			fork.CloseError = closeErr
+
+			input := instance.ProcessedInputs()
+			result, err := instance.Advance(s.T().Context(), []byte("input"), 2, input, true)
+			check.Nil(result)
+			check.ErrorIs(err, machine.ErrMachineInternal)
+			check.ErrorIs(err, machine.ErrInvalidMachineProof)
+			check.ErrorIs(err, closeErr)
+			check.ErrorContains(err, "has a settling state proof")
+			check.Same(inner, instance.runtime)
+			check.Equal(input, instance.ProcessedInputs())
+			check.Equal(int64(1), fork.CloseCalls.Load())
+			check.Zero(inner.CloseCalls.Load())
+		})
+	}
+}

@@ -128,3 +128,40 @@ func TestSaturatedEndpointPreservesEmulatorCompletion(t *testing.T) {
 		})
 	}
 }
+
+func TestStoppedMachineDoesNotChangeOnRawAdvanceDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		start  uint64
+		reason emulator.CmioYieldReason
+		halted bool
+		want   CompletionStatus
+	}{
+		{"exception", 0, emulator.ManualYieldReasonException, false, CompletionStatusException},
+		{"halt", 0, emulator.ManualYieldReasonAccepted, true, CompletionStatusHalted},
+		{"overflow", math.MaxUint64 - endpointProgramCycles + 1, emulator.ManualYieldReasonAccepted, false, CompletionStatusOverflow},
+		{"unexpected yield", 0, emulator.CmioYieldReason(9), false, CompletionStatusUnexpectedYield},
+		{"accepted control", 0, emulator.ManualYieldReasonAccepted, false, CompletionStatusAccepted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			machine := loadEndpointGuest(t, tc.start, tc.reason, tc.halted)
+			initial, err := machine.Hash(t.Context())
+			require.NoError(t, err)
+			response, err := machine.Advance(t.Context(), []byte("first input"), initial, false)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, response.Status)
+			before, err := machine.Hash(t.Context())
+			require.NoError(t, err)
+			// Call the emulator rather than the host's request admission.
+			backend := machine.(*machineImpl).backend
+			require.NoError(t, backend.SendCmioResponse(uint16(AdvanceStateRequest), []byte("later input"), &before, time.Second))
+			after, err := machine.Hash(t.Context())
+			require.NoError(t, err)
+			if tc.want == CompletionStatusAccepted {
+				require.NotEqual(t, before, after)
+			} else {
+				require.Equal(t, before, after)
+			}
+		})
+	}
+}

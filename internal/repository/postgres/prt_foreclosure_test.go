@@ -174,7 +174,7 @@ func TestPRTForeclosureAdmissionAndPrefix(t *testing.T) {
 		{string(model.ApplicationStatus_Diverged), false}, {string(model.ApplicationStatus_Corrupted), false},
 		{"incomplete input scan", false}, {"incomplete epoch scan", false},
 		{"known transaction", false}, {"accepted", false}, {"wrong consensus", false},
-		{prtProblemAtTargetCase, false},
+		{prtProblemAtTargetCase, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, app, epoch := prtForeclosureFixture(t, model.EpochStatus_ClaimComputed)
@@ -384,7 +384,7 @@ func prtInputStopFixture(t *testing.T, status model.InputCompletionStatus) (
 	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 		map[*model.Epoch][]*model.Input{epoch: {first, second}}, prtForeclosureHead))
 	result := &model.AdvanceResult{EpochIndex: epoch.Index, InputIndex: 0, Status: status,
-		StateProof: *repotest.DummyStateProof()}
+		StateProof: *repotest.DummyTerminalStateProof(), IsDaveConsensus: true, PaddingRepetitions: model.InputHashCollectionCapacity}
 	if status == model.InputCompletionStatus_Exception {
 		result.ExceptionData = []byte("terminal witness")
 	}
@@ -450,12 +450,19 @@ func TestPRTForeclosureInputStopPreservesBoundaryWithoutInventedValidation(t *te
 					boundaryBefore, err := r.GetEpoch(t.Context(), app.Name, result.EpochIndex)
 					require.NoError(t, err)
 					require.Equal(t, result.MachineHash, *boundaryBefore.MachineHash)
-					require.NoError(t, foreclosePRTTestEpoch(t, r, app, epoch.Index, generation))
+					require.ErrorIs(t, foreclosePRTTestEpoch(t, r, app, epoch.Index, generation), repository.ErrNoUpdate)
+					batch, err := r.StoreStoppedInputs(t.Context(), app.ID, 2)
+					require.NoError(t, err)
+					require.EqualValues(t, 1, batch.InputCount)
+					require.ErrorIs(t, foreclosePRTTestEpoch(t, r, app, epoch.Index, generation), repository.ErrNoUpdate)
 					after, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
 					require.NoError(t, err)
-					expected := *before
-					expected.Status, expected.UpdatedAt = model.EpochStatus_ClaimForeclosed, after.UpdatedAt
-					require.Equal(t, expected, *after, "closure must preserve the entire state proof")
+					require.Equal(t, model.EpochStatus_Closed, before.Status)
+					require.Equal(t, model.EpochStatus_InputsProcessed, after.Status)
+					require.True(t, after.MachineStopped)
+					proof, err := after.StateProof()
+					require.NoError(t, err)
+					require.Equal(t, result.StateProof, proof)
 					require.Nil(t, after.Commitment)
 					var validated bool
 					require.NoError(t, r.db.QueryRow(t.Context(),
@@ -470,7 +477,8 @@ func TestPRTForeclosureInputStopPreservesBoundaryWithoutInventedValidation(t *te
 					if suffix {
 						boundaryAfter, err := r.GetEpoch(t.Context(), app.Name, result.EpochIndex)
 						require.NoError(t, err)
-						require.Equal(t, boundaryBefore, boundaryAfter)
+						require.Equal(t, boundaryBefore.MachineHash, boundaryAfter.MachineHash)
+						require.True(t, boundaryAfter.MachineStopped)
 					}
 				})
 			}
@@ -491,7 +499,7 @@ func TestPRTForeclosureRefusesHealthyPrefixBelowInputStop(t *testing.T) {
 					map[*model.Epoch][]*model.Input{later: {input}}, prtForeclosureHead))
 				require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 					EpochIndex: later.Index, InputIndex: input.Index, Status: model.InputCompletionStatus_MachineHalted,
-					StateProof: *repotest.DummyStateProof(),
+					StateProof: *repotest.DummyTerminalStateProof(),
 				}))
 				// CLOSED below a later executed stop is a defensive refusal vector;
 				// normal Advancer ordering finalizes that prefix before the stop.
@@ -624,13 +632,19 @@ func TestPRTForeclosureInputStopClosesOpenSuffix(t *testing.T) {
 	for _, generation := range []bool{false, true} {
 		t.Run("generation="+strconv.FormatBool(generation), func(t *testing.T) {
 			r, app, _, _ := prtInputStopFixture(t, model.InputCompletionStatus_MachineHalted)
-			suffix := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithBlocks(10, 30).Build()
+			suffix := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithBlocks(10, 30).WithInputBounds(2, 3).Build()
 			pending := repotest.NewInputBuilder().WithIndex(2).WithBlockNumber(15).Build()
 			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 				map[*model.Epoch][]*model.Input{suffix: {pending}}, prtForeclosureHead))
 			before, err := r.GetEpoch(t.Context(), app.Name, suffix.Index)
 			require.NoError(t, err)
 			require.Equal(t, model.EpochStatus_Open, before.Status)
+			require.ErrorIs(t, foreclosePRTTestEpoch(t, r, app, suffix.Index, generation), repository.ErrNoUpdate)
+			batch, err := r.StoreStoppedInputs(t.Context(), app.ID, 2)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, batch.InputCount)
+			before, err = r.GetEpoch(t.Context(), app.Name, suffix.Index)
+			require.NoError(t, err)
 			require.NoError(t, foreclosePRTTestEpoch(t, r, app, suffix.Index, generation))
 			after, err := r.GetEpoch(t.Context(), app.Name, suffix.Index)
 			require.NoError(t, err)
@@ -639,7 +653,7 @@ func TestPRTForeclosureInputStopClosesOpenSuffix(t *testing.T) {
 			require.Equal(t, expected, *after)
 			input, err := r.GetInput(t.Context(), app.Name, pending.Index)
 			require.NoError(t, err)
-			require.Equal(t, model.InputCompletionStatus_None, input.Status, "the input above the stop is not executable")
+			require.Equal(t, model.InputCompletionStatus_NotExecuted, input.Status)
 		})
 	}
 }
@@ -774,7 +788,7 @@ func TestPRTForeclosureIntegrityStopRetainsInputBoundary(t *testing.T) {
 					map[*model.Epoch][]*model.Input{epoch: {input}}, prtForeclosureHead))
 				require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 					EpochIndex: epoch.Index, InputIndex: input.Index, Status: model.InputCompletionStatus_MachineHalted,
-					StateProof: *repotest.DummyStateProof(),
+					StateProof: *repotest.DummyTerminalStateProof(),
 				}))
 				require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID,
 					prtForeclosureHead, repotest.UniqueHash(), prtForeclosureHead))

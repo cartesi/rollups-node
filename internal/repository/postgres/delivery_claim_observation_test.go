@@ -19,10 +19,13 @@ func TestDeliveryClaimPagesObserveEnabledApplicationsAtEveryStatus(t *testing.T)
 			}
 			t.Run(name, func(t *testing.T) {
 				r := newEpochPublicationRepository(t).(*PostgresRepository)
-				app := repotest.NewApplicationBuilder().WithEnabled(enabled).Create(t.Context(), t, r)
+				app := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
 				epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).Build()
 				require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{epoch: {}}, 10))
 				repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epoch, model.EpochStatus_ClaimComputed)
+				if !enabled {
+					require.NoError(t, r.UpdateApplicationEnabled(t.Context(), app.ID, false))
+				}
 				if status != model.ApplicationStatus_OK {
 					reason := "execution stopped"
 					require.NoError(t, r.UpdateApplicationStatus(t.Context(), app.ID, status, &reason))

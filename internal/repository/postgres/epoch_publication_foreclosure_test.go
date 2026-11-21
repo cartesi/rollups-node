@@ -109,7 +109,8 @@ func TestEpochPublicationDoesNotMisclassifyOtherFailures(t *testing.T) {
 	repo := newEpochPublicationRepository(t)
 	app, epoch := seedEpochPublication(t, repo)
 	foreclosedApp, foreclosedEpoch := seedEpochPublication(t, repo)
-	require.NoError(t, repo.UpdateApplicationForeclosure(t.Context(), foreclosedApp.ID, 100, repotest.UniqueHash(), 100))
+	require.NoError(t, repo.UpdateApplicationForeclosure(t.Context(), foreclosedApp.ID,
+		foreclosedEpoch.LastBlock, repotest.UniqueHash(), 100))
 	require.NoError(t, repo.UpdateEpochWithForeclosedClaim(t.Context(), foreclosedApp.ID, foreclosedEpoch.Index))
 	for _, test := range []struct {
 		name      string

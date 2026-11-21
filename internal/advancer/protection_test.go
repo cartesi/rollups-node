@@ -97,10 +97,12 @@ func (s *AdvancerSuite) TestProtectionDeadlineConsumers() {
 				require.NotContains(s.T(), logs, "PRT protection stopped")
 				require.Contains(s.T(), logs, "condition=outputs_root_length")
 			case executionTerminal:
-				require.Len(s.T(), env.repo.TournamentReads, 2)
+				require.Equal(s.T(), []common.Address{*epochs[1].TournamentAddress}, env.repo.TournamentReads)
 				require.NotContains(s.T(), logs, "root_tournament="+epochs[0].TournamentAddress.Hex())
 				require.Contains(s.T(), logs, "join_close_block=151")
-				require.Contains(s.T(), logs, "join_close_block=152")
+				require.NotContains(s.T(), logs, "join_close_block=152")
+				require.Contains(s.T(), logs, "The guardian must foreclose")
+				require.NotContains(s.T(), logs, "PRT protection stopped")
 			default:
 				require.Len(s.T(), env.repo.TournamentReads, 3)
 				require.Equal(s.T(), 3, strings.Count(logs, "PRT protection stopped"))
