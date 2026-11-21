@@ -55,6 +55,12 @@ func TestPassiveObservationIncludesLocalFailuresAndTerminalEpochs(t *testing.T) 
 				f.epochs(epoch)
 				f.consensus.On("TournamentLevelCount", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(uint64(1), nil).Once()
 				f.tournament(epoch, *epoch.TournamentAddress, 0, 1, 90, 100, &TournamentEvents{}, nil)
+				// The rival report also runs under FAILED.
+				reportsRivals := completionStatusAllowed(status) || status == model.ApplicationStatus_Failed
+				if reportsRivals && epochStatus == model.EpochStatus_ClaimComputed {
+					f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything,
+						repository.Pagination{}, false).Return([]*model.Commitment{}, uint64(0), nil).Once()
+				}
 				f.repo.On("StoreTournamentInterval", mock.Anything, f.app.ID,
 					mock.MatchedBy(func(batches []*repository.TournamentEventBatch) bool {
 						return len(batches) == 1 && batches[0].Tournament.Snapshot.AsOfBlock == 100
@@ -116,6 +122,8 @@ func TestForeclosedInvalidOutputsRootObservesWhileInputDrainPending(t *testing.T
 	f.epochs(epoch)
 	f.consensus.On("TournamentLevelCount", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(uint64(1), nil).Once()
 	f.tournament(epoch, *epoch.TournamentAddress, 0, 1, 90, 100, &TournamentEvents{}, nil)
+	f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything,
+		repository.Pagination{}, false).Return([]*model.Commitment{}, uint64(0), nil).Once()
 	f.repo.On("StoreTournamentInterval", mock.Anything, f.app.ID,
 		mock.MatchedBy(func(batches []*repository.TournamentEventBatch) bool {
 			return len(batches) == 1 && batches[0].Tournament.Snapshot.AsOfBlock == 100 &&
@@ -155,6 +163,8 @@ func TestHealthyReaderPublishesBeforeRecordingStagedClaim(t *testing.T) {
 	opts := mock.MatchedBy(resultCallOptsAtBlock(100))
 	f.consensus.On("TournamentLevelCount", opts).Return(uint64(1), nil).Once()
 	f.tournament(epoch, *epoch.TournamentAddress, 0, 1, 90, 100, &TournamentEvents{}, nil)
+	f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything,
+		repository.Pagination{}, false).Return([]*model.Commitment{}, uint64(0), nil).Once()
 	f.repo.On("StoreTournamentInterval", mock.Anything, f.app.ID,
 		mock.MatchedBy(func(batches []*repository.TournamentEventBatch) bool {
 			return len(batches) == 1 && batches[0].Tournament.Snapshot.AsOfBlock == 100
@@ -206,6 +216,8 @@ func TestFalseFinalStatePublishesBeforeLocalDivergence(t *testing.T) {
 	})).Return(&TournamentEvents{}, nil).Once()
 	adapter.On("StructuralEventCounts", opts).Return(zeroStructuralEventCounts(), nil).Once()
 	f.emptyParticipants(epoch, address)
+	f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything,
+		repository.Pagination{}, false).Return([]*model.Commitment{}, uint64(0), nil).Maybe()
 	var published *model.Tournament
 	f.repo.On("StoreTournamentInterval", mock.Anything, f.app.ID, mock.Anything, uint64(100)).
 		Run(func(args mock.Arguments) {

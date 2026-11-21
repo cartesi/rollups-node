@@ -213,7 +213,7 @@ func (s *delivery) planEpochAction(
 		}
 		return nil, txsender.ErrIneligible
 	}
-	allowed, err := state.AllowsEpochCompletion()
+	allowed, err := rootActionAllowed(state, kind)
 	if err != nil {
 		return nil, fmt.Errorf("%w: application %s epoch %d: %w", txsender.ErrInconclusive, current.Name, view.sealed.EpochNumber, err)
 	}

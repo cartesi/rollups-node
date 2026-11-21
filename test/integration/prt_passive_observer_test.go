@@ -78,13 +78,30 @@ func runPassiveDisputeObserver(t *testing.T, localWins bool) {
 	logs.SetExpectedLogs(t, prtBlockOutOfRangeAllowlist)
 	t.Cleanup(func() { logs.CheckLogs(t) })
 	fixture := newPassiveDisputeFixture(ctx, t, client, localWins)
+	root := fixture.layers[0]
+	foreign := root.trees[0]
+	if localWins {
+		foreign = root.trees[1]
+	}
+	joinIdentity := fmt.Sprintf("condition=prt_different_final_state_joined application=%s address=%s "+
+		"epoch_index=0 root_tournament=%s commitment=%s", fixture.appName, fixture.appAddress.Hex(),
+		root.address.Hex(), foreign.root().Hex())
+	// The log check also rejects a stop alert for the healthy winner.
+	expected := []ExpectedLog{
+		prtBlockOutOfRangeAllowlist,
+		{
+			Pattern: regexp.MustCompile("(?i)" + regexp.QuoteMeta(joinIdentity) +
+				".*" + regexp.QuoteMeta("joined_final_state="+foreign.final[0].Hex())),
+			Level: LevelInfo, Required: true, ExactlyOnce: !localWins,
+			Reason: "the external commitment has a different final machine state",
+		},
+	}
 	var protectionCause string
 	if !localWins {
 		protectionCause = fmt.Sprintf("Epoch 0 has inconsistent machine hash between off-chain (%s) and on-chain (%s)",
-			*fixture.epoch.MachineHash, fixture.layers[0].trees[0].final[0])
+			*fixture.epoch.MachineHash, foreign.final[0])
 		reason := regexp.QuoteMeta(protectionCause)
-		logs.SetExpectedLogs(t,
-			prtBlockOutOfRangeAllowlist,
+		expected = append(expected,
 			ExpectedLog{
 				Pattern: regexp.MustCompile("marking application as diverged.*application=" + regexp.QuoteMeta(fixture.appName) +
 					".*" + reason),
@@ -99,9 +116,34 @@ func runPassiveDisputeObserver(t *testing.T, localWins bool) {
 			},
 		)
 	}
+	logs.SetExpectedLogs(t, expected...)
+	fixture.joinPair(root)
+	// Check the first process before stopping it. The managed node appends to
+	// the same log, so the restarted case expects two records in total.
+	firstProcess := expected[1]
+	firstProcess.ExactlyOnce = true
+	require.NoError(t, pollUntil(ctx, passiveObserverPoll, func() (bool, error) {
+		_, matches, err := readNodeLogMatches(logs.logStart, time.Now(), []ExpectedLog{firstProcess})
+		return err == nil && matches[0] == 1, err
+	}), "report the rival before restarting")
+	wantReports := 1
+	if localWins {
+		stopSharedNode(t)
+		_, matches, err := readNodeLogMatches(logs.logStart, time.Now(), []ExpectedLog{firstProcess})
+		require.NoError(t, err)
+		require.Equal(t, []int{1}, matches, "the stopped process reported the rival once")
+		startSharedNodeWithEnv(t, "CARTESI_FEATURE_CLAIM_SUBMISSION_ENABLED=false",
+			"CARTESI_BLOCKCHAIN_DEFAULT_BLOCK=latest")
+		wantReports++
+	}
 	retiredRoot := fixture.run()
+	if localWins {
+		_, matches, err := readNodeLogMatches(logs.logStart, time.Now(), []ExpectedLog{expected[1]})
+		require.NoError(t, err)
+		require.Equal(t, []int{wantReports}, matches, "one INFO for the rival in each process")
+	}
+
 	if !localWins {
-		root := fixture.layers[0]
 		closeBlock := root.descriptor.StartInstant + root.descriptor.Allowance
 		require.GreaterOrEqual(t, closeBlock, root.descriptor.StartInstant)
 		sources := []string{prtStoredClockSource, fmt.Sprintf("committed root descriptor at block %d", retiredRoot.Snapshot.AsOfBlock)}
@@ -198,7 +240,9 @@ func newPassiveDisputeFixture(ctx context.Context, t *testing.T, client *ethclie
 func (f *passiveDisputeFixture) run() *Tournament {
 	for level := uint64(0); level < f.levelCount; level++ {
 		layer := f.layers[level]
-		f.joinPair(layer)
+		if level != 0 { // The test joins at the root before any observer restart.
+			f.joinPair(layer)
+		}
 		f.assertCurrent(layer, MatchPhaseBisecting)
 		f.bisect(layer)
 		f.assertCurrent(layer, MatchPhaseReadyToSeal)

@@ -36,6 +36,107 @@ func (s *ForeclosePrtSuite) TestForeclosePrtLateRegistrationPreservesMatchingEvi
 	s.foreclosedEvidenceAfterRegistration(true)
 }
 
+func (s *ForeclosePrtSuite) TestFailedRootReportsHistoricalJoinsWithoutRivalWarning() {
+	t, r := s.T(), s.Require()
+	if !isNodeSelfManaged() {
+		t.Skip("the fixture requires a test-managed reader")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	startReaderNode(ctx, t)
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
+		defer stop()
+		r.NoError(anvilRPC(cleanup, "evm_setAutomine", true))
+		r.NoError(anvilRPC(cleanup, "evm_setIntervalMining", 1))
+	})
+	setAnvilIntervalMining(ctx, t, 0)
+	setAnvilAutomine(ctx, t, true)
+	s.appName = uniqueAppName("prt-failed-root-rivals")
+	dapp := envOrDefault("CARTESI_TEST_DAPP_PATH", "applications/echo-dapp")
+	app, consensus, err := deployApplicationWithConsensus(ctx, s.appName, dapp, prtFlag, "--salt", uniqueSalt())
+	r.NoError(err)
+	epoch, err := waitForEpochStatus(ctx, t, s.appName, 0, model.EpochStatus_ClaimComputed)
+	r.NoError(err)
+	r.NotNil(epoch.MachineHash)
+	r.NotNil(epoch.Commitment)
+	rootAddress, joinClose := prtProtectionEnd(ctx, t, s.ethClient, common.HexToAddress(consensus), 0)
+	root, err := itournament.NewITournament(rootAddress, s.ethClient)
+	r.NoError(err)
+	opts := &bind.CallOpts{Context: ctx}
+	descriptor, err := root.TournamentDescriptor(opts)
+	r.NoError(err)
+	bond, err := root.BondValue(opts)
+	r.NoError(err)
+
+	// The reader first observes the rivals after the root has finished.
+	stopSharedNode(t)
+	identity := fmt.Sprintf("application=%s address=%s epoch_index=0", s.appName, app)
+	noWinner := regexp.QuoteMeta("Root tournament finished without a winner; consensus cannot advance.") +
+		".*" + regexp.QuoteMeta(identity+" tournament="+rootAddress.Hex())
+	expected := []ExpectedLog{{Level: LevelError, Required: true, Pattern: regexp.MustCompile("(?i)" + noWinner),
+		Reason: "the failed root still requires its own foreclosure diagnostic"}}
+	var match *itournament.ITournamentMatchCreated
+	var actor *bind.TransactOpts
+	localState := *epoch.MachineHash
+	for _, index := range []uint32{passiveActorOneIndex, passiveActorTwoIndex} {
+		actor = transactorForMnemonicIndex(ctx, t, s.ethClient, index)
+		r.NoError(anvilSetBalance(ctx, actor.From.Hex(), "0x3635c9adc5dea00000"))
+		actor.Value = bond
+		final := crypto.Keccak256Hash(localState[:], []byte(fmt.Sprint(index)))
+		tree, err := newSparseDisputeCommitment(descriptor.Height, localState, final)
+		r.NoError(err)
+		r.NotEqual(*epoch.Commitment, tree.root())
+		left, right, err := tree.rightmostChildren(descriptor.Height)
+		r.NoError(err)
+		_, proof, err := tree.proof(tree.leafCount() - 1)
+		r.NoError(err)
+		tx, err := root.JoinTournament(actor, final, proof, left, right)
+		r.NoError(err)
+		receipt := waitReceipt(ctx, t, s.ethClient, tx)
+		r.Equal(types.ReceiptStatusSuccessful, receipt.Status)
+		for _, raw := range receipt.Logs {
+			if raw.Address == rootAddress {
+				if event, err := root.ParseMatchCreated(*raw); err == nil {
+					r.Nil(match)
+					match = event
+				}
+			}
+		}
+		joined := "condition=prt_different_final_state_joined " + identity + " root_tournament=" + rootAddress.Hex()
+		expected = append(expected, ExpectedLog{Level: LevelInfo, Required: true, ExactlyOnce: true,
+			Pattern: regexp.MustCompile("(?i)" + regexp.QuoteMeta(joined) + ".*" + regexp.QuoteMeta(" join_tx="+tx.Hash().Hex())),
+			Reason:  "the reader reports the historic join irrespective of the root standing"})
+	}
+	r.NotNil(match)
+	head, err := s.ethClient.BlockNumber(ctx)
+	r.NoError(err)
+	end := max(joinClose, match.EliminableAt)
+	r.Greater(end, head)
+	r.LessOrEqual(end-head, uint64(maxBlocksToMine))
+	r.NoError(anvilMine(ctx, int(end-head))) //nolint:gosec // Bounded by maxBlocksToMine.
+	actor.Value = nil
+	tx, err := root.EliminateMatchByTimeout(actor, itournament.MatchId{CommitmentOne: match.One, CommitmentTwo: match.Two})
+	r.NoError(err)
+	r.Equal(types.ReceiptStatusSuccessful, waitReceipt(ctx, t, s.ethClient, tx).Status)
+	rootStanding, err := root.TournamentStanding(opts)
+	r.NoError(err)
+	r.Equal(uint8(3), rootStanding.Standing, "ITournament.Standing.ROOT_FAILED")
+	local, err := root.CommitmentStanding(opts, *epoch.Commitment)
+	r.NoError(err)
+	r.False(local.Joined)
+
+	startSharedNodeWithEnv(t, "CARTESI_FEATURE_CLAIM_SUBMISSION_ENABLED=false", "CARTESI_BLOCKCHAIN_DEFAULT_BLOCK=latest")
+	requirePrtProtectionLogs(ctx, t, &s.LogChecker, expected...)
+	stopSharedNode(t)
+	warning := "condition=prt_rival_without_node_join " + identity + " root_tournament=" + rootAddress.Hex()
+	_, matches, err := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{
+		{Level: LevelWarn, Pattern: regexp.MustCompile("(?i)" + regexp.QuoteMeta(warning))},
+	})
+	r.NoError(err)
+	r.Equal([]int{0}, matches, "the finished root cannot accept a result")
+}
+
 // The two logical instances run sequentially. Removal deletes the first
 // application's rows, and a stopped node releases its runtime before the new
 // registration. Only the independently captured reference evidence is retained.
@@ -115,7 +216,8 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 		r.NoError(descriptorErr)
 		closeBlock := descriptor.StartInstant + descriptor.Allowance
 		r.GreaterOrEqual(closeBlock, descriptor.StartInstant)
-		expected := make([]ExpectedLog, 1, 11)
+		var firstRivalInfo ExpectedLog
+		expected := make([]ExpectedLog, 1, 14)
 		expected[0] = anvilBlockOutOfRangeAllowlist
 		for _, name := range []string{nameA, nameB} {
 			for _, source := range []string{prtStoredClockSource, prtPinnedClockSource, prtCommittedClockSource} {
@@ -124,8 +226,19 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 				report.Required = false
 				expected = append(expected, report)
 			}
+			joinIdentity := fmt.Sprintf("condition=prt_different_final_state_joined "+
+				"application=%s address=%s epoch_index=%d root_tournament=%s",
+				name, app.IApplicationAddress.Hex(), target.Index, target.TournamentAddress.Hex())
 			identity := regexp.QuoteMeta(name)
-			expected = append(expected, ExpectedLog{
+			rivalInfo := ExpectedLog{
+				Pattern: regexp.MustCompile("(?i)" + regexp.QuoteMeta(joinIdentity) +
+					".*" + regexp.QuoteMeta("joined_final_state="+winner.Hex())),
+				Level: LevelInfo, ExactlyOnce: true, Reason: "the committed join has a different final state",
+			}
+			if name == nameA {
+				firstRivalInfo = rivalInfo
+			}
+			expected = append(expected, rivalInfo, ExpectedLog{
 				Pattern: regexp.MustCompile("marking application as diverged.*application=" + identity + ".*" + regexp.QuoteMeta(cause)),
 				Level:   LevelError, Required: true, Reason: "this target's external winner has the fixture's false final state",
 			}, ExpectedLog{
@@ -134,6 +247,20 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 			})
 		}
 		s.SetExpectedLogs(t, expected...)
+		beforeClose := ExpectedLog{
+			Pattern: regexp.MustCompile(regexp.QuoteMeta("The guardian must foreclose before the accept if the node does not join.") +
+				".*" + regexp.QuoteMeta("condition=prt_rival_without_node_join application="+nameA) +
+				".*" + regexp.QuoteMeta(fmt.Sprintf("join_close_block=%d", closeBlock))),
+			Level: LevelWarn, ExactlyOnce: true,
+			Reason: "the rival is joined before the window closes, with the node's commitment absent",
+		}
+		requirePrtProtectionLogs(ctx, t, &s.LogChecker, beforeClose)
+		_, matches, scanErr := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{firstRivalInfo})
+		r.NoError(scanErr)
+		r.Equal([]int{1}, matches, "the rival INFO already reached the log before the root can finish")
+		open, readErr := root.TournamentStanding(&bind.CallOpts{Context: ctx})
+		r.NoError(readErr)
+		r.True(open.AcceptsJoins)
 	}
 	_, err = mineForTournamentTimeout(ctx, s.ethClient, *target.TournamentAddress)
 	r.NoError(err)

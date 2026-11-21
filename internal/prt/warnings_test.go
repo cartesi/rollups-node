@@ -56,6 +56,8 @@ func TestTournamentObservationWarnsOnlyForActiveDisputes(t *testing.T) {
 					wantWarnings = 1
 					require.Contains(t, output.String(), "sends no dispute moves")
 					require.Contains(t, output.String(), "commitment can lose by timeout")
+					require.Contains(t, output.String(), "condition=prt_match_defense_unavailable")
+					require.Contains(t, output.String(), "the guardian must foreclose before acceptance")
 					require.Contains(t, output.String(), "application="+app.Name)
 					require.Contains(t, output.String(), "epoch_index=3")
 					require.Contains(t, output.String(), tournament.Address.Hex())
@@ -66,6 +68,30 @@ func TestTournamentObservationWarnsOnlyForActiveDisputes(t *testing.T) {
 				adapter.AssertExpectations(t)
 			})
 		}
+	}
+}
+
+func TestUnsupportedDisputeOmitsGuardianAdvice(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		level          uint64
+		forecloseBlock uint64
+	}{
+		{name: "foreclosed application", forecloseBlock: 20},
+		{name: "inner tournament", level: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newPRTServiceMock()
+			var output bytes.Buffer
+			s.Logger = slog.New(slog.NewTextHandler(&output, nil))
+			app := prtRevertTestApp()
+			app.ForecloseBlock = tc.forecloseBlock
+			epoch := resultTestEpoch(EpochStatus_ClaimComputed)
+			tournament := &Tournament{Address: *epoch.TournamentAddress, Level: tc.level, MaxLevel: 2}
+			s.warnUnsupportedDispute(app, epoch.Index, tournament)
+			require.Contains(t, output.String(), "condition=prt_match_defense_unavailable")
+			require.NotContains(t, output.String(), "the guardian must foreclose")
+		})
 	}
 }
 

@@ -131,7 +131,7 @@ func runObservationWithIOError(ctx context.Context, t *testing.T, f *observerChe
 			f.client.On("TransactionReceipt", mock.Anything, *epoch.ClaimTransactionHash).
 				Return((*types.Receipt)(nil), cause).Once()
 		}
-		_, err := f.s.reconcileAcceptedEpochs(ctx, f.app, []*model.Epoch{epoch}, f.consensus, 100)
+		_, err := f.s.reconcileAcceptedEpochs(ctx, f.app, []*model.Epoch{epoch}, f.consensus, 100, nil)
 		return err
 	}
 

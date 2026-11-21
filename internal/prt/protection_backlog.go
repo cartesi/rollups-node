@@ -56,7 +56,7 @@ func (s *Service) reportSealBacklog(app *model.Application, target protectionTar
 		"root_tournament", target.root, "epoch_status", status, "configured_head", facts.Number,
 		"advance_max_deadline_ns", int64(app.ExecutionParameters.AdvanceMaxDeadline),
 		"clock_available", clock.ClosingBlock != nil, "clock_source", clock.Source,
-		"validation_pending", true, "execution_budget_scope", "execution only"}
+		"validation_pending", true}
 	if clock.ClosingBlock != nil {
 		args = append(args, "join_close_block", *clock.ClosingBlock, "join_window_closed", facts.Number >= *clock.ClosingBlock)
 	}
@@ -67,7 +67,13 @@ func (s *Service) reportSealBacklog(app *model.Application, target protectionTar
 	if err != nil {
 		args = append(args, "backlog_error", err)
 	} else {
-		args = append(args, "pending_execution_inputs", pending)
+		if (target.epoch != nil && target.epoch.MachineStopped) ||
+			(app.MachineStop != nil && target.index >= app.MachineStop.EpochIndex) {
+			args = append(args, "pending_fixed_state_inputs", pending)
+			s.Logger.Warn("PRT stop epoch is waiting for its local result", args...)
+			return
+		}
+		args = append(args, "pending_execution_inputs", pending, "execution_budget_scope", "execution only")
 		if deadline := app.ExecutionParameters.AdvanceMaxDeadline; deadline > 0 {
 			// This exact budget excludes loading, replay, validation, scheduling,
 			// RPC, signing, and inclusion. It is not an ETA or completion bound.
