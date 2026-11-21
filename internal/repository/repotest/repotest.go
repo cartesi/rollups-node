@@ -51,6 +51,9 @@ func StoreAdvanceResult(
 		Reports:    reports,
 		StateProof: *DummyStateProof(),
 	}
+	if status.IsTerminal() {
+		result.IflagsYDataBlock = [32]byte{}
+	}
 	if status == InputCompletionStatus_Exception {
 		result.ExceptionData = []byte{}
 	}

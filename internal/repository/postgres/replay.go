@@ -93,13 +93,16 @@ func (r *PostgresRepository) ReplaySummary(
 		table.Application.ID,
 		table.Application.ConsensusType,
 		table.Application.ProcessedInputs,
+		table.Application.ProblemInputIndex,
 	).WHERE(whereApp)
 	appSQL, appArgs := appStmt.Sql()
 	var summary model.ReplaySummary
+	var stopInput *uint64
 	if err := tx.QueryRow(ctx, appSQL, appArgs...).Scan(
 		&summary.ApplicationID,
 		&summary.Consensus,
 		&summary.ProcessedInputs,
+		&stopInput,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return model.ReplaySummary{}, repository.ErrNotFound
@@ -107,6 +110,12 @@ func (r *PostgresRepository) ReplaySummary(
 		return model.ReplaySummary{}, err
 	}
 
+	if stopInput != nil {
+		if *stopInput >= summary.ProcessedInputs {
+			return model.ReplaySummary{}, fmt.Errorf("stop input %d is outside processed prefix %d", *stopInput, summary.ProcessedInputs)
+		}
+		summary.ProcessedInputs = *stopInput + 1
+	}
 	whereInputApp := table.Input.EpochApplicationID.EQ(postgres.Int64(summary.ApplicationID))
 	countStmt := table.Input.SELECT(postgres.COUNT(postgres.STAR)).
 		WHERE(whereInputApp.AND(replayCompletedStatus(table.Input.Status)))

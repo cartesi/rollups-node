@@ -193,7 +193,7 @@ func TestPostgresReplayIncludesNewTerminalStatuses(t *testing.T) {
 				EpochIndex: 0,
 				InputIndex: 0,
 				Status:     status,
-				StateProof: *repotest.DummyStateProof(),
+				StateProof: *repotest.DummyTerminalStateProof(),
 			}))
 
 			summary, err := repo.ReplaySummary(

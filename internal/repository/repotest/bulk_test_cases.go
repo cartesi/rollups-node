@@ -126,7 +126,7 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResult() {
 			if status == InputCompletionStatus_Exception {
 				exceptionData = []byte{0xff, 0x00, 0x80}
 			}
-			proof := DummyStateProof()
+			proof := DummyTerminalStateProof()
 			result := &AdvanceResult{
 				EpochIndex:    0,
 				InputIndex:    0,
@@ -217,7 +217,7 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResult() {
 			EpochIndex: 0,
 			InputIndex: 0,
 			Status:     InputCompletionStatus_MachineHalted,
-			StateProof: *DummyStateProof(),
+			StateProof: *DummyTerminalStateProof(),
 		})
 		s.Require().NoError(err)
 
@@ -1125,6 +1125,9 @@ func (s *BulkOperationsSuite) TestConcurrentStoreAdvanceResult() {
 						StateProof: *DummyStateProof(),
 					}
 
+					if status.IsTerminal() {
+						result.IflagsYDataBlock = [32]byte{}
+					}
 					start := make(chan struct{})
 					var wg sync.WaitGroup
 					errs := make([]error, 2)

@@ -567,8 +567,8 @@ finalization; validation then uses stored data.
 After historical scans and the bounded input drain complete, PRT compares
 pending results in epoch order. Missing root evidence, acceptance evidence not
 yet covered by observation, or a row with no accepting transaction ends those
-comparisons. Independent unsealed and input-stop exits can still run; a receipt,
-RPC or database error during reconciliation instead stops the drain pass.
+comparisons. Independent unsealed epochs can still close. A receipt, RPC, or
+database error during reconciliation stops the drain pass.
 While an earlier comparison waits, the node does not name a later false winner
 in a detailed mismatch alert.
 
@@ -583,9 +583,8 @@ retained state under provisional history and does not guarantee a later mismatch
 diagnosis. The ordinary drain retains rows with known accepting transactions.
 
 An unsealed epoch uses its existing bounded drain, without a seal or claim.
-An [input stop](#execution-stops-and-integrity-findings) with its typed input
-boundary permits the applicable target and suffix to close without comparing a
-normal result. The message
+A computed stop epoch follows the same terminal-root checks as other computed
+epochs. The message
 `Terminalized unaccepted epoch of foreclosed application` confirms closure,
 without establishing that no winner exists or that its result was compared.
 

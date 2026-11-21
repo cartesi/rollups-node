@@ -92,6 +92,7 @@ func TestPostgresSchemaExecutionOutcomeContract(t *testing.T) {
 		"MACHINE_HALTED",
 		"OVERFLOW",
 		"UNEXPECTED_YIELD",
+		"NOT_EXECUTED",
 	}, labels)
 
 	rows, err = conn.Query(ctx, `

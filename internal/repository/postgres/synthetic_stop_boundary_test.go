@@ -91,7 +91,7 @@ func TestSyntheticDeploymentDrainTerminalSuffix(t *testing.T) {
 	for _, suffix := range []bool{false, true} {
 		name := "earlier prefix stays protected"
 		if suffix {
-			name = "terminal cutoff can drain"
+			name = "terminal cutoff keeps sealed producer"
 		}
 		t.Run(name, func(t *testing.T) {
 			r, app, epoch, request := deploymentDrainFixture(t, false)
@@ -103,21 +103,12 @@ func TestSyntheticDeploymentDrainTerminalSuffix(t *testing.T) {
 			before, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
 			require.NoError(t, err)
 			err = r.ForecloseDeploymentEpoch(t.Context(), request)
-			if suffix {
-				require.NoError(t, err)
-			} else {
-				require.ErrorIs(t, err, repository.ErrNoUpdate)
-			}
+			require.ErrorIs(t, err, repository.ErrNoUpdate)
 			after, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
 			require.NoError(t, err)
-			if suffix {
-				expected := *before
-				expected.Status, expected.UpdatedAt = model.EpochStatus_ClaimForeclosed, after.UpdatedAt
-				require.Equal(t, expected, *after, "drain changes status without inventing a calculated root")
-				require.False(t, claimValidated(t, r, app.ID, epoch.Index))
-			} else {
-				require.Equal(t, before, after)
-			}
+			require.Equal(t, before, after)
+			require.False(t, claimValidated(t, r, app.ID, epoch.Index))
 		})
 	}
+
 }

@@ -1165,7 +1165,7 @@ func (s *AdvancerSuite) TestSingleBatchEnforcement() {
 		"should process exactly one batch (batchSize=5)")
 }
 
-func (s *AdvancerSuite) TestTerminalInputStopsEpochAndFutureTicks() {
+func (s *AdvancerSuite) TestTerminalInputSchedulesContinuationWithoutAnotherAdvance() {
 	require := s.Require()
 	env := s.setupOneApp()
 	terminal := randomAdvanceResult(1)
@@ -1189,22 +1189,57 @@ func (s *AdvancerSuite) TestTerminalInputStopsEpochAndFutureTicks() {
 		},
 	}
 
-	hadWork, err := env.service.Step(context.Background())
-	require.NoError(err)
-	require.False(hadWork)
-	require.Len(env.repo.StoredResults, 2)
-	require.Equal(terminal.Reports, env.repo.StoredResults[1].Reports)
-	require.Zero(env.repo.EpochInputsProcessedCount,
-		"a terminal epoch must remain closed because it has no accepted terminal state")
-
 	terminalAppStatus, ok := terminal.Status.TerminalApplicationStatus()
 	require.True(ok)
-	env.app.Application.Status = terminalAppStatus
-	hadWork, err = env.service.Step(context.Background())
+	env.repo.OnAdvanceCommitted = func(result *AdvanceResult) {
+		if result.Status.IsTerminal() {
+			env.app.Application.Status = terminalAppStatus
+			env.repo.StoppedApplications = []*Application{env.app.Application}
+		}
+	}
+	batches := 0
+	env.repo.StoreStoppedHook = func(id int64, limit uint64) (repository.StoppedInputBatch, error) {
+		batches++
+		require.Equal(env.app.Application.ID, id)
+		require.EqualValues(defaultBatchSize, limit)
+		return repository.StoppedInputBatch{
+			Stop:       ApplicationProblem{Kind: terminalAppStatus, InputIndex: new(uint64(1))},
+			StopStatus: terminal.Status,
+			FirstInput: 2, InputCount: 1, Epochs: []uint64{0}, PublishedEpochs: 1,
+		}, nil
+	}
+	records := &advancerLogCapture{}
+	env.service.Logger = slog.New(records)
+
+	hadWork, err := env.service.Step(s.T().Context())
 	require.NoError(err)
-	require.False(hadWork)
-	require.Len(env.repo.StoredResults, 2,
-		"a terminal machine must not receive work on later ticks")
+	require.True(hadWork)
+	require.Len(env.repo.StoredResults, 2)
+	require.Equal(terminal.Reports, env.repo.StoredResults[1].Reports)
+	require.Zero(env.repo.EpochInputsProcessedCount, "the runtime path does not publish a stopped epoch")
+	require.Zero(batches, "the application must not get a second input budget on the stop tick")
+
+	hadWork, err = env.service.Step(s.T().Context())
+	require.NoError(err)
+	require.True(hadWork)
+	require.Equal(1, batches)
+	require.Len(env.repo.StoredResults, 2, "a terminal machine must not receive work on later ticks")
+	var warnings []map[string]any
+	for _, record := range records.records {
+		if record.Level == slog.LevelWarn && record.Message == "Inputs were not executed because the application stopped" {
+			fields := make(map[string]any)
+			record.Attrs(func(attr slog.Attr) bool {
+				fields[attr.Key] = attr.Value.Any()
+				return true
+			})
+			warnings = append(warnings, fields)
+		}
+	}
+	require.Equal([]map[string]any{{
+		"condition": "inputs_not_executed", "application": env.app.Application.Name, "address": address,
+		"first_input_index": uint64(2), "last_input_index": uint64(2), "epoch_indexes": []uint64{0},
+		"stop_input_index": uint64(1), "stop_kind": terminalAppStatus, "stop_completion_status": terminal.Status,
+	}}, warnings)
 }
 
 // More-work signal accuracy.
@@ -2010,6 +2045,8 @@ type MockRepository struct {
 	Tournaments                  map[common.Address]*Tournament
 	TournamentReadError          error
 	TournamentReads              []common.Address
+	StoppedApplications          []*Application
+	StoreStoppedHook             func(int64, uint64) (repository.StoppedInputBatch, error)
 	GetEpochsReturn              map[common.Address][]*Epoch
 	GetEpochsError               error
 	GetEpochsBlock               bool
@@ -2017,6 +2054,7 @@ type MockRepository struct {
 	GetInputsError               error
 	GetInputsBlock               bool
 	StoreAdvanceHook             func(context.Context) error
+	OnAdvanceCommitted           func(*AdvanceResult)
 	StoreAdvanceError            error
 	StoreAdvanceRefusals         map[int64]error
 	StoreAdvanceCommitError      error
@@ -2035,6 +2073,16 @@ type MockRepository struct {
 	EpochInputsProcessedCount   int
 
 	mu sync.Mutex
+}
+
+func (mock *MockRepository) ListApplications(
+	_ context.Context, _ repository.ApplicationFilter, _ repository.Pagination, _ bool,
+) ([]*Application, uint64, error) {
+	return mock.StoppedApplications, uint64(len(mock.StoppedApplications)), nil
+}
+
+func (mock *MockRepository) StoreStoppedInputs(_ context.Context, appID int64, limit uint64) (repository.StoppedInputBatch, error) {
+	return mock.StoreStoppedHook(appID, limit)
 }
 
 func (mock *MockRepository) ListEpochs(
@@ -2059,7 +2107,17 @@ func (mock *MockRepository) ListEpochs(
 	}
 
 	address := common.HexToAddress(nameOrAddress)
-	return mock.GetEpochsReturn[address], uint64(len(mock.GetEpochsReturn[address])), mock.GetEpochsError
+	epochs := mock.GetEpochsReturn[address]
+	if filter.IndexRange != nil {
+		var filtered []*Epoch
+		for _, epoch := range epochs {
+			if filter.IndexRange.Start <= epoch.Index && epoch.Index <= filter.IndexRange.End {
+				filtered = append(filtered, epoch)
+			}
+		}
+		epochs = filtered
+	}
+	return epochs, uint64(len(epochs)), mock.GetEpochsError
 }
 
 func (mock *MockRepository) ListInputs(
@@ -2160,6 +2218,10 @@ func (mock *MockRepository) StoreAdvanceResult(
 				break
 			}
 		}
+	}
+
+	if mock.OnAdvanceCommitted != nil {
+		mock.OnAdvanceCommitted(res)
 	}
 
 	// Model a committed transaction whose success response was lost. The

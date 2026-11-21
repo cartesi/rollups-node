@@ -204,7 +204,7 @@ func (s *Service) validateApplication(ctx context.Context, app *Application) (er
 		if state == nil || state.Application == nil || state.Application.ID != app.ID || !state.Application.Enabled {
 			return nil
 		}
-		allowed, err := state.AllowsEpochCompletion()
+		allowed, err := state.AllowsEpochComputation()
 		if err != nil {
 			return fmt.Errorf("inconclusive validation state for application %s epoch %d: %w", appAddress, epoch.Index, err)
 		}
