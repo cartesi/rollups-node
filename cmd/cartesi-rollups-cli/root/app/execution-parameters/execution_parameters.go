@@ -4,6 +4,7 @@
 package execution
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -205,8 +206,7 @@ func runSet(cmd *cobra.Command, args []string) {
 	err = setParameterValue(params, parameter, value)
 	cobra.CheckErr(err)
 
-	err = params.Validate()
-	cobra.CheckErr(err)
+	cobra.CheckErr(cli.ValidateExecutionParameters(params, app.ConsensusType))
 
 	params.UpdatedAt = time.Now()
 	err = repo.UpdateExecutionParameters(ctx, params)
@@ -305,16 +305,8 @@ func runLoad(cmd *cobra.Command, args []string) {
 		cobra.CheckErr(fmt.Errorf("input exceeds maximum allowed size of %d bytes", maxJSONSize))
 	}
 
-	var params model.ExecutionParameters
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
-	decoder.DisallowUnknownFields() // Prevent unexpected fields
-	err = decoder.Decode(&params)
+	params, err := cli.ReadExecutionParameters(bytes.NewReader(data), app.ConsensusType)
 	cobra.CheckErr(err)
-
-	// Validate the loaded parameters
-	if err := params.Validate(); err != nil {
-		cobra.CheckErr(err)
-	}
 
 	// Set the application ID
 	params.ApplicationID = app.ID
