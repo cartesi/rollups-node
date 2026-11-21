@@ -58,6 +58,7 @@ See [HTTP deployment posture](docs/http-posture.md) for the HTTP surfaces, reque
 See [Machine stop and foreclosure](docs/stop-epoch.md) for a machine stop, the operator signals and guardian foreclosure.
 See [Epoch settlement](docs/epoch-settlement.md) for epoch status, settlement evidence and monitoring.
 See [Invalid outputs root handling](docs/invalid-outputs-root.md) for an epoch whose declared outputs root is not the calculated root.
+See [PRT dispute storage operations](docs/prt-dispute-store-operations.md) for the commands that save and then delete a wrong dispute storage row.
 
 The node provides multiple binaries, one for each of its modules (advancer, claimer, evm-reader, validator, jsonrpc-api).
 They follow the naming convention `cartesi-rollups-<module>`.

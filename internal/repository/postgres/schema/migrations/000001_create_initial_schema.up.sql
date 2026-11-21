@@ -685,6 +685,28 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER "input_index_contiguity_check" BEFORE INSERT ON "input"
     FOR EACH ROW WHEN (NEW."index" > 0) EXECUTE FUNCTION enforce_input_index_contiguity();
 
+CREATE FUNCTION enforce_prt_child_computation_immutability()
+RETURNS TRIGGER AS $$
+BEGIN
+    RAISE EXCEPTION '% row is immutable', TG_TABLE_NAME USING ERRCODE = 'restrict_violation';
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TABLE "prt_root_entry_samples"
+(
+    "application_id" int4 NOT NULL,
+    "epoch_index" uint64 NOT NULL,
+    "input_index" uint64 NOT NULL,
+    "bundle_index" uint64 NOT NULL CHECK ("bundle_index" < 16777216),
+    "payload" BYTEA STORAGE MAIN NOT NULL CHECK (octet_length("payload") = 2048),
+    PRIMARY KEY ("application_id", "epoch_index", "input_index", "bundle_index"),
+    FOREIGN KEY ("application_id", "epoch_index", "input_index")
+        REFERENCES "input"("epoch_application_id", "epoch_index", "index") ON DELETE CASCADE
+);
+
+CREATE TRIGGER "prt_root_entry_samples_immutability_check" BEFORE UPDATE ON "prt_root_entry_samples"
+FOR EACH ROW EXECUTE FUNCTION enforce_prt_child_computation_immutability();
+
 CREATE TABLE "output"
 (
     "input_epoch_application_id" int4 NOT NULL,
