@@ -5,6 +5,7 @@ package machine
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -113,6 +114,33 @@ func TestDisputeRequestLimitsFollowTheMachineState(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, fmt.Sprint("get_root_hash ", testLoadMilliseconds), source.requests[len(source.requests)-1])
 	})
+	t.Run("position, open a period with no root read, then read roots", func(t *testing.T) {
+		source := &limitRecordingSource{}
+		m := testDisputeMachine(source)
+		_, err := m.Hash(t.Context())
+		require.NoError(t, err)
+		rejected, err := PositionDisputeMachine(t.Context(), m, Hash{}, []byte{1}, 5, 0)
+		require.NoError(t, err)
+		require.False(t, rejected)
+		_, err = OpenDisputePeriod(t.Context(), m, 4, nil)
+		require.NoError(t, err)
+		_, err = m.Hash(t.Context())
+		require.NoError(t, err)
+		_, err = m.Hash(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{
+			fmt.Sprint("get_root_hash ", testLoadMilliseconds), // clean boundary
+			fmt.Sprint("send_cmio_response ", testFastMilliseconds),
+			fmt.Sprint("read_reg ", testFastMilliseconds),
+			fmt.Sprint("run ", noLimit), fmt.Sprint("run ", noLimit),
+			fmt.Sprint("read_reg ", testFastMilliseconds),
+			// The period collection is work with no limit; the root read after it
+			// pays the hash of the pages that it and the positioning changed.
+			fmt.Sprint("collect_uarch_cycle_root_hashes ", noLimit),
+			fmt.Sprint("get_root_hash ", noLimit), // after work
+			fmt.Sprint("get_root_hash ", testLoadMilliseconds),
+		}, source.requests)
+	})
 }
 
 // The replay of an accepted input on a dispute machine has no limit for each
@@ -165,9 +193,13 @@ func (b *timeoutRecordingAdvanceBackend) GetRootHash(timeout time.Duration) (Has
 	return b.statefulAdvanceBackend.GetRootHash(timeout)
 }
 
+// zeroRootBase64 is the zero machine root as the emulator encodes it in JSON.
+var zeroRootBase64 = base64.StdEncoding.EncodeToString(make([]byte, emulator.HashSize))
+
 // limitRecordingSource is an emulator server that records each request with
-// the timeout set before it. Run reaches its target, a bundle has one root,
-// and a logged step has no access.
+// the timeout set before it. Run and a period collection reach their target,
+// a period has two roots, a bundle has one root, and a logged step has no
+// access.
 type limitRecordingSource struct {
 	RemoteMachineInterface
 	timeout  int64
@@ -210,6 +242,14 @@ func (s *limitRecordingSource) GetRootHash() (emulator.Hash, error) {
 	return emulator.Hash{}, nil
 }
 
+func (s *limitRecordingSource) CollectUarchCycleRootHashes(target uint64, _ int32, _ emulator.RevertUarchTail) ([]byte, error) {
+	s.record("collect_uarch_cycle_root_hashes")
+	s.cycle = target
+	return json.Marshal(disputePeriods{
+		Hashes: []string{zeroRootBase64, zeroRootBase64}, Offsets: []uint64{0, 2}, BreakReason: testDisputeReachedTarget,
+	})
+}
+
 func (s *limitRecordingSource) LogDisputeInput(uint16, []byte, emulator.Hash) ([]byte, emulator.Hash, error) {
 	s.record("log_input")
 	return []byte(`{"accesses":[]}`), emulator.Hash{}, nil
@@ -222,5 +262,5 @@ func (s *limitRecordingSource) LogDisputeUarch(emulator.Hash, bool) ([]byte, emu
 
 func (s *limitRecordingSource) CollectMCycleBundle(offset, period uint64, height int32) ([]byte, error) {
 	s.record(fmt.Sprintf("collect_mcycle_bundle(%d, %d, %d)", offset, period, height))
-	return json.Marshal([]string{"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="})
+	return json.Marshal([]string{zeroRootBase64})
 }
