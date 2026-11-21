@@ -104,6 +104,9 @@ func (s *Service) markStagingDivergence(
 		ourMachineMerkleRoot.Hex(),
 		epoch.Index, epoch.LastBlock,
 	)
+	if epoch.MachineStopped {
+		reason += stopClaimDeadline(app, event.Raw.BlockNumber, event.Raw.TxHash)
+	}
 	return s.markDivergence(ctx, app, epoch, divergenceStageStaging, reason)
 }
 
@@ -136,6 +139,9 @@ func (s *Service) markSubmittedDivergence(
 		ourOutputsMerkleRoot.Hex(), ourMachineMerkleRoot.Hex(),
 		epoch.Index, epoch.LastBlock,
 	)
+	if epoch.MachineStopped && app.ConsensusType == model.Consensus_Authority {
+		reason += stopClaimDeadline(app, event.Raw.BlockNumber, event.Raw.TxHash)
+	}
 	return s.markDivergence(ctx, app, epoch, divergenceStageSubmit, reason)
 }
 
@@ -170,7 +176,21 @@ func (s *Service) markAcceptedDivergence(
 		ourOutputsMerkleRoot.Hex(), ourMachineMerkleRoot.Hex(),
 		epoch.Index, epoch.LastBlock,
 	)
+	if epoch.MachineStopped {
+		reason += fmt.Sprintf(" The true epoch result cannot be accepted. Acceptance in block %d finalized the covered inputs."+
+			" Their refunds are unavailable.", event.Raw.BlockNumber)
+	}
 	return s.markDivergence(ctx, app, epoch, divergenceStageAcceptance, reason)
+}
+
+func stopClaimDeadline(app *model.Application, block uint64, transaction common.Hash) string {
+	acceptFrom := new(big.Int).Add(new(big.Int).SetUint64(block), new(big.Int).SetUint64(app.ClaimStagingPeriod))
+	text := fmt.Sprintf(" The true epoch result cannot be accepted. Stage block %d, transaction %s, acceptance from block %s.",
+		block, transaction, acceptFrom)
+	if !app.IsForeclosed() {
+		text += " The guardian must foreclose before acceptance."
+	}
+	return text
 }
 
 func (s *Service) setApplicationDiverged(
