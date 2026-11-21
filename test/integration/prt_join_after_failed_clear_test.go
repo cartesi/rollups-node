@@ -171,7 +171,8 @@ func TestPrtJoinsRootAfterFailedClear(t *testing.T) {
 		return err == nil && counts[0] > 0, err
 	}), "the PRT service reports the root of the failed epoch")
 	// With no local result the node cannot join here even without the
-	// status gate.
+	// status gate. TestAnvilPRTTimeoutSurvivesColdReplayRestart in
+	// internal/prt covers the gate for a stored result.
 	joins, err := rootCommitmentJoins(ctx, root)
 	r.NoError(err)
 	r.Empty(joins, "no root join while FAILED")
