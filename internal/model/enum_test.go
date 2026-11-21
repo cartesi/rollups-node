@@ -32,7 +32,7 @@ func TestEnumScanners(t *testing.T) {
 	checkEnumScanner(t, "InputCompletionStatus", InputCompletionStatusAllValues, (*InputCompletionStatus).Scan,
 		"invalid value", "InputCompletionStatus",
 		[]string{
-			enumGoldenNone, "ACCEPTED", "REJECTED", "EXCEPTION", "MACHINE_HALTED", "OVERFLOW", "UNEXPECTED_YIELD",
+			enumGoldenNone, "ACCEPTED", "REJECTED", "EXCEPTION", "MACHINE_HALTED", "OVERFLOW", "UNEXPECTED_YIELD", "NOT_EXECUTED",
 		})
 	checkEnumScanner(t, "DefaultBlock", DefaultBlockAllValues, (*DefaultBlock).Scan,
 		"invalid value", "DefaultBlock", []string{"FINALIZED", "LATEST", "PENDING", "SAFE"})

@@ -330,6 +330,7 @@ func getApplication(
 	}
 
 	problem, err := decodeApplicationProblem(problemEpoch, problemKind, problemInput)
+	app.MachineStop = problem
 	return &app, problem, err
 }
 
@@ -850,6 +851,7 @@ func (r *PostgresRepository) listApplications(
 			table.Application.Enabled,
 			table.Application.Status,
 			table.Application.Reason,
+			table.Application.ProblemEpochIndex, table.Application.ProblemKind, table.Application.ProblemInputIndex,
 			table.Application.IinputboxBlock,
 			table.Application.LastEpochCheckBlock,
 			table.Application.LastInputCheckBlock,
@@ -915,6 +917,8 @@ func (r *PostgresRepository) listApplications(
 	budget := pageByteBudget{max: p.MaxBytes}
 	for rows.Next() {
 		var app model.Application
+		var stopEpoch, stopInput *uint64
+		var stopKind *model.ApplicationStatus
 		err := rows.Scan(
 			&app.ID,
 			&app.Name,
@@ -934,6 +938,7 @@ func (r *PostgresRepository) listApplications(
 			&app.Enabled,
 			&app.Status,
 			&app.Reason,
+			&stopEpoch, &stopKind, &stopInput,
 			&app.IInputBoxBlock,
 			&app.LastEpochCheckBlock,
 			&app.LastInputCheckBlock,
@@ -967,6 +972,10 @@ func (r *PostgresRepository) listApplications(
 			&app.ExecutionParameters.CreatedAt,
 			&app.ExecutionParameters.UpdatedAt,
 		)
+		if err != nil {
+			return nil, 0, err
+		}
+		app.MachineStop, err = decodeApplicationProblem(stopEpoch, stopKind, stopInput)
 		if err != nil {
 			return nil, 0, err
 		}

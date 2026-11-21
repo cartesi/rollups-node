@@ -60,8 +60,8 @@ func foreclosedClaimDrainApplicationsFilter() repository.ApplicationFilter {
 //
 // A foreclosed application is identified by foreclose_block, not by status: a
 // healthy foreclosed app is enabled with status=OK and foreclose_block set, and
-// is drained here. Execution stops also drain their unreachable suffix while
-// earlier valid epochs retain their normal reconciliation. FAILED and DC remain
+// is drained here. After a machine stop, the advancer records later inputs as
+// NOT_EXECUTED. Earlier epochs retain their normal reconciliation. FAILED and DC remain
 // excluded by the selecting filter. EVM reader still observes enabled apps
 // (drive-prove, withdrawals), regardless of their health.
 //

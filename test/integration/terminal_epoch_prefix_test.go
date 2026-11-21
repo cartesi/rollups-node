@@ -9,6 +9,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 
@@ -140,8 +141,8 @@ func (f *terminalPrefixFixture) validateEarlier(name string, earlier, terminal *
 	stopped, err := f.repo.GetEpoch(f.ctx, name, terminal.EpochIndex)
 	require.NoError(f.t, err)
 	require.Nil(f.t, stopped.ClaimTransactionHash)
-	require.Nil(f.t, stopped.Commitment)
-	require.Contains(f.t, []model.EpochStatus{model.EpochStatus_Open, model.EpochStatus_Closed}, stopped.Status)
+	require.True(f.t, stopped.MachineStopped)
+	require.False(f.t, stopped.Settles())
 	return epoch
 }
 
@@ -221,12 +222,22 @@ func (f *terminalPrefixFixture) acceptClaim(name string, index uint64) *model.Ep
 	return f.waitEpoch(name, index, func(epoch *model.Epoch) bool { return epoch.Status == model.EpochStatus_ClaimAccepted })
 }
 
+func terminalPrefixStopLog(application string) ExpectedLog {
+	log := terminalExecutionExpectedLog
+	log.Pattern = regexp.MustCompile(`condition=application_machine_stopped.*application=` +
+		regexp.QuoteMeta(application) + `\b.*completion_status=MACHINE_HALTED\b`)
+	log.Required = true
+	log.ExactlyOnce = true
+	return log
+}
+
 func (s *TerminalMachineStatesSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
-	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist)
 	terminalPrefixMining(s.ctx, s.T())
 	stopSharedNode(s.T())
 	f := newTerminalPrefixFixture(s.ctx, s.T())
 	s.appName = uniqueAppName("terminal-prefix-authority")
+	originalStop := terminalPrefixStopLog(s.appName)
+	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist, originalStop)
 	path := envOrDefault("CARTESI_TEST_HALT_DAPP_PATH", "applications/halt-loop-dapp")
 	withdrawal, _ := withdrawalConfigForGuardian(s.T(), 1)
 	address, err := deployApplication(s.ctx, s.appName, path, "--salt", uniqueSalt(),
@@ -267,6 +278,7 @@ func (s *TerminalMachineStatesSuite) TestEarlierEpochCompletesAfterLaterMachineH
 	s.Require().NoError(removeApplication(s.ctx, s.appName))
 	stopSharedNode(s.T())
 	s.appName = uniqueAppName("terminal-prefix-replay")
+	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist, originalStop, terminalPrefixStopLog(s.appName))
 	s.Require().NoError(registerApplication(s.ctx, s.appName, address, path))
 	replay := newTerminalPrefixFixture(s.ctx, s.T())
 	replay.snapshotEveryInput(s.appName)
@@ -288,11 +300,11 @@ func (s *EchoQuorumSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 	if !isNodeSelfManaged() {
 		s.T().Skip("requires a test-managed node")
 	}
-	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist)
 	terminalPrefixMining(s.ctx, s.T())
 	stopSharedNode(s.T())
 	f := newTerminalPrefixFixture(s.ctx, s.T())
 	deployment := s.deployQuorumApp("terminal-prefix-quorum", envOrDefault("CARTESI_TEST_HALT_DAPP_PATH", "applications/halt-loop-dapp"))
+	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist, terminalPrefixStopLog(s.appName))
 	f.snapshotEveryInput(s.appName)
 	_, _, err := sendInput(s.ctx, s.appName, "valid earlier input")
 	s.Require().NoError(err)
@@ -315,9 +327,9 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 	if !isNodeSelfManaged() {
 		s.T().Skip("requires a test-managed node")
 	}
-	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist)
 	terminalPrefixMining(s.ctx, s.T())
 	s.appName = uniqueAppName("terminal-prefix-prt")
+	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist, terminalPrefixStopLog(s.appName))
 	_, err := deployApplication(s.ctx, s.appName, envOrDefault("CARTESI_TEST_HALT_DAPP_PATH", "applications/halt-loop-dapp"),
 		"--salt", uniqueSalt(), prtFlag, claimStagingPeriodFlag, "5")
 	s.Require().NoError(err)
@@ -369,7 +381,6 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 	f.acceptClaim(s.appName, 1)
 	stopped, err := repo.GetEpoch(s.ctx, s.appName, terminal.EpochIndex)
 	s.Require().NoError(err)
-	s.Require().Nil(stopped.Commitment)
 	s.Require().Nil(stopped.ClaimTransactionHash)
 	app, err = repo.GetApplication(s.ctx, s.appName)
 	s.Require().NoError(err)

@@ -48,6 +48,8 @@ type AdvancerRepository interface {
 	StoreAdvanceResult(ctx context.Context, appID int64, ar *AdvanceResult) error
 	UpdateEpochInputsProcessed(ctx context.Context, appID int64, nameOrAddress string, epochIndex uint64,
 		proof *StateProof, boundary repository.SnapshotBoundary) error
+	ListApplications(context.Context, repository.ApplicationFilter, repository.Pagination, bool) ([]*Application, uint64, error)
+	StoreStoppedInputs(context.Context, int64, uint64) (repository.StoppedInputBatch, error)
 	UpdateApplicationStatus(ctx context.Context, appID int64, status ApplicationStatus, reason *string) error
 }
 
@@ -86,19 +88,20 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
+	anyWork, stoppedErr := s.stepStoppedApplications(ctx)
+	if err := ctx.Err(); err != nil {
+		return false, errors.Join(stoppedErr, err)
+	}
+
 	// Update the machine manager with any new or disabled applications
 	updateErr := s.machineManager.UpdateMachines(ctx, s.snapshots.Prepare)
 	if updateErr != nil && !manager.IsOnlyApplicationFailurePersistenceErrors(updateErr) {
-		return false, updateErr
+		return anyWork, errors.Join(stoppedErr, updateErr)
 	}
 
 	// Get all applications with active machines (returned sorted by ID).
 	apps := s.machineManager.Applications()
-	if len(apps) == 0 {
-		return false, updateErr
-	}
-	anyWork := false
-	errs := []error{updateErr}
+	errs := []error{stoppedErr, updateErr}
 	for _, app := range apps {
 		if err := ctx.Err(); err != nil {
 			return false, errors.Join(append(errs, err)...)
@@ -171,9 +174,8 @@ func (s *Service) stepApp(ctx context.Context, app *Application) (bool, error) {
 
 		budgetRemaining -= processed
 		if terminal {
-			// The terminal result itself is durable, but its epoch remains CLOSED:
-			// there is no accepted state from which to publish a validity proof.
-			return false, nil
+			// The next tick can process the fixed-state suffix.
+			return true, nil
 		}
 
 		// More inputs remain in this epoch — reschedule immediately.
@@ -507,17 +509,7 @@ func (s *Service) processInputs(
 		}
 		processed++
 		if result.Status.IsTerminal() {
-			applicationStatus, _ := result.Status.TerminalApplicationStatus()
-			prtprotection.ReportStop(ctx, s.Logger, s.repository, app, result.EpochIndex,
-				fmt.Errorf("execution terminated: %s", applicationStatus))
-			s.Logger.Error("Application execution terminated",
-				"application", app.Name,
-				"address", app.IApplicationAddress,
-				"epoch", result.EpochIndex,
-				"input", result.InputIndex,
-				"completion_status", result.Status,
-				"application_status", applicationStatus,
-			)
+			s.reportMachineStop(ctx, app, result.EpochIndex, result.InputIndex, result.Status, result.MachineHash)
 			return processed, true, nil
 		}
 

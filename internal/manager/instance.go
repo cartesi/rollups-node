@@ -311,9 +311,14 @@ func (m *MachineInstanceImpl) Advance(
 		if proofErr != nil {
 			return nil, errors.Join(proofErr, fork.Close())
 		}
+		if postProof.Settles() {
+			proofErr := fmt.Errorf("%w: terminal input status %s has a settling state proof: %w",
+				machine.ErrMachineInternal, result.Status, machine.ErrInvalidMachineProof)
+			return nil, errors.Join(proofErr, fork.Close())
+		}
 		result.StateProof = *postProof
 		terminalCompletion = true
-	case model.InputCompletionStatus_None:
+	case model.InputCompletionStatus_None, model.InputCompletionStatus_NotExecuted:
 		return nil, errors.Join(
 			fmt.Errorf("cannot resolve advance result for status %q", result.Status),
 			fork.Close(),

@@ -52,7 +52,7 @@ func seedProblemEpochs(t *testing.T, r repository.Repository) (*model.Applicatio
 
 func recordTestRuntimeStop(t *testing.T, r repository.Repository, app *model.Application, status model.InputCompletionStatus) error {
 	t.Helper()
-	result := &model.AdvanceResult{EpochIndex: 2, InputIndex: 2, Status: status, StateProof: *repotest.DummyStateProof()}
+	result := &model.AdvanceResult{EpochIndex: 2, InputIndex: 2, Status: status, StateProof: *repotest.DummyTerminalStateProof()}
 	if status == model.InputCompletionStatus_Exception {
 		result.ExceptionData = []byte("guest exception")
 	}
@@ -119,6 +119,30 @@ func TestApplicationProblemCorruptedPreservesStopBoundary(t *testing.T) {
 			require.False(t, allowed, "retained boundary is diagnostic context, not publication authorization")
 		})
 	}
+}
+
+func TestStoreAdvanceResultRejectsSettlingTerminalProof(t *testing.T) {
+	r := newEpochPublicationRepository(t)
+	app, _ := seedProblemEpochs(t, r)
+	proof := repotest.DummyStateProof()
+	require.True(t, proof.Settles())
+
+	err := r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
+		EpochIndex: 2, InputIndex: 2, Status: model.InputCompletionStatus_MachineHalted, StateProof: *proof,
+	})
+	require.ErrorIs(t, err, repository.ErrInvalidStateProof)
+
+	state, err := r.GetEpochCompletionState(t.Context(), app.Name, 2)
+	require.NoError(t, err)
+	require.Nil(t, state.Problem)
+	require.Equal(t, model.ApplicationStatus_OK, state.Application.Status)
+	require.Equal(t, uint64(2), state.Application.ProcessedInputs)
+	require.False(t, state.Epoch.MachineStopped)
+	require.Nil(t, state.Epoch.MachineHash)
+	input, err := r.GetInput(t.Context(), app.Name, 2)
+	require.NoError(t, err)
+	require.Equal(t, model.InputCompletionStatus_None, input.Status)
+	require.Nil(t, input.MachineHash)
 }
 
 func TestApplicationProblemRuntimeWriteRollsBackTogether(t *testing.T) {
@@ -272,7 +296,7 @@ func TestFinalIORAndOpenSuccessorTerminalKeepSeparateEvidence(t *testing.T) {
 			terminal := func() {
 				require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 					EpochIndex: 1, InputIndex: 1, Status: model.InputCompletionStatus_MachineHalted,
-					StateProof: *repotest.DummyStateProof()}))
+					StateProof: *repotest.DummyTerminalStateProof()}))
 			}
 			if terminalFirst {
 				terminal()
@@ -392,7 +416,7 @@ func TestFinalIORProofBatchAllowsOpenSuccessorTerminal(t *testing.T) {
 	terminalCtx, stopTerminal := context.WithTimeout(ctx, 3*time.Second)
 	err = advancer.StoreAdvanceResult(terminalCtx, app.ID, &model.AdvanceResult{
 		EpochIndex: 1, InputIndex: 1, Status: model.InputCompletionStatus_MachineHalted,
-		StateProof: *repotest.DummyStateProof()})
+		StateProof: *repotest.DummyTerminalStateProof()})
 	stopTerminal()
 	require.NoError(t, err, "the real input writer must not wait for the earlier proof callback")
 	during, err := advancer.GetEpochCompletionState(ctx, app.Name, 0)

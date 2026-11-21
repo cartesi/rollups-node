@@ -299,6 +299,7 @@ func getEpoch(
 			table.Epoch.MachineHash,
 			table.Epoch.TxBufferDataBlock,
 			table.Epoch.CalculatedOutputsRoot,
+			table.Epoch.MachineStopped,
 			table.Epoch.TxBufferProof,
 			table.Epoch.IflagsYDataBlock,
 			table.Epoch.IflagsYProof,
@@ -339,6 +340,7 @@ func getEpoch(
 		&ep.MachineHash,
 		&ep.TxBufferDataBlock,
 		&ep.CalculatedOutputsRoot,
+		&ep.MachineStopped,
 		&ep.TxBufferProof,
 		&ep.IflagsYDataBlock,
 		&ep.IflagsYProof,
@@ -367,9 +369,8 @@ func getEpoch(
 // appID has block_number <= blockBound and is still status='NONE' (i.e. not
 // yet advanced by the machine). PRT uses this to keep its post-foreclosure
 // drain pending until all executable pre-foreclosure inputs have been advanced.
-// Under an execution stop, NONE inputs at or beyond processed_inputs are unreachable. The
-// execution cursor, rather than the possibly earlier publication cutoff, defines
-// that suffix. A NONE below the cursor still blocks the drain defensively.
+// The advancer records inputs after the stop as NOT_EXECUTED. Pending inputs
+// in that suffix still block the drain.
 //
 // The check is input-level rather than epoch-level for two reasons:
 //
@@ -405,14 +406,12 @@ func (r *PostgresRepository) HasUndrainedEpochsBeforeBlock(
 			table.Input.INNER_JOIN(table.Epoch,
 				table.Input.EpochApplicationID.EQ(table.Epoch.ApplicationID).
 					AND(table.Input.EpochIndex.EQ(table.Epoch.Index)),
-			).INNER_JOIN(table.Application, table.Application.ID.EQ(table.Input.EpochApplicationID)),
+			),
 		).
 		WHERE(
 			table.Input.EpochApplicationID.EQ(postgres.Int(appID)).
 				AND(table.Input.BlockNumber.LT_EQ(uint64Expr(blockBound))).
 				AND(table.Input.Status.EQ(enum.InputCompletionStatus.None)).
-				AND(table.Application.Status.NOT_IN(executionStopStatusExpressions...).
-					OR(table.Input.Index.LT(table.Application.ProcessedInputs))).
 				AND(table.Epoch.Status.IN(nonTerminalEpochStatusExpressions...)),
 		).
 		LIMIT(1)
@@ -472,10 +471,8 @@ func unpublishedEpochBeforeBlockSQL(appID int64, blockBound uint64) (string, []a
 
 // ForecloseUnacceptedEpochsAtOrAfterBlock makes local Authority/Quorum epoch
 // rows terminal when their claim cannot be accepted because the application was
-// foreclosed before or at the epoch's last block. It leaves earlier epochs alone
-// so the claimer can still reconcile claims accepted before foreclosure. With
-// an execution stop, epochs at or beyond the typed cutoff also have no valid local claim
-// path. Earlier pending validation and accepted claims remain untouched.
+// foreclosed within that epoch. Earlier epochs retain validation and
+// reconciliation, including after a machine stop. Accepted claims stay accepted.
 func (r *PostgresRepository) ForecloseUnacceptedEpochsAtOrAfterBlock(
 	ctx context.Context,
 	appID int64,
@@ -491,9 +488,7 @@ func (r *PostgresRepository) ForecloseUnacceptedEpochsAtOrAfterBlock(
 		WHERE(
 			table.Epoch.ApplicationID.EQ(postgres.Int64(appID)).
 				AND(table.Epoch.FirstBlock.LT_EQ(uint64Expr(blockBound))).
-				AND(table.Epoch.LastBlock.GT_EQ(uint64Expr(blockBound)).OR(
-					table.Application.Status.IN(executionStopStatusExpressions...).
-						AND(table.Epoch.Index.GT_EQ(table.Application.ProblemEpochIndex)))).
+				AND(table.Epoch.LastBlock.GT_EQ(uint64Expr(blockBound))).
 				AND(table.Epoch.Status.IN(nonTerminalEpochStatusExpressions...)).
 				AND(table.Application.ID.EQ(table.Epoch.ApplicationID)).
 				AND(table.Application.ForecloseBlock.GT(uint64Expr(0))).
@@ -644,6 +639,7 @@ func (r *PostgresRepository) GetLastNonOpenEpoch(
 			table.Epoch.MachineHash,
 			table.Epoch.TxBufferDataBlock,
 			table.Epoch.CalculatedOutputsRoot,
+			table.Epoch.MachineStopped,
 			table.Epoch.TxBufferProof,
 			table.Epoch.IflagsYDataBlock,
 			table.Epoch.IflagsYProof,
@@ -686,6 +682,7 @@ func (r *PostgresRepository) GetLastNonOpenEpoch(
 		&ep.MachineHash,
 		&ep.TxBufferDataBlock,
 		&ep.CalculatedOutputsRoot,
+		&ep.MachineStopped,
 		&ep.TxBufferProof,
 		&ep.IflagsYDataBlock,
 		&ep.IflagsYProof,
@@ -729,6 +726,7 @@ func (r *PostgresRepository) GetEpochByVirtualIndex(
 			table.Epoch.MachineHash,
 			table.Epoch.TxBufferDataBlock,
 			table.Epoch.CalculatedOutputsRoot,
+			table.Epoch.MachineStopped,
 			table.Epoch.TxBufferProof,
 			table.Epoch.IflagsYDataBlock,
 			table.Epoch.IflagsYProof,
@@ -769,6 +767,7 @@ func (r *PostgresRepository) GetEpochByVirtualIndex(
 		&ep.MachineHash,
 		&ep.TxBufferDataBlock,
 		&ep.CalculatedOutputsRoot,
+		&ep.MachineStopped,
 		&ep.TxBufferProof,
 		&ep.IflagsYDataBlock,
 		&ep.IflagsYProof,
@@ -1089,6 +1088,7 @@ func (r *PostgresRepository) ListEpochs(
 			table.Epoch.MachineHash,
 			table.Epoch.TxBufferDataBlock,
 			table.Epoch.CalculatedOutputsRoot,
+			table.Epoch.MachineStopped,
 			table.Epoch.IflagsYDataBlock,
 			table.Epoch.HtifTohostDataBlock,
 			table.Epoch.Commitment,
@@ -1138,6 +1138,7 @@ func (r *PostgresRepository) ListEpochs(
 			&ep.MachineHash,
 			&ep.TxBufferDataBlock,
 			&ep.CalculatedOutputsRoot,
+			&ep.MachineStopped,
 			&ep.IflagsYDataBlock,
 			&ep.HtifTohostDataBlock,
 			&ep.Commitment,

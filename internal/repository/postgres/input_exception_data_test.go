@@ -51,7 +51,7 @@ func TestPostgresInputExceptionDataContract(t *testing.T) {
 	)
 	requirePostgresConstraint(t, err, "input_exception_data_check")
 
-	proof := repotest.DummyStateProof()
+	proof := repotest.DummyTerminalStateProof()
 	proof.MachineHash = machineHash
 	proof.TxBufferDataBlock = txBufferDataBlock
 	require.NoError(t, repo.StoreAdvanceResult(ctx, seed.App.ID, &model.AdvanceResult{

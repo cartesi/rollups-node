@@ -50,11 +50,14 @@ func checkManagerReplayDuringLoad(t *testing.T, status model.InputCompletionStat
 	defer writer.Close()
 
 	app := repotest.NewApplicationBuilder().Create(ctx, t, reader)
-	epoch := repotest.NewEpochBuilder(app.ID).WithInputBounds(0, 2).Build()
 	inputs := []*model.Input{
 		repotest.NewInputBuilder().WithRawData([]byte("first")).Build(),
 		repotest.NewInputBuilder().WithIndex(1).WithRawData([]byte("second")).Build(),
 	}
+	if status.IsTerminal() {
+		inputs = append(inputs, repotest.NewInputBuilder().WithIndex(2).WithRawData([]byte("after stop")).Build())
+	}
+	epoch := repotest.NewEpochBuilder(app.ID).WithInputBounds(0, uint64(len(inputs))).Build()
 	require.NoError(t, writer.CreateEpochsAndInputs(
 		ctx, app, map[*model.Epoch][]*model.Input{epoch: inputs}, 2,
 	))
@@ -62,6 +65,9 @@ func checkManagerReplayDuringLoad(t *testing.T, status model.InputCompletionStat
 	results := []model.AdvanceResult{
 		{InputIndex: 0, Status: model.InputCompletionStatus_Accepted, StateProof: *repotest.DummyStateProof()},
 		{InputIndex: 1, Status: status, StateProof: *repotest.DummyStateProof()},
+	}
+	if status.IsTerminal() {
+		results[1].StateProof = *repotest.DummyTerminalStateProof()
 	}
 	require.NoError(t, writer.StoreAdvanceResult(ctx, app.ID, &results[0]))
 	instance := &replayProgressInstance{results: results, inputs: inputs}
@@ -99,6 +105,11 @@ func checkManagerReplayDuringLoad(t *testing.T, status model.InputCompletionStat
 		t.Fatal(ctx.Err())
 	}
 	require.NoError(t, writer.StoreAdvanceResult(ctx, app.ID, &results[1]))
+	if status.IsTerminal() {
+		batch, err := writer.StoreStoppedInputs(ctx, app.ID, 1)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, batch.InputCount)
+	}
 	close(continueLoad)
 	select {
 	case err := <-updating:
@@ -110,11 +121,14 @@ func checkManagerReplayDuringLoad(t *testing.T, status model.InputCompletionStat
 	persisted, err := reader.GetApplication(ctx, app.IApplicationAddress.Hex())
 	require.NoError(t, err)
 	require.False(t, m.HasPendingApplicationFailures())
-	require.Equal(t, uint64(2), persisted.ProcessedInputs)
-	require.Equal(t, persisted.ProcessedInputs, instance.ProcessedInputs())
+	require.Equal(t, uint64(len(inputs)), persisted.ProcessedInputs)
+	require.Equal(t, uint64(len(results)), instance.ProcessedInputs())
 	installed, ok := m.GetMachine(app.ID)
 	if status.IsTerminal() {
 		require.Equal(t, model.ApplicationStatus_MachineHalted, persisted.Status)
+		skipped, err := reader.GetInput(ctx, app.Name, 2)
+		require.NoError(t, err)
+		require.Equal(t, model.InputCompletionStatus_NotExecuted, skipped.Status)
 		require.False(t, ok, "an application stopped by a durable terminal input must not have an active runtime")
 		require.Equal(t, 1, instance.closeCalls)
 	} else {

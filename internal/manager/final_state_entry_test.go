@@ -34,6 +34,9 @@ func (s *MachineInstanceSuite) TestFinalEntryUsesCanonicalCompletionProof() {
 				inner, fork, instance := s.setupAdvance()
 				pre := acceptedStateProof(newHash(0x11), newHash(0x12))
 				post := acceptedStateProof(newHash(0x21), newHash(0x22))
+				if status == machine.CompletionStatusHalted {
+					post.IflagsYProof.DataBlock = machine.Hash{}
+				}
 				proofCalls := 0
 				fork.StateProofReturn = post
 				fork.StateProofFunc = func(context.Context) (*machine.StateProof, error) {

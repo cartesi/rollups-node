@@ -251,8 +251,8 @@ func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
 				// A terminal input closes the runtime of the instance.
 				check.NotEqual(common.Hash(before), result.MachineHash)
 				check.Nil(instance.runtime)
-			case model.InputCompletionStatus_None:
-				s.FailNow("a completed input has no NONE status")
+			case model.InputCompletionStatus_None, model.InputCompletionStatus_NotExecuted:
+				s.FailNow("an executed input has neither NONE nor NOT_EXECUTED status")
 			}
 		})
 	}

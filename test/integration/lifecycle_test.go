@@ -263,23 +263,21 @@ func runRejectExceptionLifecycleTest(
 		processCtx, processCancel := context.WithTimeout(ctx, inputProcessingTimeout)
 		defer processCancel()
 
-		expectedStatuses := map[uint64]model.InputCompletionStatus{
-			0: model.InputCompletionStatus_Accepted,
-			1: cfg.FailStatus,
+		expectedStatuses := [numInputs]model.InputCompletionStatus{
+			model.InputCompletionStatus_Accepted,
+			cfg.FailStatus,
+			model.InputCompletionStatus_Accepted,
 		}
-		if !terminal {
-			expectedStatuses[2] = model.InputCompletionStatus_Accepted
+		if terminal {
+			expectedStatuses[2] = model.InputCompletionStatus_NotExecuted
 		}
 
-		processedInputs := uint64(numInputs)
-		if terminal {
-			processedInputs = 2
-		}
-		for i := range processedInputs {
-			input, err := waitForInputProcessed(processCtx, t, cfg.AppName, i)
+		var inputs [numInputs]*model.Input
+		for i, expected := range expectedStatuses {
+			input, err := waitForInputProcessed(processCtx, t, cfg.AppName, uint64(i))
 			require.NoError(err, "wait for input %d processing", i)
-			require.Equal(expectedStatuses[i], input.Status,
-				"input %d: expected status %s, got %s", i, expectedStatuses[i], input.Status)
+			require.Equal(expected, input.Status, "input %d status", i)
+			inputs[i] = input
 			t.Logf("    input %d: %s", i, input.Status)
 		}
 
@@ -288,11 +286,26 @@ func runRejectExceptionLifecycleTest(
 				waitForApplicationStatus(processCtx, t, cfg.AppName, terminalStatus.String()),
 				"wait for terminal application status",
 			)
-			pending, err := waitForInputIndexed(processCtx, t, cfg.AppName, 2)
-			require.NoError(err, "wait for input 2 indexing")
-			require.Equal(model.InputCompletionStatus_None, pending.Status,
-				"input 2 must remain indexed but unprocessed after terminal execution")
-			t.Logf("    input 2: indexed but not executed; application status: %s", terminalStatus)
+			stop, skipped := inputs[1], inputs[2]
+			require.NotNil(stop.MachineHash)
+			require.NotNil(stop.TxBufferDataBlock)
+			require.Equal(stop.MachineHash, skipped.MachineHash)
+			require.Equal(stop.TxBufferDataBlock, skipped.TxBufferDataBlock)
+			require.Nil(skipped.SnapshotURI)
+			require.Nil(skipped.ExceptionData)
+
+			stopEpoch, err := readEpoch(processCtx, cfg.AppName, stop.EpochIndex)
+			require.NoError(err)
+			terminalProof, err := stopEpoch.StateProof()
+			require.NoError(err)
+			require.Equal(*stop.MachineHash, terminalProof.MachineHash)
+			require.Equal(*stop.TxBufferDataBlock, terminalProof.TxBufferDataBlock)
+			skippedEpoch, err := readEpoch(processCtx, cfg.AppName, skipped.EpochIndex)
+			require.NoError(err)
+			require.True(skippedEpoch.MachineStopped)
+			fixedProof, err := skippedEpoch.StateProof()
+			require.NoError(err)
+			require.Equal(terminalProof, fixedProof)
 		}
 	}()
 
@@ -311,13 +324,17 @@ func runRejectExceptionLifecycleTest(
 		numAccepted*rejectOutputsPerAcceptedInput, rejectOutputsPerAcceptedInput, numAccepted)
 
 	for _, out := range outputsResp.Data {
-		require.NotEqual(uint64(1), out.InputIndex,
-			"output %d should not belong to %s input (index 1)", out.Index, cfg.FailStatus)
+		if terminal {
+			require.Zero(out.InputIndex, "only the first input produces outputs")
+		} else {
+			require.NotEqual(uint64(1), out.InputIndex,
+				"output %d should not belong to %s input (index 1)", out.Index, cfg.FailStatus)
+		}
 	}
 	t.Logf("    %d outputs found, none from the failed input — correct",
 		numAccepted*rejectOutputsPerAcceptedInput)
 
-	t.Log("Checking reports — every completed input keeps its reports...")
+	t.Log("Checking reports from executed inputs...")
 	reportsResp, err := readReports(ctx, cfg.AppName)
 	require.NoError(err, "read reports")
 	processed := uint64(numInputs)

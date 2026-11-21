@@ -572,6 +572,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 				_, fork, machineInst := s.setupAdvance()
 				fork.CompletionStatusReturn = machine.CompletionStatusException
 				fork.ExceptionDataReturn = []byte("guest exception")
+				fork.setExceptionAdvanceProof()
 				fork.CloseError = errors.New("Close error")
 
 				// Close error on fork is logged, not propagated.
@@ -1146,6 +1147,24 @@ var (
 	}
 )
 
+func (s *MachineInstanceSuite) TestAdvanceRejectsSettlingTerminalProof() {
+	inner, fork, instance := s.setupAdvance()
+	fork.CompletionStatusReturn = machine.CompletionStatusHalted
+	fork.StateProofReturn = acceptedStateProof(newHash(3), newHash(1))
+	closeErr := errors.New("fork close failed")
+	fork.CloseError = closeErr
+
+	result, err := instance.Advance(s.T().Context(), nil, 0, 5, false)
+	s.Require().ErrorIs(err, machine.ErrMachineInternal)
+	s.Require().ErrorIs(err, machine.ErrInvalidMachineProof)
+	s.Require().ErrorIs(err, closeErr)
+	s.Require().Nil(result)
+	s.Require().Same(inner, instance.runtime)
+	s.Require().Equal(uint64(5), instance.ProcessedInputs())
+	s.Require().Equal(int64(1), fork.CloseCalls.Load())
+	s.Require().Zero(inner.CloseCalls.Load())
+}
+
 func (s *MachineInstanceSuite) setupAdvance() (*MockRollupsMachine, *MockRollupsMachine, *MachineInstanceImpl) {
 	app := &model.Application{
 		ExecutionParameters: model.ExecutionParameters{
@@ -1380,6 +1399,20 @@ func (m *MockRollupsMachine) Fork(ctx context.Context) (machine.Machine, error) 
 func (m *MockRollupsMachine) Hash(_ context.Context) (machine.Hash, error) {
 	m.HashCalls.Add(1)
 	return m.HashReturn, m.HashError
+}
+
+func (m *MockRollupsMachine) setExceptionAdvanceProof() {
+	pre := m.StateProofReturn
+	post := acceptedStateProof(newHash(3), newHash(1))
+	post.HtifTohostProof.DataBlock[20] = byte(machine.ManualYieldReasonException)
+	firstProof := true
+	m.StateProofFunc = func(context.Context) (*machine.StateProof, error) {
+		if firstProof {
+			firstProof = false
+			return pre, nil
+		}
+		return post, nil
+	}
 }
 
 func (m *MockRollupsMachine) StateProof(ctx context.Context) (*machine.StateProof, error) {
