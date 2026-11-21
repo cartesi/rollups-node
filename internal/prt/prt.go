@@ -25,6 +25,7 @@ import (
 
 type prtRepository interface {
 	MarkAssessedPRTCorrupted(context.Context, repository.DeploymentAssessment, string) error
+	disputeInputReader
 	repository.DeliveryRepository
 	StoreDisputeDeploymentVerification(context.Context, repository.DisputeDeploymentVerification) error
 	GetDeploymentCompletionState(context.Context, repository.DeploymentIdentity, uint64) (*repository.DeploymentCompletionState, error)

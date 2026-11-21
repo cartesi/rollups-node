@@ -321,7 +321,7 @@ func (s *delivery) planEpochAction(
 	}
 	var call plannedAction
 	if kind == joinTournament {
-		call, err = s.joinCall(ctx, app, epoch, snap)
+		call, err = s.joinCall(ctx, app, epoch, snap, facts)
 	} else {
 		data, e := consensusActionData(epoch, kind)
 		if e != nil {
@@ -460,7 +460,7 @@ func (s *delivery) readApplicationLinks(ctx context.Context, app *model.Applicat
 }
 
 func (s *delivery) joinCall(
-	ctx context.Context, app *model.Application, epoch *model.Epoch, snap txsender.BlockRef,
+	ctx context.Context, app *model.Application, epoch *model.Epoch, snap, facts txsender.BlockRef,
 ) (plannedAction, error) {
 	target := *epoch.TournamentAddress
 	code, err := s.deliveryBackend.Code(ctx, target, snap)
@@ -489,7 +489,15 @@ func (s *delivery) joinCall(
 		}
 		return plannedAction{}, nil
 	}
-	descriptor, err := adapter.Descriptor(opts)
+	if facts.Hash != (common.Hash{}) && facts.Number < epoch.LastBlock {
+		return plannedAction{}, fmt.Errorf("root join seal block %d is after policy block %d hash %s (action block %d hash %s): %w",
+			epoch.LastBlock, facts.Number, facts.Hash, snap.Number, snap.Hash, txsender.ErrInconclusive)
+	}
+	if err := checkPublicationPair(facts, snap); err != nil {
+		return plannedAction{}, fmt.Errorf("verify root join policy ancestry: %w", err)
+	}
+	policyOpts := pinnedCallOpts(withLiveBlock(ctx, facts.Number, facts.Hash), facts.Number)
+	descriptor, err := adapter.Descriptor(policyOpts)
 	if err != nil {
 		return plannedAction{}, err
 	}
@@ -520,7 +528,16 @@ func (s *delivery) joinCall(
 		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target, deadline: deadline,
 			reason: "tournament no longer accepts joins"}
 	}
-	bond, err := adapter.BondValue(opts)
+	initialHash, err := s.localEpochStart(ctx, app, epoch)
+	if err != nil {
+		return plannedAction{}, err
+	}
+	if descriptor.InitialHash != initialHash {
+		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target, deadline: deadline,
+			reason: fmt.Sprintf("root initial hash %s differs from verified epoch start %s", descriptor.InitialHash, initialHash),
+			cause:  errProtocolWait}
+	}
+	bond, err := adapter.BondValue(policyOpts)
 	if err != nil {
 		return plannedAction{}, err
 	}
@@ -534,6 +551,25 @@ func (s *delivery) joinCall(
 	call := s.call(app, epoch.Index, joinTournament, target, data, bond, deadline)
 	call.Key.Commitment = *epoch.Commitment
 	return call, nil
+}
+
+// localEpochStart uses the last verified input boundary, which also covers an
+// empty preceding epoch. An unverified or unprocessed boundary cannot authorize a join.
+func (s *delivery) localEpochStart(ctx context.Context, app *model.Application, epoch *model.Epoch) (common.Hash, error) {
+	if epoch.InputIndexLowerBound == 0 {
+		return app.TemplateHash, nil
+	}
+	priorIndex := epoch.InputIndexLowerBound - 1
+	prior, err := s.repository.GetInput(ctx, app.IApplicationAddress.Hex(), priorIndex)
+	if err != nil {
+		return common.Hash{}, fmt.Errorf("read initial machine state for epoch %d: %w", epoch.Index, err)
+	}
+	if prior == nil || prior.EpochApplicationID != app.ID || prior.Index != priorIndex ||
+		prior.EpochIndex >= epoch.Index || prior.MachineHash == nil ||
+		(prior.Status != model.InputCompletionStatus_Accepted && prior.Status != model.InputCompletionStatus_Rejected) {
+		return common.Hash{}, fmt.Errorf("%w: epoch %d has no verified preceding input boundary", txsender.ErrInconclusive, epoch.Index)
+	}
+	return *prior.MachineHash, nil
 }
 
 func joinData(epoch *model.Epoch) ([]byte, error) {

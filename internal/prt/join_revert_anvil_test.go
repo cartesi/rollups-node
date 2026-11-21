@@ -81,7 +81,7 @@ func TestAnvilIncludedJoinReplansFromChain(t *testing.T) {
 
 	f := newDeliveryFixture(t)
 	f.app.IApplicationAddress, f.app.IConsensusAddress = addresses.AppContractAddress, addresses.DaveConsensusAddress
-	f.app.LastTournamentCheckBlock = 0
+	f.app.LastTournamentCheckBlock, f.app.TemplateHash = 0, salt
 	f.epoch.Index, f.epoch.LastBlock = sealed.EpochNumber, deployed.BlockNumber.Uint64()
 	f.epoch.InputIndexLowerBound, f.epoch.InputIndexUpperBound = sealed.InputIndexLowerBound, sealed.InputIndexUpperBound
 	f.epoch.TournamentAddress = &sealed.Tournament

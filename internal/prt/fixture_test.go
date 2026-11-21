@@ -57,6 +57,12 @@ func (m *prtRepositoryMock) GetApplication(ctx context.Context, address string) 
 	return app, args.Error(1)
 }
 
+func (m *prtRepositoryMock) GetInput(ctx context.Context, address string, index uint64) (*model.Input, error) {
+	args := m.Called(ctx, address, index)
+	input, _ := args.Get(0).(*model.Input)
+	return input, args.Error(1)
+}
+
 func (m *prtRepositoryMock) GetEpochCompletionState(
 	ctx context.Context, address string, index uint64,
 ) (*repository.EpochCompletionState, error) {

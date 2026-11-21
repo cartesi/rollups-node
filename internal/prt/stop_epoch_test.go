@@ -48,6 +48,7 @@ func TestStoppedEpochJoinsButCannotSettle(t *testing.T) {
 				f.snapshot(view)
 				if action == joinTournament && !suffix {
 					deliveryJoinAdapter(f, f.epoch, 50)
+					f.d.observedFacts = observerFacts(100)
 				}
 				call, err := f.d.planAction(t.Context(), f.app, action, f.block, observerFacts(100))
 				if action == joinTournament && !suffix {
