@@ -115,7 +115,8 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 		r.NoError(descriptorErr)
 		closeBlock := descriptor.StartInstant + descriptor.Allowance
 		r.GreaterOrEqual(closeBlock, descriptor.StartInstant)
-		expected := make([]ExpectedLog, 1, 11)
+		var firstRivalInfo ExpectedLog
+		expected := make([]ExpectedLog, 1, 14)
 		expected[0] = anvilBlockOutOfRangeAllowlist
 		for _, name := range []string{nameA, nameB} {
 			for _, source := range []string{prtStoredClockSource, prtPinnedClockSource, prtCommittedClockSource} {
@@ -124,8 +125,19 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 				report.Required = false
 				expected = append(expected, report)
 			}
+			joinIdentity := fmt.Sprintf("condition=prt_different_final_state_joined "+
+				"application=%s address=%s epoch_index=%d root_tournament=%s",
+				name, app.IApplicationAddress.Hex(), target.Index, target.TournamentAddress.Hex())
 			identity := regexp.QuoteMeta(name)
-			expected = append(expected, ExpectedLog{
+			rivalInfo := ExpectedLog{
+				Pattern: regexp.MustCompile("(?i)" + regexp.QuoteMeta(joinIdentity) +
+					".*" + regexp.QuoteMeta("joined_final_state="+winner.Hex())),
+				Level: LevelInfo, ExactlyOnce: true, Reason: "the committed join has a different final state",
+			}
+			if name == nameA {
+				firstRivalInfo = rivalInfo
+			}
+			expected = append(expected, rivalInfo, ExpectedLog{
 				Pattern: regexp.MustCompile("marking application as diverged.*application=" + identity + ".*" + regexp.QuoteMeta(cause)),
 				Level:   LevelError, Required: true, Reason: "this target's external winner has the fixture's false final state",
 			}, ExpectedLog{
@@ -134,6 +146,20 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 			})
 		}
 		s.SetExpectedLogs(t, expected...)
+		beforeClose := ExpectedLog{
+			Pattern: regexp.MustCompile(regexp.QuoteMeta("The guardian must foreclose before the accept if the node does not join.") +
+				".*" + regexp.QuoteMeta("condition=prt_rival_without_node_join application="+nameA) +
+				".*" + regexp.QuoteMeta(fmt.Sprintf("join_close_block=%d", closeBlock))),
+			Level: LevelWarn, ExactlyOnce: true,
+			Reason: "the rival is joined before the window closes, with the node's commitment absent",
+		}
+		requirePrtProtectionLogs(ctx, t, &s.LogChecker, beforeClose)
+		_, matches, scanErr := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{firstRivalInfo})
+		r.NoError(scanErr)
+		r.Equal([]int{1}, matches, "the rival INFO already reached the log before the root can finish")
+		open, readErr := root.TournamentStanding(&bind.CallOpts{Context: ctx})
+		r.NoError(readErr)
+		r.True(open.AcceptsJoins)
 	}
 	_, err = mineForTournamentTimeout(ctx, s.ethClient, *target.TournamentAddress)
 	r.NoError(err)

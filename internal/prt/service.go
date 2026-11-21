@@ -32,7 +32,9 @@ type CreateInfo struct {
 }
 
 type Service struct {
-	protectionNotices       map[int64]map[protectionNoticeKey]protectionNotice
+	reportedRivalJoins      map[rivalRoot]map[common.Hash]struct{}             // Owned by the observer.
+	warnedRivalWithoutJoin  map[rivalRoot]struct{}                             // Owned by the observer.
+	protectionNotices       map[int64]map[protectionNoticeKey]protectionNotice // Owned by the observer.
 	deployments             deploymentCache
 	observationHardWarnedAt time.Time
 	service.TickServiceTemplate
@@ -323,7 +325,7 @@ func (s *Service) drainForeclosedClaims(
 	// Reconcile accepted results and compare final-state evidence without
 	// sending transactions. Incomplete evidence stops these comparisons,
 	// but does not stop independent foreclosure exits below.
-	deferActions, err := s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, mostRecentBlock)
+	deferActions, err := s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, mostRecentBlock, nil)
 	if err != nil {
 		// A divergence detected here marks the app DIVERGED and returns the
 		// reason; propagate it like the normal validation path does.

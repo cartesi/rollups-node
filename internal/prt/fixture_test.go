@@ -576,7 +576,7 @@ func observeEpochsForTest(ctx context.Context, s *Service, app *model.Applicatio
 	if app.IsForeclosed() {
 		return true, s.drainForeclosedClaims(ctx, app, epochs, consensus, head)
 	}
-	return s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, head)
+	return s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, head, nil)
 }
 
 func (s *delivery) observeWindow(ctx context.Context, app *model.Application, epochs []*model.Epoch,

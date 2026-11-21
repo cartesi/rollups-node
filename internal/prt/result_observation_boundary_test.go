@@ -68,7 +68,9 @@ func TestResultWritesWaitForTournamentObservation(t *testing.T) {
 			// configured result has become durable.
 			f.epochs(epoch)
 			f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), tournament.Address.Hex()).
-				Return(tournament, nil).Once()
+				Return(tournament, nil).Twice()
+			f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
+				Return([]*model.Commitment{{Commitment: winner, FinalStateHash: *epoch.MachineHash}}, uint64(1), nil).Once()
 			f.expectResultBoundarySnapshot(epoch, observed, 99)
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(99), epoch)
 			require.NoError(t, f.s.delivery.observeApplication(t.Context(), f.app, observerFacts(99)))
@@ -165,9 +167,13 @@ func (f *observerCheckpointFixture) expectResultBoundaryWindowForState(
 	address := tournament.Address.Hex()
 	commitment := &model.Commitment{ApplicationID: f.app.ID, EpochIndex: epoch.Index, TournamentAddress: tournament.Address,
 		Commitment: standing.Candidate, FinalStateHash: finalState, BlockNumber: 20}
+	commitmentReads := 1
+	if epoch.Status == model.EpochStatus_ClaimComputed {
+		commitmentReads++
+	}
 	f.repo.On("ListCommitments", mock.Anything, f.app.Name,
 		repository.CommitmentFilter{EpochIndex: &epoch.Index, TournamentAddress: &address}, repository.Pagination{}, false).
-		Return([]*model.Commitment{commitment}, uint64(1), nil).Once()
+		Return([]*model.Commitment{commitment}, uint64(1), nil).Times(commitmentReads)
 	f.repo.On("ListMatches", mock.Anything, f.app.Name,
 		repository.MatchFilter{EpochIndex: &epoch.Index, TournamentAddress: &address}, repository.Pagination{}, false).
 		Return([]*model.Match{}, uint64(0), nil).Once()
@@ -214,7 +220,7 @@ func TestAcceptanceWaitsForTournamentObservation(t *testing.T) {
 	repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, epoch.Index, epoch.ClaimTransactionHash).
 		Run(func(mock.Arguments) { writeCoverage = append(writeCoverage, app.LastTournamentCheckBlock) }).Return(nil).Once()
 
-	deferActions, err := s.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{epoch}, consensus, 100)
+	deferActions, err := s.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{epoch}, consensus, 100, nil)
 	require.NoError(t, err)
 	require.True(t, deferActions, "the acceptance receipt is newer than the published tournament window")
 	require.Empty(t, writeCoverage)
@@ -222,7 +228,7 @@ func TestAcceptanceWaitsForTournamentObservation(t *testing.T) {
 
 	app.LastTournamentCheckBlock = 100
 	tournament.Snapshot.AsOfBlock = 100
-	deferActions, err = s.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{epoch}, consensus, 100)
+	deferActions, err = s.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{epoch}, consensus, 100, nil)
 	require.NoError(t, err)
 	require.False(t, deferActions)
 	require.Equal(t, []uint64{100}, writeCoverage)

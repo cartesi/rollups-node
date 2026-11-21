@@ -87,6 +87,9 @@ func TestIncompleteTournamentEventsRetryTheSameIntervalAndKeepPersistentAlarm(t 
 				Return(CommitmentStanding{Joined: true, FinalState: *f.epoch.MachineHash}, nil).Once()
 			checkpoint := &observerCheckpointFixture{t: t, repo: f.repo.prtRepositoryMock, app: f.app}
 			checkpoint.emptyParticipants(f.epoch, root.Address)
+			f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
+				Return([]*model.Commitment{{Commitment: *f.epoch.Commitment, FinalStateHash: *f.epoch.MachineHash}},
+					uint64(1), nil).Once()
 			ready := f.d.Ready()
 			require.True(t, ready)
 			for head := uint64(101); head <= 106; head++ {

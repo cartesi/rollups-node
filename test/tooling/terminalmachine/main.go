@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/pkg/emulator"
 )
 
@@ -144,6 +145,12 @@ func runUnexpectedYield(args []string) error {
 		return fmt.Errorf("write guest program: %w", err)
 	}
 
+	// PRT must settle the initial empty epoch before it can seal the stop epoch.
+	root := merkle.CreatePostContext()[merkle.TREE_DEPTH]
+	if err := machine.WriteMemory(txBufferStart, root[:]); err != nil {
+		return fmt.Errorf("write initial outputs root: %w", err)
+	}
+
 	request := htifYieldDevice<<56 |
 		uint64(emulator.YieldManual)<<48 |
 		unexpectedYieldReason<<32 |
@@ -157,7 +164,7 @@ func runUnexpectedYield(args []string) error {
 		{emulator.REG_HTIF_TOHOST_DEV, htifYieldDevice},
 		{emulator.REG_HTIF_TOHOST_CMD, uint64(emulator.YieldManual)},
 		{emulator.REG_HTIF_TOHOST_REASON, uint64(emulator.ManualYieldReasonAccepted)},
-		{emulator.REG_HTIF_TOHOST_DATA, 0},
+		{emulator.REG_HTIF_TOHOST_DATA, outputsRootSize},
 	}
 	for _, register := range registers {
 		if err := machine.WriteReg(register.id, register.value); err != nil {

@@ -104,7 +104,7 @@ func TestPRTForeclosureOldRecoverableRootAcceptsLaterReceipt(t *testing.T) {
 				f.expectReceipt()
 				f.expectAcceptance()
 
-				deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 120)
+				deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 120, nil)
 
 				require.NoError(t, err)
 				require.False(t, deferred, "the terminal result at block 90 covers acceptance at block 100 before foreclosure at block 105")
@@ -536,7 +536,7 @@ func TestPRTForeclosurePendingRootPreservesLaterResult(t *testing.T) {
 		repository.EpochFilter{HasTournament: new(true), Status: model.NonTerminalEpochStatuses()},
 		repository.Pagination{}, false).Return([]*model.Epoch{}, uint64(0), nil).Maybe()
 
-	deferred, err := s.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{earlier, later}, nil, 100)
+	deferred, err := s.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{earlier, later}, nil, 100, nil)
 
 	require.NoError(t, err)
 	require.False(t, deferred)

@@ -451,6 +451,14 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 	s.Require().NoError(err)
 	f := newTerminalPrefixFixture(s.ctx, s.T())
 	terminal := f.waitInput(s.appName, 1, model.InputCompletionStatus_MachineHalted)
+	for i := range uint64(2) {
+		index, _, err := sendInput(s.ctx, s.appName, "input after terminal state")
+		s.Require().NoError(err)
+		s.Require().Equal(i+2, index)
+		skipped := f.waitInput(s.appName, index, model.InputCompletionStatus_NotExecuted)
+		s.Require().Equal(terminal.EpochIndex, skipped.EpochIndex)
+		s.Require().Equal(terminal.MachineHash, skipped.MachineHash)
+	}
 	computed := f.validateEarlier(s.appName, earlier, terminal)
 	s.Require().Equal(uint64(1), computed.Index, "exercise a nonempty earlier PRT epoch")
 	f.closeExecution()
@@ -460,15 +468,19 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 	_, err = mineForTournamentTimeout(s.ctx, s.ethClient, root1.Address)
 	s.Require().NoError(err)
 	f.acceptClaim(s.appName, 1)
+	root := s.waitForRecoveryFixtureCommitment(repo, cfg.BlockchainDefaultBlock, terminal.EpochIndex)
 	stopped, err := repo.GetEpoch(s.ctx, s.appName, terminal.EpochIndex)
 	s.Require().NoError(err)
+	s.Require().NotNil(stopped.Commitment)
+	s.Require().Equal(root.Address, *stopped.TournamentAddress)
+	s.Require().True(stopped.MachineStopped)
+	s.Require().False(stopped.Settles())
 	s.Require().Nil(stopped.ClaimTransactionHash)
-	app, err = repo.GetApplication(s.ctx, s.appName)
-	s.Require().NoError(err)
-	s.Require().NotNil(app.Reason)
-	root, closeBlock := prtProtectionEnd(s.ctx, s.T(), s.ethClient, app.IConsensusAddress, terminal.EpochIndex)
-	requirePrtProtectionLogs(s.ctx, s.T(), &s.LogChecker, prtProtectionStopLog(s.appName, app.IApplicationAddress,
-		terminal.EpochIndex, root, closeBlock, *app.Reason, prtPinnedClockSource))
+	s.Require().Equal(uint64(3), stopped.InputIndexUpperBound-stopped.InputIndexLowerBound)
+	address, closeBlock := prtProtectionEnd(s.ctx, s.T(), s.ethClient, app.IConsensusAddress, terminal.EpochIndex)
+	s.Require().Equal(root.Address, address)
+	s.Require().Equal(closeBlock, root.StartInstant+root.Allowance)
+
 }
 
 // Process a malformed accepted yield in the open epoch before validating the
