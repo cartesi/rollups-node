@@ -19,6 +19,15 @@ func (s *Service) tournamentEventBatch(
 	ctx context.Context, app *Application, epoch *Epoch, tournament *Tournament,
 	adapter TournamentAdapter, events *TournamentEvents, block uint64, parent *Match,
 ) (*repository.TournamentEventBatch, error) {
+	return s.projectTournamentWindow(ctx, app, epoch, tournament, adapter, events, block, parent, nil)
+}
+
+// prefix limits participant seeds when projecting provisional data. The observer
+// may commit another interval between reading its cursor and these rows.
+func (s *Service) projectTournamentWindow(
+	ctx context.Context, app *Application, epoch *Epoch, tournament *Tournament, adapter TournamentAdapter,
+	events *TournamentEvents, block uint64, parent *Match, prefix *uint64,
+) (*repository.TournamentEventBatch, error) {
 	address := tournament.Address.Hex()
 	commitments, _, err := s.repository.ListCommitments(ctx, app.Name,
 		repository.CommitmentFilter{EpochIndex: &epoch.Index, TournamentAddress: &address}, repository.Pagination{}, false)
@@ -32,15 +41,31 @@ func (s *Service) tournamentEventBatch(
 	}
 	commitmentByHash := make(map[common.Hash]*Commitment, len(commitments)+len(events.CommitmentJoined))
 	for _, stored := range commitments {
+		if prefix != nil && stored.BlockNumber > *prefix {
+			continue
+		}
 		projection := *stored
 		commitmentByHash[stored.Commitment] = &projection
 	}
 	matchByHash := make(map[common.Hash]*Match, len(matches)+len(events.MatchCreated))
 	unchangedDeletedMatches := make(map[common.Hash]bool, len(matches))
 	for _, stored := range matches {
+		if prefix != nil && stored.BlockNumber > *prefix {
+			continue
+		}
 		projection := *stored
+		if prefix != nil {
+			if projection.LeafSeal != nil && projection.LeafSeal.BlockNumber > *prefix {
+				projection.LeafSeal = nil
+			}
+			if projection.DeletionBlockNumber > *prefix {
+				projection.DeletionBlockNumber = 0
+				projection.DeletionTxHash, projection.DeletionLogIndex = nil, nil
+				projection.DeletionReason, projection.Winner = MatchDeletionReason_NOT_DELETED, WinnerCommitment_NONE
+			}
+		}
 		matchByHash[stored.IDHash] = &projection
-		if deletedMatchObservationComplete(stored, tournament.Snapshot.AsOfBlock, block) {
+		if deletedMatchObservationComplete(&projection, tournament.Snapshot.AsOfBlock, block) {
 			unchangedDeletedMatches[stored.IDHash] = true
 		}
 	}

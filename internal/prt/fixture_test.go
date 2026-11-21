@@ -9,6 +9,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/cartesi/rollups-node/pkg/service"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -29,6 +30,7 @@ type prtRepositoryMock struct {
 	eventCounts          map[common.Address]repository.TournamentEventCounts
 	eventCountError      error
 	eventCountRead       func(int64, uint64, common.Address, uint64)
+	bondRecoveryRead     func(int64, uint64, common.Address, uint64) (bool, error)
 	deploymentMu         sync.Mutex
 	verificationRows     map[int64]*model.ApplicationVerification
 	measuredIdentity     []byte
@@ -49,6 +51,15 @@ func (m *prtRepositoryMock) GetTournamentEventCounts(
 		m.eventCountRead(appID, epoch, tournament, through)
 	}
 	return m.eventCounts[tournament], m.eventCountError
+}
+
+func (m *prtRepositoryMock) HasTournamentBondRecovered(
+	_ context.Context, appID int64, epoch uint64, tournament common.Address, through uint64,
+) (bool, error) {
+	if m.bondRecoveryRead == nil {
+		return false, nil
+	}
+	return m.bondRecoveryRead(appID, epoch, tournament, through)
 }
 
 func (m *prtRepositoryMock) GetApplication(ctx context.Context, address string) (*model.Application, error) {
@@ -514,6 +525,14 @@ type tournamentAdapterMock struct {
 }
 
 var _ TournamentAdapter = (*tournamentAdapterMock)(nil)
+
+func (m *tournamentAdapterMock) ChildCreatedAt(
+	ctx context.Context, block txsender.BlockRef, match common.Hash,
+) ([]*itournament.ITournamentNewInnerTournament, error) {
+	args := m.Called(ctx, block, match)
+	events, _ := args.Get(0).([]*itournament.ITournamentNewInnerTournament)
+	return events, args.Error(1)
+}
 
 func (m *tournamentAdapterMock) RetrieveAllEvents(ctx context.Context, query TournamentEventQuery) (*TournamentEvents, error) {
 	args := m.Called(ctx, query)

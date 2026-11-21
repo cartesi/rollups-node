@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -45,19 +46,36 @@ type discoveryCall struct {
 
 type discoveryRPC struct {
 	segmentedTournamentLogs
-	abi          *abi.ABI
-	head         uint64
-	counts       map[string]func(uint64) *big.Int
-	outputs      map[string][]any
-	recoveredAt  uint64
-	callError    error
-	calls        []discoveryCall
-	changedBlock *uint64
-	readHeaders  map[uint64]uint
+	abi               *abi.ABI
+	head              uint64
+	counts            map[string]func(uint64) *big.Int
+	outputs           map[string][]any
+	recoveredAt       uint64
+	callError         error
+	calls             []discoveryCall
+	changedBlock      *uint64
+	otherBranch       *uint64
+	unavailableHeader *uint64
+	readHeaders       map[uint64]uint
+}
+
+var discoveryHeaders struct {
+	sync.Mutex
+	chain []*types.Header
 }
 
 func discoveryHeader(number uint64) *types.Header {
-	return &types.Header{Number: new(big.Int).SetUint64(number), Difficulty: new(big.Int)}
+	discoveryHeaders.Lock()
+	defer discoveryHeaders.Unlock()
+	for uint64(len(discoveryHeaders.chain)) <= number {
+		height := uint64(len(discoveryHeaders.chain))
+		header := &types.Header{Number: new(big.Int).SetUint64(height), Difficulty: new(big.Int)}
+		if height != 0 {
+			header.ParentHash = discoveryHeaders.chain[height-1].Hash()
+		}
+		discoveryHeaders.chain = append(discoveryHeaders.chain, header)
+	}
+	return types.CopyHeader(discoveryHeaders.chain[number])
 }
 
 func (s *discoveryRPC) GetBlockByNumber(
@@ -70,8 +88,12 @@ func (s *discoveryRPC) GetBlockByNumber(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.readHeaders[number]++
+	if s.unavailableHeader != nil && *s.unavailableHeader == number {
+		return nil, errors.New("historical header is temporarily unavailable")
+	}
 	header := discoveryHeader(number)
-	if s.changedBlock != nil && *s.changedBlock == number && s.readHeaders[number] > 1 {
+	if s.changedBlock != nil && *s.changedBlock == number && s.readHeaders[number] > 1 ||
+		s.otherBranch != nil && *s.otherBranch == number {
 		header.Extra = []byte{1}
 	}
 	s.numbers[header.Hash()] = number
@@ -241,11 +263,11 @@ func TestTournamentDiscoveryContinuesCountedMovesAndOwnRecovery(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, [][2]uint64{{block, block}}, source.queries)
 			require.NoError(t, validateTournamentEventCounts(before, current, events))
-			beforeBond, afterBond := model.BondDispositionTournamentRunning, model.BondDispositionTournamentRunning
+			afterBond := model.BondDispositionTournamentRunning
 			if recovery {
-				beforeBond, afterBond = model.BondDispositionRecoverable, model.BondDispositionRecovered
+				afterBond = model.BondDispositionRecovered
 			}
-			require.NoError(t, validateTournamentFinancialEvents(beforeBond, afterBond, events))
+			require.NoError(t, validateTournamentFinancialEvents(false, afterBond, events))
 			for _, call := range source.calls {
 				want := testAdvancedCounterMethod
 				if recovery {
@@ -353,6 +375,7 @@ func TestCounterDiscoveryCommitsOnlyCompleteServiceInterval(t *testing.T) {
 			epoch := checkpointEpoch(0, "0x1234")
 			address := *epoch.TournamentAddress
 			adapter, source := newDiscoveryAdapter(t, address)
+			f.s.client = adapter.(*ITournamentAdapterImpl).client
 			source.head = 100
 			source.counts[testJoinedCounterMethod] = stepCount(51, 0, 1)
 			source.outputs["tournamentDescriptor"] = []any{itournament.ITournamentTournamentDescriptor{
@@ -400,7 +423,8 @@ func TestCounterDiscoveryCommitsOnlyCompleteServiceInterval(t *testing.T) {
 							len(batches[0].Commitments) == 1 && len(batches[0].StandingChanges) == 1
 					}), uint64(100)).Return(nil).Once()
 			}
-			err = f.s.observeTournamentState(t.Context(), f.app, []*model.Epoch{epoch}, f.consensus, observerFacts(100))
+			head := txsender.BlockRef{Number: 100, Hash: discoveryHeader(100).Hash()}
+			err = f.s.observeTournamentState(t.Context(), f.app, []*model.Epoch{epoch}, f.consensus, head)
 			if missing == testCompleteInterval {
 				require.NoError(t, err)
 			} else {
@@ -413,4 +437,135 @@ func TestCounterDiscoveryCommitsOnlyCompleteServiceInterval(t *testing.T) {
 			require.True(t, slices.Contains(source.calls, discoveryCall{testJoinedCounterMethod, 51}))
 		})
 	}
+}
+
+func TestTournamentWindowRejectsIndividuallyStableHeadersFromDifferentBranches(t *testing.T) {
+	adapter, source := newDiscoveryAdapter(t, common.HexToAddress("0x99"))
+	other := uint64(9)
+	source.otherBranch = &other
+	source.head = 10
+	foreign := discoveryHeader(other)
+	foreign.Extra = []byte{1}
+	window := tournamentEventWindow{
+		client: adapter.(*ITournamentAdapterImpl).client,
+		hashes: map[uint64]common.Hash{9: foreign.Hash(), 10: discoveryHeader(10).Hash()},
+	}
+	require.ErrorIs(t, window.recheck(t.Context()), txsender.ErrInconclusive)
+}
+
+func TestDisputeOriginsReuseProvenBranchesOfTheSameHead(t *testing.T) {
+	adapter, source := newDiscoveryAdapter(t, common.HexToAddress("0x99"))
+	s := &Service{client: adapter.(*ITournamentAdapterImpl).client}
+	ref := func(number uint64) txsender.BlockRef {
+		return txsender.BlockRef{Number: number, Hash: discoveryHeader(number).Hash()}
+	}
+	require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(15), ref(20)))
+	require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(17), ref(20)))
+	require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(11), ref(20)))
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	require.Equal(t, uint(1), source.readHeaders[20], "a second origin at the same head reuses verified headers")
+	require.Equal(t, uint(1), source.readHeaders[17])
+	require.Equal(t, uint(1), source.readHeaders[11])
+}
+
+func TestDisputeOriginCacheKeepsPolicyAndActionAcrossHeads(t *testing.T) {
+	adapter, source := newDiscoveryAdapter(t, common.HexToAddress("0x99"))
+	s := &Service{client: adapter.(*ITournamentAdapterImpl).client}
+	ref := func(n uint64) txsender.BlockRef {
+		return txsender.BlockRef{Number: n, Hash: discoveryHeader(n).Hash()}
+	}
+	require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(1), ref(200)))
+	require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(5), ref(180)))
+	for origin := uint64(1); origin <= 150; origin++ {
+		require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(origin), ref(201)))
+		require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(origin+4), ref(181)))
+	}
+	source.mu.Lock()
+	require.Equal(t, uint(1), source.readHeaders[50], "the policy head shares the already verified ancestry")
+	source.mu.Unlock()
+	wrong := ref(3)
+	wrong.Hash[0] ^= 1
+	require.ErrorIs(t, s.verifyDisputeOrigin(t.Context(), wrong, ref(201)), txsender.ErrInconclusive)
+}
+
+func TestDisputeOriginCacheResumesPartialProofOnNextHead(t *testing.T) {
+	adapter, source := newDiscoveryAdapter(t, common.HexToAddress("0x99"))
+	s := &Service{client: adapter.(*ITournamentAdapterImpl).client}
+	ref := func(n uint64) txsender.BlockRef {
+		return txsender.BlockRef{Number: n, Hash: discoveryHeader(n).Hash()}
+	}
+	source.mu.Lock()
+	source.unavailableHeader = new(uint64(73))
+	source.mu.Unlock()
+	require.ErrorContains(t, s.verifyDisputeOrigin(t.Context(), ref(1), ref(200)), "temporarily unavailable")
+	source.mu.Lock()
+	source.unavailableHeader = nil
+	source.mu.Unlock()
+	require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(1), ref(201)))
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	require.Equal(t, uint(1), source.readHeaders[180], "the next head extends the verified part of the first chain")
+	require.Equal(t, uint(2), source.readHeaders[73])
+}
+
+func TestDisputeHeaderCacheRotatesAndKeepsVerifiedOrigin(t *testing.T) {
+	old := txsender.BlockRef{Number: 1, Hash: common.HexToHash("0x10")}
+	latest := txsender.BlockRef{Number: old.Number + disputeHeaderCacheLimit, Hash: common.HexToHash("0x20")}
+	branch := disputeBranch{head: latest, tail: old}
+	branch.remember(old.Number, old.Hash)
+	branch.remember(latest.Number, latest.Hash)
+	branch.remember(old.Number, old.Hash)
+	got, present := branch.known(latest.Number)
+	require.True(t, present)
+	require.Equal(t, latest.Hash, got)
+	_, present = branch.known(old.Number)
+	require.False(t, present)
+	branch.rememberOrigin(old)
+	got, present = branch.known(old.Number)
+	require.True(t, present)
+	require.Equal(t, old.Hash, got)
+}
+
+func TestDisputeOriginCacheResumesInterruptedExtension(t *testing.T) {
+	adapter, source := newDiscoveryAdapter(t, common.HexToAddress("0x99"))
+	s := &Service{client: adapter.(*ITournamentAdapterImpl).client}
+	ref := func(n uint64) txsender.BlockRef {
+		return txsender.BlockRef{Number: n, Hash: discoveryHeader(n).Hash()}
+	}
+	require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(1), ref(30)))
+	source.mu.Lock()
+	source.unavailableHeader = new(uint64(73))
+	source.mu.Unlock()
+	require.ErrorContains(t, s.verifyDisputeOrigin(t.Context(), ref(1), ref(200)), "temporarily unavailable")
+	source.mu.Lock()
+	source.unavailableHeader = nil
+	source.mu.Unlock()
+	require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(1), ref(201)))
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	require.Equal(t, uint(1), source.readHeaders[180], "resume the already checked suffix of the failed extension")
+	require.Equal(t, uint(1), source.readHeaders[1], "keep the old origin after confirming the join")
+}
+
+func TestDisputeOriginCacheKeepsVerifiedPrefixAfterOneBlockReorg(t *testing.T) {
+	adapter, source := newDiscoveryAdapter(t, common.HexToAddress("0x99"))
+	s := &Service{client: adapter.(*ITournamentAdapterImpl).client}
+	ref := func(n uint64) txsender.BlockRef {
+		return txsender.BlockRef{Number: n, Hash: discoveryHeader(n).Hash()}
+	}
+	initial := ref(500)
+	require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(1), initial))
+	require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(1), ref(490)))
+	source.mu.Lock()
+	require.EqualValues(t, 1, source.readHeaders[490], "a lagging head on the same branch reuses the prefix")
+	source.otherBranch = &initial.Number
+	source.mu.Unlock()
+	replaced := discoveryHeader(500)
+	replaced.Extra = []byte{1}
+	require.NoError(t, s.verifyDisputeOrigin(t.Context(), ref(1), txsender.BlockRef{Number: 500, Hash: replaced.Hash()}))
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	require.EqualValues(t, 1, source.readHeaders[1], "a shallow reorg must not re-read old history")
+	require.EqualValues(t, 2, source.readHeaders[500])
 }

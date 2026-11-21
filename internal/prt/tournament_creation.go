@@ -46,6 +46,7 @@ func childTournamentCreation(t *model.Tournament, parent *model.Match,
 	return &TournamentCreation{Address: event.ChildTournament, Descriptor: d, BondValue: bond,
 		ContestedFinalStateOne: new(common.Hash(event.ContestedFinalStateOne)),
 		ContestedFinalStateTwo: new(common.Hash(event.ContestedFinalStateTwo)),
+		BlockHash:              event.Raw.BlockHash,
 		Event: model.TournamentCreationEvent{BlockNumber: event.Raw.BlockNumber, TxHash: event.Raw.TxHash,
 			LogIndex: uint64(event.Raw.Index)}}, nil
 }

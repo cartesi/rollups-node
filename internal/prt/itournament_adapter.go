@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 
 	"github.com/ethereum/go-ethereum"
@@ -468,6 +469,33 @@ func (a *ITournamentAdapterImpl) retrieveEventsAtBlocks(ctx context.Context, blo
 		}
 	}
 	return events, nil
+}
+
+func (a *ITournamentAdapterImpl) ChildCreatedAt(
+	ctx context.Context, block txsender.BlockRef, match common.Hash,
+) ([]*itournament.ITournamentNewInnerTournament, error) {
+	contract, err := itournament.ITournamentMetaData.GetAbi()
+	if err != nil {
+		return nil, err
+	}
+	topic := contract.Events["NewInnerTournament"].ID
+	logs, err := a.client.FilterLogs(ctx, ethereum.FilterQuery{BlockHash: &block.Hash,
+		Addresses: []common.Address{a.tournamentAddress}, Topics: [][]common.Hash{{topic}, {match}}})
+	if err != nil {
+		return nil, err
+	}
+	events := &TournamentEvents{}
+	for _, log := range logs {
+		if log.Removed || log.BlockNumber != block.Number || log.BlockHash != block.Hash ||
+			log.Address != a.tournamentAddress || log.TxHash == (common.Hash{}) ||
+			len(log.Topics) < 2 || log.Topics[0] != topic || log.Topics[1] != match {
+			return nil, fmt.Errorf("%w: child creation event belongs to a different block or parent", txsender.ErrInconclusive)
+		}
+		if err := a.appendTournamentEvent(contract, log, events); err != nil {
+			return nil, err
+		}
+	}
+	return events.NewInnerTournament, nil
 }
 
 func (a *ITournamentAdapterImpl) appendTournamentEvent(contractABI *abi.ABI, entry types.Log, events *TournamentEvents) error {

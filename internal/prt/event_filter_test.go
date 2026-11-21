@@ -134,7 +134,8 @@ func TestRetrieveAllTournamentEventsParsesCurrentABI(t *testing.T) {
 	t.Cleanup(client.Close)
 	adapter, err := NewITournamentAdapter(address, client)
 	require.NoError(t, err)
-	events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []tournamentEventBlock{{10, valid.BlockHash}})
+	blocks := []tournamentEventBlock{{10, valid.BlockHash}}
+	events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), blocks)
 	require.NoError(t, err)
 	require.Len(t, events.CommitmentJoined, 1)
 	require.Len(t, events.MatchCreated, 1)
@@ -246,7 +247,8 @@ func TestRetrieveTournamentEventsRejectsInvalidLogs(t *testing.T) {
 			t.Cleanup(client.Close)
 			adapter, err := NewITournamentAdapter(address, client)
 			require.NoError(t, err)
-			events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []tournamentEventBlock{{10, valid.BlockHash}})
+			blocks := []tournamentEventBlock{{10, valid.BlockHash}}
+			events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), blocks)
 			require.Error(t, err)
 			require.Nil(t, events, "a rejected range must not return partial events")
 		})
@@ -294,7 +296,8 @@ func TestRetrieveTournamentEventsOrdersLogsAndChecksCrossLogIdentity(t *testing.
 			t.Cleanup(client.Close)
 			adapter, err := NewITournamentAdapter(address, client)
 			require.NoError(t, err)
-			events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []tournamentEventBlock{{10, first.BlockHash}, {11, nextHash}})
+			blocks := []tournamentEventBlock{{10, first.BlockHash}, {11, nextHash}}
+			events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), blocks)
 			if test.wantError != "" {
 				require.ErrorContains(t, err, test.wantError)
 				require.Nil(t, events)
