@@ -165,3 +165,25 @@ func TestStoppedMachineDoesNotChangeOnRawAdvanceDelivery(t *testing.T) {
 		})
 	}
 }
+
+func TestDisputePositionReachesOverflowFixedPoint(t *testing.T) {
+	const start = math.MaxUint64 - endpointProgramCycles + 1
+	input := []byte("input with saturated native cycle")
+	oracle := loadEndpointGuest(t, start, emulator.ManualYieldReasonAccepted, false)
+	before, err := oracle.Hash(t.Context())
+	require.NoError(t, err)
+	response, err := oracle.Advance(t.Context(), input, before, false)
+	require.NoError(t, err)
+	require.Equal(t, CompletionStatusOverflow, response.Status)
+
+	want, err := oracle.Hash(t.Context())
+	require.NoError(t, err)
+
+	replay := loadEndpointGuest(t, start, emulator.ManualYieldReasonAccepted, false)
+	rejected, err := PositionDisputeMachine(t.Context(), replay, before, input, 1<<18, 0)
+	require.NoError(t, err)
+	require.False(t, rejected)
+	root, err := replay.Hash(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, want, root)
+}

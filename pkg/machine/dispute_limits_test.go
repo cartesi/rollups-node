@@ -75,6 +75,44 @@ func TestDisputeRequestLimitsFollowTheMachineState(t *testing.T) {
 			fmt.Sprint("get_root_hash ", noLimit), // the logged steps changed the machine
 		}, source.requests)
 	})
+	t.Run("an input delivery alone leaves a hash debt", func(t *testing.T) {
+		source := &limitRecordingSource{}
+		m := testDisputeMachine(source)
+		_, err := PositionDisputeMachine(t.Context(), m, Hash{}, []byte{1}, 0, 0)
+		require.NoError(t, err)
+		_, err = m.Hash(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{
+			fmt.Sprint("send_cmio_response ", testFastMilliseconds),
+			fmt.Sprint("read_reg ", testFastMilliseconds),
+			fmt.Sprint("get_root_hash ", noLimit),
+		}, source.requests)
+	})
+	t.Run("a microarchitecture run leaves a hash debt", func(t *testing.T) {
+		source := &limitRecordingSource{}
+		m := testDisputeMachine(source)
+		_, err := m.Hash(t.Context())
+		require.NoError(t, err)
+		_, err = PositionDisputeMachine(t.Context(), m, Hash{}, nil, 0, 7)
+		require.NoError(t, err)
+		_, err = m.Hash(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{
+			fmt.Sprint("get_root_hash ", testLoadMilliseconds),
+			fmt.Sprint("run_uarch ", noLimit),
+			fmt.Sprint("get_root_hash ", noLimit),
+		}, source.requests)
+	})
+	t.Run("a machine that is not a dispute machine keeps load_deadline", func(t *testing.T) {
+		source := &limitRecordingSource{}
+		m := testDisputeMachine(source)
+		m.dispute = false
+		_, err := PositionDisputeMachine(t.Context(), m, Hash{}, []byte{1}, 3, 0)
+		require.NoError(t, err)
+		_, err = m.Hash(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, fmt.Sprint("get_root_hash ", testLoadMilliseconds), source.requests[len(source.requests)-1])
+	})
 }
 
 // The replay of an accepted input on a dispute machine has no limit for each
@@ -160,6 +198,11 @@ func (s *limitRecordingSource) Run(target uint64) (emulator.BreakReason, error) 
 	s.record("run")
 	s.cycle = target
 	return emulator.BreakReasonReachedTargetMcycle, nil
+}
+
+func (s *limitRecordingSource) RunUarch(uint64) error {
+	s.record("run_uarch")
+	return nil
 }
 
 func (s *limitRecordingSource) GetRootHash() (emulator.Hash, error) {
