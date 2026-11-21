@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/stretchr/testify/require"
@@ -82,9 +83,8 @@ func (s *SnapshotCadenceSuite) TearDownTest() {
 	s.CheckLogs(s.T())
 }
 
-// deployWithSnapshotGap deploys an echo-dapp in disabled state, sets the
-// snapshot policy via CLI, then enables the application. This approach avoids
-// creating a JSON execution-parameters file with all the default values.
+// deployWithSnapshotGap verifies the interval saved by the deployment flag
+// before it enables the application.
 func (s *SnapshotCadenceSuite) deployWithSnapshotGap(
 	appName, dappPath string,
 	gap uint64,
@@ -96,6 +96,7 @@ func (s *SnapshotCadenceSuite) deployWithSnapshotGap(
 	deployArgs := append(
 		[]string{"--salt", uniqueSalt(), "--enable=false"},
 		extraDeployArgs...)
+	deployArgs = append(deployArgs, "--snapshot-gap-inputs", strconv.FormatUint(gap, 10))
 
 	t.Logf("    deploying %s in disabled state...", appName)
 	addr, err := deployApplication(
@@ -103,11 +104,9 @@ func (s *SnapshotCadenceSuite) deployWithSnapshotGap(
 	require.NoError(err, "deploy echo-dapp (disabled)")
 	t.Logf("    deployed at %s (disabled)", addr)
 
-	t.Logf("    setting snapshot_gap_inputs=%d via CLI...", gap)
-	_, err = runCLI(s.ctx,
-		"app", "execution-parameters", "set",
-		appName, "snapshot_gap_inputs", strconv.FormatUint(gap, 10))
-	require.NoError(err, "set snapshot policy")
+	configured, err := runCLI(s.ctx, "app", "execution-parameters", "get", appName, "snapshot_gap_inputs")
+	require.NoError(err, "read snapshot cadence after deploy")
+	require.Equal(strconv.FormatUint(gap, 10), strings.TrimSpace(configured))
 
 	t.Logf("    enabling application %s...", appName)
 	_, err = runCLI(s.ctx,
@@ -349,4 +348,58 @@ func (s *SnapshotCadenceSuite) TestSnapshotCadenceDefaultGapPrt() {
 			finalizePrtEpoch(ctx, t, require, ethClient, appName, 1)
 		},
 	})
+}
+
+func (s *SnapshotCadenceSuite) TestSnapshotCadenceChangeAppliesToNextEpoch() {
+	s.SetExpectedLogs(s.T(), snapshotRestartExpectedLogs...)
+	r := s.Require()
+	s.appName = uniqueAppName("snap-change")
+	dappPath := envOrDefault("CARTESI_TEST_DAPP_PATH", "applications/echo-dapp")
+	const epochLength = 128
+	s.deployWithSnapshotGap(s.appName, dappPath, 1, "--epoch-length", strconv.FormatUint(epochLength, 10))
+
+	client := newIntegrationEthClient(s.ctx, s.T())
+	defer client.Close()
+	head, err := client.BlockNumber(s.ctx)
+	r.NoError(err)
+	r.NoError(anvilMine(s.ctx, int(epochLength-head%epochLength)), "start before the first input of a full epoch")
+
+	repo, err := factory.NewRepositoryFromConnectionString(s.ctx, os.Getenv("CARTESI_DATABASE_CONNECTION"))
+	r.NoError(err)
+	defer repo.Close()
+	send := func(payload string) *model.Input {
+		index, _, err := sendInput(s.ctx, s.appName, payload)
+		r.NoError(err)
+		ctx, cancel := context.WithTimeout(s.ctx, inputProcessingTimeout)
+		defer cancel()
+		result, err := waitForInputProcessed(ctx, s.T(), s.appName, index)
+		r.NoError(err)
+		r.Equal(model.InputCompletionStatus_Accepted, result.Status)
+		input, err := repo.GetInput(ctx, s.appName, index)
+		r.NoError(err)
+		return input
+	}
+
+	first := send("before cadence change")
+	r.NotNil(first.SnapshotURI, "the deploy flag requests a snapshot after the first input")
+	_, err = runCLI(s.ctx, "app", "execution-parameters", "set", s.appName, "snapshot_gap_inputs", "0")
+	r.NoError(err)
+	second := send("after cadence change in the same epoch")
+	r.Equal(first.EpochIndex, second.EpochIndex)
+	r.NotNil(second.SnapshotURI, "the open epoch keeps the gap fixed by its first input")
+	minePastEpochBoundary(s.ctx, s.T(), r, s.appName, second.EpochIndex)
+
+	third := send("first input of the next epoch")
+	r.Greater(third.EpochIndex, second.EpochIndex)
+	r.Nil(third.SnapshotURI, "the next epoch uses the new end-of-epoch cadence")
+
+	minePastEpochBoundary(s.ctx, s.T(), r, s.appName, third.EpochIndex)
+	ctx, cancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
+	defer cancel()
+	epoch, err := waitForEpochStatus(ctx, s.T(), s.appName, third.EpochIndex, model.EpochStatus_ClaimAccepted)
+	r.NoError(err)
+	input, err := repo.GetInput(ctx, s.appName, third.Index)
+	r.NoError(err)
+	r.NotNil(input.SnapshotURI, "closing the epoch publishes its final boundary even with gap zero")
+	r.Equal(epoch.MachineHash, input.MachineHash, "the final boundary uses the machine Merkle root in the claim")
 }
