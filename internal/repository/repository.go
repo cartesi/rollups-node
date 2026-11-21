@@ -365,6 +365,10 @@ type StateHashRepository interface {
 	// caller's memory and must be between 1 and MaxStateHashPageSize.
 	// Processed epochs have immutable rows and can be read in separate pages.
 	ListEpochStateHashes(ctx context.Context, appID int64, epochIndex uint64, afterIndex *uint64, limit uint64) ([]EpochStateHash, error)
+	// ListEpochStateHashesInRange uses the same cursor and ordering, restricted
+	// to the inclusive range of input indices in the epoch.
+	ListEpochStateHashesInRange(ctx context.Context, appID int64, epochIndex uint64, inputs Range,
+		afterIndex *uint64, limit uint64) ([]EpochStateHash, error)
 }
 
 type TournamentRepository interface {
@@ -470,6 +474,7 @@ type DaveInputRepository interface {
 }
 
 type Repository interface {
+	RootSampleRepository
 	DaveInputRepository
 	AdvancerIdentityWriter
 	DeploymentRepository

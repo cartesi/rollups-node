@@ -1,0 +1,63 @@
+// (c) Cartesi and individual authors (see AUTHORS)
+// SPDX-License-Identifier: Apache-2.0 (see LICENSE)
+
+package prt
+
+import (
+	"fmt"
+
+	"github.com/cartesi/rollups-node/internal/merkle"
+	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/ethereum/go-ethereum/common"
+)
+
+const rootSampleSize = (1 << model.Log2StateHashesPerEntry) * common.HashLength
+
+func decodeRootSample(payload []byte, expected common.Hash) (*merkle.Tree, error) {
+	if len(payload) != rootSampleSize {
+		return nil, fmt.Errorf("root sample has %d bytes, want %d", len(payload), rootSampleSize)
+	}
+	// Bisection and seal can open any leaf. Keep both children at each level
+	// of this fixed height-six tree.
+	nodes := make([]*merkle.Tree, len(payload)/common.HashLength)
+	for i := range nodes {
+		start := i * common.HashLength
+		nodes[i] = merkle.TreeLeaf(common.Hash(payload[start : start+common.HashLength]))
+	}
+	for len(nodes) > 1 {
+		for i := range len(nodes) / 2 {
+			nodes[i] = nodes[2*i].Join(nodes[2*i+1])
+		}
+		nodes = nodes[:len(nodes)/2]
+	}
+	tree := nodes[0]
+	if tree.RootHash != expected {
+		return nil, fmt.Errorf("root sample folds to %s, want %s", tree.RootHash, expected)
+	}
+	return tree, nil
+}
+
+func encodeRootSample(tree *merkle.Tree) ([]byte, error) {
+	if tree == nil || tree.Height != uint32(model.Log2StateHashesPerEntry) {
+		return nil, fmt.Errorf("replayed root sample has invalid height")
+	}
+	return appendRootSampleHashes(make([]byte, 0, rootSampleSize), tree)
+}
+
+func appendRootSampleHashes(payload []byte, tree *merkle.Tree) ([]byte, error) {
+	if tree.Height == 0 {
+		return append(payload, tree.RootHash[:]...), nil
+	}
+	if tree.Subtrees == nil {
+		return nil, fmt.Errorf("replayed root sample is missing children")
+	}
+	left, right, err := tree.Subtrees.Children()
+	if err != nil {
+		return nil, err
+	}
+	payload, err = appendRootSampleHashes(payload, left)
+	if err != nil {
+		return nil, err
+	}
+	return appendRootSampleHashes(payload, right)
+}

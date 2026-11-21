@@ -61,6 +61,7 @@ DROP INDEX IF EXISTS "input_sender_idx";
 DROP INDEX IF EXISTS "input_unprocessed_idx";
 DROP INDEX IF EXISTS "input_status_idx";
 DROP INDEX IF EXISTS "input_block_number_idx";
+DROP TABLE IF EXISTS "prt_root_entry_samples";
 DROP TABLE IF EXISTS "input";
 DROP FUNCTION IF EXISTS "enforce_input_index_contiguity";
 DROP FUNCTION IF EXISTS "enforce_input_completion_immutability";
@@ -74,6 +75,7 @@ DROP INDEX IF EXISTS "epoch_last_block_idx";
 DROP INDEX IF EXISTS "epoch_unreconciled_idx";
 DROP INDEX IF EXISTS "epoch_unpublished_idx";
 DROP TABLE IF EXISTS "epoch";
+DROP FUNCTION IF EXISTS "enforce_prt_child_computation_immutability";
 
 DROP FUNCTION IF EXISTS "enforce_epoch_status_transition";
 DROP FUNCTION IF EXISTS "enforce_epoch_accept_submission";
