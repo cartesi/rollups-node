@@ -50,7 +50,6 @@ type actionID struct {
 	Epoch         uint64
 	Identity      common.Hash
 	Commitment    common.Hash
-	Deadline      uint64
 }
 
 type plannedAction struct {
@@ -371,7 +370,7 @@ func (s *delivery) call(
 	// Include every content field, including target/value. model.Epoch is also explicit.
 	valueBytes := common.LeftPadBytes(value.Bytes(), common.HashLength)
 	key := actionID{ApplicationID: app.ID, Application: app.IApplicationAddress, Target: to, Kind: kind, Epoch: epoch,
-		Identity: crypto.Keccak256Hash(to[:], valueBytes, data), Deadline: deadline}
+		Identity: crypto.Keccak256Hash(to[:], valueBytes, data)}
 	request := txsender.Request{To: to, Data: data, Value: value,
 		// Dave 3.0.0-alpha.6 join does not use the price-dependent refund path.
 		EstimateWithZeroFees: kind == joinTournament,

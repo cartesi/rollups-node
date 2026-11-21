@@ -44,20 +44,21 @@ func (s *delivery) tick(ctx context.Context) (err error) {
 	}
 	for range publicationCandidateLimit {
 		pass.selected = nil
+		pass.held = nil
 		report, publishErr := pass.publishNext(ctx)
-		s.recordLiveProgress(report, pass.selected, publishErr)
+		s.recordLiveProgress(report, pass.selected, pass.held, publishErr)
 		if publishErr == nil {
 			return refused
 		}
 		refusedAction := pass.selected
 		if refusedAction == nil && report.Current != nil {
-			refusedAction = &report.Current.Action
+			refusedAction = &plannedAction{Key: report.Current.Action, Deadline: s.diagnostics.pendingDeadline(report.Current.Action)}
 		}
 		if refusedAction != nil {
-			key := *refusedAction
+			key := refusedAction.Key
 			if !errors.Is(ctx.Err(), context.Canceled) &&
 				(!txsender.WaitOnly(publishErr) || errors.Is(publishErr, txsender.ErrLimit)) {
-				s.warnPublicationRefusal(key, report, publishErr)
+				s.warnPublicationRefusal(*refusedAction, report, publishErr)
 			}
 			kind := actionName(key.Kind)
 			if report.Canceling {
@@ -70,7 +71,7 @@ func (s *delivery) tick(ctx context.Context) (err error) {
 			ctx.Err() != nil {
 			return errors.Join(refused, publishErr)
 		}
-		s.candidateCooldown[*pass.selected] = time.Now().Add(s.pollInterval)
+		s.candidateCooldown[pass.selected.Key] = time.Now().Add(s.pollInterval)
 		refused = errors.Join(refused, publishErr)
 	}
 	return refused
@@ -88,10 +89,11 @@ type deliveryPass struct {
 	planned             bool
 	candidates          []plannedAction
 	planErr             error
-	timedJoinUnresolved bool
-	selected            *actionID
+	selected            *plannedAction
+	held                *plannedAction
 	heldAttempted       bool
 	pending             *txsender.Current[actionID]
+	timedJoinUnresolved bool
 }
 
 // Capture the policy before the sender reads the action head and account.
@@ -107,7 +109,7 @@ func (s *deliveryPass) publishNext(ctx context.Context) (txsender.Report[actionI
 	}
 	// A refused attempt can leave the previous request current. Save the
 	// selected anchor only when the sender keeps the attempt after POST.
-	if current != nil && !current.Neutral && s.selected != nil && current.Action == *s.selected &&
+	if current != nil && !current.Neutral && s.selected != nil && current.Action == s.selected.Key &&
 		usesPublicationPolicy(current.Action) &&
 		(report.Class == txsender.Accepted || report.Class == txsender.Known || report.Class == txsender.Uncertain) {
 		s.heldAction, s.heldPolicy = current.Action, s.selectedPolicy
@@ -151,6 +153,7 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 	var heldEligibility txsender.Eligibility
 	if current != nil && !current.Neutral {
 		held, heldEligibility, heldErr = s.decide(ctx, block, current.Action, heldPolicy)
+		s.held = held
 		if heldErr != nil && (txsender.PassInvalid(heldErr) || !txsender.WaitOnly(heldErr) || ctx.Err() != nil) {
 			return txsender.Decision[actionID]{}, heldErr
 		}
@@ -192,12 +195,16 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 		}
 		// Healthy held work keeps its nonce unless a verified join has an earlier deadline.
 		if current != nil && !current.Neutral && heldErr == nil && heldEligibility != txsender.Obsolete {
+			deadline := s.diagnostics.pendingDeadline(current.Action)
+			if held != nil && held.Deadline != 0 {
+				deadline = held.Deadline
+			}
 			if candidate.Key == current.Action || candidate.Deadline == 0 ||
-				current.Action.Deadline != 0 && candidate.Deadline >= current.Action.Deadline {
+				deadline != 0 && candidate.Deadline >= deadline {
 				continue
 			}
 		}
-		s.selected = new(candidate.Key)
+		s.selected = &candidate
 		s.selectedPolicy = s.planningPolicy
 		if current != nil && !current.Neutral && candidate.Key == current.Action && heldPolicy != (txsender.BlockRef{}) {
 			s.selectedPolicy = heldPolicy
@@ -209,7 +216,7 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 			return txsender.Wait[actionID]("current candidate is cooling down after a refusal"), nil
 		}
 		s.heldAttempted = true
-		s.selected = new(held.Key)
+		s.selected = held
 		s.selectedPolicy = heldPolicy
 		return txsender.Publish(held.Key, held.Request), nil
 	}
@@ -244,7 +251,7 @@ func (s *deliveryPass) Recheck(ctx context.Context, block txsender.BlockRef, act
 	if s.pending != nil && s.pending.Action == action {
 		facts = s.heldPolicyFor(s.pending)
 	}
-	if s.selected != nil && *s.selected == action {
+	if s.selected != nil && s.selected.Key == action {
 		facts = s.selectedPolicy
 	}
 	if facts != (txsender.BlockRef{}) {
@@ -276,7 +283,7 @@ func (s *delivery) decide(ctx context.Context, block txsender.BlockRef, action a
 		if s.planningWarningDue(action) {
 			s.Logger.Warn("PRT action waits for deployment verification", "application", app.Name, "address", action.Application,
 				"action", actionName(action.Kind), "epoch", action.Epoch, "target", action.Target,
-				"block", block.Number, "block_hash", block.Hash, "action_deadline", action.Deadline,
+				"block", block.Number, "block_hash", block.Hash, "action_deadline", s.diagnostics.pendingDeadline(action),
 				"conclusive", refusal.Conclusive, "cause", refusal.Cause)
 		}
 		return nil, txsender.ProtocolWait, nil

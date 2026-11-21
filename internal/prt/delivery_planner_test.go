@@ -59,6 +59,7 @@ func submitPRTAction(t *testing.T, f *deliveryFixture, call plannedAction) txsen
 	require.True(t, report.Attempted)
 	require.NotNil(t, report.Current)
 	require.Equal(t, call.Key, report.Current.Action)
+	f.d.recordLiveProgress(report, &call, nil, nil)
 	return report
 }
 
@@ -448,17 +449,17 @@ func TestPRTPublicationWarningsHaveApplicationAndActionContext(t *testing.T) {
 	f, call, _ := preparePRTAction(t, stageTournament)
 	var logs bytes.Buffer
 	f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	f.d.warnPublicationRefusal(call.Key, txsender.Report[actionID]{Nonce: 7, Block: f.block}, errors.New("fee cap too low"))
+	f.d.warnPublicationRefusal(call, txsender.Report[actionID]{Nonce: 7, Block: f.block}, errors.New("fee cap too low"))
 	first := logs.String()
 	require.Contains(t, first, f.app.IApplicationAddress.Hex())
 	require.Contains(t, first, "stage tournament result")
 	require.Contains(t, first, "epoch=")
-	f.d.warnPublicationRefusal(call.Key, txsender.Report[actionID]{Nonce: 7, Block: f.block}, errors.New("same refusal"))
+	f.d.warnPublicationRefusal(call, txsender.Report[actionID]{Nonce: 7, Block: f.block}, errors.New("same refusal"))
 	require.Equal(t, first, logs.String())
 	f.d.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	f.d.diagnostics.head, f.d.diagnostics.headSince = f.block, time.Now().Add(-2*frozenLiveHeadInterval)
 	f.d.recordLiveProgress(txsender.Report[actionID]{Block: f.block, Nonce: 7,
-		Current: &txsender.Current[actionID]{Action: call.Key}}, nil, nil)
+		Current: &txsender.Current[actionID]{Action: call.Key}}, nil, nil, nil)
 	require.False(t, f.d.diagnostics.warnedHead.IsZero())
 }
 

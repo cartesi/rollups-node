@@ -22,6 +22,8 @@ const (
 
 type publicationDiagnostics struct {
 	head                                                   txsender.BlockRef
+	deadlineAction                                         actionID
+	deadline                                               uint64
 	headSince                                              time.Time
 	nonce, nonceAtBlock                                    uint64
 	hadNonce                                               bool
@@ -54,7 +56,14 @@ func actionName(kind actionKind) string {
 
 func warningDue(last time.Time) bool { return time.Since(last) >= publicationWarningInterval }
 
-func (s *delivery) recordLiveProgress(report txsender.Report[actionID], selected *actionID, err error) {
+func (d *publicationDiagnostics) pendingDeadline(action actionID) uint64 {
+	if d.deadlineAction == action {
+		return d.deadline
+	}
+	return 0
+}
+
+func (s *delivery) recordLiveProgress(report txsender.Report[actionID], selected, held *plannedAction, err error) {
 	if report.Block == (txsender.BlockRef{}) {
 		return
 	}
@@ -63,7 +72,7 @@ func (s *delivery) recordLiveProgress(report txsender.Report[actionID], selected
 	if report.Current == nil && selected != nil && d.head != (txsender.BlockRef{}) && report.Nonce > d.nonce &&
 		(errors.Is(err, txsender.ErrStale) || report.Class == txsender.NonceLow) && warningDue(d.warnedNonce) {
 		s.Logger.Warn("PRT publication lost a race while signer nonce advanced; inspect other signer users",
-			"address", selected.Application, "action", actionName(selected.Kind), "epoch", selected.Epoch,
+			"address", selected.Key.Application, "action", actionName(selected.Key.Kind), "epoch", selected.Key.Epoch,
 			"signer", s.txOptsFactory.From(), "previous_nonce", d.nonce, "nonce", report.Nonce, "error", err)
 		d.warnedNonce = time.Now()
 	}
@@ -91,9 +100,16 @@ func (s *delivery) recordLiveProgress(report txsender.Report[actionID], selected
 	if report.Current == nil {
 		d.nonce = report.Nonce
 		d.hadNonce = false
+		d.deadlineAction, d.deadline = actionID{}, 0
 		return
 	}
 	action := report.Current.Action
+	for _, planned := range []*plannedAction{held, selected} {
+		if planned != nil && planned.Key == action {
+			d.deadlineAction, d.deadline = action, planned.Deadline
+		}
+	}
+	deadline := d.pendingDeadline(action)
 	if !d.hadNonce || d.nonce != report.Nonce || block.Number < d.nonceAtBlock {
 		d.nonce, d.nonceAtBlock, d.hadNonce = report.Nonce, block.Number, true
 	}
@@ -102,10 +118,10 @@ func (s *delivery) recordLiveProgress(report txsender.Report[actionID], selected
 			"action", actionName(action.Kind), "epoch", action.Epoch, "blocks_held", block.Number-d.nonceAtBlock, "last_reply", d.lastReply)
 		d.warnedNonce = time.Now()
 	}
-	if !report.Current.Neutral && action.Kind == joinTournament && action.Deadline > block.Number &&
-		action.Deadline-block.Number <= joinWarningMargin && warningDue(d.warnedJoin) {
+	if !report.Current.Neutral && action.Kind == joinTournament && deadline > block.Number &&
+		deadline-block.Number <= joinWarningMargin && warningDue(d.warnedJoin) {
 		s.Logger.Warn("PRT join remains pending near its deadline", "address", action.Application,
-			"epoch", action.Epoch, "nonce", report.Nonce, "blocks_remaining", action.Deadline-block.Number, "last_reply", d.lastReply)
+			"epoch", action.Epoch, "nonce", report.Nonce, "blocks_remaining", deadline-block.Number, "last_reply", d.lastReply)
 		d.warnedJoin = time.Now()
 	}
 }
@@ -162,7 +178,8 @@ func (s *delivery) warnPlanningPause(app *model.Application, kind actionKind, bl
 	}
 }
 
-func (s *delivery) warnPublicationRefusal(action actionID, report txsender.Report[actionID], err error) {
+func (s *delivery) warnPublicationRefusal(call plannedAction, report txsender.Report[actionID], err error) {
+	action, deadline := call.Key, call.Deadline
 	var funds *txsender.LimitError
 	if action.Kind == joinTournament && !report.Canceling && errors.As(err, &funds) && funds.Limit == "signer balance" {
 		// The sender holds an earlier signed transaction for this join at this nonce.
@@ -170,7 +187,7 @@ func (s *delivery) warnPublicationRefusal(action actionID, report txsender.Repor
 		retained := report.Current != nil && !report.Current.Neutral && report.Current.Action == action
 		s.Logger.Error("PRT signer cannot fund tournament join; fund the signer now; join must be included before the closing block",
 			"address", action.Application, "epoch", action.Epoch, "tournament", action.Target,
-			"join_closes_at_block", action.Deadline, "signer", s.txOptsFactory.From(), "action", actionName(action.Kind),
+			"join_closes_at_block", deadline, "signer", s.txOptsFactory.From(), "action", actionName(action.Kind),
 			"required_wei", funds.Required.String(), "available_wei", funds.Available.String(),
 			"retained_attempt", retained, "error", err)
 		return
@@ -184,7 +201,7 @@ func (s *delivery) warnPublicationRefusal(action actionID, report txsender.Repor
 	}
 	s.Logger.Warn("PRT transaction could not publish; planning will retry", "address", action.Application,
 		"action", kind, "epoch", action.Epoch, "nonce", report.Nonce,
-		"block", report.Block.Number, "deadline", action.Deadline, "error", err)
+		"block", report.Block.Number, "deadline", deadline, "error", err)
 }
 
 func (s *delivery) reportPublicationError(ctx context.Context, err error) {
