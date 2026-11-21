@@ -526,7 +526,7 @@ func (s *Service) markApplicationFailed(ctx context.Context, app *Application, r
 			"db_error", err,
 		)
 	}
-	prtprotection.ReportStop(ctx, s.Logger, s.repository, app, 0, errors.New(reason))
+	prtprotection.ReportFailedStop(ctx, s.Logger, s.repository, app, errors.New(reason))
 }
 
 // prepareEpochPublication acquires a fresh proof from the resident accepted

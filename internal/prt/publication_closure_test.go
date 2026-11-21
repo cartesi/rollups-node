@@ -39,14 +39,12 @@ func TestPRTRepeatedPreSendRefusalsRecoverWithoutApplicationPause(t *testing.T) 
 	require.Positive(t, call.Value.Sign())
 	f.backend.balance = big.NewInt(1)
 	for range 7 {
-		clear(f.d.candidateCooldown)
 		require.Error(t, f.d.tick(t.Context()))
 		require.Empty(t, f.backend.published)
 		require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 		require.False(t, f.d.publicationStopped())
 	}
 	f.backend.balance = nil
-	clear(f.d.candidateCooldown)
 	require.NoError(t, f.d.tick(t.Context()))
 	require.Len(t, f.backend.published, 1, "funding restores publication without operator action")
 }

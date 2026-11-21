@@ -728,7 +728,7 @@ INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMach
 INTEGRATION_SHARD_quorum     := ^Test(EchoQuorum|SameBlockInputs|StaleInputScanAfterReregistration|InputScanStartsAtApplicationDeployment|InputsBeforeReportedDeployment)$$
 INTEGRATION_SHARD_prt        := ^Test(EchoPrt|RejectExceptionPrt|ForeclosePrt|PrtPassiveDisputeObserver|PrtExactSubmission|PrtRecoveryFixtureConfig|ReaderConfigClearsSignerAndCanRestoreExactSubmittingRecord|RecoveryFixturePreservesFinalizedProfileAndParentLimits|SparseDisputeCommitment(MatchesDenseTrees|CanonicalGeometry|RejectsOutOfRangeRequests)|PassiveObserver(CleanupPreservesRestoreOrder|Config(PreservesOriginalAndUnrelatedFields|RejectsMissingFieldsAndInvalidJSON))|PrtCommitmentMatchesMachineCLI)$$
 INTEGRATION_SHARD_replay     := ^Test(Foreclose|ForecloseReplay|DivergentClaim|IndependentClaimWatch|IndependentClaimObserverCorrectClaims|MachineToolReplayRejectedInput)$$
-INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotCadence|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit)$$
+INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotCadence|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit|PrtJoinsRootAfterFailedClear)$$
 INTEGRATION_SHARD_withdrawal := ^Test(WithdrawalLifecycle|RefundLifecycle|AccountsDriveStartIndex_MemoryRanges_ReturnsStartIndex)$$
 INTEGRATION_SHARD_awskms     := ^TestLocalStackAWSIntegration$$
 

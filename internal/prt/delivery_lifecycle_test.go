@@ -59,7 +59,8 @@ func TestSubmittingLoopsMaintainWhileObserverBlocksAndWaitForBothToExit(t *testi
 	f.backend.foreclosure = true
 	report, err := f.d.sender.PublishNext(t.Context(), f.d)
 	require.NoError(t, err)
-	require.True(t, report.Current.Neutral)
+	require.False(t, report.Attempted)
+	require.False(t, report.Current.Neutral)
 	backend := &lifecycleBackend{deliveryBackendFake: base, started: make(chan struct{}),
 		release: make(chan struct{}), exited: make(chan struct{})}
 	// Rebuild the sender with the same key. Its empty cache reconstructs fresh

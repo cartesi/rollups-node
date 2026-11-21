@@ -85,6 +85,7 @@ const (
 	MAX_STARTUP_TIME                                  = "CARTESI_MAX_STARTUP_TIME"
 	PRT_DISPUTE_PROOF_PREPARATION_BLOCKS              = "CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS"
 	PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS              = "CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS"
+	PRT_DISPUTE_READ_TIMEOUT                          = "CARTESI_PRT_DISPUTE_READ_TIMEOUT"
 	PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS            = "CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS"
 	PRT_POLLING_INTERVAL                              = "CARTESI_PRT_POLLING_INTERVAL"
 	VALIDATOR_POLLING_INTERVAL                        = "CARTESI_VALIDATOR_POLLING_INTERVAL"
@@ -238,6 +239,8 @@ func DeclaredDefault(name string) (string, bool) {
 		return "2", true
 	case PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS:
 		return "3", true
+	case PRT_DISPUTE_READ_TIMEOUT:
+		return "30", true
 	case PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS:
 		return "2", true
 	case PRT_POLLING_INTERVAL:
@@ -381,6 +384,8 @@ func SetDefaults() {
 	viper.SetDefault(PRT_DISPUTE_PROOF_PREPARATION_BLOCKS, "2")
 
 	viper.SetDefault(PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS, "3")
+
+	viper.SetDefault(PRT_DISPUTE_READ_TIMEOUT, "30")
 
 	viper.SetDefault(PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS, "2")
 
@@ -1237,16 +1242,19 @@ type NodeConfig struct {
 	// How many seconds the node expects services take initializing before aborting.
 	MaxStartupTime Duration `mapstructure:"CARTESI_MAX_STARTUP_TIME"`
 
-	// Estimated blocks to prepare a leaf proof that is not ready. The planner adds the proof publication estimate.
+	// Estimated blocks for one dispute preparation that is not ready, for example a sample bundle or a leaf proof. The planner adds the publication estimate of the move.
 	PrtDisputeProofPreparationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS"`
 
 	// Estimated blocks to check, sign, publish and include a ready leaf proof. Set this estimate from measurements on the target network.
 	PrtDisputeProofPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS"`
 
+	// Time limit in seconds for each PRT defense read and each application join or bond recovery plan that has a read limit. The value must be positive. The default of 30 seconds has no measurements from a live RPC provider. A pass can perform several reads in sequence.
+	PrtDisputeReadTimeout Duration `mapstructure:"CARTESI_PRT_DISPUTE_READ_TIMEOUT"`
+
 	// Estimated blocks from the first legal timeout head through inclusion. Include poll, signing, queue and nonce replacement delays.
 	PrtDisputeTimeoutPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS"`
 
-	// How many seconds the node will wait before trying to finish epochs for all applications.
+	// Seconds between PRT passes. A refused candidate comes back at the next pass, which a finished dispute preparation can start earlier. The interval also sets the cadence for replay retries and receipt polling.
 	PrtPollingInterval Duration `mapstructure:"CARTESI_PRT_POLLING_INTERVAL"`
 
 	// How many seconds the node will wait before trying to finish epochs for all applications.
@@ -1494,6 +1502,13 @@ func LoadNodeConfig() (*NodeConfig, error) {
 		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS is required for the node service: %w", err)
 	}
 
+	cfg.PrtDisputeReadTimeout, err = GetPrtDisputeReadTimeout()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_READ_TIMEOUT: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_READ_TIMEOUT is required for the node service: %w", err)
+	}
+
 	cfg.PrtDisputeTimeoutPublicationBlocks, err = GetPrtDisputeTimeoutPublicationBlocks()
 	if err != nil && err != ErrNotDefined {
 		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS: %w", err)
@@ -1604,16 +1619,19 @@ type PrtConfig struct {
 	// How many seconds the node expects services take initializing before aborting.
 	MaxStartupTime Duration `mapstructure:"CARTESI_MAX_STARTUP_TIME"`
 
-	// Estimated blocks to prepare a leaf proof that is not ready. The planner adds the proof publication estimate.
+	// Estimated blocks for one dispute preparation that is not ready, for example a sample bundle or a leaf proof. The planner adds the publication estimate of the move.
 	PrtDisputeProofPreparationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS"`
 
 	// Estimated blocks to check, sign, publish and include a ready leaf proof. Set this estimate from measurements on the target network.
 	PrtDisputeProofPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS"`
 
+	// Time limit in seconds for each PRT defense read and each application join or bond recovery plan that has a read limit. The value must be positive. The default of 30 seconds has no measurements from a live RPC provider. A pass can perform several reads in sequence.
+	PrtDisputeReadTimeout Duration `mapstructure:"CARTESI_PRT_DISPUTE_READ_TIMEOUT"`
+
 	// Estimated blocks from the first legal timeout head through inclusion. Include poll, signing, queue and nonce replacement delays.
 	PrtDisputeTimeoutPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS"`
 
-	// How many seconds the node will wait before trying to finish epochs for all applications.
+	// Seconds between PRT passes. A refused candidate comes back at the next pass, which a finished dispute preparation can start earlier. The interval also sets the cadence for replay retries and receipt polling.
 	PrtPollingInterval Duration `mapstructure:"CARTESI_PRT_POLLING_INTERVAL"`
 
 	// Path to the directory where the snapshots will be written.
@@ -1751,6 +1769,13 @@ func LoadPrtConfig() (*PrtConfig, error) {
 		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS: %w", err)
 	} else if err == ErrNotDefined {
 		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS is required for the prt service: %w", err)
+	}
+
+	cfg.PrtDisputeReadTimeout, err = GetPrtDisputeReadTimeout()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_READ_TIMEOUT: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_READ_TIMEOUT is required for the prt service: %w", err)
 	}
 
 	cfg.PrtDisputeTimeoutPublicationBlocks, err = GetPrtDisputeTimeoutPublicationBlocks()
@@ -1957,6 +1982,7 @@ func (c *NodeConfig) ToPrtConfig() *PrtConfig {
 		MaxStartupTime:                     c.MaxStartupTime,
 		PrtDisputeProofPreparationBlocks:   c.PrtDisputeProofPreparationBlocks,
 		PrtDisputeProofPublicationBlocks:   c.PrtDisputeProofPublicationBlocks,
+		PrtDisputeReadTimeout:              c.PrtDisputeReadTimeout,
 		PrtDisputeTimeoutPublicationBlocks: c.PrtDisputeTimeoutPublicationBlocks,
 		PrtPollingInterval:                 c.PrtPollingInterval,
 		SnapshotsDir:                       c.SnapshotsDir,
@@ -2860,6 +2886,19 @@ func GetPrtDisputeProofPublicationBlocks() (uint64, error) {
 		return v, nil
 	}
 	return notDefineduint64(), fmt.Errorf("%s: %w", PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS, ErrNotDefined)
+}
+
+// GetPrtDisputeReadTimeout returns the value for the environment variable CARTESI_PRT_DISPUTE_READ_TIMEOUT.
+func GetPrtDisputeReadTimeout() (Duration, error) {
+	s := viper.GetString(PRT_DISPUTE_READ_TIMEOUT)
+	if s != "" {
+		v, err := toDuration(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", PRT_DISPUTE_READ_TIMEOUT, err)
+		}
+		return v, nil
+	}
+	return notDefinedDuration(), fmt.Errorf("%s: %w", PRT_DISPUTE_READ_TIMEOUT, ErrNotDefined)
 }
 
 // GetPrtDisputeTimeoutPublicationBlocks returns the value for the environment variable CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS.

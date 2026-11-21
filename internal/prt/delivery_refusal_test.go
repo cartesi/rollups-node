@@ -4,13 +4,17 @@
 package prt
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"testing"
+
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func addSecondStageApplication(f *deliveryFixture) *model.Application {
@@ -31,6 +35,40 @@ func addSecondStageApplication(f *deliveryFixture) *model.Application {
 	adapter.On("CanAcceptStagedTournamentResult", mock.Anything).Return(view.accept, nil)
 	f.factory.On("CreateDaveConsensusAdapter", app.IConsensusAddress).Return(adapter, nil)
 	return &app
+}
+
+func TestDeliveryDeploymentRefusalReportsConclusiveDecision(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		state      deploymentState
+		cause      deploymentCause
+		conclusive bool
+		message    string
+		wait       error
+	}{
+		{"conclusive", deploymentGeneration, deploymentCauseMarchID, true,
+			"PRT action refused by deployment verification", errDisputeInactive},
+		{"incomplete", deploymentNone, deploymentCauseEmpty, false,
+			"PRT action waits for deployment verification", errProtocolWait},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newDeliveryFixture(t)
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			action := actionID{
+				Kind: joinTournament, ApplicationID: f.app.ID, Application: f.app.IApplicationAddress, Epoch: f.epoch.Index,
+			}
+			refusal := deploymentRefusal(test.state, test.cause, action.Kind)
+			require.ErrorIs(t, f.d.classifyActionRefusal(f.app, f.block, action, refusal), test.wait)
+
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(logs.Bytes(), &record))
+			require.Equal(t, "WARN", record["level"])
+			require.Equal(t, test.message, record["msg"])
+			require.Equal(t, test.conclusive, record["conclusive"])
+			require.Contains(t, record["cause"], string(test.cause))
+		})
+	}
 }
 
 func TestDeliveryHardPublicationFailureLatchesReadiness(t *testing.T) {
@@ -59,7 +97,7 @@ func TestDeliveryHardPublicationFailureLatchesReadiness(t *testing.T) {
 			require.Equal(t, !hard, f.d.Ready())
 			require.Equal(t, hard, f.d.publicationStopped())
 			require.Empty(t, f.backend.published)
-			require.Empty(t, f.d.candidateCooldown)
+			require.Empty(t, f.d.previousRefusals)
 			if hard {
 				require.ErrorIs(t, f.d.guardPublication(t.Context()), cause)
 			}
@@ -80,5 +118,5 @@ func TestDeliveryHardObservationFailureBlocksSamePassPublication(t *testing.T) {
 	require.False(t, f.d.publicationStopped())
 	require.Empty(t, f.backend.headerReads)
 	require.Empty(t, f.backend.published)
-	require.Empty(t, f.d.candidateCooldown)
+	require.Empty(t, f.d.previousRefusals)
 }

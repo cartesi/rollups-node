@@ -110,7 +110,7 @@ WHERE application_id=$1 AND index=$2`,
 	require.Zero(t, joins, "candidates do not depend on recorded joins")
 }
 
-func TestListRecoverableRootBondsExcludesInnerTournament(t *testing.T) {
+func TestRecoverableChildBondUsesItsOwnObservedSweep(t *testing.T) {
 	r, app, root, match := newTournamentIntegrityFixture(t)
 	require.NoError(t, r.CreateMatch(t.Context(), app.Name, match))
 	owner := repotest.UniqueAddress()
@@ -128,6 +128,12 @@ func TestListRecoverableRootBondsExcludesInnerTournament(t *testing.T) {
 		nil, math.MaxUint64, 10)
 	require.NoError(t, err)
 	require.Empty(t, got)
+	children, err := r.ListRecoverableChildBonds(t.Context(), app.ID, owner, nil, 1)
+	require.NoError(t, err)
+	require.Equal(t, []repository.ChildBondRecoveryCandidate{{EpochIndex: child.EpochIndex, Tournament: child.Address}}, children)
+	children, err = r.ListRecoverableChildBonds(t.Context(), app.ID, owner, &child.Address, 1)
+	require.NoError(t, err)
+	require.Empty(t, children)
 }
 
 func TestListRecoverableRootBondsKeysetPagination(t *testing.T) {

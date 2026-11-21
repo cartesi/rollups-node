@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"math/big"
 	"testing"
-	"time"
 )
 
 type recoveryQueryPort struct {
@@ -177,7 +176,7 @@ func TestRootBondRecoveryEmptyOrUnavailableSweepBoundary(t *testing.T) {
 
 func TestRootBondRecoverySuppressionIsApplicationScoped(t *testing.T) {
 	f := newRecoveryPortFixture(t)
-	f.d.candidateCooldown[actionID{ApplicationID: f.app.ID + 1, Kind: recoverBond}] = time.Now().Add(time.Hour)
+	f.d.previousRefusals = map[actionID]struct{}{{ApplicationID: f.app.ID + 1, Kind: recoverBond}: {}}
 	call, err := f.plan(t.Context())
 	require.NoError(t, err)
 	require.NotNil(t, call)

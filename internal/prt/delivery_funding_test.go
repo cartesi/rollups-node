@@ -12,11 +12,13 @@ import (
 	"log/slog"
 	"math/big"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/service"
 	"github.com/ethereum/go-ethereum/common"
@@ -95,23 +97,117 @@ func TestPRTJoinFundingRefusalsReportActualSenderAmounts(t *testing.T) {
 	}
 }
 
+// A refused join comes back at the next pass, so each pass repeats the funding
+// ERROR (JOIN-6). These passes have no time between them.
 func TestPRTJoinFundingErrorRepeatsUntilSignerIsFunded(t *testing.T) {
+	f, _, _ := preparePRTAction(t, joinTournament)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	f.backend.balance = new(big.Int)
+	for pass := range 3 {
+		require.ErrorIs(t, f.d.tick(t.Context()), txsender.ErrLimit)
+		require.Len(t, fundingErrors(t, &logs), pass+1, "each pass needs an ERROR for its refusal")
+	}
+	f.backend.balance.SetInt64(joinPreparedFundsWei)
+	require.NoError(t, f.d.tick(t.Context()))
+	require.Len(t, fundingErrors(t, &logs), 3, "funding must stop the ERROR")
+	require.Len(t, f.backend.published, 1, "the exact prepared budget must permit the join")
+	require.Equal(t, big.NewInt(50), f.backend.published[0].Value())
+	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
+}
+
+// The publisher loop (Service.serveLoops) starts the first pass at once and
+// each later pass at a tick of a real ticker. A pass longer than the interval
+// leaves one tick waiting: the next pass starts when it ends, and the pass
+// after that can start less than one interval later. The refused join comes
+// back at each pass, and each pass gives the funding ERROR.
+func TestPRTJoinFundingErrorAtEachTickerPass(t *testing.T) {
+	const passes, slowPass = 8, 3
+	f, _, _ := preparePRTAction(t, joinTournament)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	f.backend.balance = new(big.Int)
+	f.d.pollInterval = 100 * time.Millisecond
+	slow := false
+	f.backend.onHeader = func(context.Context) error {
+		if slow {
+			slow = false
+			time.Sleep(f.d.pollInterval * 3 / 2)
+		}
+		return nil
+	}
+	ticker := time.NewTicker(f.d.pollInterval)
+	defer ticker.Stop()
+	for pass := range passes {
+		if pass > 0 {
+			<-ticker.C
+		}
+		slow = pass == slowPass
+		require.ErrorIs(t, f.d.tick(t.Context()), txsender.ErrLimit, "pass %d must try the join again", pass)
+		require.Len(t, fundingErrors(t, &logs), pass+1, "pass %d must give the funding ERROR", pass)
+	}
+}
+
+// The publisher loop (Service.serveLoops) also starts a pass when a dispute
+// preparation ends, without a tick. The join that the first pass refused
+// comes back in that pass: the pass tries it one time and gives one funding
+// ERROR. It does not try the join a second time in the same pass.
+func TestPRTJoinFundingErrorOnceInPreparationWakePass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f, _, _ := preparePRTAction(t, joinTournament)
 		var logs bytes.Buffer
 		f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-		f.backend.balance = new(big.Int)
-		for tick := range 2 {
-			require.ErrorIs(t, f.d.tick(t.Context()), txsender.ErrLimit)
-			require.Len(t, fundingErrors(t, &logs), tick+1, "each real refusal needs an ERROR before the warning interval expires")
-			time.Sleep(f.d.pollInterval)
+		f.d.delivery, f.d.submissionEnabled, f.d.pollInterval = f.d, true, time.Hour
+		// Each try passes the minimum funds check, estimates one time and fails the prepared join budget.
+		f.backend.balance = big.NewInt(joinMinimumFundsWei)
+		backend := useBalanceCappedEstimator(t, f, intrinsicGasFloor, false)
+		worker := &disputeWorker{logger: f.d.Logger, ready: make(map[disputeWorkKey]preparedDisputeWork), wake: make(chan struct{}, 1)}
+		f.d.disputeWorker = worker
+		// Each pass scans disputes. The hook puts this root, with no match, in the root cache of the
+		// pass, so the scan does not read the root from the chain and finds no move to defend.
+		root := &model.Tournament{Address: *f.epoch.TournamentAddress, MaxLevel: model.TournamentLevelCount}
+		f.backend.onHeader = func(context.Context) error {
+			if f.d.recentDisputeRoots != nil {
+				key := recentDisputeRootKey{application: f.app.ID, epoch: f.epoch.Index, root: root.Address, head: f.block}
+				f.d.recentDisputeRoots[key] = recentTournament{batch: &repository.TournamentEventBatch{Tournament: root}}
+			}
+			return nil
 		}
-		f.backend.balance.SetInt64(joinPreparedFundsWei)
-		require.NoError(t, f.d.tick(t.Context()))
-		require.Len(t, fundingErrors(t, &logs), 2, "funding must stop the ERROR")
-		require.Len(t, f.backend.published, 1, "the exact prepared budget must permit the join")
-		require.Equal(t, big.NewInt(50), f.backend.published[0].Value())
-		require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
+		// The preparation ends only when the test calls endPreparation. A pass that finds no dispute
+		// work for it cancels it; a canceled preparation also wakes the loop when it ends.
+		finish := make(chan struct{})
+		endPreparation := sync.OnceFunc(func() { close(finish) })
+		_, _, err := worker.offer(disputeWorkRequest{key: disputeWorkKey{application: f.app.ID, address: f.app.IApplicationAddress},
+			prepare: func(context.Context) (disputePreparation, error) {
+				<-finish
+				return disputePreparation{}, nil
+			}})
+		require.NoError(t, err)
+		worker.finishPass(t.Context())
+		observer := &startupTickFixture{fn: func(ctx context.Context) (bool, error) {
+			<-ctx.Done()
+			return false, nil
+		}}
+		require.NoError(t, service.InitTickServiceTemplate(&f.d.TickServiceTemplate, &service.TickServiceConfigs{
+			BaseConfigs: service.BaseConfigs{Logger: f.d.Logger}, PollInterval: time.Hour,
+		}, observer))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		// In the bubble, time does not move while the test waits, so the hourly ticker starts no pass.
+		go func() { done <- f.d.Serve(ctx) }()
+		defer func() { // Also after a failed check, so that all goroutines of the bubble end.
+			endPreparation()
+			cancel()
+			require.ErrorIs(t, <-done, context.Canceled)
+		}()
+		synctest.Wait()
+		require.Len(t, backend.estimates, 1, "the first pass tries the join")
+		require.Len(t, fundingErrors(t, &logs), 1, "the first pass refuses the join")
+		endPreparation()
+		synctest.Wait()
+		require.Nil(t, worker.active, "a pass after the wake received the ended preparation")
+		require.Len(t, backend.estimates, 2, "that pass tries the refused join one time")
+		require.Len(t, fundingErrors(t, &logs), 2, "that pass gives one funding ERROR")
 	})
 }
 
@@ -127,6 +223,50 @@ func TestPRTFundedJoinDoesNotReportFundingError(t *testing.T) {
 	}
 }
 
+// signerBalanceLimit is the txsender limit name of a signer that cannot pay.
+const signerBalanceLimit = "signer balance"
+
+// Both funding ERRORs keep one text and carry retained_attempt: true only when
+// the sender holds an earlier signed transaction, not a neutral one, for the
+// same action at this nonce.
+func TestPRTFundingErrorsReportRetainedAttempt(t *testing.T) {
+	for _, kind := range []actionKind{joinTournament, defendDispute} {
+		for _, test := range []struct {
+			name     string
+			current  func(actionID) *txsender.Current[actionID]
+			retained bool
+		}{
+			{"no earlier transaction", func(actionID) *txsender.Current[actionID] { return nil }, false},
+			{"earlier transaction of this action", func(a actionID) *txsender.Current[actionID] {
+				return &txsender.Current[actionID]{Action: a}
+			}, true},
+			{"earlier neutral transaction", func(a actionID) *txsender.Current[actionID] {
+				return &txsender.Current[actionID]{Action: a, Neutral: true}
+			}, false},
+			{"earlier transaction of another action", func(a actionID) *txsender.Current[actionID] {
+				other := a
+				other.Epoch++
+				return &txsender.Current[actionID]{Action: other}
+			}, false},
+		} {
+			t.Run(actionName(kind)+"/"+test.name, func(t *testing.T) {
+				f := newDeliveryFixture(t)
+				var logs bytes.Buffer
+				f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+				call := plannedAction{Key: actionID{Kind: kind, Epoch: 1}, Deadline: 150}
+				err := errors.Join(txsender.ErrLimit, &txsender.LimitError{
+					Limit: signerBalanceLimit, Required: big.NewInt(2), Available: big.NewInt(1),
+				})
+				f.d.warnPublicationRefusal(call, txsender.Report[actionID]{Current: test.current(call.Key)}, err)
+				records := fundingErrors(t, &logs)
+				require.Len(t, records, 1)
+				require.Equal(t, test.retained, records[0]["retained_attempt"])
+				require.Equal(t, "1", records[0]["missing_wei"])
+			})
+		}
+	}
+}
+
 func TestPRTFundingErrorDoesNotMislabelOtherRefusals(t *testing.T) {
 	for _, test := range []struct {
 		name      string
@@ -136,8 +276,8 @@ func TestPRTFundingErrorDoesNotMislabelOtherRefusals(t *testing.T) {
 	}{
 		{"base fee", joinTournament, "base fee", false},
 		{"gas limit", joinTournament, "transaction gas", false},
-		{"stage funds", stageTournament, "signer balance", false},
-		{"cancellation funds", joinTournament, "signer balance", true},
+		{"stage funds", stageTournament, signerBalanceLimit, false},
+		{"cancellation funds", joinTournament, signerBalanceLimit, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f, call, _ := preparePRTAction(t, test.kind)

@@ -47,6 +47,7 @@ func TestEarlierJoinScanHonorsParentCancellation(t *testing.T) {
 	view := resultTestSnapshot(f.epoch, false)
 	view.stage.IsFinished = false
 	f.snapshot(view)
+	f.d.pollInterval = time.Second
 	deliveryJoinAdapter(f, f.epoch, 15)
 	addSecondStageApplication(f)
 	f.d.adapterFactory = &delayedPlanFactory{AdapterFactory: f.factory,

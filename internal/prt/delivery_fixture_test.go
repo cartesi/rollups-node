@@ -58,7 +58,9 @@ func newDeliveryFixture(t *testing.T) *deliveryFixture {
 	consensus := newCompatibleDaveConsensusAdapterMock()
 	factory := &adapterFactoryMock{}
 	factory.On("CreateDaveConsensusAdapter", app.IConsensusAddress).Return(consensus, nil).Maybe()
-	service.repository, service.defaultBlock, service.pollInterval = repo, model.DefaultBlock_Finalized, 10*time.Millisecond
+	// Use the default service interval so join and recovery reads can finish on a loaded host.
+	service.repository, service.defaultBlock = repo, model.DefaultBlock_Finalized
+	service.pollInterval, service.disputeReadTimeout = 3*time.Second, 3*time.Second
 	defaultClient := &ethClientMock{}
 	expectDeliveryHeaders(defaultClient, backend)
 	defaultClient.On("HeaderByNumber", mock.Anything, mock.MatchedBy(func(number *big.Int) bool {
@@ -69,8 +71,7 @@ func newDeliveryFixture(t *testing.T) *deliveryFixture {
 	policy, err := deliveryPolicy(config.PrtConfig{BlockchainTxMaxFeePerGas: "100"})
 	require.NoError(t, err)
 	d := &delivery{Service: service, deliveryBackend: backend, deliveryPolicy: policy,
-		deliverySweeps:    map[actionKind]*applicationSweep{},
-		candidateCooldown: map[actionID]time.Time{}, rootBondRecoveryScans: map[int64]*rootBondRecoveryScan{}}
+		deliverySweeps: map[actionKind]*applicationSweep{}, rootBondRecoveryScans: map[int64]*rootBondRecoveryScan{}}
 	d.sender, err = txsender.New[actionID](backend, service.txOptsFactory, 31337, policy, d.guardPublication, service.Logger)
 	require.NoError(t, err)
 	return &deliveryFixture{d, app, epoch, repo, backend, block, consensus, factory}

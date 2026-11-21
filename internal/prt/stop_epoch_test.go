@@ -303,7 +303,7 @@ func TestObservationUnderFailedReportsRivalJoins(t *testing.T) {
 		Return([]*model.Commitment{rival}, uint64(1), nil)
 	f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
 		repository.Pagination{}, false).Return([]*model.Epoch{f.epoch}, uint64(1), nil).Once()
-	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, facts, f.epoch)
+	expectProtectionReadsWithStanding(t, &f.repo.Mock, f.factory, f.consensus, facts, true, f.epoch)
 	expectFailedStageView(f, facts, resultTestSnapshot(f.epoch, false), 1)
 	status := f.epoch.Status
 

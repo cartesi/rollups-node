@@ -4,9 +4,12 @@
 package prt
 
 import (
+	"math"
+	"strconv"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
@@ -51,6 +54,28 @@ func TestLeafPlannerDoesNotBlockTimeoutOnMissingProof(t *testing.T) {
 	require.Equal(t, disputeDecision{expiresAt: 12, awaitProof: true}, planLeafAction(10, 14, 12, notReady))
 	require.Equal(t, disputeDecision{move: winDisputeByTimeout, opensAt: 12, expiresAt: 14}, planLeafAction(12, 14, 12, notReady))
 	require.Equal(t, disputeDecision{}, planLeafAction(14, 14, 12, notReady))
+}
+
+func TestChildPreparationUsesCurrentLeafWindow(t *testing.T) {
+	local, opponent := common.HexToHash("0x01"), common.HexToHash("0x02")
+	final := common.HexToHash("0x03")
+	batch := &repository.TournamentEventBatch{
+		Tournament: &model.Tournament{},
+		Matches: []*model.Match{{
+			CommitmentOne: local,
+			CommitmentTwo: opponent,
+			Snapshot:      model.MatchSnapshot{Phase: model.MatchPhaseSealed},
+			LeafSeal:      &model.LeafMatchSeal{DeadlineOne: 18, DeadlineTwo: 14},
+		}},
+		Commitments: []*model.Commitment{{
+			Commitment:     local,
+			FinalStateHash: final,
+		}},
+	}
+	timing := disputeBudget{}.leafTiming(false)
+	require.Equal(t, uint64(14), childPreparationExpiry(10, 9, batch, final, timing), "proof uses the earlier clock")
+	require.Equal(t, uint64(18), childPreparationExpiry(12, 9, batch, final, timing), "fallback uses the timeout window")
+	require.Zero(t, childPreparationExpiry(17, 9, batch, final, timing), "no legal next block remains")
 }
 
 func TestMatchPlannerRechecksExpiredLeaf(t *testing.T) {
@@ -135,4 +160,57 @@ func TestChildPlannerReturnsDifferentWinnerForTheSameParent(t *testing.T) {
 	decision, err = planChildReturn(10, parent, child, ours)
 	require.NoError(t, err)
 	require.Equal(t, disputeDecision{}, decision)
+}
+
+func TestChildPreparationKeepsPausedBisectionThroughRivalExpiry(t *testing.T) {
+	local, rival := common.HexToHash("0x01"), common.HexToHash("0x02")
+	final := common.HexToHash("0x03")
+	batch := &repository.TournamentEventBatch{
+		Tournament: &model.Tournament{},
+		Matches: []*model.Match{{
+			CommitmentOne: local,
+			CommitmentTwo: rival,
+			Snapshot: model.MatchSnapshot{
+				Phase:     model.MatchPhaseBisecting,
+				Bisection: &model.MatchBisectionSnapshot{Responder: model.CommitmentSideTwo},
+			},
+		}},
+		Commitments: []*model.Commitment{
+			{Commitment: local, FinalStateHash: final},
+			{Commitment: rival},
+		},
+	}
+	check := func(t *testing.T, head uint64, ours, theirs model.CommitmentSnapshot, want uint64) {
+		t.Helper()
+		batch.Commitments[0].Snapshot = ours
+		batch.Commitments[1].Snapshot = theirs
+		responder := model.CommitmentSideTwo
+		if ours.ClockRunning {
+			responder = model.CommitmentSideOne
+		}
+		batch.Matches[0].Snapshot.Bisection.Responder = responder
+		require.Equal(t, want, childPreparationExpiry(head, 900, batch, final, disputeBudget{}.leafTiming(false)))
+	}
+
+	paused := model.CommitmentSnapshot{ClockAllowance: 500}
+	rivalRunning := model.CommitmentSnapshot{ClockRunning: true, ClockDeadline: 1000}
+	for _, test := range []struct{ head, want uint64 }{
+		{998, 1500}, {999, 1500}, {1000, 1500}, {1498, 1500}, {1499, 0}, {1500, 0},
+	} {
+		t.Run(strconv.FormatUint(test.head, 10), func(t *testing.T) {
+			check(t, test.head, paused, rivalRunning, test.want)
+		})
+	}
+	t.Run("paused rival", func(t *testing.T) {
+		check(t, 998, paused, model.CommitmentSnapshot{ClockDeadline: 1000}, 0)
+	})
+	t.Run("running local clock", func(t *testing.T) {
+		ours := model.CommitmentSnapshot{ClockRunning: true, ClockDeadline: 1200}
+		theirs := model.CommitmentSnapshot{ClockAllowance: 100}
+		check(t, 998, ours, theirs, 1200)
+	})
+	t.Run("overflow keeps the rival deadline", func(t *testing.T) {
+		theirs := model.CommitmentSnapshot{ClockRunning: true, ClockDeadline: math.MaxUint64 - 1}
+		check(t, 998, paused, theirs, math.MaxUint64-1)
+	})
 }

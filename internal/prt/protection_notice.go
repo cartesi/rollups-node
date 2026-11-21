@@ -46,8 +46,10 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 		current[protectionNoticeKey{root: clock.Root, kind: protectionBacklog}] = struct{}{}
 		var cause error
 		if first != nil && clock.EpochIndex >= *first {
-			// Foreclosure ends the FAILED alert. Other causes can still block bond recovery.
-			if app.Status != model.ApplicationStatus_OK && (app.Status != model.ApplicationStatus_Failed || !app.IsForeclosed()) {
+			// FAILED withholds new root joins. An already checked and joined
+			// commitment can still be defended, regardless of who joined it.
+			failedUnjoined := !app.IsForeclosed() && clock.Commitment == nil && clock.LocalJoinErr == nil
+			if app.Status != model.ApplicationStatus_OK && (app.Status != model.ApplicationStatus_Failed || failedUnjoined) {
 				cause = fmt.Errorf("application status %s", app.Status)
 				if app.Reason != nil {
 					cause = fmt.Errorf("application status %s: %s", app.Status, *app.Reason)

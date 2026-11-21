@@ -190,3 +190,16 @@ func TestRootRecoveryNeedsTheDaveApplication(t *testing.T) {
 		})
 	}
 }
+
+func TestRootRecoveryRequiresTheEpochTournament(t *testing.T) {
+	f := newRecoveryPortFixture(t)
+	root := &model.Epoch{Index: f.repo.recoveries[0].EpochIndex, TournamentAddress: new(common.HexToAddress("0xa1"))}
+	f.repo.stateRead = func(context.Context, string, uint64) (*repository.EpochCompletionState, error) {
+		return &repository.EpochCompletionState{Application: f.app, Epoch: root}, nil
+	}
+	call, err := f.plan(t.Context())
+	require.NoError(t, err)
+	require.Nil(t, call)
+	require.Empty(t, f.adapter.reads)
+	require.Empty(t, f.backend.published)
+}

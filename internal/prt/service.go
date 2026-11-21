@@ -16,7 +16,9 @@ import (
 	. "github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
+	"github.com/cartesi/rollups-node/pkg/emulator"
 	"github.com/cartesi/rollups-node/pkg/ethutil"
+	"github.com/cartesi/rollups-node/pkg/machine"
 	"github.com/cartesi/rollups-node/pkg/service"
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -35,13 +37,15 @@ type Service struct {
 	reportedRivalJoins      map[rivalRoot]map[common.Hash]struct{}             // Owned by the observer.
 	warnedRivalWithoutJoin  map[rivalRoot]struct{}                             // Owned by the observer.
 	protectionNotices       map[int64]map[protectionNoticeKey]protectionNotice // Owned by the observer.
-	disputeBranches         [2]disputeBranch                                   // Owned by the publisher.
 	deployments             deploymentCache
 	observationHardWarnedAt time.Time
 	service.TickServiceTemplate
 	delivery            *delivery
 	pollInterval        time.Duration
+	disputeReadTimeout  time.Duration
 	observerFacts       txsender.BlockRef
+	receiptDiagnostics  []knownDisputeAttempt
+	disputeBranches     [2]disputeBranch // Owned by the publisher.
 	hardFailureReason   atomic.Pointer[prtFailure]
 	repository          prtRepository
 	client              EthClientInterface
@@ -87,7 +91,10 @@ func Create(ctx context.Context, c *CreateInfo) (service.SupervisedService, erro
 		return nil, fmt.Errorf("repository on prt service Create is nil")
 	}
 
-	s := &Service{pollInterval: c.Config.PrtPollingInterval}
+	if c.Config.PrtDisputeReadTimeout <= 0 {
+		return nil, fmt.Errorf("%s must be positive", config.PRT_DISPUTE_READ_TIMEOUT)
+	}
+	s := &Service{pollInterval: c.Config.PrtPollingInterval, disputeReadTimeout: c.Config.PrtDisputeReadTimeout}
 	if s.pollInterval <= 0 {
 		s.pollInterval = time.Minute
 	}
@@ -104,6 +111,19 @@ func Create(ctx context.Context, c *CreateInfo) (service.SupervisedService, erro
 	if err != nil {
 		return nil, err
 	}
+
+	if err := machine.ValidateEmulatorComputationHashLimits(); err != nil {
+		return nil, fmt.Errorf("validate PRT emulator computation limits: %w", err)
+	}
+	if err := machine.ValidateEmulatorMarchID(); err != nil {
+		return nil, fmt.Errorf("validate PRT emulator architecture: %w", err)
+	}
+	identity, err := machine.LinkedEmulatorIdentity()
+	if err != nil {
+		return nil, fmt.Errorf("read PRT linked emulator identity: %w", err)
+	}
+	s.Logger.Info("PRT linked emulator identity", "runtime_version", emulator.GetVersion(),
+		"marchid", identity.RuntimeMarchID, "uarch_pristine_state_hash", identity.UarchPristineStateHash)
 
 	ethClient := c.EthClient
 	if ethClient == nil {
@@ -237,9 +257,29 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 }
 
 // serveLoops waits for both workers before returning from service shutdown.
-func (s *Service) serveLoops(ctx context.Context) error {
+func (s *Service) serveLoops(ctx context.Context) (err error) {
+	var replayDone <-chan struct{}
+	if s.delivery.disputeWorker != nil {
+		replayDone = s.delivery.disputeWorker.wake
+		for _, worker := range s.delivery.disputeWorkers() {
+			if worker != nil {
+				defer func() { err = errors.Join(err, worker.stop()) }()
+			}
+		}
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if s.delivery.disputeAttempts != nil {
+		receiptsDone := make(chan struct{})
+		go func() {
+			defer close(receiptsDone)
+			s.serveDisputeReceipts(runCtx)
+		}()
+		defer func() {
+			cancel()
+			<-receiptsDone
+		}()
+	}
 	observerDone := make(chan error, 1)
 	go func() { observerDone <- s.TickServiceTemplate.Serve(runCtx) }()
 	ticker := time.NewTicker(s.pollInterval)
@@ -259,6 +299,7 @@ func (s *Service) serveLoops(ctx context.Context) error {
 			cancel()
 			return err
 		case <-ticker.C:
+		case <-replayDone:
 		}
 	}
 }

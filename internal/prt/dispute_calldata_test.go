@@ -5,6 +5,8 @@ package prt
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"math/big"
 	"testing"
 
@@ -97,4 +99,61 @@ func TestPrepareDisputeSealCarriesVerifiedPredecessor(t *testing.T) {
 	match.Snapshot.Bisection.WaitingRight = b.RootHash
 	_, err = prepareDisputeBisection(t.Context(), tree, tournament, match, commitment.RootHash, sealDisputeLeaf)
 	require.ErrorContains(t, err, "no divergent branch")
+}
+
+func TestDisputeMoveRoutesReplayWithoutWaitingForStoredWorker(t *testing.T) {
+	app := &model.Application{ID: 1}
+	epoch := &model.Epoch{Index: 1, MachineHash: new(common.HexToHash("0x31")), InputIndexUpperBound: 1}
+	root := &rootDisputeTree{epoch: epoch}
+	leaf := &childDisputeTree{}
+	for _, test := range []struct {
+		name       string
+		tree       disputeTree
+		move       disputeMove
+		position   uint64
+		height     *uint64
+		wantReplay bool
+	}{
+		{name: "root seal over input", tree: root, move: sealDisputeInner, wantReplay: true},
+		{name: "root seal at first padded leaf", tree: root, move: sealDisputeInner,
+			position: model.InputHashCollectionCapacity << model.Log2StateHashesPerEntry},
+		{name: "root bisection opens below entries", tree: root, move: advanceDisputeMatch,
+			height: new(uint64(model.Log2StateHashesPerEntry + 1)), wantReplay: true},
+		{name: "root bisection opens whole entries", tree: root, move: advanceDisputeMatch,
+			height: new(uint64(model.Log2StateHashesPerEntry + 2))},
+		{name: "child seal", tree: leaf, move: sealDisputeLeaf, wantReplay: true},
+		{name: "child bisection opens whole periods", tree: leaf, move: advanceDisputeMatch, height: new(disputePeriodHeight + 2)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			position, err := model.Uint256FromBig(new(big.Int).SetUint64(test.position))
+			require.NoError(t, err)
+			match := &model.Match{Snapshot: model.MatchSnapshot{
+				Bisection: &model.MatchBisectionSnapshot{CurrentHeight: test.height, SegmentStartPosition: position},
+			}}
+			tournament := &model.Tournament{Height: model.Log2EpochComputationHashLeafCount}
+			path := disputePath{app: app, epoch: epoch}
+			unrelated := &activeDisputeWork{
+				request: disputeWorkRequest{key: disputeWorkKey{application: 2}},
+				cancel:  func() { t.Fatal("an untimed offer canceled the stored job") },
+			}
+			d := delivery{
+				disputeWorker: &disputeWorker{},
+				storedDisputeWorker: &disputeWorker{
+					logger: slog.New(slog.NewTextHandler(io.Discard, nil)), active: unrelated,
+				},
+			}
+			data, err := d.prepareDisputeMove(path, tournament, match, common.Hash{}, test.move, 100, 0, test.tree)
+			require.NoError(t, err)
+			require.Empty(t, data)
+			require.Same(t, unrelated, d.storedDisputeWorker.active)
+			if test.wantReplay {
+				require.Nil(t, d.storedDisputeWorker.best)
+				require.NotNil(t, d.disputeWorker.best)
+				require.Equal(t, app.ID, d.disputeWorker.best.key.application)
+			} else {
+				require.Nil(t, d.disputeWorker.best)
+				require.NotNil(t, d.storedDisputeWorker.best)
+			}
+		})
+	}
 }

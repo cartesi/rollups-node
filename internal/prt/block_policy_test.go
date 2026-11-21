@@ -41,7 +41,7 @@ func TestCreateUsesMatchingPersistedPRTDefaultBlock(t *testing.T) {
 
 	svc, err := Create(ctx, &CreateInfo{
 		Config: config.PrtConfig{
-			PrtPollingInterval:            time.Hour,
+			PrtDisputeReadTimeout: 30 * time.Second, PrtPollingInterval: time.Hour,
 			BlockchainDefaultBlock:        model.DefaultBlock_Finalized,
 			BlockchainId:                  42,
 			FeatureClaimSubmissionEnabled: false,
@@ -264,7 +264,7 @@ func TestPRTObserverStopsAtTrustedHead(t *testing.T) {
 			f.repo.On("ListCommitments", mock.Anything, f.app.Name,
 				repository.CommitmentFilter{EpochIndex: &f.epoch.Index, TournamentAddress: &root}, repository.Pagination{}, false).
 				Return([]*model.Commitment{}, uint64(0), nil).Once()
-			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.facts, f.epoch)
+			expectProtectionReadsWithStanding(t, &f.repo.Mock, f.factory, f.consensus, f.facts, true, f.epoch)
 			expectFailedStageView(f.deliveryFixture, f.facts, resultTestSnapshot(f.epoch, false), 1)
 			require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.facts))
 			require.Len(t, f.repo.windows, 1)

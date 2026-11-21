@@ -294,6 +294,7 @@ type deliveryBackendFake struct {
 	foreclosure    bool
 	wrongConsensus bool
 	callError      error
+	validators     map[common.Address]common.Address // Outputs validator by application; default: its consensus.
 }
 
 func (b *deliveryBackendFake) Code(_ context.Context, address common.Address, _ txsender.BlockRef) ([]byte, error) {
@@ -328,7 +329,7 @@ func (b *deliveryBackendFake) Call(
 			switch method.Name {
 			case "tryRecoveringBond":
 				return method.Outputs.Pack(!b.recoveryFalse)
-			case "joinTournament", "stageTournamentResult", "acceptStagedTournamentResult":
+			case "joinTournament", "stageTournamentResult", "acceptStagedTournamentResult", "winMatchByTimeout", "advanceMatch":
 				if b.onPreflight != nil {
 					return nil, b.onPreflight(ctx, msg, ref)
 				}
@@ -352,8 +353,14 @@ func (b *deliveryBackendFake) Call(
 		return nil, err
 	}
 	if method, err := appABI.MethodById(msg.Data[:4]); err == nil {
-		if method.Name == "isForeclosed" {
+		switch method.Name {
+		case "isForeclosed":
 			return method.Outputs.Pack(b.foreclosure)
+		case "getOutputsMerkleRootValidator":
+			if validator, changed := b.validators[app.IApplicationAddress]; changed {
+				return method.Outputs.Pack(validator)
+			}
+			return method.Outputs.Pack(app.IConsensusAddress)
 		}
 	}
 	method, err := daveABI.MethodById(msg.Data[:4])
@@ -451,8 +458,9 @@ func TestJoinDataRejectsAProofForAnotherRoot(t *testing.T) {
 }
 
 func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
+	const mismatch = "wrong initial hash"
 	cases := []string{"valid", "deadline next block", largerContractBondCase, "wrong geometry", "wrong kind", "wrong base",
-		"wrong start", "zero bond", "missing target code", "wrong initial hash", alreadyJoinedCase}
+		"wrong start", "zero bond", "missing target code", mismatch, alreadyJoinedCase}
 	for _, caseName := range cases {
 		t.Run(caseName, func(t *testing.T) {
 			f := newDeliveryFixture(t)
@@ -480,7 +488,7 @@ func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
 				descriptor.StartInstant--
 			case "zero bond":
 				bond = new(big.Int)
-			case "wrong initial hash":
+			case mismatch:
 				descriptor.InitialHash = common.HexToHash("0x111")
 			case "missing target code":
 				f.backend.code[target] = nil
@@ -493,7 +501,8 @@ func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
 			adapter.On("Standing", mock.Anything).Return(TournamentStanding{AcceptsJoins: true}, nil).Maybe()
 			adapter.On("BondValue", mock.Anything).Return(bond, nil).Maybe()
 			f.factory.On("CreateTournamentAdapter", target).Return(adapter, nil).Maybe()
-			call, err := f.d.joinCall(withLiveBlock(t.Context(), f.block.Number, f.block.Hash), f.app, f.epoch, f.block, f.block)
+			ctx := withLiveBlock(t.Context(), f.block.Number, f.block.Hash)
+			call, err := f.d.joinCall(ctx, f.app, f.epoch, f.block, f.block, &rootJoinRead{})
 			switch caseName {
 			case "valid", largerContractBondCase:
 				require.NoError(t, err)
@@ -505,7 +514,7 @@ func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
 				method, err := abi.MethodById(call.Data[:4])
 				require.NoError(t, err)
 				require.Equal(t, "joinTournament", method.Name)
-			case "wrong initial hash":
+			case mismatch:
 				require.ErrorContains(t, err, "differs from verified epoch start")
 				require.Zero(t, call.Key.Kind)
 			case alreadyJoinedCase:
