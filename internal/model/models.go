@@ -4,6 +4,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -496,6 +497,15 @@ func (e *ExecutionParameters) MarshalJSON() ([]byte, error) {
 }
 
 func (e *ExecutionParameters) UnmarshalJSON(data []byte) error {
+	return e.decodeJSON(data, false)
+}
+
+// UnmarshalStrictJSON decodes execution parameters and rejects unknown fields.
+func (e *ExecutionParameters) UnmarshalStrictJSON(data []byte) error {
+	return e.decodeJSON(data, true)
+}
+
+func (e *ExecutionParameters) decodeJSON(data []byte, rejectUnknownFields bool) error {
 	// Create an alias to avoid infinite recursion in UnmarshalJSON.
 	type Alias ExecutionParameters
 	// Define a new structure that embeds the alias but overrides the hex fields.
@@ -517,7 +527,15 @@ func (e *ExecutionParameters) UnmarshalJSON(data []byte) error {
 		Alias: (*Alias)(e),
 	}
 
-	if err := json.Unmarshal(data, aux); err != nil {
+	var err error
+	if rejectUnknownFields {
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		err = decoder.Decode(aux)
+	} else {
+		err = json.Unmarshal(data, aux)
+	}
+	if err != nil {
 		return err
 	}
 

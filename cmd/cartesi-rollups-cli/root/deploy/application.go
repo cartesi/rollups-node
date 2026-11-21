@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/cartesi/rollups-node/cmd/cartesi-rollups-cli/util"
 	"github.com/cartesi/rollups-node/internal/cli"
@@ -198,13 +197,19 @@ func runDeployApplication(cmd *cobra.Command, args []string) {
 		}
 	}
 
+	consensus := model.Consensus_Authority
 	var deployment ethutil.IApplicationDeployment
-	if deploymentTypePRT {
+	switch {
+	case deploymentTypePRT:
+		consensus = model.Consensus_PRT
 		deployment, err = buildPrtApplicationDeployment(cmd, args)
-	} else if deploySelfhosted := !cmd.Flags().Changed("consensus"); deploySelfhosted {
+	case cmd.Flags().Changed("consensus"):
+		request, buildErr := buildApplicationOnlyDeployment(ctx, cmd, args, client, txOpts)
+		cobra.CheckErr(buildErr)
+		consensus = model.Consensus(request.ConsensusType)
+		deployment = request
+	default:
 		deployment, err = buildSelfhostedApplicationDeployment(ctx, cmd, args, client, txOpts)
-	} else {
-		deployment, err = buildApplicationOnlyDeployment(ctx, cmd, args, client, txOpts)
 	}
 	cobra.CheckErr(err)
 
@@ -218,22 +223,12 @@ func runDeployApplication(cmd *cobra.Command, args []string) {
 	application.TemplateURI = templateURI
 	application.Enabled = applicationEnableParam
 	application.Status = model.ApplicationStatus_OK
+	application.ConsensusType = consensus
 
-	// load execution parameters from a file?
 	withExecutionParameters := cmd.Flags().Changed("execution-parameters-file")
 	if withExecutionParameters {
-		filePath := executionParametersFileParam
-		if executionParametersFileParam == "-" {
-			filePath = os.Stdin.Name()
-		}
-		contents, err := os.ReadFile(filePath)
+		application.ExecutionParameters, err = cli.ReadExecutionParametersFile(executionParametersFileParam, consensus)
 		cobra.CheckErr(err)
-
-		decoder := json.NewDecoder(strings.NewReader(string(contents)))
-		decoder.DisallowUnknownFields() // Prevent unexpected fields
-		err = decoder.Decode(&application.ExecutionParameters)
-		cobra.CheckErr(err)
-		cobra.CheckErr(application.ExecutionParameters.Validate())
 
 		if verboseParam {
 			fmt.Fprintln(os.Stderr, "loading execution parameters...success")
@@ -306,9 +301,14 @@ func runDeployApplication(cmd *cobra.Command, args []string) {
 		}
 		defer repo.Close()
 
-		_, err = repo.CreateApplication(ctx, &application, withExecutionParameters)
+		appID, err := repo.CreateApplication(ctx, &application, withExecutionParameters)
 		if err != nil {
 			cobra.CheckErr(fmt.Errorf("failed to register application: %w", err))
+		}
+		if asJSONParam {
+			params, err := repo.GetExecutionParameters(ctx, appID)
+			cobra.CheckErr(err)
+			application.ExecutionParameters.SnapshotGapInputs = params.SnapshotGapInputs
 		}
 		if verboseParam || !asJSONParam {
 			fmt.Fprint(os.Stderr, "success\n")
@@ -331,9 +331,9 @@ func runDeployApplication(cmd *cobra.Command, args []string) {
 
 	if asJSONParam {
 		report := struct {
-			model.Application
+			cli.ApplicationJSON
 			Transaction cli.TransactionResult `json:"transaction"`
-		}{Application: application, Transaction: cli.NewTransactionResult(tx, receipt)}
+		}{ApplicationJSON: cli.NewApplicationJSON(application), Transaction: cli.NewTransactionResult(tx, receipt)}
 		encoder := json.NewEncoder(cmd.OutOrStdout())
 		encoder.SetIndent("", "  ")
 		cobra.CheckErr(encoder.Encode(report))
