@@ -268,12 +268,35 @@ accepts this simple estimate. It does not prove that a join is eligible or that
 all estimates with zero fees will succeed. The command does not sign or send a
 transaction. Repeat the check when you change the endpoint.
 
-PRT logs each refused join funding check at ERROR with amounts and the deadline.
-The field `retained_attempt` is true when the sender holds an earlier signed
-transaction for the same join. This does not show that a pool has that
-transaction or that it can be included at the current base fee. The node does
-not send it again while the replacement is not funded. Fund the signer in both
-cases. PRT repeats join planning warnings without changing application health.
+### Fund the PRT signer
+
+Calculate the balance to keep available before a defense starts.
+
+1. Add the root and child bonds the signer can still have to pay before it can receive a refund.
+   Read the bond amounts from the applicable tournaments.
+2. Count the transactions that can be included before the next time you can fund the signer.
+   Include failed transactions that can be included during that period. A different participant
+   can finish a match before your leaf proof is included, and the proof transaction can revert.
+3. For each transaction, multiply its padded gas limit by the maximum fee per gas you plan to pay.
+   Add these amounts and the total for the bonds. Apply this calculation to the simultaneous
+   defenses assigned to the signer. If you configure no fee ceiling, monitor price changes and
+   update the calculation.
+
+A bond in a live tournament is already outside the signer's balance. Count it again only if
+the signer can have to pay another bond of that amount. You can use a refund to reduce the
+funding requirement after it reaches the signer.
+
+For a refused funding check for a join or a dispute move, read the ERROR for the signer,
+deadline, balance, required amount and shortfall. The field `retained_attempt`
+is true when the sender holds an earlier signed transaction for the same action.
+This does not show that a pool has that transaction or that it can be included
+at the current base fee. The node does not send it again while the replacement
+is not funded. Fund the signer in both cases. A check before gas estimation
+gives a lower bound on the required amount. If the provider rejects the
+zero-fee estimate and its balance check also rejects the real-fee estimate, the
+node logs the WARN described above and no funding ERROR. For a child join, look
+for `PRT dispute action could not publish` and use the dispute deadline. Fund
+the signer before the deadline and check the next publication result.
 
 Ordinary contract calls add the greater of fifty percent or 150,000 gas to the
 estimate. A value-bearing join adds the greater of the full estimate or 150,000
