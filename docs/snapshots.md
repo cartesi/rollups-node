@@ -83,7 +83,16 @@ deletions on the next reconciliation or restart. These files occupy disk
 space while the application continues to advance.
 
 Mount the same snapshot volume at each service's `CARTESI_SNAPSHOTS_DIR`
-before starting the node. If the mount is absent or the path changes, the
+before starting the node. If the Advancer and PRT run on different hosts,
+keep the writable volume on the Advancer host, for example on ext4 or XFS.
+Export that volume as a read-only SMB share to the PRT host and mount the
+share at its `CARTESI_SNAPSHOTS_DIR`. The Advancer publishes and synchronizes
+images on the local filesystem. Give the PRT service access to the same files
+as soon as the Advancer publishes them, without a second writer or an
+asynchronous copy. Test a snapshot publication and a PRT replay from the
+share before you use this layout in production.
+
+If the mount is absent or the path changes, the
 Advancer can create an empty area and replay from the template. New snapshots
 then use the current filesystem. Stop the Advancer and restore the correct
 mount or configuration if you see missing images across many positions.
@@ -114,7 +123,8 @@ different storage method when reflinks are available.
 | Log message | Meaning and action |
 | --- | --- |
 | `Registered snapshot directory is missing` | The Advancer starts from an earlier verified image or the template and verifies replay against the stored input results. The log identifies the application, position, expected machine root, and URI. |
-| `Snapshot machine root differs from its registered root` | The bytes reconstruct to a different machine root. The node records `CORRUPTED` and stops dependent work. Restore a verified image or reconstruct the application from canonical inputs. |
+| `Snapshot machine root differs from its registered root` | The bytes reconstruct to a different machine root. For `purpose=advance`, the node records `CORRUPTED` and stops dependent work. Restore a verified image or reconstruct the application from canonical inputs. For a PRT dispute preparation, the node records no status and tries the same image again at each attempt. Move this image out of the snapshot area of the Advancer volume and keep it for diagnosis, then restore a verified image. Without the image, the next preparation loads an earlier snapshot or the template. |
+| `Could not open registered snapshot` | The node could not open or verify an image that exists. The cause can be the host (the mount, the permissions, a slow share, `load_deadline`, an emulator mismatch) or the image. For `purpose=advance`, the Advancer defers the load and tries again. A PRT dispute preparation tries the same image again at each attempt. First check the mount, the permissions and `load_deadline` on this host: a host cause fails every image, and the removal of images does not help. If other images of the same mount load and this image still fails, move it out of the snapshot area of the Advancer volume and keep it. The next preparation then loads an earlier snapshot or the template. An epoch image can be the image for withdrawals; do not delete it. |
 | `Registered epoch snapshot directory is missing` | The Advancer publishes the image again from the current machine when its proof matches the registered machine Merkle root. Check the volume and path if this repeats. |
 | `Registered epoch snapshot verification deferred` | A registered image could not be read or verified. The Advancer keeps it, leaves the proof pending, and retries. Check the URI, expected machine Merkle root, permissions, I/O errors, and SDK compatibility. |
 | `Epoch snapshot boundary failed integrity verification` | The epoch proof machine Merkle root differs from the root on the last canonical input or the template, or verification computed a different root from the registered image. The node records `CORRUPTED`. Preserve the image and catalog for diagnosis. |
