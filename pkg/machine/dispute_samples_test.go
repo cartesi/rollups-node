@@ -58,3 +58,44 @@ func TestDisputeSamplesMatchIndependentPeriodicExecution(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 }
+
+func TestDisputePeriodMatchesNativeCycleAndClosingWitness(t *testing.T) {
+	path := storeAutomaticYieldProgram(t, 20, 0x7f, 7, 3)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	input := []byte("period opening")
+	load := func() Machine {
+		runtime, err := Load(t.Context(), log, DefaultConfig(path))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, runtime.Close()) })
+		return runtime
+	}
+	oracle := load()
+	before, err := oracle.Hash(t.Context())
+	require.NoError(t, err)
+	want, err := ReadDisputeSamples(t.Context(), oracle, input, before, 0, 0, 0)
+	require.NoError(t, err)
+
+	runtime := load()
+	tail, err := ReadDisputeRevertTail(t.Context(), runtime, before)
+	require.NoError(t, err)
+	rejected, err := PositionDisputeMachine(t.Context(), runtime, before, input, 0, 0)
+	require.NoError(t, err)
+	require.False(t, rejected)
+	runs, end, err := CollectDisputePeriodRoots(t.Context(), runtime, 1, 20, before, tail)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	require.Equal(t, uint64(1), runs[0].Count)
+	require.Equal(t, want[0], end)
+
+	closer := load()
+	rejected, err = PositionDisputeMachine(t.Context(), closer, before, input, 0, (1<<20)-1)
+	require.NoError(t, err)
+	require.False(t, rejected)
+	atClosing, err := closer.Hash(t.Context())
+	require.NoError(t, err)
+	proof, err := BuildDisputeWitness(t.Context(), closer, DisputeTransition{
+		Before: atClosing, After: want[0], Closing: true,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, proof)
+}
