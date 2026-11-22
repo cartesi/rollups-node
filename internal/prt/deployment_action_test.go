@@ -142,7 +142,7 @@ func TestDeploymentTablePublishesTrueAlternateFinalResult(t *testing.T) {
 			view.stage.WinnerCommitment = common.HexToHash("0xdead")
 			updatePRTView(f, 110, view)
 			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentTable)
-			call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+			call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
 			require.NoError(t, err)
 			require.NotNil(t, call)
 			report, err := f.d.sender.PublishNext(t.Context(), singleAction{f.d, *call})

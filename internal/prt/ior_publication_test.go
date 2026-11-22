@@ -47,7 +47,7 @@ func TestPRTUncertifiedResultCanJoinWithCompleteEvidence(t *testing.T) {
 			t.Run(actionName(kind)+"/"+source.name, func(t *testing.T) {
 				f, held, _ := preparePRTAction(t, kind)
 				source.set(f.epoch)
-				call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+				call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
 				switch {
 				case source.missing:
 					require.ErrorIs(t, err, txsender.ErrInconclusive)
@@ -100,7 +100,7 @@ func TestPRTFinalReloadRefusesUncertifiedSettlement(t *testing.T) {
 					return f.repo.deploymentView(completion), nil
 				}
 				// This rejection fixture simulates an incomplete or invalid final read, not a mutable canonical result.
-				call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+				call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
 				require.Nil(t, call)
 				if source.missing {
 					require.ErrorIs(t, err, txsender.ErrInconclusive)
@@ -125,7 +125,7 @@ func TestPRTLaterHealthyEpochKeepsItsOwnPolicyAfterIOR(t *testing.T) {
 			previous.CalculatedOutputsRoot = new(common.HexToHash("0xbad"))
 			require.True(t, previous.HasInvalidOutputsRoot())
 			f.repo.On("GetEpoch", mock.Anything, f.app.IApplicationAddress.Hex(), previous.Index).Return(previous, nil).Maybe()
-			call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+			call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
 			require.NoError(t, err)
 			require.NotNil(t, call)
 			require.Equal(t, f.epoch.Index, call.Key.Epoch)
@@ -169,7 +169,7 @@ func TestPRTCurrentIORWithLaterTerminalStillJoins(t *testing.T) {
 			setPRTTestStop(f, model.ApplicationStatus_MachineHalted, f.epoch.Index+1)
 			f.repo.problems[f.app.ID].InputIndex = new(f.epoch.InputIndexUpperBound)
 			f.app.ProcessedInputs = f.epoch.InputIndexUpperBound + 1
-			call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+			call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
 			if kind == joinTournament {
 				require.NoError(t, err)
 				require.NotNil(t, call)

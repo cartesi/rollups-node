@@ -11,7 +11,6 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -37,9 +36,9 @@ func TestForeclosedClassificationKeepsIndependentRecoveryOutcomes(t *testing.T) 
 			f.app.ForecloseBlock = 90
 			f.app.LastInputCheckBlock, f.app.LastEpochCheckBlock = 100, 100
 			client := &ethClientMock{}
-			header := &types.Header{Number: big.NewInt(100)}
+			header := f.backend.headers[100]
 			client.On("HeaderByNumber", mock.Anything, big.NewInt(rpc.FinalizedBlockNumber.Int64())).Return(header, nil).Once()
-			client.On("HeaderByNumber", mock.Anything, big.NewInt(100)).Return(header, nil)
+			expectDeliveryHeaders(client, f.backend)
 			f.d.client = client
 			storageFailure := errors.New("foreclosure observation storage failed")
 			var loadErr, markErr error
@@ -62,8 +61,8 @@ func TestForeclosedClassificationKeepsIndependentRecoveryOutcomes(t *testing.T) 
 				recovery.err = errors.Join(failure, context.Canceled)
 			}
 			f.d.repository = recovery
-			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100))
-			observationErr := f.d.observeApplication(ctx, f.app, observerFacts(100))
+			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.chainRef(100))
+			observationErr := f.d.observeApplication(ctx, f.app, f.chainRef(100))
 			err := errors.Join(observationErr, f.d.tick(ctx))
 			require.ErrorIs(t, err, failure)
 			if tc.cancelRecovery {

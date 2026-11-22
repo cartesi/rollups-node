@@ -82,6 +82,7 @@ func TestSubmittingLoopsMaintainWhileObserverBlocksAndWaitForBothToExit(t *testi
 	f.d.observedFacts = txsender.BlockRef{}
 	client.On("HeaderByNumber", mock.Anything, big.NewInt(rpc.FinalizedBlockNumber.Int64())).Return(base.headers[100], nil)
 	client.On("HeaderByNumber", mock.Anything, big.NewInt(100)).Return(base.headers[100], nil)
+	expectDeliveryHeaders(client, base)
 	f.d.delivery, f.d.submissionEnabled, f.d.defaultBlock = f.d, true, model.DefaultBlock_Finalized
 	f.d.pollInterval = time.Millisecond
 	require.NoError(t, service.InitTickServiceTemplate(&f.d.TickServiceTemplate, &service.TickServiceConfigs{
@@ -130,6 +131,7 @@ func TestSubmittingLoopsRateLimitRecoverablePublicationWarnings(t *testing.T) {
 	client.On("HeaderByNumber", mock.Anything, big.NewInt(rpc.FinalizedBlockNumber.Int64())).
 		Return(f.backend.headers[100], nil)
 	client.On("HeaderByNumber", mock.Anything, big.NewInt(100)).Return(f.backend.headers[100], nil)
+	expectDeliveryHeaders(client, f.backend)
 	f.d.client = client
 	require.NoError(t, service.InitTickServiceTemplate(&f.d.TickServiceTemplate, &service.TickServiceConfigs{
 		BaseConfigs: service.BaseConfigs{Name: PrtConfigKey, Logger: f.d.Logger}, PollInterval: time.Hour,

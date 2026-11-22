@@ -29,10 +29,10 @@ func TestPRTForeclosureClassifiesDuringExecutionStopAndDivergence(t *testing.T) 
 			f.repo.publishRoot(f.app, f.epoch, 100)
 			root := f.repo.publishedRoots[f.app.IApplicationAddress.Hex()+f.epoch.TournamentAddress.Hex()]
 			f.repo.storedTournaments = []*model.Tournament{root}
-			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), f.epoch)
+			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.chainRef(100), f.epoch)
 			expectMarkForeclosed(f.repo.prtRepositoryMock, f.app, 100,
 				repository.ForeclosureResult{Ready: true, Block: 100, Changed: 1}, nil)
-			require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(100)))
+			require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.chainRef(100)))
 			require.Equal(t, status, f.app.Status)
 			require.Empty(t, f.backend.published)
 			f.repo.AssertExpectations(t)

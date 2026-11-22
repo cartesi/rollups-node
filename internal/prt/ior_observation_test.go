@@ -289,7 +289,7 @@ func TestFailedPRTObserverEndsCoveredIORNotice(t *testing.T) {
 	f.app.Status = model.ApplicationStatus_Failed
 	f.app.ForecloseBlock = 99
 	f.epoch.HtifTohostDataBlock[16] = 31
-	facts := observerFacts(100)
+	facts := f.chainRef(100)
 	successor := *f.epoch
 	successor.Index++
 	successor.InputIndexLowerBound = f.epoch.InputIndexUpperBound
@@ -599,7 +599,7 @@ func TestFailedPRTObserverReportsStageWithoutWritingVerdict(t *testing.T) {
 					f.epoch.MachineHash, f.epoch.TxBufferDataBlock = nil, nil
 				}
 				status := f.epoch.Status
-				facts := observerFacts(100)
+				facts := f.chainRef(100)
 				expectFailedStageView(f, facts, view, 4)
 				observe := func() {
 					t.Helper()
@@ -659,7 +659,7 @@ func TestFailedPRTObserverEndsStageOnConfirmedForeclosure(t *testing.T) {
 				require.True(t, f.epoch.HasMatchingOutputsRoot())
 			}
 			view.sealed.StagingBlockNumber = 95
-			before, after := observerFacts(100), observerFacts(101)
+			before, after := f.chainRef(100), f.chainRef(101)
 			f.app.ForecloseBlock = after.Number
 			f.consensus.On("GetCurrentSealedEpoch", protectionOpts(after)).Return(view.sealed, nil).Maybe()
 			f.consensus.On("CanStageTournamentResult", protectionOpts(after)).Return(view.stage, nil).Maybe()
@@ -745,10 +745,10 @@ func TestFailedPRTObserverReportsNewStageIdentityWithoutWaiting(t *testing.T) {
 				expectFailedStageView(f, facts, view, 1)
 				require.NoError(t, f.d.observeFailedStage(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, facts))
 			}
-			observe(observerFacts(100))
+			observe(f.chainRef(100))
 			test.change(&view)
-			observe(observerFacts(101))
-			observe(observerFacts(102))
+			observe(f.chainRef(101))
+			observe(f.chainRef(102))
 			records := prtIORRecords(t, &logs, failedStageCondition)
 			require.Len(t, records, 2)
 			require.Equal(t, test.want, records[1][test.field])
@@ -759,7 +759,7 @@ func TestFailedPRTObserverReportsNewStageIdentityWithoutWaiting(t *testing.T) {
 				notice := f.d.stagedResults[key]
 				notice.reportedAt = time.Now().Add(-time.Minute)
 				f.d.stagedResults[key] = notice
-				observe(observerFacts(103))
+				observe(f.chainRef(103))
 				records = prtIORRecords(t, &logs, failedStageCondition)
 				require.Len(t, records, 3)
 				require.Equal(t, test.want, records[2][test.field])
@@ -787,7 +787,7 @@ func TestFailedPRTObserverRejectsContradictoryStage(t *testing.T) {
 			f.app.Status = model.ApplicationStatus_Failed
 			view := resultTestSnapshot(f.epoch, true)
 			test.change(&view)
-			facts := observerFacts(100)
+			facts := f.chainRef(100)
 			expectFailedStageView(f, facts, view, 1)
 			err := f.d.observeFailedStage(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, facts)
 			require.ErrorIs(t, err, txsender.ErrInconclusive)
@@ -813,6 +813,7 @@ func TestFailedPRTObserverEndsOnlyStagesCoveredByAcceptance(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newDeliveryFixture(t)
+			f.backend.advance(116)
 			var logs bytes.Buffer
 			f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 			f.app.Status = model.ApplicationStatus_Failed
@@ -827,7 +828,7 @@ func TestFailedPRTObserverEndsOnlyStagesCoveredByAcceptance(t *testing.T) {
 			if test.sawStage {
 				staged := resultTestSnapshot(f.epoch, true)
 				staged.sealed.StagingBlockNumber = 95
-				before := observerFacts(100)
+				before := f.chainRef(100)
 				expectFailedStageView(f, before, staged, 1)
 				observe(before)
 				require.Len(t, prtIORRecords(t, &logs, failedStageCondition), 1)
@@ -843,7 +844,7 @@ func TestFailedPRTObserverEndsOnlyStagesCoveredByAcceptance(t *testing.T) {
 			successor.InputIndexUpperBound = successor.InputIndexLowerBound + 1
 			successor.TournamentAddress = new(common.HexToAddress("0xcafe"))
 			view := resultTestSnapshot(&successor, false)
-			after := observerFacts(116)
+			after := f.chainRef(116)
 			f.consensus.On("GetCurrentSealedEpoch", protectionOpts(after)).Return(view.sealed, nil).Maybe()
 			f.consensus.On("CanStageTournamentResult", protectionOpts(after)).Return(view.stage, nil).Maybe()
 			f.consensus.On("CanAcceptStagedTournamentResult", protectionOpts(after)).Return(view.accept, nil).Maybe()

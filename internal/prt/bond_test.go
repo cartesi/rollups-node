@@ -95,7 +95,7 @@ func TestAcceptDoesNotCreateRecoveryCandidates(t *testing.T) {
 	view := resultTestSnapshot(f.epoch, true)
 	view.accept.IsClaimStagingPeriodOver = true
 	f.snapshot(view)
-	call, err := f.d.planAction(t.Context(), f.app, acceptTournament, f.block, txsender.BlockRef{Number: 100})
+	call, err := f.d.planAction(t.Context(), f.app, acceptTournament, f.block, f.chainRef(100))
 	require.NoError(t, err)
 	require.NotNil(t, call)
 	require.Equal(t, acceptTournament, call.Key.Kind)
