@@ -38,9 +38,9 @@ func preparePRTAction(t *testing.T, kind actionKind) (*deliveryFixture, plannedA
 	f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, mock.Anything).Return((*uint64)(nil), nil).Maybe()
 	if kind == joinTournament {
 		deliveryJoinAdapter(f, f.epoch, 50)
-		f.d.observedFacts = observerFacts(100)
+		f.d.observedFacts = f.chainRef(100)
 	}
-	call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+	call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
 	require.NoError(t, err)
 	require.NotNil(t, call)
 	return f, *call, view
@@ -288,7 +288,7 @@ func TestPRTFreshDiscoveryExcludesAcceptedButFixedSelectionRechecksLiveState(t *
 		t.Run(actionName(kind), func(t *testing.T) {
 			f, call, view := preparePRTAction(t, kind)
 			f.epoch.Status = model.EpochStatus_ClaimAccepted
-			fresh, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+			fresh, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
 			require.ErrorIs(t, err, txsender.ErrIneligible)
 			require.Nil(t, fresh)
 			// Fixed selection is allowed to finish if the live contract still needs it.
@@ -473,4 +473,19 @@ func TestPRTMissingEpochEvidenceWaitsRatherThanCancelling(t *testing.T) {
 	require.True(t, txsender.WaitOnly(err))
 	require.Equal(t, txsender.ProtocolWait, eligibility)
 	require.False(t, f.d.publicationStopped())
+}
+
+func TestJoinWaitsForPolicyHashOnTheActionBranch(t *testing.T) {
+	f, _, _ := preparePRTAction(t, joinTournament)
+	source := f.chainRef(100)
+	head := f.chainRef(110)
+	require.NoError(t, f.d.verifyDisputeOrigin(t.Context(), source, head))
+	foreign := types.CopyHeader(f.backend.headers[100])
+	foreign.Extra = []byte("different provider replica")
+	foreignSource := txsender.BlockRef{Number: 100, Hash: foreign.Hash()}
+	f.backend.headers[100] = foreign
+	_, err := f.d.planAction(t.Context(), f.app, joinTournament, head, foreignSource)
+	require.ErrorIs(t, err, txsender.ErrInconclusive)
+	require.ErrorContains(t, err, "verify root join policy ancestry")
+	require.Empty(t, f.backend.published)
 }

@@ -60,10 +60,10 @@ func newDeliveryFixture(t *testing.T) *deliveryFixture {
 	factory.On("CreateDaveConsensusAdapter", app.IConsensusAddress).Return(consensus, nil).Maybe()
 	service.repository, service.defaultBlock, service.pollInterval = repo, model.DefaultBlock_Finalized, 10*time.Millisecond
 	defaultClient := &ethClientMock{}
-	expectNumericWindowHeaders(defaultClient)
+	expectDeliveryHeaders(defaultClient, backend)
 	defaultClient.On("HeaderByNumber", mock.Anything, mock.MatchedBy(func(number *big.Int) bool {
 		return number == nil || number.Sign() < 0
-	})).Return(&types.Header{Number: big.NewInt(100)}, nil).Maybe()
+	})).Return(backend.headers[100], nil).Maybe()
 	service.client, service.adapterFactory = defaultClient, factory
 	service.txOptsFactory = ethutil.NewStaticTransactOptsFactory(opts)
 	policy, err := deliveryPolicy(config.PrtConfig{BlockchainTxMaxFeePerGas: "100"})
@@ -74,6 +74,10 @@ func newDeliveryFixture(t *testing.T) *deliveryFixture {
 	d.sender, err = txsender.New[actionID](backend, service.txOptsFactory, 31337, policy, d.guardPublication, service.Logger)
 	require.NoError(t, err)
 	return &deliveryFixture{d, app, epoch, repo, backend, block, consensus, factory}
+}
+
+func (f *deliveryFixture) chainRef(number uint64) txsender.BlockRef {
+	return txsender.BlockRef{Number: number, Hash: f.backend.headers[number].Hash()}
 }
 
 func setFixtureCommitment(epoch *model.Epoch) {
@@ -91,9 +95,26 @@ func (f *deliveryFixture) snapshot(view daveConsensusSnapshot) {
 	f.consensus.On("CanAcceptStagedTournamentResult", matcher).Return(view.accept, nil).Maybe()
 }
 
+func expectDeliveryHeaders(client *ethClientMock, backend *deliveryBackendFake) {
+	client.On("HeaderByNumber", mock.Anything,
+		mock.MatchedBy(func(number *big.Int) bool { return number != nil && number.IsUint64() })).
+		Return(func(_ context.Context, number *big.Int) *types.Header {
+			return backend.headers[number.Uint64()]
+		}, nil).Maybe()
+}
+
 func (b *deliveryBackendFake) advance(number uint64) {
+	for height := b.latest; height <= number && b.headers[number] == nil; height++ {
+		if b.headers[height] != nil {
+			continue
+		}
+		header := &types.Header{Number: new(big.Int).SetUint64(height), GasLimit: 30_000_000, BaseFee: big.NewInt(1)}
+		if height > 0 {
+			header.ParentHash = b.headers[height-1].Hash()
+		}
+		b.headers[height] = header
+	}
 	b.latest = number
-	b.headers[number] = &types.Header{Number: new(big.Int).SetUint64(number), GasLimit: 30_000_000, BaseFee: big.NewInt(1)}
 }
 func (b *deliveryBackendFake) Header(ctx context.Context, tag string) (*types.Header, error) {
 	b.headerReads = append(b.headerReads, tag)

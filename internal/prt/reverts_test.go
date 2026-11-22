@@ -158,7 +158,7 @@ func assertSimulationFailure(t *testing.T, kind actionKind, cause error) {
 	if kind == joinTournament {
 		deliveryJoinAdapter(f, f.epoch, 30)
 	}
-	call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+	call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
 	require.NoError(t, err)
 	require.NotNil(t, call)
 	f.backend.preflightError = cause

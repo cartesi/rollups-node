@@ -276,7 +276,7 @@ func TestJoinChecksSupportedRootGeometry(t *testing.T) {
 			opts := mock.MatchedBy(resultCallOptsAtBlock(f.block.Number))
 			adapter.On("CommitmentStanding", opts, [32]byte(*f.epoch.Commitment)).Return(CommitmentStanding{}, nil).Once()
 			policyOpts := mock.MatchedBy(func(opts *bind.CallOpts) bool {
-				return opts != nil && opts.BlockHash == observerFacts(100).Hash && opts.BlockNumber == nil
+				return opts != nil && opts.BlockHash == f.chainRef(100).Hash && opts.BlockNumber == nil
 			})
 			adapter.On("Descriptor", policyOpts).Return(TournamentDescriptor{
 				Level: test.level, Height: test.height, Log2Stride: test.stride, StartInstant: 100, Allowance: 20,
@@ -284,7 +284,7 @@ func TestJoinChecksSupportedRootGeometry(t *testing.T) {
 			}, nil).Once()
 			adapter.On("Standing", opts).Return(TournamentStanding{AcceptsJoins: true}, nil).Maybe()
 			adapter.On("BondValue", policyOpts).Return(big.NewInt(1), nil).Maybe()
-			call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, observerFacts(100))
+			call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, f.chainRef(100))
 			if test.allowed {
 				require.NoError(t, err)
 				require.NotNil(t, call)

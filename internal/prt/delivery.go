@@ -256,9 +256,6 @@ func (s *delivery) planEpochAction(
 		}
 		return nil, err
 	}
-	if revalidating && facts.Number > snap.Number {
-		return nil, checkPublicationPair(facts, snap)
-	}
 	if err = matchConsensusSnapshotToEpoch(epoch, view); err != nil {
 		if revalidating {
 			return nil, &model.DeploymentRefusal{Cause: err.Error()}
@@ -323,6 +320,9 @@ func (s *delivery) planEpochAction(
 	if kind == joinTournament {
 		call, err = s.joinCall(ctx, app, epoch, snap, facts)
 	} else {
+		if err := s.verifyPublicationPair(ctx, facts, snap); err != nil {
+			return nil, fmt.Errorf("verify %s policy ancestry: %w", actionName(kind), err)
+		}
 		data, e := consensusActionData(epoch, kind)
 		if e != nil {
 			return nil, e
@@ -493,7 +493,7 @@ func (s *delivery) joinCall(
 		return plannedAction{}, fmt.Errorf("root join seal block %d is after policy block %d hash %s (action block %d hash %s): %w",
 			epoch.LastBlock, facts.Number, facts.Hash, snap.Number, snap.Hash, txsender.ErrInconclusive)
 	}
-	if err := checkPublicationPair(facts, snap); err != nil {
+	if err := s.verifyPublicationPair(ctx, facts, snap); err != nil {
 		return plannedAction{}, fmt.Errorf("verify root join policy ancestry: %w", err)
 	}
 	policyOpts := pinnedCallOpts(withLiveBlock(ctx, facts.Number, facts.Hash), facts.Number)

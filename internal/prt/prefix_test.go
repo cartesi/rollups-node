@@ -46,7 +46,7 @@ func TestPRTCompletesTerminalEpochPrefix(t *testing.T) {
 			t.Run(status.String()+"/"+actionName(kind), func(t *testing.T) {
 				f, _, _ := preparePRTAction(t, kind)
 				setPRTTestStop(f, status, f.epoch.Index+1)
-				call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+				call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
 				require.NoError(t, err)
 				require.NotNil(t, call, "the complete earlier epoch remains eligible")
 				submitPRTAction(t, f, *call)
@@ -59,7 +59,7 @@ func TestPRTCompletesTerminalEpochPrefix(t *testing.T) {
 				// to a previously computed epoch. The consumer still refuses
 				// it if that premise is violated.
 				f.repo.problems[f.app.ID].EpochIndex = f.epoch.Index
-				callAtCut, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+				callAtCut, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
 				require.ErrorIs(t, err, txsender.ErrIneligible)
 				require.Nil(t, callAtCut)
 				report, err = f.d.sender.PublishNext(t.Context(), f.d)

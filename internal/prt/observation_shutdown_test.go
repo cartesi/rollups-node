@@ -263,7 +263,7 @@ func TestTournamentJoinReadsPreserveDependencyErrors(t *testing.T) {
 				if readErr == nil {
 					adapter.On("BondValue", mock.Anything).Return((*big.Int)(nil), cause)
 				}
-				call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, observerFacts(100))
+				call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, f.chainRef(100))
 				require.ErrorIs(t, err, cause)
 				require.Nil(t, call)
 				require.Empty(t, f.backend.published)

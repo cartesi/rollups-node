@@ -153,7 +153,7 @@ func TestTournamentResultPlansPreserveConsensusReadiness(t *testing.T) {
 			view.stage.IsFinished, view.stage.IsTournamentFailed = test.finished, test.failed
 			view.accept.DoAllSentriesAgreeWithStagedTournamentResult, view.accept.IsClaimStagingPeriodOver = test.agree, test.period
 			f.snapshot(view)
-			call, err := f.d.planAction(t.Context(), f.app, test.kind, f.block, observerFacts(100))
+			call, err := f.d.planAction(t.Context(), f.app, test.kind, f.block, f.chainRef(100))
 			require.NoError(t, err)
 			require.Equal(t, test.want, call != nil)
 			if test.want {
@@ -201,7 +201,7 @@ func TestTournamentResultLatestMismatchIsPure(t *testing.T) {
 			view := resultTestSnapshot(f.epoch, true)
 			test.mutate(&view)
 			f.snapshot(view)
-			call, err := f.d.planAction(t.Context(), f.app, acceptTournament, f.block, observerFacts(100))
+			call, err := f.d.planAction(t.Context(), f.app, acceptTournament, f.block, f.chainRef(100))
 			require.Error(t, err)
 			require.Nil(t, call)
 			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
@@ -225,8 +225,8 @@ func TestTournamentResultObservationDoesNotPersistPRTStage(t *testing.T) {
 			f.consensus.On("CanAcceptStagedTournamentResult", opts).Return(view.accept, nil).Once()
 			f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
 				repository.Pagination{}, false).Return([]*model.Epoch{f.epoch}, uint64(1), nil).Once()
-			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), f.epoch)
-			require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(100)))
+			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.chainRef(100), f.epoch)
+			require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.chainRef(100)))
 			require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
 			require.Nil(t, f.epoch.StagedAtBlock)
 			require.Empty(t, f.backend.published)
@@ -485,7 +485,7 @@ func TestTournamentResultStageProofPreservesContractValidation(t *testing.T) {
 				f.epoch.TxBufferProof[0][0] ^= 1
 			}
 			f.snapshot(resultTestSnapshot(f.epoch, false))
-			call, err := f.d.planAction(t.Context(), f.app, stageTournament, f.block, observerFacts(100))
+			call, err := f.d.planAction(t.Context(), f.app, stageTournament, f.block, f.chainRef(100))
 			if incomplete {
 				require.Error(t, err)
 				require.Nil(t, call)

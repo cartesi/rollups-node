@@ -48,9 +48,9 @@ func TestStoppedEpochJoinsButCannotSettle(t *testing.T) {
 				f.snapshot(view)
 				if action == joinTournament && !suffix {
 					deliveryJoinAdapter(f, f.epoch, 50)
-					f.d.observedFacts = observerFacts(100)
+					f.d.observedFacts = f.chainRef(100)
 				}
-				call, err := f.d.planAction(t.Context(), f.app, action, f.block, observerFacts(100))
+				call, err := f.d.planAction(t.Context(), f.app, action, f.block, f.chainRef(100))
 				if action == joinTournament && !suffix {
 					require.NoError(t, err)
 					require.NotNil(t, call)
@@ -80,7 +80,7 @@ func TestEqualTerminalWinnerRepeatsUntilForeclosure(t *testing.T) {
 	view.stage.WinnerCommitment = common.HexToHash("0x777")
 	require.NotEqual(t, *f.epoch.Commitment, view.stage.WinnerCommitment)
 
-	facts := observerFacts(100)
+	facts := f.chainRef(100)
 	f.block = facts
 	f.snapshot(view)
 	f.app.LastEpochCheckBlock, f.app.LastInputCheckBlock = facts.Number, facts.Number
@@ -128,7 +128,7 @@ func TestDivergedStopObserverReportsLaterStageAndAcceptance(t *testing.T) {
 	f.epoch.MachineStopped = true
 	var logs bytes.Buffer
 	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-	facts := observerFacts(100)
+	facts := f.chainRef(100)
 	f.block = facts
 	view := resultTestSnapshot(f.epoch, true)
 	foreign := common.HexToHash("0x991")
@@ -150,7 +150,7 @@ func TestDivergedStopObserverReportsLaterStageAndAcceptance(t *testing.T) {
 	f.epoch.AcceptedTransactionHash = &txHash
 	f.epoch.Status = model.EpochStatus_ClaimLost
 	receipt := &types.Receipt{Status: types.ReceiptStatusSuccessful, TxHash: txHash,
-		BlockNumber: big.NewInt(101), BlockHash: observerFacts(101).Hash}
+		BlockNumber: big.NewInt(101), BlockHash: f.chainRef(101).Hash}
 	raw := types.Log{Address: f.app.IConsensusAddress, TxHash: txHash, BlockNumber: 101, BlockHash: receipt.BlockHash}
 	receipt.Logs = []*types.Log{&raw}
 	f.consensus.On("ParseEpochSealed", raw).Return(&idaveconsensus.IDaveConsensusEpochSealed{
@@ -185,7 +185,7 @@ func TestDifferentRootJoinReportsOncePerProcess(t *testing.T) {
 	f.repo.storedTournaments = []*model.Tournament{root}
 	reads := f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false)
 	reads.Return([]*model.Commitment{rival}, uint64(1), nil)
-	facts := observerFacts(100)
+	facts := f.chainRef(100)
 	epochs := []*model.Epoch{f.epoch}
 	require.NoError(t, f.d.reportDifferentRootJoins(t.Context(), f.app, epochs, facts))
 
@@ -292,7 +292,7 @@ func TestObservationUnderFailedReportsRivalJoins(t *testing.T) {
 	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	f.d.submissionEnabled = true
 	f.app.Status = model.ApplicationStatus_Failed
-	facts := observerFacts(100)
+	facts := f.chainRef(100)
 	root := &model.Tournament{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
 		Address: *f.epoch.TournamentAddress, StartInstant: 70, Allowance: 40, Snapshot: model.TournamentSnapshot{
 			AsOfBlock: facts.Number, Standing: model.TournamentStandingMatchesActive,

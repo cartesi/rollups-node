@@ -29,7 +29,7 @@ func TestDeliveryRootActionsUseSealWithoutWaitingForProjection(t *testing.T) {
 					if cursor != 0 {
 						f.repo.publishRoot(f.app, f.epoch, cursor)
 					}
-					facts := observerFacts(100)
+					facts := f.chainRef(100)
 					call, err := f.d.planAction(t.Context(), f.app, kind, f.block, facts)
 					require.NoError(t, err)
 					require.NotNil(t, call)

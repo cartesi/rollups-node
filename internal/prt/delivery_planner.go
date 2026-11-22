@@ -142,6 +142,16 @@ func checkPublicationPair(policy, action txsender.BlockRef) error {
 
 // Only consumers of policy evidence walk the action branch. Reuse a proof
 // for the same two hashes within this pass, including in the sentry inventory.
+func (s *delivery) verifyPublicationPair(ctx context.Context, policy, action txsender.BlockRef) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := checkPublicationPair(policy, action); err != nil || policy == action {
+		return err
+	}
+	return s.verifyDisputeOrigin(ctx, policy, action)
+}
+
 // Next owns selection. The current action is checked before optional backlog
 // reads; a failed observation pass cannot stop a still-useful current request.
 func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
@@ -253,11 +263,6 @@ func (s *deliveryPass) Recheck(ctx context.Context, block txsender.BlockRef, act
 	}
 	if s.selected != nil && s.selected.Key == action {
 		facts = s.selectedPolicy
-	}
-	if facts != (txsender.BlockRef{}) {
-		if err := checkPublicationPair(facts, block); err != nil {
-			return txsender.ProtocolWait, err
-		}
 	}
 	_, eligibility, err := s.decide(ctx, block, action, facts)
 	return eligibility, err
