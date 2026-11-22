@@ -194,9 +194,9 @@ func (s *EchoAuthorityStagingSuite) TestEchoAuthorityForecloseStagedClaim() {
 	r.NoError(err, "app did not record foreclose_block after guardian foreclose()")
 
 	foreclosedCtx, foreclosedCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	epoch, err = waitForEpochStatus(foreclosedCtx, s.T(), s.appName, input.EpochIndex, model.EpochStatus_ClaimForeclosed)
+	epoch, err = waitForEpochForeclosed(foreclosedCtx, s.T(), s.appName, input.EpochIndex)
 	foreclosedCancel()
-	r.NoError(err, "foreclosed staged claim should become CLAIM_FORECLOSED without waiting for staging-period expiry")
-	r.NotNil(epoch.StagedAtBlock, "staged_at_block should be preserved after CLAIM_FORECLOSED")
-	r.NotNil(epoch.TxBufferDataBlock, "local claim data should be preserved when terminalizing as CLAIM_FORECLOSED")
+	r.NoError(err, "foreclosed staged claim should record foreclosure within the staging window")
+	r.NotNil(epoch.StagedAtBlock, "staged_at_block should be preserved after foreclosure")
+	r.NotNil(epoch.TxBufferDataBlock, "local claim data should be preserved after foreclosure")
 }

@@ -5,7 +5,6 @@ package claimer
 
 import (
 	"errors"
-	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -100,13 +98,9 @@ func TestStagingWarningPrecedesObserverMaturityWithoutDiagnosing(t *testing.T) {
 	logs := capturePublicationLogs(s)
 	require.ErrorIs(t, s.publisher.tick(t.Context()), txsender.ErrInconclusive)
 	require.Contains(t, logs.String(), stagingContradictionWarning)
-	chain := s.blockchain.(*claimerBlockchainMock)
-	chain.On("getConsensusAddress", mock.Anything, app, big.NewInt(45)).Return(app.IConsensusAddress, nil).Once()
-	result := s.processStagedClaim(t.Context(), claimWork{app: app, epoch: epoch}, big.NewInt(45))
-	require.NoError(t, result.err)
-	require.Zero(t, result.progress)
-	require.Empty(t, s.repository.(*claimerRepositoryMock).Calls, "no status write before the observer's maturity check")
-	chain.AssertExpectations(t) // An unexpected getClaim call would fail the mock.
+	require.Equal(t, model.ApplicationStatus_OK, app.Status)
+	require.Empty(t, backend.published)
+	require.Nil(t, s.failure.Load())
 }
 
 func TestStagingWarningRequiresTheSpecificContradiction(t *testing.T) {

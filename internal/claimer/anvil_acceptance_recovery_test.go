@@ -93,7 +93,10 @@ func TestAnvilAuthorityAcceptanceRecoversFromOperationalFaults(t *testing.T) {
 		[32]byte(*epoch.MachineHash), consensusMachineValidityProof(mustEpochProof(t, epoch)))
 	require.NoError(t, err)
 	staged := anvilClaimMined(ctx, t, client, tx)
-	anvilClaimFinalized(ctx, t, client, staged.BlockNumber.Uint64())
+	stagedAt := staged.BlockNumber.Uint64()
+	anvilClaimFinalized(ctx, t, client, stagedAt)
+	// The fixture has no input reader. Advance its empty input coverage to the staged claim.
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, nil, stagedAt))
 	setAcceptanceBalance(ctx, t, client, signer.From, "0x0")
 
 	// More passes than the old attempt limit must not disable the application.
@@ -106,6 +109,8 @@ func TestAnvilAuthorityAcceptanceRecoversFromOperationalFaults(t *testing.T) {
 	stored, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
 	require.NoError(t, err)
 	require.Equal(t, model.EpochStatus_ClaimStaged, stored.Status, "Observe records the real staged claim")
+	require.Equal(t, &stagedAt, stored.StagedAtBlock)
+	require.Equal(t, &staged.TxHash, stored.StagedTransactionHash)
 	setAcceptanceBalance(ctx, t, client, signer.From, "0x56bc75e2d63100000")
 	for _, code := range []int{429, 502} {
 		before := backend.failedCalls
@@ -127,7 +132,9 @@ func TestAnvilAuthorityAcceptanceRecoversFromOperationalFaults(t *testing.T) {
 	accept := backend.publications[0]
 	mined := anvilClaimMined(ctx, t, client, accept)
 	require.Equal(t, uint64(types.ReceiptStatusSuccessful), mined.Status)
-	anvilClaimFinalized(ctx, t, client, mined.BlockNumber.Uint64())
+	acceptedAt := mined.BlockNumber.Uint64()
+	anvilClaimFinalized(ctx, t, client, acceptedAt)
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, nil, acceptedAt))
 	for range 7 {
 		tickAcceptance(ctx, t, s)
 		assertAcceptanceRunnable(ctx, t, repo, app)
@@ -140,6 +147,8 @@ func TestAnvilAuthorityAcceptanceRecoversFromOperationalFaults(t *testing.T) {
 	stored, err = repo.GetEpoch(ctx, app.Name, epoch.Index)
 	require.NoError(t, err)
 	require.Equal(t, model.EpochStatus_ClaimAccepted, stored.Status)
+	require.Equal(t, &acceptedAt, stored.AcceptedAtBlock)
+	require.Equal(t, &mined.TxHash, stored.AcceptedTransactionHash)
 	require.Len(t, backend.publications, 1, "recovery must not send a second acceptance")
 }
 
@@ -207,15 +216,16 @@ func seedAcceptanceApplication(
 	app.IInputBoxBlock, app.LastInputCheckBlock = deployed, deployed
 	app.ID, err = repo.CreateApplication(ctx, app, repository.ApplicationCreateOptions{})
 	require.NoError(t, err)
-	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
+	epoch := repotest.NewEpochBuilder(app.ID).WithIndex(deployed/app.EpochLength).WithStatus(model.EpochStatus_Closed).
 		WithBlocks(deployed, deployed).WithInputBounds(0, 0).Build()
 	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: nil}, deployed))
 
-	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, 0, &proof, repotest.SnapshotBoundary(0)))
-	epoch, err = repo.GetEpoch(ctx, app.Name, 0)
+	index := epoch.Index
+	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, index, &proof, repotest.SnapshotBoundary(0)))
+	epoch, err = repo.GetEpoch(ctx, app.Name, index)
 	require.NoError(t, err)
 	repotest.AdvanceEpochStatus(ctx, t, repo, app.Name, epoch, model.EpochStatus_ClaimComputed)
-	epoch, err = repo.GetEpoch(ctx, app.Name, 0)
+	epoch, err = repo.GetEpoch(ctx, app.Name, index)
 	require.NoError(t, err)
 	return app, epoch
 }

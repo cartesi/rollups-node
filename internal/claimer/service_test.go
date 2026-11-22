@@ -28,7 +28,7 @@ func TestSetupPersistentConfigUsesAtomicRegistration(t *testing.T) {
 			DefaultBlock: model.DefaultBlock_Finalized, ChainID: 42, ClaimSubmissionEnabled: enabled, ResolvedSignerAddress: signer,
 		}
 		for _, registrationErr := range []error{nil, errors.New("concurrent config differs")} {
-			s, _, _ := newServiceMock(t)
+			s, _ := newServiceMock()
 			repo := &claimerCreateRepositoryMock{}
 			repo.On("RegisterSubmitter", mock.Anything, ClaimerConfigKey, requested).Return(requested, registrationErr).Once()
 			got, err := setupPersistentConfig(t.Context(), s.Logger, repo, &config.ClaimerConfig{

@@ -22,8 +22,7 @@ import (
 )
 
 type observationCallRPC struct {
-	requests  chan rpc.BlockNumberOrHash
-	consensus common.Address
+	requests chan rpc.BlockNumberOrHash
 }
 
 func (*observationCallRPC) GetBlockByNumber(_ context.Context, number rpc.BlockNumber, _ bool) *types.Header {
@@ -52,8 +51,8 @@ func (s *observationCallRPC) Call(_ context.Context, call struct {
 			continue
 		}
 		switch method.Name {
-		case "getOutputsMerkleRootValidator":
-			return method.Outputs.Pack(s.consensus)
+		case "isForeclosed":
+			return method.Outputs.Pack(false)
 		case "getClaim":
 			return method.Outputs.Pack(iconsensus.IConsensusClaim{Status: claimStatusUnstaged, StagingBlockNumber: new(big.Int)})
 		case "getNumberOfSubmittedClaims", "getNumberOfStagedClaims", "getNumberOfAcceptedClaims":
@@ -65,17 +64,17 @@ func (s *observationCallRPC) Call(_ context.Context, call struct {
 
 func TestFinalizedObservationBindingsRequireCanonicalHashesOnTheWire(t *testing.T) {
 	app, epoch := deliveryApplication(1, "Authority")
-	api := &observationCallRPC{requests: make(chan rpc.BlockNumberOrHash, 6), consensus: app.IConsensusAddress}
+	api := &observationCallRPC{requests: make(chan rpc.BlockNumberOrHash, 6)}
 	server := rpc.NewServer()
 	require.NoError(t, server.RegisterName("eth", api))
 	t.Cleanup(server.Stop)
 	client := ethclient.NewClient(rpc.DialInProc(server))
 	t.Cleanup(client.Close)
 	facts := txsender.BlockRef{Number: 45, Hash: deliveryHeader(45).Hash()}
-	cb := &claimerBlockchain{client: client, observed: facts}
-	address, err := cb.getConsensusAddress(t.Context(), app, big.NewInt(45))
+	cb := &claimerBlockchain{client: client, observed: facts, backend: txsender.ProtectedClient{Client: client}}
+	foreclosed, err := cb.claimForeclosedAt(t.Context(), app, facts)
 	require.NoError(t, err)
-	require.Equal(t, app.IConsensusAddress, address)
+	require.False(t, foreclosed)
 	_, err = cb.getClaimStatus(t.Context(), app, epoch, big.NewInt(45))
 	require.NoError(t, err)
 	caller, err := iconsensus.NewIConsensusCaller(app.IConsensusAddress, txsender.ProtectedClient{Client: client})

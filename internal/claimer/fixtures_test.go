@@ -6,7 +6,6 @@ package claimer
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math/big"
 	"os"
@@ -52,7 +51,7 @@ func newTestEthClient(t *testing.T, chainID uint64) *ethclient.Client {
 	return client
 }
 
-func newServiceMock(t *testing.T) (*Service, *claimerRepositoryMock, *claimerBlockchainMock) {
+func newServiceMock() (*Service, *claimerBlockchainMock) {
 	opts := &tint.Options{
 		Level:     slog.LevelDebug,
 		AddSource: true,
@@ -60,15 +59,10 @@ func newServiceMock(t *testing.T) (*Service, *claimerRepositoryMock, *claimerBlo
 		TimeFormat: "2006-01-02T15:04:05.000",
 	}
 	handler := tint.NewTextHandler(os.Stdout, opts)
-	repository := &claimerRepositoryMock{}
-	blockchain := &claimerBlockchainMock{
-		submitterAddress: common.HexToAddress("0x0000000000000000000000000000000000000001"),
-		hasSubmitter:     true,
-	}
+	blockchain := &claimerBlockchainMock{}
 
 	claimer := &Service{
 		submissionEnabled: true,
-		repository:        repository,
 		blockchain:        blockchain,
 	}
 	service.InitTickServiceTemplate(
@@ -80,7 +74,7 @@ func newServiceMock(t *testing.T) (*Service, *claimerRepositoryMock, *claimerBlo
 		},
 		claimer,
 	)
-	return claimer, repository, blockchain
+	return claimer, blockchain
 }
 
 func makeApplication() *model.Application {
@@ -97,7 +91,6 @@ func makeEpoch(id int64, status model.EpochStatus, i uint64) *model.Epoch {
 		WithIndex(i).
 		WithBlocks(i*10, i*10+9).
 		WithStatus(status).
-		WithClaimTransactionHash(txHash).
 		WithTxBufferDataBlock(outputsMerkleRoot).
 		WithMachineHash(proof.MachineHash).
 		Build()
@@ -107,10 +100,19 @@ func makeEpoch(id int64, status model.EpochStatus, i uint64) *model.Epoch {
 	e.IflagsYProof = stateProofHashes(proof.IflagsYProof)
 	e.HtifTohostDataBlock = model.Pointer(proof.HtifTohostDataBlock)
 	e.HtifTohostProof = stateProofHashes(proof.HtifTohostProof)
-	if status == model.EpochStatus_ClaimStaged {
-		// CHECK constraint: staged_iff_block.
-		b := uint64(i*10 + 1)
-		e.StagedAtBlock = &b
+	if status == model.EpochStatus_ClaimSubmitted || status == model.EpochStatus_ClaimStaged ||
+		status == model.EpochStatus_ClaimAccepted {
+		e.SubmittedAtBlock = new(e.LastBlock + 1)
+		e.SubmittedTransactionHash = &txHash
+	}
+	if status == model.EpochStatus_ClaimStaged || status == model.EpochStatus_ClaimAccepted {
+		e.StagedAtBlock = new(e.LastBlock + 1)
+		e.StagedTransactionHash = &txHash
+		e.ChainMachineHash, e.ChainOutputsRoot = e.MachineHash, e.TxBufferDataBlock
+	}
+	if status == model.EpochStatus_ClaimAccepted {
+		e.AcceptedAtBlock = new(e.LastBlock + 2)
+		e.AcceptedTransactionHash = &txHash
 	}
 	return e
 }
@@ -134,129 +136,6 @@ func makeSubmittedEpoch(app *model.Application, i uint64) *model.Epoch {
 func makeComputedEpoch(app *model.Application, i uint64) *model.Epoch {
 	return makeEpoch(app.ID, model.EpochStatus_ClaimComputed, i)
 }
-func makeEpochMap(epochs ...*model.Epoch) map[int64]*model.Epoch {
-	result := map[int64]*model.Epoch{}
-	for _, epoch := range epochs {
-		result[epoch.ApplicationID] = epoch
-	}
-	return result
-}
-func makeApplicationMap(apps ...*model.Application) map[int64]*model.Application {
-	result := map[int64]*model.Application{}
-	for _, app := range apps {
-		result[app.ID] = app
-	}
-	return result
-}
-
-// testMachineHash returns a stable [32]byte derived from the epoch — good
-// enough for fixtures that don't need a real on-chain match. Tests that
-// exercise the machineMerkleRoot cross-check should construct their own
-// machine hash and use the field-named struct literal.
-func testMachineHash(epoch *model.Epoch) [32]byte {
-	if epoch.MachineHash != nil {
-		return *epoch.MachineHash
-	}
-	return [32]byte{}
-}
-
-func makeSubmittedEvent(app *model.Application, epoch *model.Epoch) *iconsensus.IConsensusClaimSubmitted {
-	return makeSubmittedEventWithTxHash(app, epoch, *epoch.ClaimTransactionHash)
-}
-
-func makeSubmittedEventWithTxHash(
-	app *model.Application,
-	epoch *model.Epoch,
-	txHash common.Hash,
-) *iconsensus.IConsensusClaimSubmitted {
-	return &iconsensus.IConsensusClaimSubmitted{
-		LastProcessedBlockNumber: new(big.Int).SetUint64(epoch.LastBlock),
-		AppContract:              app.IApplicationAddress,
-		OutputsMerkleRoot:        *epoch.TxBufferDataBlock,
-		MachineMerkleRoot:        testMachineHash(epoch),
-		Raw: types.Log{
-			TxHash:      txHash,
-			BlockNumber: epoch.LastBlock + 5,
-		},
-	}
-}
-
-func makeSubmittedEventWithRoots(
-	app *model.Application,
-	epoch *model.Epoch,
-	outputs common.Hash,
-	machine common.Hash,
-) *iconsensus.IConsensusClaimSubmitted {
-	event := makeSubmittedEvent(app, epoch)
-	event.OutputsMerkleRoot = outputs
-	event.MachineMerkleRoot = machine
-	return event
-}
-
-// makeClaimStagedLog creates a types.Log that ParseClaimStaged can decode.
-// Used to build receipt logs for the staging fast-path in tests.
-func makeClaimStagedLog(app *model.Application, epoch *model.Epoch) types.Log {
-	parsed, err := iconsensus.IConsensusMetaData.GetAbi()
-	if err != nil {
-		panic(fmt.Sprintf("failed to get IConsensus ABI: %v", err))
-	}
-	event, ok := parsed.Events["ClaimStaged"]
-	if !ok {
-		panic("IConsensus ABI does not define ClaimStaged event")
-	}
-	data, err := event.Inputs.NonIndexed().Pack(
-		new(big.Int).SetUint64(epoch.LastBlock),
-		*epoch.TxBufferDataBlock,
-		testMachineHash(epoch),
-	)
-	if err != nil {
-		panic(fmt.Sprintf("failed to pack ClaimStaged event data: %v", err))
-	}
-	return types.Log{
-		Address: app.IConsensusAddress,
-		Topics: []common.Hash{
-			event.ID,
-			common.BytesToHash(app.IApplicationAddress.Bytes()),
-		},
-		Data: data,
-	}
-}
-
-// makeStagedEvent constructs an IConsensusClaimStaged matching the epoch.
-func makeStagedEvent(app *model.Application, epoch *model.Epoch) *iconsensus.IConsensusClaimStaged {
-	return &iconsensus.IConsensusClaimStaged{
-		LastProcessedBlockNumber: new(big.Int).SetUint64(epoch.LastBlock),
-		AppContract:              app.IApplicationAddress,
-		OutputsMerkleRoot:        *epoch.TxBufferDataBlock,
-		MachineMerkleRoot:        testMachineHash(epoch),
-		Raw: types.Log{
-			BlockNumber: epoch.LastBlock + 5,
-		},
-	}
-}
-
-func makeAcceptedEvent(app *model.Application, epoch *model.Epoch) *iconsensus.IConsensusClaimAccepted {
-	return &iconsensus.IConsensusClaimAccepted{
-		LastProcessedBlockNumber: new(big.Int).SetUint64(epoch.LastBlock),
-		AppContract:              app.IApplicationAddress,
-		OutputsMerkleRoot:        *epoch.TxBufferDataBlock,
-		MachineMerkleRoot:        testMachineHash(epoch),
-		Raw: types.Log{
-			TxHash:      common.HexToHash(epoch.ClaimTransactionHash.Hex()),
-			BlockNumber: epoch.LastBlock + 5,
-		},
-	}
-}
-
-// withForeclosed returns a copy with the foreclosure block and transaction set.
-func withForeclosed(app *model.Application, block uint64) *model.Application {
-	foreclosed := *app
-	foreclosed.ForecloseBlock = block
-	txHash := common.HexToHash("0xcafe")
-	foreclosed.ForecloseTransaction = &txHash
-	return &foreclosed
-}
-
 func makeStagedEpoch(app *model.Application, i uint64, stagedAtBlock uint64) *model.Epoch {
 	e := makeEpoch(app.ID, model.EpochStatus_ClaimStaged, i)
 	e.StagedAtBlock = &stagedAtBlock

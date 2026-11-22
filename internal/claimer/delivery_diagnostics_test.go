@@ -27,7 +27,7 @@ func TestClaimPublicationErrorIdentifiesActionAndOriginalCause(t *testing.T) {
 }
 
 func TestClaimHardFailureRetainsItsOriginalCause(t *testing.T) {
-	s, _, chain := newServiceMock(t)
+	s, chain := newServiceMock()
 	s.submissionEnabled = false
 	cause := errors.Join(txsender.ErrFinality, errors.New("finalized block 20 changed hash"))
 	chain.On("getDefaultBlockNumber", mock.Anything).Return((*big.Int)(nil), cause).Once()

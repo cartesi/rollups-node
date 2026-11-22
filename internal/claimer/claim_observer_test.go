@@ -30,16 +30,113 @@ type observationTestRepo struct {
 	rootCalls                     []uint64
 	rootHook                      func(uint64) (repository.ClaimRoots, error)
 	appHook                       func(string) (*model.Application, error)
+	listHook                      func(repository.ApplicationFilter) error
+	quorumHook                    func(repository.ClaimCursor) (repository.ClaimPage, error)
+	diagnosticsHook               func(repository.ClaimCursor) (repository.ClaimPage, error)
 	checkpointHook                func(int64) (uint64, error)
+	storeFactHook                 func(int64, uint64, uint64, []repository.ClaimFact) error
+	storeFactErr                  error
+	factCoverage                  map[int64]uint64
+	facts                         map[int64][]repository.ClaimFact
+	epochs                        map[uint64]*model.Epoch
+	closureErr                    error
+	closureCalls                  []repository.ForeclosureRequest
+	verdict                       func(repository.EpochClaimRequest) (repository.EpochClaimResult, error)
 	statusCalls, cursorCalls      int
 	statusErr, cursorErr, rootErr error
 	commitOnError                 bool
 	concurrent                    model.ApplicationStatus
 }
 
+func (r *observationTestRepo) GetEpoch(_ context.Context, _ string, index uint64) (*model.Epoch, error) {
+	return r.epochs[index], nil
+}
+
+func (r *observationTestRepo) StoreClaimFacts(_ context.Context, appID int64, from, through uint64, facts []repository.ClaimFact) error {
+	if r.storeFactErr != nil {
+		return r.storeFactErr
+	}
+	if r.storeFactHook != nil {
+		if err := r.storeFactHook(appID, from, through, facts); err != nil {
+			return err
+		}
+	}
+	if r.factCoverage == nil {
+		r.factCoverage = make(map[int64]uint64)
+		r.facts = make(map[int64][]repository.ClaimFact)
+	}
+	r.factCoverage[appID] = max(r.factCoverage[appID], through)
+	r.facts[appID] = append(r.facts[appID], facts...)
+	return nil
+}
+
+func (r *observationTestRepo) StoreEpochSubmission(
+	context.Context, int64, uint64, repository.EpochEvent, *repository.DeploymentAssessment,
+) error {
+	return errors.New("unexpected submission")
+}
+
+func (r *observationTestRepo) ReconcileEpochClaim(
+	_ context.Context, request repository.EpochClaimRequest,
+) (repository.EpochClaimResult, error) {
+	if r.verdict == nil {
+		return repository.EpochClaimResult{}, errors.New("unexpected local verdict")
+	}
+	return r.verdict(request)
+}
+
+func (*observationTestRepo) RefreshEpochStage(context.Context, int64, uint64, repository.ClaimFact) error {
+	return errors.New("unexpected stage replacement")
+}
+
+func (*observationTestRepo) ReadCoveringClaimAcceptance(
+	context.Context, int64, uint64, uint64,
+) (*repository.CoveringClaimAcceptance, error) {
+	return nil, nil
+}
+
+func (r *observationTestRepo) SelectQuorumSubmissionsPage(
+	_ context.Context, cursor repository.ClaimCursor, _ uint64,
+) (repository.ClaimPage, error) {
+	if r.quorumHook != nil {
+		return r.quorumHook(cursor)
+	}
+	return repository.ClaimPage{}, nil
+}
+
+func (r *observationTestRepo) SelectClaimDiagnosticsPage(
+	_ context.Context, cursor repository.ClaimCursor, _ uint64, _ bool,
+) (repository.ClaimPage, error) {
+	if r.diagnosticsHook != nil {
+		return r.diagnosticsHook(cursor)
+	}
+	return repository.ClaimPage{}, nil
+}
+
+func (r *observationTestRepo) MarkForeclosedEpochs(
+	_ context.Context, req repository.ForeclosureRequest,
+) (repository.ForeclosureResult, error) {
+	r.closureCalls = append(r.closureCalls, req)
+	for _, app := range r.apps {
+		if app.ID == req.ApplicationID {
+			coverage := r.factCoverage[app.ID]
+			return repository.ForeclosureResult{
+				Block: app.ForecloseBlock, ConsensusCoverage: coverage,
+				Ready: app.ForecloseBlock > 0 && coverage >= app.ForecloseBlock && req.ObservedBlock >= app.ForecloseBlock,
+			}, r.closureErr
+		}
+	}
+	return repository.ForeclosureResult{}, repository.ErrNotFound
+}
+
 func (r *observationTestRepo) ListApplicationsByID(
-	_ context.Context, _ repository.ApplicationFilter, after, through int64, _ uint64,
+	_ context.Context, filter repository.ApplicationFilter, after, through int64, _ uint64,
 ) ([]*model.Application, error) {
+	if r.listHook != nil {
+		if err := r.listHook(filter); err != nil {
+			return nil, err
+		}
+	}
 	for _, app := range r.apps {
 		if app.ID > after && app.ID <= through && app.Enabled {
 			stored := *app
@@ -60,7 +157,10 @@ func (r *observationTestRepo) GetApplication(_ context.Context, address string) 
 	}
 	return nil, nil
 }
-func (r *observationTestRepo) GetEventLastCheckBlock(_ context.Context, id int64, _ model.MonitoredEvent) (uint64, error) {
+func (r *observationTestRepo) GetEventLastCheckBlock(_ context.Context, id int64, event model.MonitoredEvent) (uint64, error) {
+	if event == model.MonitoredEvent_ClaimFacts {
+		return r.factCoverage[id], nil
+	}
 	if r.checkpointHook != nil {
 		return r.checkpointHook(id)
 	}
@@ -106,14 +206,13 @@ func (r *observationTestRepo) UpdateApplicationStatus(_ context.Context, id int6
 }
 
 type observationTestChain struct {
-	scan        func(context.Context, *model.Application, uint64, *claimRead) (*claimScan, error)
-	cursors     []uint64
-	checkErr    error
-	closures    int
-	closureErr  error
-	closed      bool
-	closureAt   func(txsender.BlockRef) (bool, error)
-	closureRefs []txsender.BlockRef
+	scan          func(context.Context, *model.Application, uint64, *claimRead) (*claimScan, error)
+	alertScan     func(uint64, *claimRead) (*claimScan, error)
+	foreclosureAt func() (bool, error)
+	voteErr       error
+	stageOpenAt   func(txsender.BlockRef) (bool, error)
+	cursors       []uint64
+	checkErr      error
 }
 
 func (c *observationTestChain) scanClaims(
@@ -122,18 +221,58 @@ func (c *observationTestChain) scanClaims(
 	c.cursors = append(c.cursors, cursor)
 	return c.scan(ctx, app, cursor, read)
 }
+func (c *observationTestChain) scanClaimAlerts(
+	_ context.Context, _ *model.Application, cursor uint64, previous *claimRead, _ uint64,
+) (*claimScan, error) {
+	if c.alertScan == nil {
+		return nil, nil
+	}
+	return c.alertScan(cursor, previous)
+}
+
+func (c *observationTestChain) claimForeclosedAt(context.Context, *model.Application, txsender.BlockRef) (bool, error) {
+	if c.foreclosureAt != nil {
+		return c.foreclosureAt()
+	}
+	return true, nil
+}
+
+func (c *observationTestChain) claimStageOpenAt(
+	_ context.Context, _ *model.Application, _ *model.Epoch, _ observedClaim, at txsender.BlockRef,
+) (bool, error) {
+	if c.stageOpenAt != nil {
+		return c.stageOpenAt(at)
+	}
+	return true, nil
+}
+
 func (c *observationTestChain) checkClaimRead(context.Context, txsender.BlockRef) error {
 	return c.checkErr
 }
-func (c *observationTestChain) claimForeclosureFinalized(
-	_ context.Context, _ *model.Application, ref txsender.BlockRef,
-) (bool, error) {
-	c.closures++
-	c.closureRefs = append(c.closureRefs, ref)
-	if c.closureAt != nil {
-		return c.closureAt(ref)
-	}
-	return c.closed, c.closureErr
+func (*observationTestChain) claimReference(_ context.Context, head uint64) (txsender.BlockRef, error) {
+	return observerBatch(head).Read.At, nil
+}
+
+func (*observationTestChain) claimStageLocatorCanonical(context.Context, *model.Application, *model.Epoch, uint64) (bool, error) {
+	return true, nil
+}
+
+func (c *observationTestChain) firstEqualVote(
+	context.Context, *model.Application, *model.Epoch, uint64, txsender.BlockRef,
+) (*repository.EpochEvent, error) {
+	return nil, c.voteErr
+}
+
+func (*observationTestChain) findCoveringAcceptance(context.Context, *model.Application, *model.Epoch, uint64,
+	txsender.BlockRef,
+) (*repository.CoveringClaimAcceptance, error) {
+	return nil, nil
+}
+
+func (*observationTestChain) findReplacementStage(
+	context.Context, *model.Application, *model.Epoch, txsender.BlockRef,
+) (*repository.EpochEvent, error) {
+	return nil, nil
 }
 
 func observerFixture(t *testing.T) (*independentClaimObserver, *observationTestRepo, *observationTestChain, *model.Application) {
@@ -142,7 +281,7 @@ func observerFixture(t *testing.T) (*independentClaimObserver, *observationTestR
 	app.ID = 1
 	app.Enabled = true
 	r := &observationTestRepo{apps: []*model.Application{app}, safe: map[int64]uint64{}, roots: map[uint64]repository.ClaimRoots{}}
-	c := &observationTestChain{closed: true}
+	c := &observationTestChain{}
 	o := &independentClaimObserver{repository: r, blockchain: c, logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		policy: model.DefaultBlock_Finalized, budget: time.Second}
 	return o, r, c, app
@@ -197,8 +336,8 @@ func TestIndependentClaimObserverRetainsProofUntilStatusWriteWorks(t *testing.T)
 	}
 	_, err := o.observe(t.Context(), 19)
 	require.NoError(t, err, "app-owned errors do not escape Tick")
-	require.Zero(t, r.safe[app.ID])
-	require.NotNil(t, o.apps[app.ID].verdict)
+	require.EqualValues(t, 14, r.safe[app.ID])
+	require.Contains(t, o.apps[app.ID].pending, fact.Key)
 	require.Equal(t, model.ApplicationStatus_OK, app.Status)
 	app.ForecloseBlock = 18
 	app.ForecloseTransaction = new(common.HexToHash("0xf"))
@@ -206,10 +345,10 @@ func TestIndependentClaimObserverRetainsProofUntilStatusWriteWorks(t *testing.T)
 	r.rootErr = errors.New("comparison is temporarily unavailable")
 	_, err = o.observe(t.Context(), 19)
 	require.NoError(t, err)
-	require.Equal(t, []uint64{9}, r.rootCalls, "retry the proved verdict without another root read")
+	require.Equal(t, []uint64{9}, r.rootCalls, "retry the mismatch from the pinned observation")
 	require.Equal(t, model.ApplicationStatus_Diverged, app.Status)
 	require.EqualValues(t, 19, r.safe[app.ID])
-	require.Zero(t, c.closures, "foreclosure cannot erase a proved mismatch")
+	require.NotEmpty(t, r.closureCalls, "coverage of foreclosure is independent of the verdict")
 }
 
 func TestIndependentClaimObserverCrashBeforeStatusRebuildsQualifiedResult(t *testing.T) {
@@ -219,13 +358,13 @@ func TestIndependentClaimObserverCrashBeforeStatusRebuildsQualifiedResult(t *tes
 	r.roots[9] = readyRoots(common.HexToHash("0x11"), fact.Outputs)
 	r.statusErr = errors.New("database write failed")
 	c.scan = func(_ context.Context, _ *model.Application, cursor uint64, _ *claimRead) (*claimScan, error) {
-		require.Zero(t, cursor)
+		require.LessOrEqual(t, cursor, uint64(14))
 		return observerBatch(19, fact), nil
 	}
 	_, err := o.observe(t.Context(), 19)
 	require.NoError(t, err)
-	require.Zero(t, r.safe[app.ID])
-	require.NotNil(t, o.apps[app.ID].verdict)
+	require.EqualValues(t, 14, r.safe[app.ID])
+	require.Contains(t, o.apps[app.ID].pending, fact.Key)
 	// S1 tests the real CF marker. Here the root provider continues to return
 	// that qualified result after the observer loses every volatile field.
 	r.statusErr = nil
@@ -252,7 +391,7 @@ func TestIndependentClaimObserverCurrentIntegrityAndAmbiguousStatusCommit(t *tes
 			_, err := o.observe(t.Context(), 19)
 			require.NoError(t, err)
 			require.EqualValues(t, 19, r.safe[app.ID])
-			require.Nil(t, o.apps[app.ID].verdict)
+			require.Empty(t, o.apps[app.ID].pending)
 			if status != "" {
 				require.Equal(t, status, app.Status)
 				require.Equal(t, "first concurrent integrity finding", *app.Reason)
@@ -371,13 +510,13 @@ func TestIndependentClaimObserverClosureRequiresFullFinalizedAcceptanceStream(t 
 			}
 			_, err := o.observe(t.Context(), 39)
 			require.NoError(t, err)
+			require.EqualValues(t, 24, r.safe[app.ID])
+			require.EqualValues(t, 39, r.factCoverage[app.ID])
+			require.Len(t, o.apps[app.ID].pending, 1)
 			if policy == model.DefaultBlock_Finalized {
-				require.EqualValues(t, 39, r.safe[app.ID])
-				require.Equal(t, 1, c.closures)
+				require.Len(t, r.closureCalls, 1)
 			} else {
-				require.EqualValues(t, 24, r.safe[app.ID])
-				require.Zero(t, c.closures)
-				require.Len(t, o.apps[app.ID].pending, 1)
+				require.Empty(t, r.closureCalls)
 			}
 			require.Zero(t, r.statusCalls)
 		})
@@ -387,7 +526,6 @@ func TestIndependentClaimObserverClosureRequiresFullFinalizedAcceptanceStream(t 
 		app.ForecloseBlock = 30
 		app.ForecloseTransaction = new(common.HexToHash("0xf"))
 		fact := observerFact(19, 25, common.Hash{}, common.Hash{})
-		c.closureAt = func(ref txsender.BlockRef) (bool, error) { return ref.Number >= 30, nil }
 		c.scan = func(_ context.Context, _ *model.Application, cursor uint64, _ *claimRead) (*claimScan, error) {
 			if cursor == 0 {
 				return observerBatch(29, fact), nil
@@ -398,11 +536,14 @@ func TestIndependentClaimObserverClosureRequiresFullFinalizedAcceptanceStream(t 
 		more, err := o.observe(t.Context(), 39)
 		require.NoError(t, err)
 		require.True(t, more)
-		require.Equal(t, 1, c.closures, "the false flag at the certified read keeps the claim pending")
+		require.Len(t, r.closureCalls, 1)
+		require.EqualValues(t, 29, r.factCoverage[app.ID])
 		require.EqualValues(t, 24, r.safe[app.ID])
 		_, err = o.observe(t.Context(), 39)
 		require.NoError(t, err)
-		require.Equal(t, 1, c.closures, "the accepted projection prevents another closure attempt")
+		require.Len(t, r.closureCalls, 2)
+		require.EqualValues(t, 39, r.factCoverage[app.ID])
+		require.NotNil(t, r.facts[app.ID][1].Acceptance)
 		require.EqualValues(t, 24, r.safe[app.ID])
 		require.Len(t, o.apps[app.ID].pending, 1)
 		require.NotNil(t, o.apps[app.ID].pending[fact.Key].Acceptance)
@@ -447,24 +588,7 @@ func TestIndependentClaimObserverPendingWarningNamesDeadlineAndProof(t *testing.
 	require.Contains(t, log.String(), fact.Outputs.Hex())
 }
 
-type emptyObservedLifecycle struct{ iclaimerRepository }
-
-func (*emptyObservedLifecycle) SelectClaimsToSubmitPage(context.Context, repository.ClaimCursor, uint64) (repository.ClaimPage, error) {
-	return repository.ClaimPage{}, nil
-}
-func (*emptyObservedLifecycle) SelectClaimsToStagePage(context.Context, repository.ClaimCursor, uint64) (repository.ClaimPage, error) {
-	return repository.ClaimPage{}, nil
-}
-func (*emptyObservedLifecycle) SelectClaimsToAcceptPage(context.Context, repository.ClaimCursor, uint64) (repository.ClaimPage, error) {
-	return repository.ClaimPage{}, nil
-}
-func (*emptyObservedLifecycle) ListApplicationsByID(
-	context.Context, repository.ApplicationFilter, int64, int64, uint64,
-) ([]*model.Application, error) {
-	return nil, nil
-}
-
-type observedTickHead struct{ iclaimerBlockchain }
+type observedTickHead struct{}
 
 func (*observedTickHead) getDefaultBlockNumber(context.Context) (*big.Int, error) {
 	return big.NewInt(29), nil
@@ -479,7 +603,7 @@ func TestIndependentClaimObserverTickDoesNotNeedAnEligibleLocalEpoch(t *testing.
 			c.scan = func(context.Context, *model.Application, uint64, *claimRead) (*claimScan, error) {
 				return observerBatch(29, fact), nil
 			}
-			service := &Service{repository: &emptyObservedLifecycle{}, blockchain: &observedTickHead{},
+			service := &Service{blockchain: &observedTickHead{},
 				claimObserver: o, submissionEnabled: submit}
 			_, err := service.Tick(t.Context())
 			require.NoError(t, err)
@@ -511,7 +635,7 @@ func TestIndependentClaimObserverFreshQueryFailureReturnsToOldQueue(t *testing.T
 	}
 	_, err := o.observe(t.Context(), 29)
 	require.NoError(t, err)
-	require.Zero(t, r.safe[app.ID])
+	require.EqualValues(t, 24, r.safe[app.ID])
 	require.Empty(t, o.apps[app.ID].fresh, "the failed key stays pending but does not block the fresh suffix")
 	require.Len(t, o.apps[app.ID].pending, 1)
 	queryFailed = false
@@ -519,8 +643,8 @@ func TestIndependentClaimObserverFreshQueryFailureReturnsToOldQueue(t *testing.T
 	require.NoError(t, err)
 	_, err = o.observe(t.Context(), 29)
 	require.NoError(t, err)
-	require.Equal(t, []uint64{9, 19, 19}, r.rootCalls)
-	require.Equal(t, []uint64{0, 29}, c.cursors, "the failed key receives an ordinary old recheck")
+	require.Equal(t, []uint64{9, 19, 19, 19}, r.rootCalls)
+	require.Equal(t, []uint64{0, 29, 29}, c.cursors, "the failed key receives an ordinary old recheck")
 	require.EqualValues(t, 24, r.safe[app.ID])
 	require.Len(t, o.apps[app.ID].pending, 1)
 }
@@ -667,7 +791,7 @@ func TestIndependentClaimObserverRecoversStopFromFreshComparison(t *testing.T) {
 	r.roots[9] = repository.ClaimRoots{MachineHash: local, OutputsRoot: outputs, Ready: true, MachineStopped: true}
 	stage := observerFact(9, 15, foreign, outputs)
 	state := &claimObservation{pending: map[observedClaimKey]*pendingObservedClaim{}}
-	require.NoError(t, state.adopt(observerBatch(20, stage), false))
+	require.NoError(t, state.adopt(observerBatch(20, stage)))
 	accept := stage
 	accept.Stage = nil
 	accept.Acceptance = &types.Log{BlockNumber: 36, BlockHash: common.HexToHash("0x43"), TxHash: common.HexToHash("0x44")}
@@ -679,8 +803,28 @@ func TestIndependentClaimObserverRecoversStopFromFreshComparison(t *testing.T) {
 	o.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	_, err := o.visit(t.Context(), &stale, state)
 	require.NoError(t, err)
-	require.Contains(t, logs.String(), `"phase":"staged"`)
+	require.Contains(t, logs.String(), `"staged_at_block":15`)
 	require.Contains(t, logs.String(), `"phase":"accepted"`)
 	require.Equal(t, 1, r.statusCalls)
 	require.EqualValues(t, 40, r.safe[app.ID])
+}
+
+func TestVerifiedQuorumLossReleasesCursorDespiteVoteLookupFailure(t *testing.T) {
+	o, r, chain, app := observerFixture(t)
+	app.ConsensusType = model.Consensus_Quorum
+	epoch := makeComputedEpoch(app, 0)
+	r.epochs = map[uint64]*model.Epoch{0: epoch}
+	r.verdict = func(repository.EpochClaimRequest) (repository.EpochClaimResult, error) {
+		return repository.EpochClaimResult{Status: model.EpochStatus_ClaimLost}, nil
+	}
+	chain.voteErr = errors.New("vote range temporarily unavailable")
+	staged := observerFact(9, 15, common.HexToHash("0xbad"), common.HexToHash("0x77"))
+	chain.scan = func(context.Context, *model.Application, uint64, *claimRead) (*claimScan, error) {
+		return observerBatch(20, staged), nil
+	}
+	_, err := o.observe(t.Context(), 20)
+	require.NoError(t, err)
+	require.EqualValues(t, 20, r.safe[app.ID])
+	require.Empty(t, o.apps[app.ID].pending)
+	require.Len(t, r.facts[app.ID], 1)
 }

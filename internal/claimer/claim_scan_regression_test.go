@@ -77,8 +77,9 @@ func TestIndependentClaimScanSameHeightDifferentHashRejectsOldCertificate(t *tes
 
 func TestIndependentClaimScanDensityUsesBothCounterDeltas(t *testing.T) {
 	chain, api, app := newClaimScanHistory(t)
-	app.EpochLength = 1
+	app.EpochLength, api.epochLength = 1, 1
 	api.head, api.clock = 1000, big.NewInt(600)
+	app.LastInputCheckBlock = api.head
 	chain.observed = txsender.BlockRef{Number: 1000, Hash: api.header(1000).Hash()}
 	before := claimRead{At: txsender.BlockRef{Number: 400, Hash: api.header(400).Hash()},
 		Staged: big.NewInt(150), Accepted: new(big.Int)}
@@ -111,8 +112,9 @@ func TestIndependentClaimScanDensityUsesBothCounterDeltas(t *testing.T) {
 
 func TestIndependentClaimScanDenseSingleBlockIsReadWhole(t *testing.T) {
 	chain, api, app := newClaimScanHistory(t)
-	app.EpochLength = 1
+	app.EpochLength, api.epochLength = 1, 1
 	api.head, api.clock = 600, big.NewInt(600)
+	app.LastInputCheckBlock = api.head
 	chain.observed = txsender.BlockRef{Number: 600, Hash: api.header(600).Hash()}
 	before := claimRead{At: txsender.BlockRef{Number: 599, Hash: api.header(599).Hash()},
 		Staged: new(big.Int), Accepted: new(big.Int)}
