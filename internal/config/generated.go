@@ -83,6 +83,9 @@ const (
 	EVM_READER_POLLING_INTERVAL                       = "CARTESI_EVM_READER_POLLING_INTERVAL"
 	EVM_READER_READY_MAX_STALENESS                    = "CARTESI_EVM_READER_READY_MAX_STALENESS"
 	MAX_STARTUP_TIME                                  = "CARTESI_MAX_STARTUP_TIME"
+	PRT_DISPUTE_PROOF_PREPARATION_BLOCKS              = "CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS"
+	PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS              = "CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS"
+	PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS            = "CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS"
 	PRT_POLLING_INTERVAL                              = "CARTESI_PRT_POLLING_INTERVAL"
 	VALIDATOR_POLLING_INTERVAL                        = "CARTESI_VALIDATOR_POLLING_INTERVAL"
 	SNAPSHOTS_DIR                                     = "CARTESI_SNAPSHOTS_DIR"
@@ -231,6 +234,12 @@ func DeclaredDefault(name string) (string, bool) {
 		return "0", true
 	case MAX_STARTUP_TIME:
 		return "15", true
+	case PRT_DISPUTE_PROOF_PREPARATION_BLOCKS:
+		return "2", true
+	case PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS:
+		return "3", true
+	case PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS:
+		return "2", true
 	case PRT_POLLING_INTERVAL:
 		return "3", true
 	case VALIDATOR_POLLING_INTERVAL:
@@ -368,6 +377,12 @@ func SetDefaults() {
 	viper.SetDefault(EVM_READER_READY_MAX_STALENESS, "0")
 
 	viper.SetDefault(MAX_STARTUP_TIME, "15")
+
+	viper.SetDefault(PRT_DISPUTE_PROOF_PREPARATION_BLOCKS, "2")
+
+	viper.SetDefault(PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS, "3")
+
+	viper.SetDefault(PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS, "2")
 
 	viper.SetDefault(PRT_POLLING_INTERVAL, "3")
 
@@ -1222,6 +1237,15 @@ type NodeConfig struct {
 	// How many seconds the node expects services take initializing before aborting.
 	MaxStartupTime Duration `mapstructure:"CARTESI_MAX_STARTUP_TIME"`
 
+	// Estimated blocks to prepare a leaf proof that is not ready. The planner adds the proof publication estimate.
+	PrtDisputeProofPreparationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS"`
+
+	// Estimated blocks to check, sign, publish and include a ready leaf proof. Set this estimate from measurements on the target network.
+	PrtDisputeProofPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS"`
+
+	// Estimated blocks from the first legal timeout head through inclusion. Include poll, signing, queue and nonce replacement delays.
+	PrtDisputeTimeoutPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS"`
+
 	// How many seconds the node will wait before trying to finish epochs for all applications.
 	PrtPollingInterval Duration `mapstructure:"CARTESI_PRT_POLLING_INTERVAL"`
 
@@ -1456,6 +1480,27 @@ func LoadNodeConfig() (*NodeConfig, error) {
 		return nil, fmt.Errorf("CARTESI_MAX_STARTUP_TIME is required for the node service: %w", err)
 	}
 
+	cfg.PrtDisputeProofPreparationBlocks, err = GetPrtDisputeProofPreparationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS is required for the node service: %w", err)
+	}
+
+	cfg.PrtDisputeProofPublicationBlocks, err = GetPrtDisputeProofPublicationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS is required for the node service: %w", err)
+	}
+
+	cfg.PrtDisputeTimeoutPublicationBlocks, err = GetPrtDisputeTimeoutPublicationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS is required for the node service: %w", err)
+	}
+
 	cfg.PrtPollingInterval, err = GetPrtPollingInterval()
 	if err != nil && err != ErrNotDefined {
 		return nil, fmt.Errorf("failed to get CARTESI_PRT_POLLING_INTERVAL: %w", err)
@@ -1558,6 +1603,15 @@ type PrtConfig struct {
 
 	// How many seconds the node expects services take initializing before aborting.
 	MaxStartupTime Duration `mapstructure:"CARTESI_MAX_STARTUP_TIME"`
+
+	// Estimated blocks to prepare a leaf proof that is not ready. The planner adds the proof publication estimate.
+	PrtDisputeProofPreparationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS"`
+
+	// Estimated blocks to check, sign, publish and include a ready leaf proof. Set this estimate from measurements on the target network.
+	PrtDisputeProofPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS"`
+
+	// Estimated blocks from the first legal timeout head through inclusion. Include poll, signing, queue and nonce replacement delays.
+	PrtDisputeTimeoutPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS"`
 
 	// How many seconds the node will wait before trying to finish epochs for all applications.
 	PrtPollingInterval Duration `mapstructure:"CARTESI_PRT_POLLING_INTERVAL"`
@@ -1683,6 +1737,27 @@ func LoadPrtConfig() (*PrtConfig, error) {
 		return nil, fmt.Errorf("failed to get CARTESI_MAX_STARTUP_TIME: %w", err)
 	} else if err == ErrNotDefined {
 		return nil, fmt.Errorf("CARTESI_MAX_STARTUP_TIME is required for the prt service: %w", err)
+	}
+
+	cfg.PrtDisputeProofPreparationBlocks, err = GetPrtDisputeProofPreparationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS is required for the prt service: %w", err)
+	}
+
+	cfg.PrtDisputeProofPublicationBlocks, err = GetPrtDisputeProofPublicationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS is required for the prt service: %w", err)
+	}
+
+	cfg.PrtDisputeTimeoutPublicationBlocks, err = GetPrtDisputeTimeoutPublicationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS is required for the prt service: %w", err)
 	}
 
 	cfg.PrtPollingInterval, err = GetPrtPollingInterval()
@@ -1866,22 +1941,25 @@ func (c *NodeConfig) ToJsonrpcConfig() *JsonrpcConfig {
 // ToPrtConfig converts a NodeConfig to a PrtConfig.
 func (c *NodeConfig) ToPrtConfig() *PrtConfig {
 	return &PrtConfig{
-		BlockchainDefaultBlock:        c.BlockchainDefaultBlock,
-		BlockchainHttpEndpoint:        c.BlockchainHttpEndpoint,
-		BlockchainId:                  c.BlockchainId,
-		BlockchainLegacyEnabled:       c.BlockchainLegacyEnabled,
-		BlockchainTxMaxFeePerGas:      c.BlockchainTxMaxFeePerGas,
-		DatabaseConnection:            c.DatabaseConnection,
-		FeatureClaimSubmissionEnabled: c.FeatureClaimSubmissionEnabled,
-		LogColor:                      c.LogColor,
-		LogLevel:                      c.LogLevel,
-		BlockchainHttpMaxRetries:      c.BlockchainHttpMaxRetries,
-		BlockchainHttpRequestTimeout:  c.BlockchainHttpRequestTimeout,
-		BlockchainHttpRetryMaxWait:    c.BlockchainHttpRetryMaxWait,
-		BlockchainHttpRetryMinWait:    c.BlockchainHttpRetryMinWait,
-		MaxStartupTime:                c.MaxStartupTime,
-		PrtPollingInterval:            c.PrtPollingInterval,
-		SnapshotsDir:                  c.SnapshotsDir,
+		BlockchainDefaultBlock:             c.BlockchainDefaultBlock,
+		BlockchainHttpEndpoint:             c.BlockchainHttpEndpoint,
+		BlockchainId:                       c.BlockchainId,
+		BlockchainLegacyEnabled:            c.BlockchainLegacyEnabled,
+		BlockchainTxMaxFeePerGas:           c.BlockchainTxMaxFeePerGas,
+		DatabaseConnection:                 c.DatabaseConnection,
+		FeatureClaimSubmissionEnabled:      c.FeatureClaimSubmissionEnabled,
+		LogColor:                           c.LogColor,
+		LogLevel:                           c.LogLevel,
+		BlockchainHttpMaxRetries:           c.BlockchainHttpMaxRetries,
+		BlockchainHttpRequestTimeout:       c.BlockchainHttpRequestTimeout,
+		BlockchainHttpRetryMaxWait:         c.BlockchainHttpRetryMaxWait,
+		BlockchainHttpRetryMinWait:         c.BlockchainHttpRetryMinWait,
+		MaxStartupTime:                     c.MaxStartupTime,
+		PrtDisputeProofPreparationBlocks:   c.PrtDisputeProofPreparationBlocks,
+		PrtDisputeProofPublicationBlocks:   c.PrtDisputeProofPublicationBlocks,
+		PrtDisputeTimeoutPublicationBlocks: c.PrtDisputeTimeoutPublicationBlocks,
+		PrtPollingInterval:                 c.PrtPollingInterval,
+		SnapshotsDir:                       c.SnapshotsDir,
 	}
 }
 
@@ -2756,6 +2834,45 @@ func GetMaxStartupTime() (Duration, error) {
 		return v, nil
 	}
 	return notDefinedDuration(), fmt.Errorf("%s: %w", MAX_STARTUP_TIME, ErrNotDefined)
+}
+
+// GetPrtDisputeProofPreparationBlocks returns the value for the environment variable CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS.
+func GetPrtDisputeProofPreparationBlocks() (uint64, error) {
+	s := viper.GetString(PRT_DISPUTE_PROOF_PREPARATION_BLOCKS)
+	if s != "" {
+		v, err := toUint64(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", PRT_DISPUTE_PROOF_PREPARATION_BLOCKS, err)
+		}
+		return v, nil
+	}
+	return notDefineduint64(), fmt.Errorf("%s: %w", PRT_DISPUTE_PROOF_PREPARATION_BLOCKS, ErrNotDefined)
+}
+
+// GetPrtDisputeProofPublicationBlocks returns the value for the environment variable CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS.
+func GetPrtDisputeProofPublicationBlocks() (uint64, error) {
+	s := viper.GetString(PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS)
+	if s != "" {
+		v, err := toUint64(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS, err)
+		}
+		return v, nil
+	}
+	return notDefineduint64(), fmt.Errorf("%s: %w", PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS, ErrNotDefined)
+}
+
+// GetPrtDisputeTimeoutPublicationBlocks returns the value for the environment variable CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS.
+func GetPrtDisputeTimeoutPublicationBlocks() (uint64, error) {
+	s := viper.GetString(PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS)
+	if s != "" {
+		v, err := toUint64(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS, err)
+		}
+		return v, nil
+	}
+	return notDefineduint64(), fmt.Errorf("%s: %w", PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS, ErrNotDefined)
 }
 
 // GetPrtPollingInterval returns the value for the environment variable CARTESI_PRT_POLLING_INTERVAL.
