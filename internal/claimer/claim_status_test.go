@@ -4,22 +4,20 @@
 package claimer
 
 import (
-	"context"
+	"math/big"
 	"testing"
 
+	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/stretchr/testify/require"
 )
 
-func TestUpdateEpochStagedFromClaimStatus_NilStagingBlock_ReturnsError(t *testing.T) {
-	m, r, _ := newServiceMock(t)
-	defer r.AssertExpectations(t)
+func TestStagedClaimWithoutClockDoesNotPublishFacts(t *testing.T) {
+	chain, api, app := newClaimScanHistory(t)
+	// ABI uint256 encodes an omitted staging clock as zero.
+	api.clock = new(big.Int)
 
-	app := makeApplication()
-	epoch := makeComputedEpoch(app, 1)
-	claim := makeClaimStatus(claimStatusStaged, epoch, 0)
+	batch, err := chain.scanClaims(t.Context(), app, 0, nil, 0)
 
-	_, err := m.updateEpochStagedFromClaimStatus(context.Background(), app, epoch, claim, "test", epoch.LastBlock)
-
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "staging block")
+	require.ErrorIs(t, err, txsender.ErrInconclusive)
+	require.Nil(t, batch)
 }

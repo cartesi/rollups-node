@@ -4,11 +4,14 @@
 package claimer
 
 import (
+	"context"
+	"errors"
 	"math/big"
 	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
-	"github.com/cartesi/rollups-node/pkg/contracts/iconsensus"
+	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/txsender"
 )
 
 const iorStageWarningInterval = 30 * time.Second
@@ -19,9 +22,12 @@ type iorStageKey struct {
 }
 
 type iorStageNotice struct {
-	block      uint64
-	reportedAt time.Time
-	finalized  bool
+	block                  uint64
+	reportedAt             time.Time
+	finalized              bool
+	closed                 bool
+	checked                txsender.BlockRef
+	provisionalForeclosure uint64
 }
 
 // Only the epoch observer owns this marker. Restart reconstructs it from
@@ -34,7 +40,7 @@ func (s *Service) reportStagedIOR(
 	}
 	key := iorStageKey{app.ID, epoch.Index}
 	previous := s.iorStages[key]
-	if previous.finalized || previous.block == stagedAt && time.Since(previous.reportedAt) < iorStageWarningInterval {
+	if previous.finalized || previous.closed || previous.block == stagedAt && time.Since(previous.reportedAt) < iorStageWarningInterval {
 		return
 	}
 	length, _ := epoch.DeclaredOutputsRootLength()
@@ -49,17 +55,8 @@ func (s *Service) reportStagedIOR(
 	if s.iorStages == nil {
 		s.iorStages = make(map[iorStageKey]iorStageNotice)
 	}
-	s.iorStages[key] = iorStageNotice{block: stagedAt, reportedAt: time.Now()}
-}
-
-func (s *Service) reportStoredStageIOR(work claimWork, observedBlock uint64) {
-	if work.epoch.StagedAtBlock == nil {
-		return
-	}
-	if s.defaultBlock.Provisional() && work.ior != nil && work.ior.readErr == nil && work.ior.claim.Status == claimStatusUnstaged {
-		return
-	}
-	s.reportStagedIOR(work.app, work.epoch, *work.epoch.StagedAtBlock, "stored", observedBlock)
+	previous.block, previous.reportedAt = stagedAt, time.Now()
+	s.iorStages[key] = previous
 }
 
 func (s *Service) reportAcceptedIOR(
@@ -67,8 +64,7 @@ func (s *Service) reportAcceptedIOR(
 ) {
 	key := iorStageKey{app.ID, epoch.Index}
 	previous := s.iorStages[key]
-	delete(s.iorStages, key)
-	if !epoch.HasInvalidOutputsRoot() {
+	if previous.finalized || !epoch.HasInvalidOutputsRoot() {
 		return
 	}
 	message := "Accepted invalid outputs-root result."
@@ -81,31 +77,13 @@ func (s *Service) reportAcceptedIOR(
 		"calculated_outputs_root", epoch.CalculatedOutputsRoot, "observation_source", source,
 		"observation_policy", s.defaultBlock, "observation_block", observedBlock)
 	s.Logger.Error(message, append(attrs, observation...)...)
-}
-
-func (s *Service) observeCoveringAcceptance(
-	work claimWork, covering *iconsensus.IConsensusClaimAccepted, observedBlock uint64,
-) {
-	if work.ior == nil {
-		return
-	}
-	if covering != nil {
-		if work.ior.readErr != nil || work.ior.claim.Status != claimStatusAccepted {
-			s.reportCoveredIOR(work.app, work.epoch, covering, observedBlock)
-		}
-	} else if s.defaultBlock.Provisional() {
-		// A complete provisional replay can lose the previous acceptance.
-		key := iorStageKey{work.app.ID, work.epoch.Index}
-		if s.iorStages[key].finalized {
-			delete(s.iorStages, key)
-		}
-	}
+	s.markIORFinalized(key, previous)
 }
 
 // A claim that covers these inputs ends the alert independently of whether
 // this epoch's own claim was accepted. Its local claim status is unchanged.
 func (s *Service) reportCoveredIOR(
-	app *model.Application, epoch *model.Epoch, event *iconsensus.IConsensusClaimAccepted, observedBlock uint64,
+	app *model.Application, epoch *model.Epoch, event *repository.CoveringClaimAcceptance, observedBlock uint64,
 ) {
 	if !epoch.HasInvalidOutputsRoot() {
 		return
@@ -117,9 +95,13 @@ func (s *Service) reportCoveredIOR(
 	}
 	s.Logger.Error("An accepted claim finalized the inputs of this withheld epoch. Their refunds are unavailable.",
 		"condition", "ior_inputs_finalized", "application", app.Name, "address", app.IApplicationAddress,
-		"epoch_index", epoch.Index, "accepted_last_block", event.LastProcessedBlockNumber,
-		"event_block", event.Raw.BlockNumber, "event_transaction", event.Raw.TxHash,
+		"epoch_index", epoch.Index, "accepted_last_block", event.WindowEnd,
+		"event_block", event.Block, "event_transaction", event.TransactionHash,
 		"observation_policy", s.defaultBlock, "observation_block", observedBlock)
+	s.markIORFinalized(key, notice)
+}
+
+func (s *Service) markIORFinalized(key iorStageKey, notice iorStageNotice) {
 	if s.iorStages == nil {
 		s.iorStages = make(map[iorStageKey]iorStageNotice)
 	}
@@ -130,12 +112,178 @@ func (s *Service) reportCoveredIOR(
 func (s *Service) reportForeclosedIOR(app *model.Application, epoch *model.Epoch, observedBlock uint64) {
 	key := iorStageKey{app.ID, epoch.Index}
 	previous := s.iorStages[key]
-	delete(s.iorStages, key)
-	if previous.finalized || epoch.Status != model.EpochStatus_ClaimStaged || !epoch.HasInvalidOutputsRoot() {
+	if previous.finalized || previous.closed || epoch.StagedAtBlock == nil || !epoch.HasInvalidOutputsRoot() {
 		return
 	}
 	s.Logger.Error("Foreclosure ended the staging window for the withheld result. Refunds remain available for unfinalized inputs.",
 		"condition", "ior_result_foreclosed", "application", app.Name, "address", app.IApplicationAddress,
 		"epoch_index", epoch.Index, "foreclose_block", app.ForecloseBlock, "foreclose_transaction", app.ForecloseTransaction,
 		"observation_policy", s.defaultBlock, "observation_block", observedBlock)
+	if s.iorStages == nil {
+		s.iorStages = make(map[iorStageKey]iorStageNotice)
+	}
+	previous.closed = true
+	s.iorStages[key] = previous
+}
+
+func (s *Service) observeClaimDiagnostics(ctx context.Context, head uint64) error {
+	observer := s.claimObserver
+	page, err := observer.repository.SelectClaimDiagnosticsPage(ctx, s.claimDiagnostics, claimPageSize, observer.policy.Provisional())
+	if err != nil {
+		return err
+	}
+	s.claimDiagnostics.AfterApplicationID = page.ApplicationID
+	var result error
+	for _, work := range page.Work {
+		s.claimDiagnostics.Advance(work, page)
+		err := s.observeClaimDiagnostic(ctx, work.Application, work.Epoch, head)
+		result = errors.Join(result, observer.reportFactError(ctx, work.Application, err))
+		if ctx.Err() != nil || txsender.HardFailure(err) {
+			return errors.Join(result, ctx.Err())
+		}
+	}
+	return result
+}
+
+func (s *Service) observeClaimDiagnostic(ctx context.Context, app *model.Application, epoch *model.Epoch, head uint64) error {
+	observer := s.claimObserver
+	if epoch.LastBlock >= head {
+		return nil
+	}
+	stageVisible := epoch.StagedAtBlock != nil && *epoch.StagedAtBlock <= head
+	if observer.policy.Provisional() && epoch.StagedAtBlock != nil && epoch.AcceptedAtBlock == nil {
+		current, err := observer.repository.GetEpoch(ctx, app.IApplicationAddress.Hex(), epoch.Index)
+		if err != nil || current == nil {
+			return err
+		}
+		epoch = current
+		at, err := observer.blockchain.claimReference(ctx, head)
+		if err != nil {
+			return err
+		}
+		replacement, err := observer.blockchain.findReplacementStage(ctx, app, epoch, at)
+		if err != nil {
+			return err
+		}
+		stageVisible = replacement != nil
+		if replacement != nil && (*epoch.StagedAtBlock != replacement.Block ||
+			*epoch.StagedTransactionHash != replacement.TransactionHash) {
+			previous := &repository.EpochEvent{Block: *epoch.StagedAtBlock, TransactionHash: *epoch.StagedTransactionHash}
+			if err := observer.repository.RefreshEpochStage(ctx, app.ID, epoch.Index, repository.ClaimFact{
+				WindowEnd: epoch.LastBlock, Stage: replacement, ReplacedStage: previous,
+				Machine: *epoch.ChainMachineHash, Outputs: *epoch.ChainOutputsRoot,
+			}); err != nil {
+				return err
+			}
+			epoch.StagedAtBlock = &replacement.Block
+		}
+	}
+	if !epoch.HasInvalidOutputsRoot() {
+		return nil
+	}
+	key := iorStageKey{app.ID, epoch.Index}
+	notice := s.iorStages[key]
+	if notice.finalized || notice.closed {
+		return nil
+	}
+	covering, err := observer.repository.ReadCoveringClaimAcceptance(ctx, app.ID, epoch.LastBlock, head)
+	if err != nil {
+		return err
+	}
+	if covering == nil {
+		covering, err = s.findUnprojectedCoveringAcceptance(ctx, app, epoch, head, key, notice)
+		if err != nil {
+			return err
+		}
+	}
+	switch {
+	case covering != nil:
+		if epoch.Status == model.EpochStatus_ClaimAccepted && covering.WindowEnd == epoch.LastBlock {
+			s.reportAcceptedIOR(app, epoch, "claim_facts", head,
+				"accepted_at_block", covering.Block, "accepted_transaction", covering.TransactionHash)
+		} else {
+			s.reportCoveredIOR(app, epoch, covering, head)
+		}
+	case epoch.Foreclosed:
+		s.reportForeclosedIOR(app, epoch, head)
+	case stageVisible && observer.policy.Provisional() && app.IsForeclosed():
+		return s.observeProvisionalIORForeclosure(ctx, app, epoch, key, head)
+	case stageVisible:
+		s.reportStagedIOR(app, epoch, *epoch.StagedAtBlock, "claim_facts", head)
+	}
+	return nil
+}
+
+// A provisional closure can disappear on a later view. Keep monitoring for
+// an accepted result and keep the durable foreclosure flag independent.
+func (s *Service) observeProvisionalIORForeclosure(ctx context.Context, app *model.Application,
+	epoch *model.Epoch, key iorStageKey, head uint64,
+) error {
+	observer := s.claimObserver
+	at, err := observer.blockchain.claimReference(ctx, head)
+	if err != nil {
+		return err
+	}
+	foreclosed, err := observer.blockchain.claimForeclosedAt(ctx, app, at)
+	if err != nil {
+		return err
+	}
+	notice := s.iorStages[key]
+	if foreclosed && notice.provisionalForeclosure != app.ForecloseBlock {
+		s.Logger.Warn("Foreclosure is visible in the provisional view for the withheld result",
+			"condition", "ior_foreclosure_provisional", "application", app.Name, "address", app.IApplicationAddress,
+			"epoch_index", epoch.Index, "observation_policy", observer.policy, "observation_block", at.Number,
+			"observation_hash", at.Hash, "recorded_foreclose_block", app.ForecloseBlock,
+			"recorded_foreclose_transaction", app.ForecloseTransaction)
+		notice.provisionalForeclosure = app.ForecloseBlock
+	}
+	if !foreclosed {
+		notice.provisionalForeclosure = 0
+	}
+	if s.iorStages == nil {
+		s.iorStages = make(map[iorStageKey]iorStageNotice)
+	}
+	s.iorStages[key] = notice
+	if !foreclosed {
+		observedApp := *app
+		observedApp.ForecloseBlock = 0
+		s.reportStagedIOR(&observedApp, epoch, *epoch.StagedAtBlock, "claim_facts", head)
+	}
+	return nil
+}
+
+func (s *Service) findUnprojectedCoveringAcceptance(ctx context.Context, app *model.Application,
+	epoch *model.Epoch, head uint64, key iorStageKey, notice iorStageNotice,
+) (*repository.CoveringClaimAcceptance, error) {
+	observer := s.claimObserver
+	through, err := observer.repository.GetEventLastCheckBlock(ctx, app.ID, model.MonitoredEvent_ClaimFacts)
+	if err != nil {
+		return nil, err
+	}
+	through = min(through, head)
+	if through <= epoch.LastBlock {
+		return nil, nil
+	}
+	at, err := observer.blockchain.claimReference(ctx, through)
+	if err != nil {
+		return nil, err
+	}
+	from := epoch.LastBlock + 1
+	if notice.checked.Number >= from && notice.checked.Number <= through {
+		if notice.checked == at {
+			return nil, nil
+		}
+		if err := observer.blockchain.checkClaimRead(ctx, notice.checked); err == nil {
+			from = notice.checked.Number + 1
+		}
+	}
+	covering, err := observer.blockchain.findCoveringAcceptance(ctx, app, epoch, from, at)
+	if covering == nil && err == nil {
+		if s.iorStages == nil {
+			s.iorStages = make(map[iorStageKey]iorStageNotice)
+		}
+		notice.checked = at
+		s.iorStages[key] = notice
+	}
+	return covering, err
 }

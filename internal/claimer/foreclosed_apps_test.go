@@ -4,46 +4,26 @@
 package claimer
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
-func unjoinError(err error) []error {
-	type unwrapper interface {
-		Unwrap() []error
-	}
-
-	if uw, ok := err.(unwrapper); ok {
-		return uw.Unwrap()
-	}
-
-	if err != nil {
-		return []error{err}
-	}
-
-	return nil
-}
-
-// foreclosedAppHelper builds a foreclosed Application instance, optionally
-// with a PRT consensus type. ForecloseBlock is non-zero, mirroring what
-// the evmreader's checkForForeclosure would have persisted.
-// LastInputCheckBlock is parked at the foreclose block so callers that do
-// not exercise the bootstrap-readiness guard skip past it; tests that
-// exercise the guard override the field explicitly.
 func foreclosedAppHelper(id int64, block uint64, consensus model.Consensus) *model.Application {
 	txHash := common.HexToHash("0xdeadbeef")
 	return &model.Application{
 		ID:                   id,
 		Name:                 "app",
-		IApplicationAddress:  common.BigToAddress(common.Big1),
+		IApplicationAddress:  common.BigToAddress(big.NewInt(id)),
 		ConsensusType:        consensus,
 		Enabled:              true,
 		Status:               model.ApplicationStatus_OK,
@@ -53,263 +33,176 @@ func foreclosedAppHelper(id int64, block uint64, consensus model.Consensus) *mod
 	}
 }
 
-// TestListEnabledForeclosedNonPRTApps_UsesAuthorityQuorumFilter verifies the
-// repository filter used by the Authority/Quorum drain path. PRT apps have
-// their own post-foreclosure path, so the claimer asks the repository for only
-// Authority and Quorum apps.
-func TestListEnabledForeclosedNonPRTApps_UsesAuthorityQuorumFilter(t *testing.T) {
-	s, r, _ := newServiceMock(t)
-	defer r.AssertExpectations(t)
+type foreclosureAdmissionRepository struct {
+	*observationTestRepo
+	filters []repository.ApplicationFilter
+	mark    func(repository.ForeclosureRequest) (repository.ForeclosureResult, error)
+}
 
+func (r *foreclosureAdmissionRepository) ListApplicationsByID(
+	ctx context.Context, filter repository.ApplicationFilter, after, through int64, limit uint64,
+) ([]*model.Application, error) {
+	r.filters = append(r.filters, filter)
+	return r.observationTestRepo.ListApplicationsByID(ctx, filter, after, through, limit)
+}
+
+func (r *foreclosureAdmissionRepository) MarkForeclosedEpochs(
+	_ context.Context, req repository.ForeclosureRequest,
+) (repository.ForeclosureResult, error) {
+	r.closureCalls = append(r.closureCalls, req)
+	return r.mark(req)
+}
+
+func newForeclosureObserverFixture(t *testing.T, apps ...*model.Application) (
+	*independentClaimObserver, *foreclosureAdmissionRepository, *bytes.Buffer,
+) {
+	t.Helper()
+	observer, repo, chain, _ := observerFixture(t)
+	repo.apps = apps
+	combined := &foreclosureAdmissionRepository{observationTestRepo: repo}
+	observer.repository = combined
+	chain.scan = func(context.Context, *model.Application, uint64, *claimRead) (*claimScan, error) { return nil, nil }
+	var output bytes.Buffer
+	observer.logger = slog.New(slog.NewTextHandler(&output, nil))
+	return observer, combined, &output
+}
+
+func TestForeclosureObserverUsesAuthorityAndQuorumSelection(t *testing.T) {
 	auth := foreclosedAppHelper(1, 100, model.Consensus_Authority)
-	quorum := foreclosedAppHelper(2, 200, model.Consensus_Quorum)
-
-	// Match the exact filter the service issues so the test catches
-	// regressions in either side. ForeclosureRecorded must be passed
-	// as &true, Enabled as &true, and ConsensusTypes as Authority/Quorum.
-	r.On("ListApplications",
-		mock.Anything,
-		mock.MatchedBy(func(f repository.ApplicationFilter) bool {
-			return f.Enabled != nil && *f.Enabled &&
-				f.ForeclosureRecorded != nil && *f.ForeclosureRecorded &&
-				assert.ElementsMatch(t,
-					[]model.Consensus{model.Consensus_Authority, model.Consensus_Quorum},
-					f.ConsensusTypes,
-				) &&
-				assert.ElementsMatch(t,
-					[]model.ApplicationStatus{model.ApplicationStatus_OK, model.ApplicationStatus_GuestException,
-						model.ApplicationStatus_MachineHalted, model.ApplicationStatus_McycleOverflow,
-						model.ApplicationStatus_UnexpectedYield},
-					f.Statuses,
-				)
-		}),
-		mock.Anything,
-		mock.Anything,
-	).Return([]*model.Application{auth, quorum}, 2, nil).Once()
-
-	got, err := s.listEnabledForeclosedNonPRTApps(context.Background())
-	require.NoError(t, err)
-	require.Len(t, got, 2)
-	assert.Contains(t, got, auth.ID)
-	assert.Contains(t, got, quorum.ID)
-}
-
-// TestListEnabledForeclosedNonPRTApps_ExcludesIntegrityAndRecoverableFailures verifies the
-// selection boundary that keeps terminal foreclosed apps out of the claim
-// drain. A DIVERGED or CORRUPTED app is terminal for claim work; EVM reader
-// still observes it, but the claimer must not keep re-running drain checks
-// every tick. The protection lives in the selecting filter, which restricts
-// Statuses to OK and execution-terminal statuses, so FAILED/DC are never handed to processForeclosedApps.
-func TestListEnabledForeclosedNonPRTApps_ExcludesIntegrityAndRecoverableFailures(t *testing.T) {
-	s, r, _ := newServiceMock(t)
-	defer r.AssertExpectations(t)
-
-	r.On("ListApplications",
-		mock.Anything,
-		mock.MatchedBy(func(f repository.ApplicationFilter) bool {
-			return assert.ElementsMatch(t,
-				[]model.ApplicationStatus{model.ApplicationStatus_OK, model.ApplicationStatus_GuestException,
-					model.ApplicationStatus_MachineHalted, model.ApplicationStatus_McycleOverflow,
-					model.ApplicationStatus_UnexpectedYield},
-				f.Statuses,
-			)
-		}),
-		mock.Anything,
-		mock.Anything,
-	).Return([]*model.Application{}, 0, nil).Once()
-
-	got, err := s.listEnabledForeclosedNonPRTApps(context.Background())
-	require.NoError(t, err)
-	require.Empty(t, got)
-}
-
-// TestProcessForeclosedApps_DefersWhenUnreconciled verifies that an app
-// whose pre-foreclosure epochs have not all reached CLAIM_ACCEPTED or
-// CLAIM_FORECLOSED stays in its current app status. The deferral branch must NOT issue an
-// UpdateApplicationStatus call — transitioning before the advancer/validator
-// finish would lose the last-known epoch outputs needed for any in-flight
-// dispute; firing before claim reconciliation completes would leave the local
-// DB final state divergent from the chain.
-func TestProcessForeclosedApps_DefersWhenUnreconciled(t *testing.T) {
-	s, r, _ := newServiceMock(t)
-	defer r.AssertExpectations(t)
-
-	app := foreclosedAppHelper(1, 100, model.Consensus_Authority)
-	ctx := context.Background()
-
-	r.On("ForecloseUnacceptedEpochsAtOrAfterBlock",
-		mock.Anything, app.ID, app.ForecloseBlock,
-	).Return(0, nil).Once()
-	r.On("HasUndrainedEpochsBeforeBlock",
-		mock.Anything, app.ID, app.ForecloseBlock,
-	).Return(false, nil).Once()
-	r.On("HasUnreconciledClaimsBeforeBlock",
-		mock.Anything, app.ID, app.ForecloseBlock,
-	).Return(true, nil).Once()
-
-	// No UpdateApplicationStatus expectation — if it fires, the mock
-	// assertion fails the test because we registered no Setup for it.
-
-	errs := s.processForeclosedApps(ctx, map[int64]*model.Application{app.ID: app}, app.ForecloseBlock)
-	assert.Empty(t, errs, "deferral is not an error")
-}
-
-// TestProcessForeclosedApps_DrainCheckErrorsAppendAndContinue verifies the
-// resilience contract of the drain pass: when a per-app drain-gate repository
-// call errors, the error is collected and the loop moves on to the next app —
-// one app's DB failure must not abort the whole pass. With two apps both
-// failing the same gate, both errors are surfaced (proving the loop did not
-// stop after the first).
-func TestProcessForeclosedApps_DrainCheckErrorsAppendAndContinue(t *testing.T) {
-	s, r, _ := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	ctx := context.Background()
-
-	app1 := foreclosedAppHelper(1, 100, model.Consensus_Authority)
-	app2 := foreclosedAppHelper(2, 100, model.Consensus_Authority)
-
-	for _, app := range []*model.Application{app1, app2} {
-		r.On("HasUndrainedEpochsBeforeBlock",
-			mock.Anything, app.ID, app.ForecloseBlock,
-		).Return(false, errors.New("db unavailable")).Once()
+	quorum := foreclosedAppHelper(2, 100, model.Consensus_Quorum)
+	quorum.Status = model.ApplicationStatus_Diverged
+	o, repo, _ := newForeclosureObserverFixture(t, auth, quorum)
+	repo.mark = func(repository.ForeclosureRequest) (repository.ForeclosureResult, error) {
+		return repository.ForeclosureResult{}, nil
 	}
-	// The drain check runs first; its error makes the per-app branch `continue`
-	// before terminalizing or reconciling. Neither
-	// ForecloseUnacceptedEpochsAtOrAfterBlock nor HasUnreconciledClaimsBeforeBlock
-	// is reached — no expectation registered for either.
 
-	err := s.processForeclosedApps(ctx, map[int64]*model.Application{app1.ID: app1, app2.ID: app2},
-		max(app1.ForecloseBlock, app2.ForecloseBlock))
-	errs := unjoinError(err)
-	assert.Len(t, errs, 2, "each app's drain error is appended; the pass does not abort early")
+	_, err := o.observe(t.Context(), 100)
+
+	require.NoError(t, err)
+	require.NotEmpty(t, repo.filters)
+	for _, filter := range repo.filters {
+		require.Equal(t, new(true), filter.Enabled)
+		require.ElementsMatch(t, []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum}, filter.ConsensusTypes)
+		require.Empty(t, filter.Statuses, "the repository admits the foreclosure flag using current application health")
+	}
+	require.Equal(t, []repository.ForeclosureRequest{
+		{ApplicationID: auth.ID, ObservedBlock: 100}, {ApplicationID: quorum.ID, ObservedBlock: 100},
+	}, repo.closureCalls)
+	require.Zero(t, repo.statusCalls)
 }
 
-// TestProcessForeclosedApps_NoTransitionWhenDrained verifies that once both
-// gates clear (bootstrap-readiness + drain reconciliation), the per-app
-// branch is a no-op. No UpdateApplicationStatus call fires — the app stays
-// enabled with status OK and foreclose_block set, and the
-// post-foreclosure observation work (drive-prove discovery, withdrawal
-// indexing) lives in evmreader. CORRUPTED is reserved for genuine corruption.
-//
-// The mock has no UpdateApplicationStatus expectation registered;
-// testify/mock fails the test on an unexpected call, so any regression that
-// re-introduces a terminal-state transition trips this test loudly.
-func TestProcessForeclosedApps_NoTransitionWhenDrained(t *testing.T) {
-	s, r, _ := newServiceMock(t)
-	defer r.AssertExpectations(t)
+func TestForeclosureObserverContinuesAfterApplicationWriteError(t *testing.T) {
+	app1 := foreclosedAppHelper(1, 100, model.Consensus_Authority)
+	app2 := foreclosedAppHelper(2, 100, model.Consensus_Quorum)
+	o, repo, output := newForeclosureObserverFixture(t, app1, app2)
+	repo.mark = func(req repository.ForeclosureRequest) (repository.ForeclosureResult, error) {
+		if req.ApplicationID == app1.ID {
+			return repository.ForeclosureResult{}, errors.New("foreclosure write unavailable")
+		}
+		return repository.ForeclosureResult{Ready: true, Changed: 2, Block: 100}, nil
+	}
 
+	_, err := o.observe(t.Context(), 100)
+
+	require.NoError(t, err)
+	require.Len(t, repo.closureCalls, 2)
+	require.Contains(t, output.String(), "foreclosure write unavailable")
+	require.Contains(t, output.String(), "Marked unaccepted epochs foreclosed")
+	require.Equal(t, model.ApplicationStatus_OK, app1.Status)
+	require.Equal(t, model.ApplicationStatus_OK, app2.Status)
+}
+
+func TestForeclosureObserverAdmitsByCoverageIndependentlyOfDrain(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		inputs  uint64
+		facts   uint64
+		ready   bool
+		changed int64
+	}{
+		{name: "input backfill incomplete", inputs: 99, facts: 100},
+		{name: "claim facts incomplete", inputs: 100, facts: 99},
+		{name: "covered without eligible rows", inputs: 100, facts: 100, ready: true},
+		{name: "covered overlap can be classified while its input drains", inputs: 100, facts: 100, ready: true, changed: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app := foreclosedAppHelper(1, 100, model.Consensus_Authority)
+			app.LastInputCheckBlock = test.inputs
+			o, repo, output := newForeclosureObserverFixture(t, app)
+			repo.mark = func(req repository.ForeclosureRequest) (repository.ForeclosureResult, error) {
+				require.Equal(t, repository.ForeclosureRequest{ApplicationID: app.ID, ObservedBlock: 100}, req)
+				return repository.ForeclosureResult{Block: 100, InputCoverage: test.inputs, ConsensusCoverage: test.facts,
+					Ready: test.ready, Changed: test.changed}, nil
+			}
+
+			_, err := o.observe(t.Context(), 100)
+
+			require.NoError(t, err)
+			require.Len(t, repo.closureCalls, 1)
+			if test.ready {
+				require.NotContains(t, output.String(), "Waiting to classify foreclosed epochs")
+			} else {
+				require.Contains(t, output.String(), "Waiting to classify foreclosed epochs")
+			}
+			if test.changed > 0 {
+				require.Contains(t, output.String(), "Marked unaccepted epochs foreclosed")
+			} else {
+				require.NotContains(t, output.String(), "Marked unaccepted epochs foreclosed")
+			}
+			require.Zero(t, repo.statusCalls)
+		})
+	}
+}
+
+func TestForeclosureObserverSkipsWithoutFinalizedObservationOfForeclosure(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		policy model.DefaultBlock
+		block  uint64
+	}{
+		{name: "no foreclosure", policy: model.DefaultBlock_Finalized},
+		{name: model.DefaultBlock_Safe.Tag(), policy: model.DefaultBlock_Safe, block: 100},
+		{name: model.DefaultBlock_Latest.Tag(), policy: model.DefaultBlock_Latest, block: 100},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app := foreclosedAppHelper(1, test.block, model.Consensus_Authority)
+			o, repo, logs := newForeclosureObserverFixture(t, app)
+			o.policy = test.policy
+
+			_, err := o.observe(t.Context(), 100)
+
+			require.NoError(t, err)
+			require.Empty(t, repo.closureCalls)
+			_, err = o.observe(t.Context(), 100)
+			require.NoError(t, err)
+			if app.IsForeclosed() {
+				require.Equal(t, 1, strings.Count(logs.String(), "cause=observation_policy"))
+			} else {
+				require.NotContains(t, logs.String(), "Waiting to classify foreclosed epochs")
+			}
+			require.Zero(t, repo.statusCalls)
+		})
+	}
+}
+
+func TestForeclosureWaitEndsWithNoRowsToFlag(t *testing.T) {
 	app := foreclosedAppHelper(1, 100, model.Consensus_Authority)
-	ctx := context.Background()
-
-	r.On("ForecloseUnacceptedEpochsAtOrAfterBlock",
-		mock.Anything, app.ID, app.ForecloseBlock,
-	).Return(0, nil).Once()
-	r.On("HasUndrainedEpochsBeforeBlock",
-		mock.Anything, app.ID, app.ForecloseBlock,
-	).Return(false, nil).Once()
-	r.On("HasUnreconciledClaimsBeforeBlock",
-		mock.Anything, app.ID, app.ForecloseBlock,
-	).Return(false, nil).Once()
-
-	// No UpdateApplicationStatus expectation — the assertion is by negation.
-
-	errs := s.processForeclosedApps(ctx, map[int64]*model.Application{app.ID: app}, app.ForecloseBlock)
-	assert.Empty(t, errs)
-}
-
-// TestProcessForeclosedApps_DefersWhenInputsUndrained verifies the drain-gate
-// ordering that protects an input landing in the foreclose block. While any
-// pre-foreclosure input is still undrained, the pass defers WITHOUT
-// terminalizing. Terminalizing the straddling epoch first would flip it to
-// CLAIM_FORECLOSED and strand its unprocessed same-block input (it would vanish
-// from both this drain check and the manager's machine-drain gate, and the
-// machine would be torn down before advancing it). The absent
-// ForecloseUnacceptedEpochsAtOrAfterBlock expectation is the regression guard:
-// testify/mock fails on the unexpected call if terminalization runs too early.
-func TestProcessForeclosedApps_DefersWhenInputsUndrained(t *testing.T) {
-	s, r, _ := newServiceMock(t)
-	defer r.AssertExpectations(t)
-
-	app := foreclosedAppHelper(1, 100, model.Consensus_Authority)
-	ctx := context.Background()
-
-	r.On("HasUndrainedEpochsBeforeBlock",
-		mock.Anything, app.ID, app.ForecloseBlock,
-	).Return(true, nil).Once()
-	// No ForecloseUnacceptedEpochsAtOrAfterBlock and no
-	// HasUnreconciledClaimsBeforeBlock: an undrained input defers the whole pass
-	// before terminalization and before claim reconciliation.
-
-	errs := s.processForeclosedApps(ctx, map[int64]*model.Application{app.ID: app}, app.ForecloseBlock)
-	assert.Empty(t, errs, "input-drain deferral is not an error")
-}
-
-// TestProcessForeclosedApps_TerminalizesUnacceptedOverlapAfterDrain verifies the
-// other side of the gate: once the drain check clears (no undrained inputs), the
-// straddling/after epochs that can never be accepted are terminalized to
-// CLAIM_FORECLOSED, then reconciliation completes.
-func TestProcessForeclosedApps_TerminalizesUnacceptedOverlapAfterDrain(t *testing.T) {
-	s, r, _ := newServiceMock(t)
-	defer r.AssertExpectations(t)
-
-	app := foreclosedAppHelper(1, 100, model.Consensus_Authority)
-	ctx := context.Background()
-
-	// Pin the sequence: the drain check MUST run before terminalization (else a
-	// straddling-epoch input is stranded — the bug this ordering prevents), and
-	// terminalization before the claim-reconciliation check.
-	drain := r.On("HasUndrainedEpochsBeforeBlock",
-		mock.Anything, app.ID, app.ForecloseBlock,
-	).Return(false, nil).Once()
-	terminalize := r.On("ForecloseUnacceptedEpochsAtOrAfterBlock",
-		mock.Anything, app.ID, app.ForecloseBlock,
-	).Return(2, nil).Once()
-	reconcile := r.On("HasUnreconciledClaimsBeforeBlock",
-		mock.Anything, app.ID, app.ForecloseBlock,
-	).Return(false, nil).Once()
-	mock.InOrder(drain, terminalize, reconcile)
-
-	errs := s.processForeclosedApps(ctx, map[int64]*model.Application{app.ID: app}, app.ForecloseBlock)
-	assert.Empty(t, errs)
-}
-
-// TestProcessForeclosedApps_SkipsZeroForecloseBlock is a defensive check on
-// the loop's "should have been filtered" guard. partitionForeclosedApps is
-// the only intended source of input, but a caller bug or future refactor
-// could feed an app with a zero ForecloseBlock here; the loop must skip it
-// silently rather than treat block 0 as a real foreclosure marker.
-func TestProcessForeclosedApps_SkipsZeroForecloseBlock(t *testing.T) {
-	s, r, _ := newServiceMock(t)
-	defer r.AssertExpectations(t)
-
-	app := &model.Application{ID: 99, ConsensusType: model.Consensus_Authority}
-	ctx := context.Background()
-
-	// No mock expectations — the loop must skip before any repo call.
-	errs := s.processForeclosedApps(ctx, map[int64]*model.Application{app.ID: app}, app.ForecloseBlock)
-	assert.Empty(t, errs)
-}
-
-// TestProcessForeclosedApps_DefersWhenStillBackfilling verifies the
-// bootstrap-readiness guard. When a freshly registered Authority/Quorum
-// app encounters an already-foreclosed contract, evmreader sets
-// ForecloseBlock before checkForNewInputs has had time to ingest the
-// historical inputs. If the drain check fires inside that window, the gate
-// sees an empty epoch table and incorrectly returns false, making the app look
-// drained before any pre-foreclosure epoch is observed locally. The guard must
-// defer the drain check until LastInputCheckBlock >= ForecloseBlock.
-//
-// Neither HasUndrainedEpochsBeforeBlock, HasUnreconciledClaimsBeforeBlock nor
-// UpdateApplicationStatus has an `.On` registered; testify/mock panics on an
-// unexpected call, so any reach attempt fails the test loudly.
-func TestProcessForeclosedApps_DefersWhenStillBackfilling(t *testing.T) {
-	s, r, _ := newServiceMock(t)
-	defer r.AssertExpectations(t)
-
-	app := foreclosedAppHelper(1, 100, model.Consensus_Authority)
-	app.LastInputCheckBlock = 50 // scanner well below the foreclose block
-	ctx := context.Background()
-
-	errs := s.processForeclosedApps(ctx, map[int64]*model.Application{app.ID: app}, app.ForecloseBlock)
-	assert.Empty(t, errs, "bootstrap deferral is not an error")
+	o, repo, logs := newForeclosureObserverFixture(t, app)
+	state := &claimObservation{}
+	repo.mark = func(repository.ForeclosureRequest) (repository.ForeclosureResult, error) {
+		return repository.ForeclosureResult{WaitCause: repository.ForeclosureApplicationHealth,
+			ApplicationStatus: model.ApplicationStatus_Corrupted, Block: 100}, nil
+	}
+	for range 2 {
+		require.NoError(t, o.markForeclosed(t.Context(), app, state, 101))
+	}
+	require.Equal(t, 1, strings.Count(logs.String(), "cause=application_health"))
+	require.Contains(t, logs.String(), "application_status=CORRUPTED")
+	repo.mark = func(repository.ForeclosureRequest) (repository.ForeclosureResult, error) {
+		return repository.ForeclosureResult{Ready: true, Block: 100, InputCoverage: 100, ConsensusCoverage: 100}, nil
+	}
+	for range 2 {
+		require.NoError(t, o.markForeclosed(t.Context(), app, state, 101))
+	}
+	require.Equal(t, 1, strings.Count(logs.String(), "Foreclosed epoch classification is up to date"))
 }

@@ -16,10 +16,39 @@ import (
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/lmittmann/tint"
 	"github.com/stretchr/testify/require"
 )
 
 const claimCheckpointCase = "checkpoint"
+
+func TestClaimLossLogReportsObservedBlockNumbers(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		acceptedAt   *uint64
+		wantPhase    string
+		wantAccepted string
+	}{
+		{name: "before acceptance", wantPhase: claimPhaseStaged, wantAccepted: "<nil>"},
+		{name: "after acceptance", acceptedAt: new(uint64(18)), wantPhase: claimPhaseAccepted, wantAccepted: "18"},
+		{name: "acceptance above observation head", acceptedAt: new(uint64(21)), wantPhase: claimPhaseStaged, wantAccepted: "<nil>"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			o, r, _, app := observerFixture(t)
+			r.verdict = func(repository.EpochClaimRequest) (repository.EpochClaimResult, error) {
+				return repository.EpochClaimResult{Changed: true, Status: model.EpochStatus_ClaimLost}, nil
+			}
+			var logs bytes.Buffer
+			o.logger = slog.New(tint.NewTextHandler(&logs, &tint.Options{NoColor: true}))
+			epoch := &model.Epoch{StagedAtBlock: new(uint64(15)), AcceptedAtBlock: test.acceptedAt}
+			_, err := o.reconcile(t.Context(), app, epoch, 20, "the chain chose a different result")
+			require.NoError(t, err)
+			require.Contains(t, logs.String(), "condition=epoch_claim_lost phase="+test.wantPhase+" ")
+			require.Contains(t, logs.String(), "staged_at_block=15 ")
+			require.Contains(t, logs.String(), "accepted_at_block="+test.wantAccepted+" ")
+		})
+	}
+}
 
 func seedObservedClaims(o *independentClaimObserver, app *model.Application, facts ...observedClaim) *claimObservation {
 	s := &claimObservation{safe: 4, loaded: true, read: &observerBatch(29).Read,
@@ -62,11 +91,10 @@ func TestIndependentClaimObserverPersistentFailureDoesNotHideReadyMismatch(t *te
 				}
 			}
 			if strings.HasPrefix(failure, "fresh") {
-				state.phase = claimObservationFresh
 				state.fresh = []observedClaimKey{blocked.Key, bad.Key}
 			}
 			if strings.HasSuffix(failure, "closure") {
-				app.ForecloseBlock, c.closureErr = 1, sticky
+				app.ForecloseBlock, r.closureErr = 1, sticky
 			}
 			if failure == claimCheckpointCase {
 				r.cursorErr = sticky
@@ -104,53 +132,49 @@ func TestIndependentClaimObserverOldFailureStillDiscoversNewMismatch(t *testing.
 	}
 	_, err := o.observe(t.Context(), 39)
 	require.NoError(t, err)
-	require.Empty(t, c.cursors, "the failed evaluation ends its visit")
-	_, err = o.observe(t.Context(), 39)
-	require.NoError(t, err)
-	require.Equal(t, []uint64{29}, c.cursors, "a failing old claim must not prevent new discovery")
+	require.Equal(t, []uint64{29}, c.cursors, "the failed evaluation leaves discovery independent")
+
 	require.Equal(t, model.ApplicationStatus_Diverged, app.Status)
 	require.Contains(t, state.pending, blocked.Key)
 	require.NotContains(t, state.pending, bad.Key)
 	require.EqualValues(t, 14, r.safe[app.ID])
 }
 
-func TestIndependentClaimObserverStatusFailureKeepsStrictVerdictBarrier(t *testing.T) {
+func TestIndependentClaimObserverStatusFailureRetainsBothVerdicts(t *testing.T) {
 	o, r, c, app := observerFixture(t)
 	first := observerFact(9, 15, common.HexToHash("0xbad"), common.Hash{})
 	second := observerFact(19, 25, common.HexToHash("0xdead"), common.Hash{})
 	state := seedObservedClaims(o, app, first, second)
 	r.roots[9], r.roots[19] = readyRoots(common.Hash{}, common.Hash{}), readyRoots(common.Hash{}, common.Hash{})
 	r.statusErr = errors.New("integrity write unavailable")
-	app.ForecloseBlock = 1
+	app.ForecloseBlock = 28
+	r.safe[app.ID], state.safe = 14, 14
 	c.scan = func(context.Context, *model.Application, uint64, *claimRead) (*claimScan, error) { return nil, nil }
-	for range 3 {
+	for range 4 {
 		more, err := o.observe(t.Context(), 29)
 		require.NoError(t, err)
-		require.False(t, more, "a failed status write alone must not request an immediate retry")
+		require.False(t, more, "a failed write alone must not request an immediate retry")
 		require.Equal(t, model.ApplicationStatus_OK, app.Status)
-		require.NotNil(t, state.verdict)
-		require.Equal(t, first.Key, state.verdict.Key)
-		require.Equal(t, []uint64{9}, r.rootCalls, "do not evaluate another claim before the verdict is durable")
-		require.Empty(t, c.cursors)
-		require.Zero(t, c.closures)
-		require.Zero(t, r.cursorCalls)
+		require.Contains(t, state.pending, first.Key)
+		require.Contains(t, state.pending, second.Key)
+		require.EqualValues(t, 14, r.safe[app.ID])
 	}
+	require.Equal(t, []uint64{9, 19}, r.rootCalls)
+	require.Len(t, r.closureCalls, 4)
 	r.statusErr = nil
 	more, err := o.observe(t.Context(), 29)
 	require.NoError(t, err)
-	require.True(t, more, "completion requests the next cached recheck at the same head")
+	require.True(t, more)
 	require.Equal(t, model.ApplicationStatus_Diverged, app.Status)
 	firstReason := *app.Reason
 	require.NotContains(t, state.pending, first.Key)
 	require.Contains(t, state.pending, second.Key)
-	require.Nil(t, state.verdict)
-	require.EqualValues(t, 24, r.safe[app.ID], "the remaining source at25 still holds R")
+	require.EqualValues(t, 24, r.safe[app.ID])
 	_, err = o.observe(t.Context(), 29)
 	require.NoError(t, err)
 	require.Empty(t, state.pending)
-	require.Equal(t, []uint64{9, 19}, r.rootCalls)
 	require.Equal(t, firstReason, *app.Reason)
-	require.Equal(t, 4, r.statusCalls, "three failed writes and one success; the second finding keeps that effect")
+	require.Equal(t, 5, r.statusCalls)
 	require.EqualValues(t, 29, r.safe[app.ID])
 }
 
@@ -326,7 +350,7 @@ func TestIndependentClaimObserverNoncanonicalReadEvictsAndReplaysSafePrefix(t *t
 	require.Equal(t, model.ApplicationStatus_Diverged, app.Status)
 }
 
-func TestIndependentClaimObserverForeclosureUsesCertifiedReadAndIgnoresStoredHeight(t *testing.T) {
+func TestIndependentClaimObserverForeclosureUsesFactCoverage(t *testing.T) {
 	for _, stored := range []uint64{1, 1000} {
 		t.Run(fmt.Sprintf("stored=%d", stored), func(t *testing.T) {
 			o, r, c, app := observerFixture(t)
@@ -335,24 +359,20 @@ func TestIndependentClaimObserverForeclosureUsesCertifiedReadAndIgnoresStoredHei
 			c.scan = func(context.Context, *model.Application, uint64, *claimRead) (*claimScan, error) {
 				return observerBatch(29, fact), nil
 			}
-			c.closureAt = func(ref txsender.BlockRef) (bool, error) {
-				require.Equal(t, observerBatch(29).Read.At, ref, "the newer observed head is not a certified claim read")
-				return true, nil
-			}
 			_, err := o.observe(t.Context(), 100)
 			require.NoError(t, err)
-			require.Empty(t, o.apps[app.ID].pending)
-			require.EqualValues(t, 29, r.safe[app.ID])
-			require.Equal(t, 1, c.closures)
+			require.Len(t, o.apps[app.ID].pending, 1)
+			require.EqualValues(t, 24, r.safe[app.ID])
+			require.EqualValues(t, 29, r.factCoverage[app.ID])
+			require.Equal(t, []repository.ForeclosureRequest{{ApplicationID: app.ID, ObservedBlock: 100}}, r.closureCalls)
 		})
 	}
 }
 
-func TestIndependentClaimObserverFalseForeclosureIsRetriedAtNewCertifiedRead(t *testing.T) {
+func TestIndependentClaimObserverRetriesForeclosureAsFactsAdvance(t *testing.T) {
 	o, r, c, app := observerFixture(t)
-	app.ForecloseBlock = 1
+	app.ForecloseBlock = 39
 	fact := observerFact(19, 25, common.HexToHash("0x11"), common.Hash{})
-	c.closureAt = func(ref txsender.BlockRef) (bool, error) { return ref.Number >= 39, nil }
 	c.scan = func(_ context.Context, _ *model.Application, cursor uint64, _ *claimRead) (*claimScan, error) {
 		switch cursor {
 		case 0:
@@ -363,16 +383,12 @@ func TestIndependentClaimObserverFalseForeclosureIsRetriedAtNewCertifiedRead(t *
 			return nil, nil
 		}
 	}
-	for visit := range 3 {
+	for _, through := range []uint64{29, 39, 39} {
 		_, err := o.observe(t.Context(), 39)
 		require.NoError(t, err)
-		if visit < 2 {
-			require.Contains(t, o.apps[app.ID].pending, fact.Key)
-			require.EqualValues(t, 24, r.safe[app.ID])
-		}
+		require.Contains(t, o.apps[app.ID].pending, fact.Key)
+		require.EqualValues(t, 24, r.safe[app.ID])
+		require.Equal(t, through, r.factCoverage[app.ID])
 	}
-	require.Empty(t, o.apps[app.ID].pending)
-	require.EqualValues(t, 39, r.safe[app.ID])
-	require.Equal(t, []txsender.BlockRef{observerBatch(29).Read.At, observerBatch(39).Read.At}, c.closureRefs,
-		"a false flag is cached only for its exact certified read")
+	require.Len(t, r.closureCalls, 3, "idempotent set update sees complete history without closing a pending comparison")
 }

@@ -8,133 +8,64 @@ import (
 	"errors"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
-	"github.com/cartesi/rollups-node/pkg/contracts/iconsensus"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
-	"math/big"
 	"testing"
 )
-
-// This fixture stores the domain rows only. No receipt or sender state can
-// advance an epoch. Each page is selected again after its preceding DB writes.
-type eventRepository struct {
-	*deliveryCandidateRepository
-	failStageOnce bool
-}
-
-func (r *eventRepository) SelectClaimsToStagePage(_ context.Context, after repository.ClaimCursor, limit uint64) (
-	repository.ClaimPage, error,
-) {
-	return r.page(after, limit, model.EpochStatus_ClaimSubmitted)
-}
-func (*eventRepository) ListApplicationsByID(context.Context, repository.ApplicationFilter, int64, int64, uint64) (
-	[]*model.Application, error,
-) {
-	return nil, nil
-}
-func (r *eventRepository) epoch(id int64, index uint64) *model.Epoch {
-	for address, app := range r.lookup.apps {
-		if app.ID == id {
-			return r.lookup.epochs[address][index]
-		}
-	}
-	return nil
-}
-func (r *eventRepository) UpdateEpochWithSubmittedClaim(_ context.Context, id int64, index uint64, hash common.Hash) error {
-	e := r.epoch(id, index)
-	e.Status, e.ClaimTransactionHash = model.EpochStatus_ClaimSubmitted, new(hash)
-	return nil
-}
-func (r *eventRepository) UpdateEpochToStaged(_ context.Context, id int64, index, block uint64) error {
-	if r.failStageOnce {
-		r.failStageOnce = false
-		return errors.New("stage commit unavailable")
-	}
-	e := r.epoch(id, index)
-	e.Status, e.StagedAtBlock = model.EpochStatus_ClaimStaged, new(block)
-	return nil
-}
-func (r *eventRepository) UpdateEpochWithAcceptedClaim(_ context.Context, id int64, index uint64, hash *common.Hash) error {
-	e := r.epoch(id, index)
-	e.Status = model.EpochStatus_ClaimAccepted
-	if hash != nil {
-		e.ClaimTransactionHash = new(*hash)
-	}
-	return nil
-}
-
-type eventChain struct {
-	accept bool
-}
-
-func (*eventChain) getDefaultBlockNumber(context.Context) (*big.Int, error) {
-	return big.NewInt(100), nil
-}
-func (*eventChain) getConsensusAddress(_ context.Context, app *model.Application, _ *big.Int) (common.Address, error) {
-	return app.IConsensusAddress, nil
-}
-func (*eventChain) claimSubmitterAddress() (common.Address, bool) { return common.Address{}, false }
-func (*eventChain) findClaimSubmittedEventAndSucc(_ context.Context, app *model.Application, epoch *model.Epoch, _, _ uint64) (
-	*iconsensus.IConsensus, []*iconsensus.IConsensusClaimSubmitted, error,
-) {
-	return nil, []*iconsensus.IConsensusClaimSubmitted{makeSubmittedEventWithTxHash(app, epoch, common.HexToHash("0xabc"))}, nil
-}
-func (*eventChain) findClaimStagedEventAndSucc(_ context.Context, app *model.Application, epoch *model.Epoch, _, _ uint64) (
-	*iconsensus.IConsensus, *iconsensus.IConsensusClaimStaged, *iconsensus.IConsensusClaimStaged, error,
-) {
-	return nil, makeStagedEvent(app, epoch), nil, nil
-}
-func (c *eventChain) findClaimAcceptedEventAndSucc(_ context.Context, app *model.Application, epoch *model.Epoch, _, _ uint64) (
-	*iconsensus.IConsensus, *iconsensus.IConsensusClaimAccepted, *iconsensus.IConsensusClaimAccepted, error,
-) {
-	if !c.accept {
-		return nil, nil, nil, nil
-	}
-	event := makeAcceptedEvent(app, epoch)
-	event.Raw.TxHash = common.HexToHash("0xdef")
-	return nil, event, nil, nil
-}
-func (*eventChain) getClaimStatus(_ context.Context, _ *model.Application, epoch *model.Epoch, _ *big.Int) (
-	iconsensus.IConsensusClaim, error,
-) {
-	return makeClaimStatus(claimStatusStaged, epoch, 45), nil
-}
 
 func TestEventOnlyReconciliationSurvivesPagingAndRestartAfterStageWriteFailure(t *testing.T) {
 	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
 		t.Run(consensus.String(), func(t *testing.T) {
-			s, _, lookup := newDeliveryFixture(t)
-			repo := &eventRepository{deliveryCandidateRepository: &deliveryCandidateRepository{lookup: lookup}, failStageOnce: true}
-			chain := &eventChain{}
-			s.repository, s.blockchain = repo, chain
+			observer, repo, chain, _ := observerFixture(t)
+			repo.apps = nil
 			for id := int64(1); id <= 17; id++ {
-				app, epoch := deliveryApplication(id, consensus)
-				lookup.add(app, epoch)
+				app, _ := deliveryApplication(id, consensus)
+				repo.apps = append(repo.apps, app)
 			}
-			_, err := s.Tick(t.Context())
-			require.ErrorContains(t, err, "stage commit unavailable")
-			var pending int
-			for address, app := range lookup.apps {
-				epoch := lookup.epochs[address][3]
-				if epoch.Status == model.EpochStatus_ClaimSubmitted {
-					pending++
-					require.Equal(t, common.HexToHash("0xabc"), *epoch.ClaimTransactionHash)
+			failStageOnce := true
+			repo.storeFactHook = func(id int64, _, _ uint64, _ []repository.ClaimFact) error {
+				if failStageOnce && id == 1 {
+					failStageOnce = false
+					return errors.New("stage commit unavailable")
 				}
-				require.Equal(t, model.ApplicationStatus_OK, app.Status)
+				return nil
 			}
-			require.Equal(t, 1, pending, "only the failed stage write remains submitted")
-			// A new observer has no volatile hint, receipt or page cursor to recover.
-			restarted, _, _ := newServiceMock(t)
-			restarted.repository, restarted.blockchain = repo, chain
-			chain.accept = true
-			for range 18 {
-				_, err = restarted.Tick(t.Context())
+			fact := observerFact(39, 60, common.HexToHash("0xabc"), common.HexToHash("0x54"))
+			repo.roots[39] = readyRoots(fact.Key.Machine, fact.Outputs)
+			chain.scan = func(_ context.Context, _ *model.Application, cursor uint64, _ *claimRead) (*claimScan, error) {
+				require.Zero(t, cursor)
+				return observerBatch(100, fact), nil
+			}
+			_, err := observer.observe(t.Context(), 100)
+			require.NoError(t, err)
+			require.Zero(t, repo.factCoverage[1])
+			require.Empty(t, repo.facts[1])
+			require.EqualValues(t, 100, repo.factCoverage[2], "a failed stage transaction cannot block the sibling")
+			restarted := &independentClaimObserver{
+				repository: repo, blockchain: chain, logger: observer.logger, policy: observer.policy, budget: observer.budget,
+			}
+			acceptance := observedClaim{Key: fact.Key, Outputs: fact.Outputs,
+				Acceptance: &types.Log{BlockNumber: 110, TxHash: common.HexToHash("0xdef")}}
+			chain.scan = func(_ context.Context, _ *model.Application, cursor uint64, _ *claimRead) (*claimScan, error) {
+				switch cursor {
+				case 0:
+					return observerBatch(110, fact, acceptance), nil
+				case 100:
+					return observerBatch(110, acceptance), nil
+				default:
+					return nil, nil
+				}
+			}
+			for range 3 {
+				_, err := restarted.observe(t.Context(), 110)
 				require.NoError(t, err)
 			}
-			for address, app := range lookup.apps {
-				epoch := lookup.epochs[address][3]
-				require.Equal(t, model.EpochStatus_ClaimAccepted, epoch.Status)
-				require.Equal(t, common.HexToHash("0xdef"), *epoch.ClaimTransactionHash)
+			for _, app := range repo.apps {
+				require.EqualValues(t, 110, repo.factCoverage[app.ID])
+				require.EqualValues(t, 110, repo.safe[app.ID])
+				last := repo.facts[app.ID][len(repo.facts[app.ID])-1]
+				require.Equal(t, acceptance.Acceptance.TxHash, last.Acceptance.TransactionHash)
 				require.Equal(t, model.ApplicationStatus_OK, app.Status)
 			}
 		})

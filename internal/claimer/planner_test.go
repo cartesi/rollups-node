@@ -91,6 +91,8 @@ func TestClaimPlannerFreshAcceptedEpochIsExcluded(t *testing.T) {
 	s, backend, lookup := newDeliveryFixture(t)
 	_, epoch := queueDelivery(t, backend, lookup, 1)
 	epoch.Status = model.EpochStatus_ClaimAccepted
+	epoch.AcceptedAtBlock = new(epoch.LastBlock + 2)
+	epoch.AcceptedTransactionHash = new(common.HexToHash("0xacce"))
 	require.NoError(t, s.publisher.tick(t.Context()))
 	require.Empty(t, backend.published)
 }
