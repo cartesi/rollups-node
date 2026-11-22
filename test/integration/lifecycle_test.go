@@ -22,6 +22,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -548,11 +549,22 @@ func verifyClaimAndExecute(
 	func() {
 		defer timed(t, "L1 voucher execution + notice validation")()
 
+		requireOutputExecutionRPC(ctx, t, cfg.AppName, cfg.VoucherIdx, nil)
+
 		t.Logf("Executing voucher (output %d) on L1 — this calls the destination contract...", cfg.VoucherIdx)
 		txHash, err := executeOutput(ctx, cfg.AppName, cfg.VoucherIdx)
 		require.NoError(err, "execute voucher")
 		require.NotEmpty(txHash)
 		t.Logf("    voucher executed successfully (tx=%s)", txHash)
+
+		client := newIntegrationEthClient(ctx, t)
+		defer client.Close()
+		receipt, err := client.TransactionReceipt(ctx, common.HexToHash(txHash))
+		require.NoError(err, "read execution receipt")
+		require.NoError(anvilMine(ctx, 1), "advance beyond the output execution block")
+		head, err := client.BlockNumber(ctx)
+		require.NoError(err)
+		require.Greater(head, receipt.BlockNumber.Uint64(), "the execution height must differ from the current head")
 
 		t.Log("Waiting for the EVM reader to detect the execution event and record it in the DB...")
 		execCtx, execCancel := context.WithTimeout(ctx, inputProcessingTimeout)
@@ -561,6 +573,8 @@ func verifyClaimAndExecute(
 		err = waitForExecutionRecorded(execCtx, t, cfg.AppName, cfg.VoucherIdx)
 		require.NoError(err, "wait for execution tx hash in DB")
 		t.Log("    execution event recorded in DB")
+
+		requireOutputExecutionRPC(ctx, t, cfg.AppName, cfg.VoucherIdx, receipt)
 
 		t.Logf("Validating notice (output %d) on L1 — proving it was emitted by the machine...", cfg.NoticeIdx)
 		err = validateOutput(ctx, cfg.AppName, cfg.NoticeIdx)
@@ -576,4 +590,42 @@ func verifyClaimAndExecute(
 		require.Error(err, "second voucher execution should revert")
 		t.Log("    correctly reverted — voucher cannot be replayed")
 	}
+}
+
+// requireOutputExecutionRPC checks both JSON-RPC methods against the L1 receipt.
+// A nil receipt means that the output has not executed.
+func requireOutputExecutionRPC(ctx context.Context, t testing.TB, appName string, outputIndex uint64, receipt *types.Receipt) {
+	t.Helper()
+	r := require.New(t)
+	const listArgumentCount = 5
+	args := make([]string, 0, listArgumentCount)
+	args = append(args, "--jsonrpc=true", "--jsonrpc-api-url",
+		envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"))
+	check := func(output *api.DecodedOutput) {
+		r.NotNil(output.Output)
+		r.Equal(outputIndex, output.Index)
+		if receipt == nil {
+			r.Nil(output.ExecutionBlock)
+			r.Nil(output.ExecutionTransactionHash)
+			return
+		}
+		r.NotNil(output.ExecutionBlock)
+		r.Equal(receipt.BlockNumber.Uint64(), *output.ExecutionBlock)
+		r.NotNil(output.ExecutionTransactionHash)
+		r.Equal(receipt.TxHash, *output.ExecutionTransactionHash)
+	}
+
+	single, err := readOutput(ctx, appName, outputIndex, args...)
+	r.NoError(err, "get output through JSON-RPC")
+	check(single)
+	args = append(args, "--input-index", strconv.FormatUint(single.InputIndex, 10))
+	list, err := readOutputs(ctx, appName, args...)
+	r.NoError(err, "list outputs through JSON-RPC")
+	for _, output := range list.Data {
+		if output.Index == outputIndex {
+			check(&output)
+			return
+		}
+	}
+	r.FailNow("output is missing from the JSON-RPC list")
 }
