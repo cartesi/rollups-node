@@ -56,7 +56,7 @@ var (
 func init() {
 	Cmd.Flags().StringArrayVar(&statuses, "status", nil,
 		"Filter epochs by status (OPEN, CLOSED, INPUTS_PROCESSED, CLAIM_COMPUTED, CLAIM_SUBMITTED, "+
-			"CLAIM_STAGED, CLAIM_ACCEPTED, CLAIM_REJECTED, CLAIM_FORECLOSED); may be specified multiple times")
+			"CLAIM_STAGED, CLAIM_ACCEPTED, CLAIM_LOST); may be specified multiple times")
 	Cmd.Flags().Uint64Var(&limit, "limit", 50, //nolint: mnd
 		"Maximum number of epochs to return")
 	Cmd.Flags().Uint64Var(&offset, "offset", 0,
