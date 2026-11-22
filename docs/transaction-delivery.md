@@ -97,7 +97,8 @@ make integration-test-with-compose DEFAULT_BLOCK=finalized SHARD=delivery-finali
 The focused profile stays within the normal job budget. Selecting every suite
 with `finalized` takes longer and can exceed that budget. Compose CI cells that
 select the basic standalone suites also run the short-deadline delivery fixtures.
-On the host, run those separately with `make delivery-test`.
+On the host, run those separately with `make delivery-test`. Use Anvil with
+`--slots-in-an-epoch 1` to match the short finality delay of the devnet.
 
 `eval "$(make env)"` exports the development settings directly. Use
 `eval "$(make env DEFAULT_BLOCK=finalized)"` to select finalized observation for
@@ -499,11 +500,13 @@ the application template and the empty outputs tree. This requires a supported
 template whose initial accepted yield declares that empty tree. A claim for a later epoch
 alone does not prove a mismatch.
 
-A proved mismatch emits `Divergent on-chain claim observed` at ERROR level, with
-`source=independent_claim_observer`. The record gives the application, covered
-block, both on-chain roots, both validated roots, phase and staging deadline.
-The node then confirms a durable `DIVERGED` or `CORRUPTED` status before it marks
-that claim as checked. An existing integrity finding keeps its first reason.
+The node records or confirms the integrity finding before it reports a
+proved mismatch. An existing integrity finding keeps its first reason.
+Monitor `epoch_claim_lost` for a verdict on a local epoch and
+`claim_result_diverged` for a mismatch in a window without a local row.
+The `stopped_claim_accepted` signal reports acceptance of a different
+result for a stopped computation. See [Epoch settlement](epoch-settlement.md#monitoring)
+for the evidence and action for each signal.
 
 Without enough local evidence, the node emits
 `Independent claim verification is incomplete` at WARN level. The record gives
@@ -515,12 +518,12 @@ the end of the pending order so that other claims can be checked. A proved
 mismatch remains a barrier until its durable status is confirmed.
 
 The private `application.last_claim_check_block` column records the completed
-prefix of claim checks. Pending claims hold this checkpoint before their source
-block. Discovery can continue in memory beyond that point. A restart reads the
-chain again from the checkpoint, with no limit based on claim age. The private
-`epoch.claim_validated` marker preserves completed validation after an epoch
-becomes `CLAIM_FORECLOSED`; proof bytes alone do not set this marker. Neither
-column adds a JSON-RPC field or permits publication of a foreclosed epoch.
+prefix of claim comparisons. Pending comparisons hold this checkpoint before
+their source block. The `last_claim_fact_check_block` column records the
+certified stage and acceptance projection independently. A restart resumes
+comparison from its checkpoint. The calculated outputs root records completed
+local validation. The `foreclosed` flag keeps this evidence and prevents
+publication of the epoch.
 
 The provider must serve canonical headers, logs and contract state at the oldest
 claim checkpoint needed for replay. A pending claim can hold that checkpoint
@@ -534,12 +537,11 @@ and local lifecycle observation. The target does not give a fixed time or memory
 limit. The separate publisher can still check its current transaction. A repeated
 head skips event discovery but still permits local comparison and status retries.
 
-An unaccepted claim can leave the pending set only when the event stream is
-complete through block d and `isForeclosed()` is true at that exact finalized
-block hash. A newer head or the recorded foreclosure height alone is not proof.
-No transaction receipt is required. This retirement assumes that application
-foreclosure is permanent. It is disabled under `latest` and `safe`. Accepted
-claims still need comparison.
+A comparison can leave the pending set once the observer verifies the
+result. Quorum can look for the first equal vote independently after a loss.
+Foreclosure classification uses its own barrier. It waits for finalized input
+and claim-fact coverage through the recorded foreclosure block. The node
+marks eligible epochs with no accepted result and retains the claim evidence.
 
 Run the Claimer service for this protection, including on reader or guardian
 nodes with claim submission disabled. Disabling or removing an application
@@ -548,7 +550,7 @@ withdrawals.
 
 | Signal | Required action |
 | --- | --- |
-| ERROR with `independent_claim_mismatch` | Check both roots and the named application. Use the guardian procedure before the acceptance threshold when time remains. |
+| `epoch_claim_lost`, `claim_result_diverged` or `stopped_claim_accepted` | Check both roots and the named application. Verify whether the stage is still open before using the guardian procedure. |
 | WARN with pending local validation | Check input discovery and local execution. A pending claim is not a confirmed mismatch. |
 | WARN with an RPC or database failure | Restore the dependency. Check that the provider serves state at the retained checkpoint and range endpoints. |
 
@@ -564,35 +566,19 @@ eligible sealed epochs, including empty epochs and seals in the foreclosure
 block. The manager retains the machine through execution and healthy `CLOSED`
 finalization; validation then uses stored data.
 
-After historical scans and the bounded input drain complete, PRT compares
-pending results in epoch order. Missing root evidence, acceptance evidence not
-yet covered by observation, or a row with no accepting transaction ends those
-comparisons. Independent unsealed epochs can still close. A receipt, RPC, or
-database error during reconciliation stops the drain pass.
-While an earlier comparison waits, the node does not name a later false winner
-in a detailed mismatch alert.
+After finalized input and seal coverage both reach the foreclosure block, the
+node marks epochs before or at that block when their acceptance locator is
+absent. The flag keeps the epoch status and the local proof. Classification
+does not wait for the input drain, local validation or root completion.
+A successor seal records acceptance for the preceding epoch even while a
+local proof is unavailable.
 
-A computed epoch requires its exact level-zero terminal root, observed no later
-than the selected head and at or after root completion. A matching `ROOT_WINNER`
-or `ROOT_FAILED` permits `CLAIM_FORECLOSED` with artifacts retained, independently
-of bond recovery. A different final-state hash causes `DIVERGED` when comparison
-reaches that epoch; commitment identity alone does not prove divergence.
-The existing SQL admission also permits a `CLAIM_STAGED` row to close without a
-new root comparison, even with a conflicting retained root. This limit includes
-retained state under provisional history and does not guarantee a later mismatch
-diagnosis. The ordinary drain retains rows with known accepting transactions.
-
-An unsealed epoch uses its existing bounded drain, without a seal or claim.
-A [computed stop epoch](stop-epoch.md) follows the same terminal-root checks
-as other computed epochs. The message
-`Terminalized unaccepted epoch of foreclosed application` confirms closure,
-without establishing that no winner exists or that its result was compared.
-
-A confirmed incompatible deployment retains eligible claim and output-proof
-production before its generation exit. The database checks deployment identity,
-reset generation, confirmed generation tier, application eligibility and scan
-coverage. This exit can retain the accepting hash observed in `EpochSealed`
-even when the generation prevents local comparison.
+The observer can compare each completed root against a local result. A
+[computed stop epoch](stop-epoch.md) follows the same terminal-root checks. A
+different final state or a different accepted outputs root records
+`CLAIM_LOST` and makes the application `DIVERGED`. Bond recovery remains
+independent. A deployment that fails admission does not get the flag or a
+local claim verdict. The seal reader can still record raw acceptance.
 
 Root completion has no finite deadline and needs no runtime while waiting.
 Active roots and mutable children can require continued RPC work; complete
@@ -674,18 +660,10 @@ views of the registered chain. A held transaction keeps its signer occupied;
 other applications sharing that signer can also wait. The warning does not
 cancel or replace that transaction.
 
-The observer checks for this contradiction after the configured view reaches the
-staging block plus the application's staging period, and only in submitting mode.
-If it sees the contradiction then, a healthy application becomes `FAILED`.
-Restore a coherent endpoint for the registered chain before re-enabling. If the
-persisted history no longer matches that chain, rebuild and re-ingest into a
-fresh database; do not edit individual saved facts to force progress.
-An application already stopped by execution becomes
-`CORRUPTED`, which also stops foreclosure drain. Re-enabling cannot clear
-`CORRUPTED`: correct the cause and re-ingest into a fresh database.
-Recorded foreclosure can instead terminalize the claim as `CLAIM_FORECLOSED`
-before this diagnosis. If the views disagree, the observer may not see the same
-contradiction. There is no guaranteed diagnosis deadline.
+The observer uses its configured view to compare the stored local result
+with the chosen pair. When the current view is coherent, a certified foreign
+stage makes a new local submission obsolete. Recorded foreclosure prevents
+publication and can set `foreclosed` independently of local comparison.
 
 The new integrity reason replaces the earlier reason. The database retains the
 earliest known stop's typed epoch boundary in `application.problem_epoch_index`,
@@ -693,8 +671,8 @@ earliest known stop's typed epoch boundary in `application.problem_epoch_index`,
 this boundary. Check the logs for previous diagnostics.
 
 With `latest` or `safe`, the publisher can repair a vanished stage by resubmitting.
-A claim recorded only as `CLAIM_SUBMITTED` has no persisted staging fact and
-remains eligible for that repair even with `finalized`. Transactions distributed
+Quorum records an observed equal vote as `CLAIM_SUBMITTED`. A claim can
+still need a local vote if a peer sent the observed vote. Transactions distributed
 earlier, independent actors and changes after the pre-send check can still affect
 the chain.
 
@@ -708,11 +686,9 @@ drain pending.
 
 The independent Authority/Quorum check still discovers claims at or after P.
 It compares them with the fixed-state result when validated local roots cover
-the claim window. Foreclosure can mark
-their local epochs `CLAIM_FORECLOSED`; the private marker retains earlier
-validated evidence for comparison. PRT leaves an epoch pending when it has seen
-a claim transaction but has no validated local claim to compare, so drain can
-remain pending. Neither case authorizes publication of that epoch. Earlier
+the claim window. It warns when the covered execution cannot be validated.
+The seal reader and claimer can record acceptance before local validation. The
+foreclosure flag preserves the local proof and the results of later comparisons. Earlier
 validated epochs retain their normal reconciliation.
 
 Known limitations:
@@ -829,8 +805,7 @@ It is ignored; there is no cumulative application revert breaker.
 | Input observation is inconclusive | The count and logs disagree; the cursor stays unchanged and the next poll retries. Restore a coherent provider if failures persist |
 | Finality or call-content contradiction | Stop and investigate; do not edit saved facts to force progress |
 | Claim publication waiting: recorded staging contradicts latest view | Check endpoint/chain consistency and compare the named blocks. The observer can wait for staging maturity; a held transaction also holds the shared signer |
-| Application FAILED: getClaim returned UNSTAGED for recorded CLAIM_STAGED | Restore the correct coherent endpoint before re-enabling. If saved history no longer matches the chain, re-ingest into a fresh database |
-| Application CORRUPTED: getClaim returned UNSTAGED for recorded CLAIM_STAGED | Correct the cause and re-ingest into a fresh database. Re-enabling cannot clear CORRUPTED |
+| Claim loss, provisional foreclosure or an epoch evidence conflict | Follow the signal and recovery instructions in [Epoch settlement](epoch-settlement.md#monitoring) |
 
 Alert on sustained publication-deferred, could-not-publish, waiting-for-funding,
 stalled-nonce or frozen-head warnings, and on join-deadline or cannot-join warnings.
