@@ -4,6 +4,7 @@
 package evmreader
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -423,6 +424,14 @@ func (r *Service) fetchInputs(
 	prevValue *big.Int,
 	lowerBound, upperBound uint64,
 ) ([]*Input, uint64, error) {
+	return r.fetchInputsAt(ctx, app, startBlock, endBlock, prevValue, lowerBound, upperBound, nil)
+}
+
+// A seal supplies the exact input bounds and the reference of its last block.
+func (r *Service) fetchInputsAt(
+	ctx context.Context, app appContracts, startBlock, endBlock uint64, prevValue *big.Int,
+	lowerBound, upperBound uint64, references map[uint64]common.Hash,
+) ([]*Input, uint64, error) {
 	prevCount := uint64(0)
 	if prevValue != nil {
 		prevCount = prevValue.Uint64()
@@ -440,12 +449,27 @@ func (r *Service) fetchInputs(
 		"upper_bound", upperBound,
 	)
 
+	blockReference := func(block uint64) (common.Hash, error) {
+		if references == nil {
+			return common.Hash{}, nil
+		}
+		if hash, ok := references[block]; ok {
+			return hash, nil
+		}
+		hash, err := r.observationBlockHash(ctx, block)
+		if err == nil {
+			references[block] = hash
+		}
+		return hash, err
+	}
+
 	var observedEndValue *big.Int
 	oracle := func(ctx context.Context, block uint64) (*big.Int, error) {
-		callOpts := &bind.CallOpts{
-			Context:     ctx,
-			BlockNumber: new(big.Int).SetUint64(block),
+		hash, err := blockReference(block)
+		if err != nil {
+			return nil, err
 		}
+		callOpts := blockCallOpts(ctx, block, hash)
 		numInputs, err := app.inputSource.GetNumberOfInputs(
 			callOpts, app.application.IApplicationAddress)
 		if err != nil {
@@ -476,7 +500,17 @@ func (r *Service) fetchInputs(
 				"failed to retrieve inputs at block %d: %w",
 				block, err)
 		}
+		hash, err := blockReference(block)
+		if err != nil {
+			return err
+		}
 		for _, event := range inputEvents {
+			if references != nil && (event.Index == nil || !event.Index.IsUint64() ||
+				event.AppContract != app.application.IApplicationAddress ||
+				event.Raw.Address != app.application.IInputBoxAddress || event.Raw.BlockNumber != block ||
+				event.Raw.BlockHash != hash || event.Raw.Removed || event.Raw.TxHash == (common.Hash{})) {
+				return fmt.Errorf("%w: invalid input log at sealed block %d", errInconclusiveEpochView, block)
+			}
 			idx := event.Index.Uint64()
 			if idx < lowerBound || idx >= upperBound {
 				continue
@@ -488,6 +522,17 @@ func (r *Service) fetchInputs(
 				BlockNumber:     event.Raw.BlockNumber,
 				TransactionHash: event.Raw.TxHash,
 				LogIndex:        uint64(event.Raw.Index),
+			}
+			if references != nil {
+				if len(sortedInputs) > 0 && sortedInputs[len(sortedInputs)-1].Index == idx &&
+					sameSealedInput(sortedInputs[len(sortedInputs)-1], input) {
+					continue
+				}
+				if idx != lowerBound+uint64(len(sortedInputs)) {
+					return fmt.Errorf("%w: noncontiguous or conflicting sealed input %d", errInconclusiveEpochView, idx)
+				}
+				sortedInputs = append(sortedInputs, input)
+				continue
 			}
 			var duplicate bool
 			sortedInputs, duplicate = insertSorted(
@@ -513,6 +558,11 @@ func (r *Service) fetchInputs(
 		return nil, 0, fmt.Errorf("failed to observe input count at end block %d", endBlock)
 	}
 
+	if references != nil && (!observedEndValue.IsUint64() || observedEndValue.Uint64() < upperBound ||
+		uint64(len(sortedInputs)) != upperBound-lowerBound) {
+		return nil, 0, fmt.Errorf("%w: incomplete inputs for sealed blocks %d through %d",
+			errInconclusiveEpochView, startBlock, endBlock)
+	}
 	r.Logger.Debug("Fetched inputs",
 		"application", app.application.Name,
 		"start_block", startBlock,
@@ -522,4 +572,9 @@ func (r *Service) fetchInputs(
 		"new_inputs", len(sortedInputs),
 	)
 	return sortedInputs, observedEndValue.Uint64(), nil
+}
+
+func sameSealedInput(a, b *Input) bool {
+	return a.Index == b.Index && a.BlockNumber == b.BlockNumber && a.TransactionHash == b.TransactionHash &&
+		a.LogIndex == b.LogIndex && bytes.Equal(a.RawData, b.RawData)
 }

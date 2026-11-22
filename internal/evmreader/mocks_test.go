@@ -33,6 +33,17 @@ func blockRange(lo, hi uint64) interface{} {
 	})
 }
 
+// protectedBlockRange matches state reads pinned to the fixture's canonical hash.
+func protectedBlockRange(lo, hi uint64) interface{} {
+	return mock.MatchedBy(func(opts *bind.CallOpts) bool {
+		if opts.BlockNumber == nil || !opts.BlockNumber.IsUint64() {
+			return false
+		}
+		block := opts.BlockNumber.Uint64()
+		return block >= lo && block < hi && opts.BlockHash == testBlockHash(block)
+	})
+}
+
 // blockFrom returns a mock.MatchedBy matcher for CallOpts where BlockNumber >= lo.
 func blockFrom(lo uint64) interface{} {
 	return mock.MatchedBy(func(opts *bind.CallOpts) bool {
@@ -266,12 +277,11 @@ func (m *MockRepository) SetupDefaultBehavior() *MockRepository {
 	m.On("GetEpoch", mock.Anything, app1Addr.String(), uint64(1)).Return(nil, nil).Once()
 	m.On("GetEpoch", mock.Anything, app1Addr.String(), uint64(1)).Return(
 		&Epoch{
-			Index:                1,
-			FirstBlock:           11,
-			LastBlock:            20,
-			Status:               EpochStatus_Open,
-			TxBufferDataBlock:    nil,
-			ClaimTransactionHash: nil,
+			Index:             1,
+			FirstBlock:        11,
+			LastBlock:         20,
+			Status:            EpochStatus_Open,
+			TxBufferDataBlock: nil,
 		}, nil).Twice()
 	m.On("GetEpoch", mock.Anything, app2Addr.String(), uint64(1)).Return(nil, nil).Times(3)
 
@@ -284,6 +294,12 @@ func (m *MockRepository) SetupDefaultBehavior() *MockRepository {
 
 func (m *MockRepository) Unset(methodName string) {
 	UnsetAll(&m.Mock, methodName)
+}
+
+func (m *MockRepository) GetApplication(ctx context.Context, nameOrAddress string) (*Application, error) {
+	args := m.Called(ctx, nameOrAddress)
+	result, _ := args.Get(0).(*Application)
+	return result, args.Error(1)
 }
 
 func (m *MockRepository) ListApplications(
@@ -362,10 +378,10 @@ func (m *MockRepository) GetOutput(
 	return obj.(*Output), args.Error(1)
 }
 
-func (m *MockRepository) UpdateEpochClaimTransactionHash(
-	ctx context.Context, nameOrAddress string, e *Epoch,
+func (m *MockRepository) StoreSealedEpochs(
+	ctx context.Context, appID int64, from, through uint64, seals []repository.SealedEpoch,
 ) error {
-	args := m.Called(ctx, nameOrAddress, e)
+	args := m.Called(ctx, appID, from, through, seals)
 	return args.Error(0)
 }
 

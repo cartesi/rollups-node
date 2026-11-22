@@ -6,6 +6,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Changed `first_block` of epoch 0 of a PRT application from the InputBox deployment block to the earlier deployment block of the application and its consensus, not before the InputBox deployment block
+
 ## [2.0.0-beta.1] 2026-11-30
 
 First beta release of v2. The node was rewritten in Go around the v3 Rollups/PRT contracts.
@@ -451,6 +457,7 @@ First beta release of v2. The node was rewritten in Go around the v3 Rollups/PRT
 - Deprecated mock contracts
 
 <!-- markdownlint-disable MD053 -->
+[Unreleased]: https://github.com/cartesi/rollups-node/compare/v2.0.0-beta.1...HEAD
 [2.0.0-beta.1]: https://github.com/cartesi/rollups-node/releases/tag/v2.0.0-beta.1
 [1.5.1]: https://github.com/cartesi/rollups-node/releases/tag/v1.5.1
 [1.5.0]: https://github.com/cartesi/rollups-node/releases/tag/v1.5.0

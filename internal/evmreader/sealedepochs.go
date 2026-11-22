@@ -10,11 +10,15 @@ import (
 	"math"
 	"math/big"
 
+	"github.com/cartesi/rollups-node/internal/appstatus"
 	. "github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/ethutil"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 )
 
 // A counter transition and its log page must describe the same chain view.
@@ -31,35 +35,91 @@ func (r *Service) initialSealedEpochSearchBlock(
 		"application", app.application.Name,
 		"current_block", mostRecentBlockNumber,
 	)
-	callOpts := &bind.CallOpts{
-		Context:     ctx,
-		BlockNumber: new(big.Int).SetUint64(mostRecentBlockNumber),
-	}
-	deploymentBlock, err := app.daveConsensus.GetDeploymentBlockNumber(callOpts)
+	deploymentBlock, err := ethutil.ReadDeploymentBlock(ctx, app.daveConsensus, mostRecentBlockNumber)
 	if err != nil {
-		if errors.Is(err, bind.ErrNoCode) {
+		if errors.Is(err, errContractNotDeployedAtBlock) {
 			r.Logger.Debug("Skipping sealed epoch sync before consensus deployment",
 				"application", app.application.Name,
 				"address", app.application.IApplicationAddress,
 				"consensus_address", app.application.IConsensusAddress,
 				"block", mostRecentBlockNumber,
 			)
-			return 0, fmt.Errorf("%w: consensus %s at block %d: %w",
-				errContractNotDeployedAtBlock,
-				app.application.IConsensusAddress,
-				mostRecentBlockNumber,
-				err)
 		}
-		return 0, fmt.Errorf("failed to retrieve DaveConsensus deployment block: %w", err)
-	}
-	if deploymentBlock == nil || !deploymentBlock.IsUint64() || deploymentBlock.Sign() == 0 ||
-		deploymentBlock.Uint64() > mostRecentBlockNumber {
-		return 0, fmt.Errorf("invalid DaveConsensus deployment block %v at head %d", deploymentBlock, mostRecentBlockNumber)
+		return 0, fmt.Errorf("consensus %s: %w", app.application.IConsensusAddress, err)
 	}
 
 	// This is a local search floor, not evidence of a completed scan. Persisting
 	// it before the constructor seal is stored could leave a cursor with no epoch.
-	return deploymentBlock.Uint64(), nil
+	return deploymentBlock, nil
+}
+
+// epochZeroFirstBlock returns the first block of epoch 0, which is the scan
+// start of the application. The admission step checked that the InputBox holds
+// no input of the application before this block.
+func (r *Service) epochZeroFirstBlock(
+	ctx context.Context,
+	app appContracts,
+	consensusBlock uint64,
+	mostRecentBlockNumber uint64,
+) (uint64, error) {
+	deploymentBlock, err := ethutil.ReadDeploymentBlock(ctx, app.applicationContract, mostRecentBlockNumber)
+	if err != nil {
+		if errors.Is(err, errContractNotDeployedAtBlock) {
+			r.Logger.Debug("Skipping sealed epoch sync before application deployment",
+				"application", app.application.Name,
+				"address", app.application.IApplicationAddress,
+				"block", mostRecentBlockNumber,
+			)
+		}
+		return 0, fmt.Errorf("application %s: %w", app.application.IApplicationAddress, err)
+	}
+	start := ethutil.InputScanStart{
+		InputBoxBlock:      app.application.IInputBoxBlock,
+		ApplicationBlock:   deploymentBlock,
+		DaveConsensusBlock: consensusBlock,
+	}
+	return start.Block(), nil
+}
+
+type sealConflictNotice struct {
+	block  uint64
+	reason string
+}
+
+func (r *Service) reportSealConflict(ctx context.Context, app *Application, block uint64, cause error) error {
+	current, err := r.repository.GetApplication(ctx, app.IApplicationAddress.Hex())
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("confirming application %s after a rejected seal: %w", app.Name, err))
+	}
+	if current == nil || current.ID != app.ID || current.IApplicationAddress != app.IApplicationAddress || !current.Enabled {
+		return fmt.Errorf("application %s changed after a rejected seal: %w", app.Name, repository.ErrNoUpdate)
+	}
+	app.Status, app.Reason = current.Status, current.Reason
+	reason := fmt.Sprintf("Dave seal projection conflicts at block %d: %v", block, cause)
+	result := fmt.Errorf("%w: Dave seal projection conflicts at block %d: %w", errApplicationStatusReported, block, cause)
+	notice := sealConflictNotice{block: block, reason: cause.Error()}
+	condition := "dave_seal_evidence_conflict"
+	fields := []any{"observation_block", block}
+	var acceptance *repository.SealAcceptanceConflict
+	if errors.As(cause, &acceptance) {
+		condition = "dave_seal_acceptance_conflict"
+		fields = append(fields, "epoch_index", acceptance.EpochIndex, "acceptance_block", acceptance.Acceptance.Block,
+			"acceptance_tx", acceptance.Acceptance.TransactionHash)
+	}
+	logger := r.Logger.With(append(fields, "condition", condition)...)
+	if !app.Status.IsTerminal() || app.Status.IsExecutionTerminal() {
+		if err := appstatus.RecordCorruption(ctx, logger, r.repository, app, reason); err != nil {
+			return errors.Join(result, err)
+		}
+	} else if r.sealConflicts[app.ID] != notice {
+		logger.Error("Dave seal projection conflicts with stored evidence", "application", app.Name,
+			"address", app.IApplicationAddress, "application_status", app.Status, "error", cause)
+	}
+	if r.sealConflicts == nil {
+		r.sealConflicts = make(map[int64]sealConflictNotice)
+	}
+	r.sealConflicts[app.ID] = notice
+	return result
 }
 
 func (r *Service) scanDaveConsensusEpochsAndInputs(
@@ -68,6 +128,17 @@ func (r *Service) scanDaveConsensusEpochsAndInputs(
 	mostRecentBlockNumber uint64,
 ) bool {
 	success := true
+	if len(r.sealConflicts) > 0 {
+		active := make(map[int64]bool, len(applications))
+		for _, app := range applications {
+			active[app.application.ID] = true
+		}
+		for id := range r.sealConflicts {
+			if !active[id] {
+				delete(r.sealConflicts, id)
+			}
+		}
+	}
 	r.Logger.Debug("Checking for new epochs and inputs", "apps", applications)
 
 	// Process each application individually since each has its own DaveConsensus contract
@@ -91,6 +162,10 @@ func (r *Service) scanDaveConsensusEpochsAndInputs(
 			if errors.Is(err, context.Canceled) {
 				return false // shutting down
 			}
+			if errors.Is(err, repository.ErrApplicationDisabled) {
+				// The operator disabled this application during the scan.
+				continue
+			}
 			if errors.Is(err, errContractNotDeployedAtBlock) {
 				// Registration can precede deployment visibility at the configured
 				// block. Neither sealed nor open epochs can be observed yet.
@@ -105,6 +180,13 @@ func (r *Service) scanDaveConsensusEpochsAndInputs(
 				continue
 			}
 			success = false
+			if errors.Is(err, repository.ErrLockTimeout) && txsender.WaitOnly(err, repository.ErrLockTimeout) {
+				r.Logger.Warn("Dave seal observation waits for a database lock; retrying from the saved cursor",
+					"application", app.application.Name, "address", app.application.IApplicationAddress,
+					"consensus_address", app.application.IConsensusAddress,
+					"from_block", app.application.LastEpochCheckBlock, "to_block", observationEndBlock, "error", err)
+				continue
+			}
 			if errors.Is(err, errInconclusiveEpochView) {
 				r.Logger.Warn("Sealed epoch reads disagree; retrying from the saved cursor",
 					"application", app.application.Name, "address", app.application.IApplicationAddress,
@@ -119,6 +201,7 @@ func (r *Service) scanDaveConsensusEpochsAndInputs(
 			continue
 		}
 
+		delete(r.sealConflicts, app.application.ID)
 		// Open-epoch input ingestion is L1 observation, not machine execution.
 		// Keep it active for non-executing applications and bound it at the
 		// foreclosure block just like the sealed-epoch scan above.
@@ -158,10 +241,16 @@ func (r *Service) processApplicationSealedEpochs(
 ) error {
 	lastEpochCheckBlock := app.application.LastEpochCheckBlock
 	initializing := lastEpochCheckBlock == 0
+	// Epoch 0 is prepared only in a pass that starts with no stored seal.
+	var epochZeroFirstBlock uint64
 	if initializing {
 		deploymentBlock, err := r.initialSealedEpochSearchBlock(ctx, app, mostRecentBlockNumber)
 		if err != nil {
 			return fmt.Errorf("failed to determine start block for epoch search: %w", err)
+		}
+		epochZeroFirstBlock, err = r.epochZeroFirstBlock(ctx, app, deploymentBlock, mostRecentBlockNumber)
+		if err != nil {
+			return fmt.Errorf("failed to determine first block of epoch 0: %w", err)
 		}
 		lastEpochCheckBlock = deploymentBlock - 1
 	}
@@ -197,51 +286,108 @@ func (r *Service) processApplicationSealedEpochs(
 		"most_recent_block", mostRecentBlockNumber,
 	)
 
-	// Create oracle function that returns the current sealed epoch number for a given block
+	head, err := r.observationBlockHash(ctx, mostRecentBlockNumber)
+	if err != nil {
+		return err
+	}
+	references := map[uint64]common.Hash{mostRecentBlockNumber: head}
+	counts := make(map[uint64]*big.Int)
 	oracle := func(ctx context.Context, block uint64) (*big.Int, error) {
-		r.Logger.Debug("Retrieving current sealed epoch", "application", app.application.Name, "block", block)
-		callOpts := &bind.CallOpts{
-			Context:     ctx,
-			BlockNumber: new(big.Int).SetUint64(block),
+		if value, ok := counts[block]; ok {
+			return value, nil
 		}
-
-		sealedEpoch, err := app.daveConsensus.GetCurrentSealedEpoch(callOpts)
+		hash, ok := references[block]
+		if !ok {
+			var err error
+			hash, err = r.observationBlockHash(ctx, block)
+			if err != nil {
+				return nil, err
+			}
+			references[block] = hash
+		}
+		sealed, err := app.daveConsensus.GetCurrentSealedEpoch(blockCallOpts(ctx, block, hash))
 		if err != nil {
-			return nil, fmt.Errorf("failed to get current sealed epoch at block %d: %w", block, err)
+			return nil, fmt.Errorf("reading sealed epoch at block %d: %w", block, err)
 		}
-
-		return sealedEpoch.EpochNumber, nil
+		if sealed.EpochNumber == nil || !sealed.EpochNumber.IsUint64() {
+			return nil, fmt.Errorf("%w: invalid sealed epoch number at block %d", errInconclusiveEpochView, block)
+		}
+		counts[block] = sealed.EpochNumber
+		return sealed.EpochNumber, nil
 	}
 
-	// A failed window may already have stored a prefix of its epochs. Seed from
-	// the completed scan boundary, not the newest row, so that prefix is replayed.
-	prevValue := big.NewInt(-1)
+	previous := big.NewInt(-1)
 	if !initializing {
-		var err error
-		prevValue, err = oracle(ctx, lastEpochCheckBlock)
+		previous, err = oracle(ctx, lastEpochCheckBlock)
 		if err != nil {
 			return err
 		}
 	}
-	previousTransitionValue := prevValue
-	onHit := func(block uint64) error {
-		value, err := r.processEpochTransition(ctx, app, block, previousTransitionValue)
-		if err == nil {
-			previousTransitionValue = value
+	cursor := app.application.LastEpochCheckBlock
+	searchVerified := false
+	publish := func(through uint64, seals []repository.SealedEpoch, inputReferences map[uint64]common.Hash) error {
+		if !searchVerified {
+			// FindTransitions finishes the search before invoking the hits.
+			for block, hash := range references {
+				if err := r.requireObservationBlock(ctx, block, hash); err != nil {
+					return err
+				}
+			}
+			searchVerified = true
 		}
-		return err
+		for block, hash := range inputReferences {
+			if err := r.requireObservationBlock(ctx, block, hash); err != nil {
+				return err
+			}
+		}
+		if err := r.requireObservationBlock(ctx, mostRecentBlockNumber, head); err != nil {
+			return err
+		}
+		err := r.repository.StoreSealedEpochs(ctx, app.application.ID, cursor, through, seals)
+		if errors.Is(err, repository.ErrEpochEvidenceConflict) {
+			return r.reportSealConflict(ctx, app.application, through, err)
+		}
+		if errors.Is(err, repository.ErrInputLogIdentityConflict) {
+			return r.setApplicationCorrupted(ctx, app.application, "Dave seal projection conflicts through block %d: %v", through, err)
+		}
+		if err != nil {
+			return fmt.Errorf("publishing Dave seals through block %d: %w", through, err)
+		}
+		cursor, app.application.LastEpochCheckBlock = through, through
+		return nil
 	}
-
-	// Use FindTransitions to find epoch transitions
-	_, err := ethutil.FindTransitions(ctx, nextSearchBlock, mostRecentBlockNumber, prevValue, oracle, onHit)
-	if err != nil {
+	onHit := func(block uint64) error {
+		inputReferences := map[uint64]common.Hash{block: references[block]}
+		seals, next, err := r.prepareEpochTransition(ctx, app, block, previous, epochZeroFirstBlock, inputReferences)
+		if errors.Is(err, repository.ErrEpochEvidenceConflict) {
+			return r.reportSealConflict(ctx, app.application, block, err)
+		}
+		if err != nil {
+			return err
+		}
+		if known, err := oracle(ctx, block); err != nil {
+			return err
+		} else if known.Cmp(next) != 0 {
+			return fmt.Errorf("%w: seal count changed at block %d", errInconclusiveEpochView, block)
+		}
+		if err := publish(block, seals, inputReferences); err != nil {
+			return err
+		}
+		previous = next
+		return nil
+	}
+	if _, err := ethutil.FindTransitions(ctx, nextSearchBlock, mostRecentBlockNumber, previous, oracle, onHit); err != nil {
 		return fmt.Errorf("failed to walk epoch transitions: %w", err)
 	}
-
-	// Update the last check block for this application
-	err = r.repository.UpdateEventLastCheckBlock(ctx, []int64{app.application.ID}, MonitoredEvent_EpochSealed, mostRecentBlockNumber)
-	if err != nil {
-		return fmt.Errorf("failed to update last epoch check block: %w", err)
+	if tip, err := oracle(ctx, mostRecentBlockNumber); err != nil {
+		return err
+	} else if tip.Cmp(previous) != 0 {
+		return fmt.Errorf("%w: seal count at head differs from published seals", errInconclusiveEpochView)
+	}
+	if cursor < mostRecentBlockNumber {
+		if err := publish(mostRecentBlockNumber, nil, nil); err != nil {
+			return err
+		}
 	}
 	if initializing {
 		r.Logger.Info("Application sealed epoch sync initialized",
@@ -255,214 +401,107 @@ func (r *Service) processApplicationSealedEpochs(
 	return nil
 }
 
-func (r *Service) processEpochTransition(
-	ctx context.Context,
-	app appContracts,
-	transitionBlock uint64,
-	previousEpochNumber *big.Int,
-) (*big.Int, error) {
-	r.Logger.Debug("Processing epoch transition", "application", app.application.Name, "block", transitionBlock)
-
-	// Get the sealed epoch information at this block
-	callOpts := &bind.CallOpts{
-		Context:     ctx,
-		BlockNumber: new(big.Int).SetUint64(transitionBlock),
-	}
-
-	sealedEpoch, err := app.daveConsensus.GetCurrentSealedEpoch(callOpts)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get sealed epoch at transition block %d: %w", transitionBlock, err)
-	}
-
-	// Retrieve the actual EpochSealed events for this transition
-	filterOpts := &bind.FilterOpts{
-		Context: ctx,
-		Start:   transitionBlock,
-		End:     &transitionBlock,
-	}
-
-	sealedEvents, err := app.daveConsensus.RetrieveSealedEpochs(filterOpts)
-	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve sealed epoch events at block %d: %w", transitionBlock, err)
-	}
-
-	// Validate the whole block before storing any event. Several epochs can seal
-	// in one block, so a nonempty page can still omit part of the transition.
-	if sealedEpoch.EpochNumber == nil || !sealedEpoch.EpochNumber.IsUint64() {
-		return nil, fmt.Errorf("invalid sealed epoch number at block %d: %v", transitionBlock, sealedEpoch.EpochNumber)
-	}
-	expectedCount := new(big.Int).Sub(sealedEpoch.EpochNumber, previousEpochNumber)
-	if expectedCount.Sign() <= 0 || !expectedCount.IsUint64() || expectedCount.Uint64() != uint64(len(sealedEvents)) {
-		return nil, fmt.Errorf("%w: sealed epoch event count mismatch at block %d: expected %s, got %d",
-			errInconclusiveEpochView, transitionBlock, expectedCount, len(sealedEvents))
-	}
-	expectedEpoch := new(big.Int).Set(previousEpochNumber)
-	for _, event := range sealedEvents {
-		expectedEpoch.Add(expectedEpoch, big.NewInt(1))
-		if event == nil || event.EpochNumber == nil || event.EpochNumber.Cmp(expectedEpoch) != 0 ||
-			event.Raw.BlockNumber != transitionBlock {
-			return nil, fmt.Errorf("%w: invalid sealed epoch event sequence at block %d: expected epoch %s",
-				errInconclusiveEpochView, transitionBlock, expectedEpoch)
-		}
-	}
-	lastEvent := sealedEvents[len(sealedEvents)-1]
-	if lastEvent.InputIndexLowerBound.Cmp(sealedEpoch.InputIndexLowerBound) != 0 ||
-		lastEvent.InputIndexUpperBound.Cmp(sealedEpoch.InputIndexUpperBound) != 0 || lastEvent.Tournament != sealedEpoch.Tournament {
-		return nil, fmt.Errorf("%w: last sealed epoch event does not match current sealed epoch at block %d",
-			errInconclusiveEpochView, transitionBlock)
-	}
-	r.Logger.Info("Found sealed epoch events",
-		"application", app.application.Name, "block", transitionBlock,
-		"epoch_number", sealedEpoch.EpochNumber, "count", len(sealedEvents))
-
-	// Process each sealed epoch event
-	for _, event := range sealedEvents {
-		err := r.processSealedEpochEvent(ctx, app, event)
+// prepareEpochTransition uses epochZeroFirstBlock only when previous is -1,
+// that is, when the seals at block start with epoch 0.
+func (r *Service) prepareEpochTransition(
+	ctx context.Context, app appContracts, block uint64, previous *big.Int, epochZeroFirstBlock uint64,
+	references map[uint64]common.Hash,
+) ([]repository.SealedEpoch, *big.Int, error) {
+	hash, ok := references[block]
+	if !ok {
+		var err error
+		hash, err = r.observationBlockHash(ctx, block)
 		if err != nil {
-			return nil, fmt.Errorf("failed to process sealed epoch event at block %d: %w", transitionBlock, err)
+			return nil, nil, err
 		}
+		references[block] = hash
+	}
+	current, err := app.daveConsensus.GetCurrentSealedEpoch(blockCallOpts(ctx, block, hash))
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading sealed epoch at transition block %d: %w", block, err)
+	}
+	events, err := app.daveConsensus.RetrieveSealedEpochs(&bind.FilterOpts{Context: ctx, Start: block, End: &block})
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading sealed epoch events at block %d: %w", block, err)
+	}
+	if !validSealRange(app.application.IConsensusAddress, block, hash, previous, current, events) {
+		return nil, nil, fmt.Errorf("%w: incomplete or inconsistent seal events at block %d", errInconclusiveEpochView, block)
 	}
 
-	return sealedEpoch.EpochNumber, nil
+	firstBlock := epochZeroFirstBlock
+	nextInput := uint64(0)
+	if previous.Sign() >= 0 {
+		prev, err := r.repository.GetEpoch(ctx, app.application.IApplicationAddress.Hex(), previous.Uint64())
+		if err != nil {
+			return nil, nil, err
+		}
+		if prev == nil {
+			return nil, nil, fmt.Errorf("%w: missing predecessor epoch %s", repository.ErrEpochEvidenceConflict, previous)
+		}
+		firstBlock, nextInput = prev.LastBlock, prev.InputIndexUpperBound
+	}
+	seals := make([]repository.SealedEpoch, 0, len(events))
+	for _, event := range events {
+		lower, upper := event.InputIndexLowerBound.Uint64(), event.InputIndexUpperBound.Uint64()
+		if firstBlock == 0 || firstBlock > block || lower != nextInput {
+			return nil, nil, fmt.Errorf("%w: inconsistent input bounds for sealed epoch %s", errInconclusiveEpochView, event.EpochNumber)
+		}
+		epoch := &Epoch{Index: event.EpochNumber.Uint64(), FirstBlock: firstBlock, LastBlock: block,
+			InputIndexLowerBound: lower, InputIndexUpperBound: upper, TournamentAddress: &event.Tournament, Status: EpochStatus_Closed}
+		seal := repository.SealedEpoch{Epoch: epoch}
+		if epoch.Index != 0 {
+			seal.Acceptance = &repository.EpochEvent{Block: block, TransactionHash: event.Raw.TxHash}
+		}
+		if upper > lower {
+			seal.Inputs, _, err = r.fetchInputsAt(ctx, app, firstBlock, block, new(big.Int).SetUint64(lower), lower, upper, references)
+			if err != nil {
+				return nil, nil, fmt.Errorf("fetching inputs for sealed epoch %d: %w", epoch.Index, err)
+			}
+			if uint64(len(seal.Inputs)) != upper-lower {
+				return nil, nil, fmt.Errorf("%w: incomplete inputs for sealed epoch %d", errInconclusiveEpochView, epoch.Index)
+			}
+		}
+		seals = append(seals, seal)
+		firstBlock, nextInput = block, upper
+	}
+	if err := r.requireObservationBlock(ctx, block, hash); err != nil {
+		return nil, nil, err
+	}
+	return seals, current.EpochNumber, nil
 }
 
-func (r *Service) processSealedEpochEvent(
-	ctx context.Context,
-	app appContracts,
-	event *idaveconsensus.IDaveConsensusEpochSealed,
-) error {
-	r.Logger.Debug("Processing sealed epoch event",
-		"epoch_number", event.EpochNumber,
-		"input_lower_bound", event.InputIndexLowerBound,
-		"input_upper_bound", event.InputIndexUpperBound,
-		"tournament", event.Tournament)
-
-	// A seal is emitted by a transaction, so it cannot occur at genesis.
-	if event.Raw.BlockNumber == 0 {
-		return errors.New("sealed epoch event has block number zero")
+func validSealRange(address common.Address, block uint64, hash common.Hash, previous *big.Int,
+	current DaveCurrentSealedEpoch, events []*idaveconsensus.IDaveConsensusEpochSealed,
+) bool {
+	if block == 0 || len(events) == 0 || current.EpochNumber == nil || !current.EpochNumber.IsUint64() ||
+		current.InputIndexLowerBound == nil || current.InputIndexUpperBound == nil {
+		return false
 	}
-
-	firstBlock := uint64(0)
-	epochNumber := event.EpochNumber.Uint64()
-	if epochNumber == 0 {
-		if app.application.IInputBoxBlock == 0 {
-			r.Logger.Error("Application has no InputBox block number defined",
-				"application", app.application.Name,
-				"inputbox", app.application.IInputBoxAddress,
-				"iinputbox_block", app.application.IInputBoxBlock,
-			)
-			return errors.New("application has no InputBox block number defined")
-		}
-		firstBlock = app.application.IInputBoxBlock
-	} else {
-		prevEpochNumber := epochNumber - 1
-		prevEpoch, err := r.repository.GetEpoch(ctx, app.application.IApplicationAddress.Hex(), prevEpochNumber)
-		if err != nil {
-			return fmt.Errorf("failed to fetch epoch %d: %w", prevEpochNumber, err)
-		}
-		if prevEpoch == nil {
-			return fmt.Errorf("failed to fetch previous epoch %d: should not be nil", prevEpochNumber)
-		}
-
-		prevEpoch.ClaimTransactionHash = &event.Raw.TxHash
-		err = r.repository.UpdateEpochClaimTransactionHash(ctx, app.application.IApplicationAddress.Hex(), prevEpoch)
-		if err != nil {
-			return fmt.Errorf("failed to update previous epoch %d: %w", prevEpochNumber, err)
-		}
-		firstBlock = prevEpoch.LastBlock
+	delta := new(big.Int).Sub(current.EpochNumber, previous)
+	if !delta.IsUint64() || delta.Uint64() != uint64(len(events)) {
+		return false
 	}
-
-	epoch, err := r.repository.GetEpoch(ctx, app.application.IApplicationAddress.Hex(), epochNumber)
-	if err != nil {
-		return fmt.Errorf("failed to fetch epoch %d: %w", epochNumber, err)
+	expected := new(big.Int).Set(previous)
+	var prior *types.Log
+	for _, event := range events {
+		expected.Add(expected, common.Big1)
+		if event == nil || event.EpochNumber == nil || event.EpochNumber.Cmp(expected) != 0 ||
+			event.InputIndexLowerBound == nil || !event.InputIndexLowerBound.IsUint64() ||
+			event.InputIndexUpperBound == nil || !event.InputIndexUpperBound.IsUint64() ||
+			event.InputIndexUpperBound.Cmp(event.InputIndexLowerBound) < 0 || event.Tournament == (common.Address{}) {
+			return false
+		}
+		raw := &event.Raw
+		if raw.Address != address || raw.BlockNumber != block || raw.BlockHash != hash ||
+			raw.Removed || raw.TxHash == (common.Hash{}) ||
+			(prior != nil && (prior.Index >= raw.Index || prior.TxIndex > raw.TxIndex)) {
+			return false
+		}
+		prior = raw
 	}
-
-	if epoch == nil {
-		// Create new epoch from sealed event
-		epoch = &Epoch{
-			Index:                event.EpochNumber.Uint64(),
-			FirstBlock:           firstBlock, // Will be calculated based on epoch length
-			LastBlock:            event.Raw.BlockNumber,
-			InputIndexLowerBound: event.InputIndexLowerBound.Uint64(),
-			InputIndexUpperBound: event.InputIndexUpperBound.Uint64(),
-			TournamentAddress:    &event.Tournament,
-			Status:               EpochStatus_Closed, // Sealed epochs are closed
-		}
-	} else {
-		if epoch.FirstBlock != firstBlock || epoch.InputIndexLowerBound != event.InputIndexLowerBound.Uint64() {
-			return fmt.Errorf("epoch %d data mismatch with sealed event", epoch.Index)
-		}
-		if epoch.Status != EpochStatus_Open {
-			if epoch.LastBlock != event.Raw.BlockNumber || epoch.InputIndexUpperBound != event.InputIndexUpperBound.Uint64() ||
-				epoch.TournamentAddress == nil || *epoch.TournamentAddress != event.Tournament {
-				return fmt.Errorf("sealed epoch %d data mismatch with replayed event", epoch.Index)
-			}
-			// The epoch and its inputs were stored atomically. Preserve any later
-			// claim/proof progress when replaying a partially completed scan.
-			return nil
-		}
-		epoch.LastBlock = event.Raw.BlockNumber
-		epoch.InputIndexUpperBound = event.InputIndexUpperBound.Uint64()
-		epoch.TournamentAddress = &event.Tournament
-		epoch.Status = EpochStatus_Closed // Sealed epochs are closed
-	}
-
-	// Fetch inputs for this epoch from the InputBox.
-	// Always search from epoch.FirstBlock (not lastInputCheckBlock+1) because with
-	// PRT's overlapping block boundaries (sealed epoch's LastBlock = next epoch's
-	// FirstBlock), inputs for this epoch may exist at the overlap block — added in
-	// a later transaction than the previous epoch's seal within the same block.
-	// Use InputIndexLowerBound as prevValue rather than the DB input count, since
-	// the open epoch may have already stored some of these inputs ahead of us.
-	var inputs []*Input
-	if epoch.InputIndexUpperBound > epoch.InputIndexLowerBound {
-		var err error
-		prevValue := new(big.Int).SetUint64(epoch.InputIndexLowerBound)
-		inputs, _, err = r.fetchInputs(ctx, app,
-			epoch.FirstBlock, epoch.LastBlock,
-			prevValue,
-			epoch.InputIndexLowerBound, epoch.InputIndexUpperBound)
-		if err != nil {
-			return fmt.Errorf("failed to fetch inputs for epoch %d: %w", epoch.Index, err)
-		}
-
-		expectedCount := epoch.InputIndexUpperBound - epoch.InputIndexLowerBound
-		if uint64(len(inputs)) != expectedCount {
-			return fmt.Errorf(
-				"%w: epoch %d input count mismatch: expected %d (indices %d to %d), got %d",
-				errInconclusiveEpochView, epoch.Index, expectedCount,
-				epoch.InputIndexLowerBound, epoch.InputIndexUpperBound,
-				len(inputs))
-		}
-	}
-	// The seal covers every input before its transaction, but later inputs in
-	// the same block belong to the next epoch. Publish only complete blocks;
-	// the open-epoch scan must finish this boundary block before drain is safe.
-	epochInputMap := map[*Epoch][]*Input{epoch: inputs}
-
-	r.Logger.Debug("Storing sealed epoch", "application", app.application.Name, "epoch_number", epoch.Index)
-
-	err = r.repository.CreateEpochsAndInputs(
-		ctx,
-		app.application,
-		epochInputMap,
-		event.Raw.BlockNumber-1,
-	)
-	if err != nil {
-		if errors.Is(err, repository.ErrInputLogIdentityConflict) {
-			return r.setApplicationCorrupted(ctx, app.application,
-				"sealed epoch %d input L1 log identity conflicts with stored data; operator reset required: %v", epoch.Index, err)
-		}
-		return fmt.Errorf("failed to store epoch and inputs: %w", err)
-	}
-
-	r.Logger.Debug("Stored sealed epoch and inputs",
-		"application", app.application.Name,
-		"epoch_number", epoch.Index,
-		"num_inputs", len(inputs),
-		"block", event.Raw.BlockNumber)
-
-	return nil
+	last := events[len(events)-1]
+	return last.InputIndexLowerBound.Cmp(current.InputIndexLowerBound) == 0 &&
+		last.InputIndexUpperBound.Cmp(current.InputIndexUpperBound) == 0 && last.Tournament == current.Tournament
 }
 
 func (r *Service) processApplicationOpenEpoch(

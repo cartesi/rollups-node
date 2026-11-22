@@ -12,12 +12,12 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/config"
 	. "github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/contracts/iinputbox"
 	"github.com/cartesi/rollups-node/pkg/service"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 )
@@ -51,6 +51,7 @@ func (s *SealedEpochsSuite) SetupTest() {
 	s.dave = newMockDaveConsensus()
 
 	s.evmReader = &Service{
+		client:         canonicalTestClient{},
 		repository:     s.repository,
 		defaultBlock:   DefaultBlock_Latest,
 		hasEnabledApps: true,
@@ -91,16 +92,10 @@ func (s *SealedEpochsSuite) TestProcessSealedEpochFindsInputAtOverlapBlock() {
 	// The search must start from epoch.FirstBlock=100 (not lastInputCheckBlock+1=101)
 	// to find this input.
 
-	sealedEvent := &idaveconsensus.IDaveConsensusEpochSealed{
-		EpochNumber:          big.NewInt(1),
-		InputIndexLowerBound: big.NewInt(3),
-		InputIndexUpperBound: big.NewInt(4),
-		Tournament:           tournamentAddr,
-		Raw: types.Log{
-			BlockNumber: sealBlock1,
-			TxHash:      common.BigToHash(big.NewInt(999)),
-		},
-	}
+	app.application.LastEpochCheckBlock = sealBlock0
+	app.application.LastInputCheckBlock = sealBlock0
+	sealedEvent := makeSealedEpochEvent(1, 3, 4, sealBlock1, tournamentAddr)
+	s.expectSealedTransition(sealBlock0, sealedEvent)
 
 	// Epoch 0 exists (the previous epoch) — needed to compute FirstBlock.
 	s.repository.On("GetEpoch", mock.Anything, mock.Anything, uint64(0)).
@@ -111,12 +106,6 @@ func (s *SealedEpochsSuite) TestProcessSealedEpochFindsInputAtOverlapBlock() {
 			InputIndexLowerBound: 0,
 			InputIndexUpperBound: 3,
 		}, nil)
-	s.repository.On("UpdateEpochClaimTransactionHash", mock.Anything, mock.Anything, mock.Anything).
-		Return(nil)
-
-	// Epoch 1 does not exist yet (first time seeing it).
-	s.repository.On("GetEpoch", mock.Anything, mock.Anything, uint64(1)).
-		Return(nil, nil)
 
 	// On-chain: 3 inputs at block 99, 4 inputs from block 100 onward
 	// (input 3 was added at block 100, same block as epoch 0 seal).
@@ -154,19 +143,18 @@ func (s *SealedEpochsSuite) TestProcessSealedEpochFindsInputAtOverlapBlock() {
 		mock.Anything,
 	).Return([]iinputbox.IInputBoxInputAdded{}, nil)
 
-	// CreateEpochsAndInputs captures what was stored.
 	var storedInputs []*Input
-	s.repository.On("CreateEpochsAndInputs",
-		mock.Anything, mock.Anything, mock.Anything, mock.Anything,
-	).Run(func(args mock.Arguments) {
-		epochInputMap := args.Get(2).(map[*Epoch][]*Input)
-		for _, inputs := range epochInputMap {
-			storedInputs = inputs
-		}
-	}).Return(nil)
+	s.repository.On("StoreSealedEpochs", s.ctx, app.application.ID, sealBlock0, sealBlock1, mock.Anything).
+		Run(func(args mock.Arguments) {
+			seals := args.Get(4).([]repository.SealedEpoch)
+			s.Require().Len(seals, 1)
+			s.Require().Equal(sealBlock0, seals[0].Epoch.FirstBlock)
+			s.Require().Equal(&repository.EpochEvent{Block: sealBlock1, TransactionHash: sealedEvent.Raw.TxHash}, seals[0].Acceptance)
+			storedInputs = seals[0].Inputs
+		}).Return(nil).Once()
 
-	err := s.evmReader.processSealedEpochEvent(s.ctx, app, sealedEvent)
-	s.Require().NoError(err, "processSealedEpochEvent should succeed when input is at the overlap block")
+	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, sealBlock1)
+	s.Require().NoError(err)
 	s.Require().Len(storedInputs, 1, "should find exactly one input")
 	s.Require().Equal(uint64(3), storedInputs[0].Index, "input should have index 3")
 	s.Require().Equal(sealBlock0, storedInputs[0].BlockNumber, "input should be at the overlap block")
@@ -195,12 +183,8 @@ func (s *SealedEpochsSuite) TestCatchUpForeclosedSealedEpochsAdvancesCursor() {
 	s.dave.On("GetCurrentSealedEpoch", mock.Anything).
 		Return(currentSealedEpoch, nil)
 
-	s.repository.On("UpdateEventLastCheckBlock",
-		mock.Anything,
-		[]int64{app.application.ID},
-		MonitoredEvent_EpochSealed,
-		forecloseBlock,
-	).Return(nil).Once()
+	s.repository.On("StoreSealedEpochs", s.ctx, app.application.ID, lastEpochCheckBlock, forecloseBlock,
+		[]repository.SealedEpoch(nil)).Return(nil).Once()
 
 	s.evmReader.scanDaveConsensusEpochsAndInputs(s.ctx, []appContracts{app}, forecloseBlock+10)
 
@@ -288,26 +272,45 @@ func (s *SealedEpochsSuite) TestDaveConsensusWithMissingInputBoxAdapterDoesNotPa
 }
 
 func (s *SealedEpochsSuite) TestSealedEpochAtGenesisDoesNotPublishCursor() {
-	event := makeSealedEpochEvent(0, 0, 0, 0, common.HexToAddress("0xAAAA"))
-	err := s.evmReader.processSealedEpochEvent(s.ctx, appContracts{}, event)
-	s.Require().ErrorContains(err, "sealed epoch event has block number zero")
-	s.repository.AssertNumberOfCalls(s.T(), "CreateEpochsAndInputs", 0)
+	app := newDaveAppContracts(nil, s.dave)
+	s.dave.On("GetDeploymentBlockNumber", blockRange(1, 2)).Return(big.NewInt(0), nil).Once()
+	s.Require().ErrorContains(s.evmReader.processApplicationSealedEpochs(s.ctx, app, 1), "invalid deployment block 0 at block 1")
+	s.Zero(app.application.LastEpochCheckBlock)
+	s.repository.AssertNumberOfCalls(s.T(), "StoreSealedEpochs", 0)
 }
 
-func (s *SealedEpochsSuite) TestSealedEpochAtFirstBlockPublishesZeroCursor() {
-	app := appContracts{application: &Application{IApplicationAddress: app1Addr, IInputBoxBlock: 1}}
+func (s *SealedEpochsSuite) TestSealedEpochAtFirstBlockPublishesInitialSeal() {
+	app := newDaveAppContracts(nil, s.dave)
+	app.application.IInputBoxBlock = 1
 	event := makeSealedEpochEvent(0, 0, 0, 1, common.HexToAddress("0xAAAA"))
-	s.repository.On("GetEpoch", mock.Anything, app1Addr.Hex(), uint64(0)).Return(nil, nil).Once()
-	s.repository.On("CreateEpochsAndInputs", mock.Anything, app1Addr.Hex(),
-		mock.MatchedBy(func(epochs map[*Epoch][]*Input) bool {
-			if len(epochs) != 1 {
-				return false
-			}
-			for epoch, inputs := range epochs {
-				return epoch.FirstBlock == 1 && epoch.LastBlock == 1 && len(inputs) == 0
-			}
-			return false
-		}), uint64(0)).Return(nil).Once()
-	s.Require().NoError(s.evmReader.processSealedEpochEvent(s.ctx, app, event))
+	s.dave.On("GetDeploymentBlockNumber", blockRange(1, 2)).Return(big.NewInt(1), nil).Once()
+	expectApplicationDeployment(&app, 1, 1)
+	s.expectSealedTransition(0, event)
+	s.repository.On("StoreSealedEpochs", s.ctx, app.application.ID, uint64(0), uint64(1), mock.Anything).
+		Run(func(args mock.Arguments) {
+			seals := args.Get(4).([]repository.SealedEpoch)
+			s.Require().Len(seals, 1)
+			s.EqualValues(1, seals[0].Epoch.FirstBlock)
+			s.EqualValues(1, seals[0].Epoch.LastBlock)
+			s.Empty(seals[0].Inputs)
+			s.Nil(seals[0].Acceptance)
+		}).Return(nil).Once()
+	s.Require().NoError(s.evmReader.processApplicationSealedEpochs(s.ctx, app, 1))
+	s.EqualValues(1, app.application.LastEpochCheckBlock)
 	s.repository.AssertExpectations(s.T())
+}
+
+// expectSealedTransition supplies one counted transition at the scan head.
+func (s *SealedEpochsSuite) expectSealedTransition(cursor uint64, event *idaveconsensus.IDaveConsensusEpochSealed) {
+	block := event.Raw.BlockNumber
+	if cursor > 0 {
+		s.dave.On("GetCurrentSealedEpoch", blockRange(cursor, block)).
+			Return(makeSealedEpochResult(event.EpochNumber.Int64()-1, 0, event.InputIndexLowerBound.Uint64(), event.Tournament), nil)
+	}
+	s.dave.On("GetCurrentSealedEpoch", mock.MatchedBy(func(opts *bind.CallOpts) bool {
+		return opts.BlockNumber.Uint64() == block && opts.BlockHash == testBlockHash(block)
+	})).Return(makeSealedEpochResult(event.EpochNumber.Int64(), event.InputIndexLowerBound.Uint64(),
+		event.InputIndexUpperBound.Uint64(), event.Tournament), nil)
+	s.dave.On("RetrieveSealedEpochs", inputLogBlock(block)).
+		Return([]*idaveconsensus.IDaveConsensusEpochSealed{event}, nil)
 }

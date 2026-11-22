@@ -203,6 +203,68 @@ func TestCheckForForeclosure_PersistsOnFirstObservation(t *testing.T) {
 	assert.Equal(t, head, app.LastForecloseCheckBlock)
 }
 
+func TestCheckForForeclosure_FinalizedRequiresCanonicalEvent(t *testing.T) {
+	const (
+		head  uint64 = 100
+		block uint64 = 80
+	)
+	for _, test := range []struct {
+		name          string
+		modify        func(*types.Log)
+		foreclosedAtF bool
+		checkStateAtF bool
+		publish       bool
+	}{
+		{name: "matching event and state", foreclosedAtF: true, checkStateAtF: true, publish: true},
+		{name: "state at event block disagrees", checkStateAtF: true},
+		{name: "noncanonical event hash", modify: func(log *types.Log) { log.BlockHash = testBlockHash(block + 1) }},
+		{name: "removed event", modify: func(log *types.Log) { log.Removed = true }},
+		{name: "different emitter", modify: func(log *types.Log) { log.Address = app2Addr }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reader, contract, repo := newForeclosureServiceFixture(t)
+			reader.client = canonicalTestClient{}
+			reader.defaultBlock = DefaultBlock_Finalized
+			app := foreclosureTestApp(1)
+			app.LastForecloseCheckBlock = 70
+			event := makeForeclosureEvent(block, common.HexToHash("0xfeed"))
+			event.Raw.Address = app.IApplicationAddress
+			event.Raw.BlockHash = testBlockHash(block)
+			if test.modify != nil {
+				test.modify(&event.Raw)
+			}
+			contract.On("IsForeclosed", blockRange(head, head+1)).Return(true, nil).Once()
+			contract.On("RetrieveForeclosureEvents", mock.MatchedBy(func(opts *bind.FilterOpts) bool {
+				return opts.Start == 71 && opts.End != nil && *opts.End == head
+			})).Return([]*iapplication.IApplicationForeclosure{event}, nil).Once()
+			if test.checkStateAtF {
+				contract.On("IsForeclosed", mock.MatchedBy(func(opts *bind.CallOpts) bool {
+					return opts.BlockNumber != nil && opts.BlockNumber.Uint64() == block &&
+						opts.BlockHash == event.Raw.BlockHash
+				})).Return(test.foreclosedAtF, nil).Once()
+			}
+			if test.publish {
+				repo.On("UpdateApplicationForeclosure", t.Context(), app.ID, block, event.Raw.TxHash, head).Return(nil).Once()
+			}
+
+			require.Equal(t, test.publish, reader.checkForForeclosure(t.Context(), []appContracts{
+				foreclosureAppContracts(app, contract),
+			}, head))
+			if test.publish {
+				require.Equal(t, block, app.ForecloseBlock)
+				require.Equal(t, head, app.LastForecloseCheckBlock)
+			} else {
+				require.Zero(t, app.ForecloseBlock)
+				require.EqualValues(t, 70, app.LastForecloseCheckBlock)
+				repo.AssertNumberOfCalls(t, "UpdateApplicationForeclosure", 0)
+				repo.AssertNumberOfCalls(t, "UpdateApplicationLastForecloseCheckBlock", 0)
+			}
+			contract.AssertExpectations(t)
+			repo.AssertExpectations(t)
+		})
+	}
+}
+
 // TestCheckForForeclosure_DoesNotAdvanceCursorWhenEventNotFound exercises an
 // inconsistent RPC/log view where isForeclosed() is true but the matching
 // Foreclosure log is absent from the search window. The function must leave

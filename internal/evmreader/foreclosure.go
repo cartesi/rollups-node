@@ -10,8 +10,10 @@ import (
 	"math/big"
 
 	"github.com/cartesi/rollups-node/internal/appstatus"
+	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // checkForForeclosure runs once per evmreader tick. For each app with a
@@ -158,8 +160,31 @@ func (r *Service) checkForForeclosure(
 		// `Foreclosure()` is one-way; multiple events on the same app are
 		// not possible. Use the first.
 		ev := events[0]
+		if ev == nil {
+			r.Logger.Error("Missing foreclosure event data", "application", app.application.Name)
+			success = false
+			continue
+		}
 		block := ev.Raw.BlockNumber
 		txHash := ev.Raw.TxHash
+
+		if r.defaultBlock == model.DefaultBlock_Finalized {
+			if len(events) != 1 || ev.Raw.Removed || ev.Raw.Address != app.application.IApplicationAddress ||
+				block < startBlock || block > mostRecentBlockNumber || txHash == (common.Hash{}) {
+				r.Logger.Error("Invalid finalized foreclosure event", "application", app.application.Name, "block", block)
+				success = false
+				continue
+			}
+			if err := r.certifyForeclosure(ctx, app, block, ev.Raw.BlockHash); err != nil {
+				if abortForeclosureLoop(r, err, "certifyForeclosure") {
+					return false
+				}
+				r.Logger.Warn("Foreclosure could not be certified", "application", app.application.Name,
+					"block", block, "transaction", txHash, "error", err)
+				success = false
+				continue
+			}
+		}
 
 		err = r.repository.UpdateApplicationForeclosure(
 			ctx, app.application.ID, block, txHash, mostRecentBlockNumber,
@@ -205,9 +230,22 @@ func (r *Service) checkForForeclosure(
 	return success
 }
 
-// advanceLastForecloseCheckBlock persists the new value and reports success.
-// A failed write is non-fatal: the next tick will
-// re-scan the same window, paying the cost but producing correct behavior.
+// A finalized event can cap scans and authorize the irreversible epoch flag.
+func (r *Service) certifyForeclosure(ctx context.Context, app appContracts, block uint64, hash common.Hash) error {
+	if err := r.requireObservationBlock(ctx, block, hash); err != nil {
+		return err
+	}
+	foreclosed, err := app.applicationContract.IsForeclosed(blockCallOpts(ctx, block, hash))
+	if err != nil {
+		return err
+	}
+	if !foreclosed {
+		return fmt.Errorf("application is not foreclosed at block %d (%s)", block, hash)
+	}
+	return r.requireObservationBlock(ctx, block, hash)
+}
+
+// advanceLastForecloseCheckBlock saves a complete scan. A failed write leaves the range retryable.
 func (r *Service) advanceLastForecloseCheckBlock(ctx context.Context, appID int64, head uint64) bool {
 	success := true
 	if err := r.repository.UpdateApplicationLastForecloseCheckBlock(ctx, appID, head); err != nil {

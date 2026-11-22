@@ -6,11 +6,16 @@ package evmreader
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math/big"
 	"strings"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +24,7 @@ func TestDaveCorruptionReasonIsNotLoggedAgainOnEveryScan(t *testing.T) {
 	const head uint64 = 100
 	repo := newMockRepository()
 	var output bytes.Buffer
-	r := &Service{repository: repo}
+	r := &Service{client: canonicalTestClient{}, repository: repo}
 	r.Logger = slog.New(slog.NewTextHandler(&output, nil))
 	app := newDaveAppContracts(newMockInputBox(), nil)
 	app.application.LastEpochCheckBlock = head
@@ -44,7 +49,7 @@ func TestDaveStatusWriteFailureRemainsVisibleAndRetryable(t *testing.T) {
 	const head uint64 = 100
 	repo := newMockRepository()
 	var output bytes.Buffer
-	r := &Service{repository: repo}
+	r := &Service{client: canonicalTestClient{}, repository: repo}
 	r.Logger = slog.New(slog.NewTextHandler(&output, nil))
 	app := newDaveAppContracts(newMockInputBox(), nil)
 	app.application.LastEpochCheckBlock = head
@@ -80,7 +85,7 @@ func TestDaveTerminalApplicationStillLogsObservationFailure(t *testing.T) {
 			repo := newMockRepository()
 			dave := newMockDaveConsensus()
 			var output bytes.Buffer
-			r := &Service{repository: repo}
+			r := &Service{client: canonicalTestClient{}, repository: repo}
 			r.Logger = slog.New(slog.NewTextHandler(&output, nil))
 			app := newDaveAppContracts(newMockInputBox(), dave)
 			app.application.LastEpochCheckBlock = head
@@ -101,4 +106,142 @@ func TestDaveTerminalApplicationStillLogsObservationFailure(t *testing.T) {
 			dave.AssertExpectations(t)
 		})
 	}
+}
+
+func TestDaveSealWriteRejectionKeepsSavedCursor(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cause   error
+		scanOK  bool
+		logText string
+	}{
+		{name: "lock timeout", cause: repository.ErrLockTimeout, logText: "level=WARN"},
+		{name: "disabled", cause: repository.ErrApplicationDisabled, scanOK: true},
+		{name: "unexpected refusal", cause: repository.ErrNoUpdate, logText: "level=ERROR"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkDaveSealWriteRetry(t, tc.cause, tc.scanOK, tc.logText)
+		})
+	}
+}
+
+func checkDaveSealWriteRetry(t *testing.T, writeErr error, scanOK bool, logText string) {
+	t.Helper()
+	const block uint64 = 100
+	ctx := t.Context()
+	repo := newMockRepository()
+	dave := newMockDaveConsensus()
+	inputBox := newMockInputBox()
+	var output bytes.Buffer
+	reader := &Service{client: canonicalTestClient{}, repository: repo}
+	reader.Logger = slog.New(slog.NewTextHandler(&output, nil))
+	app := newDaveAppContracts(inputBox, dave)
+	app.application.IInputBoxBlock = 10
+	app.application.Status = model.ApplicationStatus_OK
+	tournament := common.HexToAddress("0x1234")
+	dave.On("GetDeploymentBlockNumber", blockRange(block, block+1)).Return(new(big.Int).SetUint64(block), nil).Twice()
+	expectApplicationDeployment(&app, block, block)
+	dave.On("GetCurrentSealedEpoch", protectedBlockRange(block, block+1)).
+		Return(makeSealedEpochResult(0, 0, 0, tournament), nil).Times(4)
+	dave.On("RetrieveSealedEpochs", inputLogBlock(block)).
+		Return([]*idaveconsensus.IDaveConsensusEpochSealed{makeSealedEpochEvent(0, 0, 0, block, tournament)}, nil).Twice()
+	repo.On("StoreSealedEpochs", ctx, app.application.ID, uint64(0), block, mock.Anything).
+		Return(fmt.Errorf("storing seal: %w", writeErr)).Once()
+	repo.On("StoreSealedEpochs", ctx, app.application.ID, uint64(0), block, mock.Anything).Return(nil).Once()
+	repo.On("GetLastNonOpenEpoch", ctx, app1Addr.Hex()).Return(&model.Epoch{
+		Index: 0, FirstBlock: 10, LastBlock: block, Status: model.EpochStatus_Closed,
+	}, nil).Once()
+	repo.On("GetEpoch", ctx, app1Addr.Hex(), uint64(1)).Return(nil, nil).Once()
+	repo.On("GetEventLastCheckBlock", ctx, app.application.ID, model.MonitoredEvent_InputAdded).
+		Return(block-1, nil).Once()
+	repo.On("GetNumberOfInputs", ctx, app1Addr.Hex()).Return(uint64(0), nil).Once()
+	inputBox.On("GetNumberOfInputs", blockRange(block, block+1), app1Addr).Return(new(big.Int), nil).Once()
+	repo.On("CreateEpochsAndInputs", ctx, app1Addr.Hex(), mock.Anything, block).Return(nil).Once()
+
+	require.Equal(t, scanOK, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{app}, block))
+	require.Zero(t, app.application.LastEpochCheckBlock)
+	if logText == "" {
+		require.Empty(t, output.String())
+	} else {
+		require.Contains(t, output.String(), logText)
+	}
+	if writeErr == repository.ErrLockTimeout {
+		require.Contains(t, output.String(), "retrying from the saved cursor")
+		require.NotContains(t, output.String(), "level=ERROR")
+	}
+	repo.AssertNotCalled(t, "GetLastNonOpenEpoch", mock.Anything, mock.Anything)
+
+	require.True(t, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{app}, block))
+	require.Equal(t, block, app.application.LastEpochCheckBlock)
+	require.Equal(t, model.ApplicationStatus_OK, app.application.Status)
+	repo.AssertExpectations(t)
+	dave.AssertExpectations(t)
+	inputBox.AssertExpectations(t)
+}
+
+func TestDaveAcceptanceConflictWhileDivergedReportsOnce(t *testing.T) {
+	repo := newMockRepository()
+	var output bytes.Buffer
+	reader := &Service{repository: repo}
+	reader.Logger = slog.New(slog.NewTextHandler(&output, nil))
+	app := &model.Application{ID: 1, IApplicationAddress: app1Addr, Enabled: true, Status: model.ApplicationStatus_OK}
+	current := *app
+	current.Status, current.Reason = model.ApplicationStatus_Diverged, new("previous divergence")
+	repo.On("GetApplication", t.Context(), app1Addr.Hex()).Return(&current, nil).Twice()
+	conflict := &repository.SealAcceptanceConflict{
+		EpochIndex: 4,
+		Acceptance: repository.EpochEvent{Block: 99, TransactionHash: common.HexToHash("0xabc")},
+		Cause:      repository.ErrEpochEvidenceConflict,
+	}
+	for range 2 {
+		err := reader.reportSealConflict(t.Context(), app, 100, conflict)
+		require.ErrorIs(t, err, errApplicationStatusReported)
+		require.ErrorIs(t, err, repository.ErrEpochEvidenceConflict)
+	}
+	require.Equal(t, 1, strings.Count(output.String(), "condition=dave_seal_acceptance_conflict"))
+	require.Contains(t, output.String(), "epoch_index=4 acceptance_block=99")
+	require.Contains(t, output.String(), conflict.Acceptance.TransactionHash.Hex())
+	require.Equal(t, model.ApplicationStatus_Diverged, app.Status)
+	require.Equal(t, "previous divergence", *app.Reason)
+	repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	repo.AssertExpectations(t)
+}
+
+func TestDaveSealEvidenceConflictWhileDivergedReportsOnce(t *testing.T) {
+	const block uint64 = 100
+	ctx := t.Context()
+	repo := newMockRepository()
+	dave := newMockDaveConsensus()
+	var output bytes.Buffer
+	reader := &Service{client: canonicalTestClient{}, repository: repo}
+	reader.Logger = slog.New(slog.NewTextHandler(&output, nil))
+	app := newDaveAppContracts(newMockInputBox(), dave)
+	app.application.Enabled = true
+	app.application.IInputBoxBlock = 10
+	app.application.Status = model.ApplicationStatus_Diverged
+	app.application.Reason = new("prior divergence")
+	tournament := common.HexToAddress("0x1234")
+	dave.On("GetDeploymentBlockNumber", blockRange(block, block+1)).Return(new(big.Int).SetUint64(block), nil).Twice()
+	expectApplicationDeployment(&app, block, block)
+	dave.On("GetCurrentSealedEpoch", protectedBlockRange(block, block+1)).
+		Return(makeSealedEpochResult(0, 0, 0, tournament), nil).Times(4)
+	dave.On("RetrieveSealedEpochs", inputLogBlock(block)).
+		Return([]*idaveconsensus.IDaveConsensusEpochSealed{makeSealedEpochEvent(0, 0, 0, block, tournament)}, nil).Twice()
+	conflict := fmt.Errorf("%w: different bounds for epoch 0", repository.ErrEpochEvidenceConflict)
+	repo.On("StoreSealedEpochs", ctx, app.application.ID, uint64(0), block, mock.Anything).Return(conflict).Twice()
+	repo.On("GetApplication", ctx, app.application.IApplicationAddress.Hex()).Return(app.application, nil).Twice()
+
+	for range 2 {
+		require.True(t, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{app}, block))
+		require.Zero(t, app.application.LastEpochCheckBlock)
+	}
+	require.Equal(t, 1, strings.Count(output.String(), "condition=dave_seal_evidence_conflict"))
+	require.Contains(t, output.String(), "level=ERROR")
+	require.Contains(t, output.String(), "different bounds for epoch 0")
+	require.Equal(t, model.ApplicationStatus_Diverged, app.application.Status)
+	require.Equal(t, "prior divergence", *app.application.Reason)
+	repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	repo.AssertNotCalled(t, "GetLastNonOpenEpoch", mock.Anything, mock.Anything)
+	repo.AssertExpectations(t)
+	dave.AssertExpectations(t)
 }

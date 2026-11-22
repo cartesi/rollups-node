@@ -49,11 +49,14 @@ func TestDaveReadinessDistinguishesDeploymentWaitFromScanFailure(t *testing.T) {
 				Return(&types.Header{Number: new(big.Int).SetUint64(head)}, nil)
 			repo.On("ListApplications", mock.Anything, mock.Anything, mock.Anything, false).
 				Return([]*model.Application{app}, uint64(1), nil)
+			application := newMockApplicationContract()
 			adapters := newMockAdapterFactory()
 			adapters.On("CreateAdapters", app).
-				Return(newMockApplicationContract(), newMockInputBox(), dave, nil).Once()
+				Return(application, newMockInputBox(), dave, nil).Once()
 			if test.deploymentWait {
-				app.LastEpochCheckBlock = 0
+				// The admission sees the application and waits for its consensus.
+				app.LastEpochCheckBlock, app.IInputBoxBlock = 0, 10
+				application.On("GetDeploymentBlockNumber", blockRange(head, head+1)).Return(big.NewInt(90), nil)
 				dave.On("GetDeploymentBlockNumber", blockRange(head, head+1)).Return(new(big.Int), bind.ErrNoCode)
 			} else {
 				repo.On("GetLastNonOpenEpoch", t.Context(), app1Addr.Hex()).Return(nil, nil)

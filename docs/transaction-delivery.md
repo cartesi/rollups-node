@@ -729,12 +729,17 @@ Known limitations:
 - The node does not support an application whose InputBox holds inputs of the
   application address before the scan start block. For Authority and Quorum,
   the scan starts at the later of the application and InputBox deployment
-  blocks. Two deployments can make such an application: an application that
+  blocks. For PRT, epoch 0 starts at the earlier of the application and
+  consensus deployment blocks, and not before the InputBox deployment block.
+  Two deployments can make such an application: an application that
   destroys itself in its creation transaction after an input, and is created
   again at the same address; or an InputBox that accepts an input for an address
   with no code. The EVM Reader refuses such an application before its first
   scan, and `app register` and `deploy application` refuse to register it.
-  Support for this kind of application is a new feature.
+  For a PRT application, the node does not compute, join or defend its
+  tournaments; the PRT service reports the end of each join clock while the
+  application is enabled. Support for this kind of application is a new
+  feature.
 
 ## Disable and remove an application
 
@@ -818,7 +823,7 @@ It is ignored; there is no cumulative application revert breaker.
 | `ior_result_staged` | An observed IOR result is staged. Check the source block, staging period and guardian options; the observation policy does not guarantee time to act |
 | `prt_failed_result_staged` | A pending epoch of a PRT application in `FAILED` is staged. Read the staged pair and `local_result`. Check the acceptance clock and the guardian's options on chain |
 | `ior_result_accepted` | A matching IOR result was accepted. The local finding and publication veto remain; check the stored-proof and consumed-index limits |
-| `inputs_before_scan_start` | The node does not support the application: its InputBox holds inputs of it before the scan start block. The application is `FAILED` and stays enabled. The node stores no input or epoch of it and computes and settles nothing for it. Disable it with `app status <app> disabled`; enabling it again gives the same result |
+| `inputs_before_scan_start` | The node does not support the application: its InputBox holds inputs of it before the scan start block. The application is `FAILED` and stays enabled. The node stores no input or epoch of it and computes and settles nothing for it. For a PRT application, the node does not compute, join or defend its tournaments; the PRT service reports the end of each join clock while the application is enabled. Disable it with `app status <app> disabled`; enabling it again gives the same result |
 | `output_execution_mismatch` | Compare the named output index, sizes and hashes. Local bytes stay unexecuted even when the chain consumed the index; the event alone does not establish divergence |
 | Recorded submission or provisional staging is absent from the current chain | Check provider consistency or a provisional reorg; same-claim delivery can recover, but invalidated inputs require a rebuild |
 | Input observation is inconclusive | The count and logs disagree; the cursor stays unchanged and the next poll retries. Restore a coherent provider if failures persist |

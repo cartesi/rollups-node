@@ -40,16 +40,20 @@ func (s *inputCountStub) GetNumberOfInputs(opts *bind.CallOpts, app common.Addre
 var (
 	scanStartInputBox    = common.HexToAddress("0x0000000000000000000000000000000000000011")
 	scanStartApplication = common.HexToAddress("0x0000000000000000000000000000000000000022")
+	scanStartConsensus   = common.HexToAddress("0x0000000000000000000000000000000000000033")
 )
 
 // The scan starts at the later of the InputBox and application deployment
-// blocks. The count is read at the block before the start, in the history
-// below the view, and only when the start is after the InputBox block.
+// blocks. For PRT, the earlier of the application and consensus deployment
+// blocks takes the place of the application block. The count is read at the
+// block before the start, in the history below the view, and only when the
+// start is after the InputBox block.
 func TestReadInputScanStart(t *testing.T) {
 	const view uint64 = 200
 	for _, test := range []struct {
 		name        string
 		application uint64
+		consensus   uint64 // zero for Authority and Quorum
 		count       uint64
 		start       uint64
 		countReads  []uint64
@@ -58,19 +62,32 @@ func TestReadInputScanStart(t *testing.T) {
 		{name: "application at view block", application: view, start: view, countReads: []uint64{view - 1}},
 		{name: "application before InputBox", application: 5, start: 10},
 		{name: "application with InputBox", application: 10, start: 10},
+		{name: "PRT application before consensus", application: 60, consensus: 100, count: 1, start: 60,
+			countReads: []uint64{59}},
+		{name: "PRT application after consensus", application: 150, consensus: 100, start: 100, countReads: []uint64{99}},
+		{name: "PRT application with consensus", application: 120, consensus: 120, start: 120, countReads: []uint64{119}},
+		{name: "PRT consensus before InputBox", application: 120, consensus: 5, start: 10},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			application := &deploymentBlockStub{block: new(big.Int).SetUint64(test.application)}
 			inputBox := &inputCountStub{count: new(big.Int).SetUint64(test.count)}
-
-			start, err := ReadInputScanStart(t.Context(), view, InputScanContracts{
+			contracts := InputScanContracts{
 				InputBox: inputBox, InputBoxAddress: scanStartInputBox, InputBoxBlock: 10,
 				Application: application, ApplicationAddress: scanStartApplication,
-			})
+			}
+			consensus := &deploymentBlockStub{block: new(big.Int).SetUint64(test.consensus)}
+			if test.consensus != 0 {
+				contracts.DaveConsensus, contracts.DaveConsensusAddress = consensus, scanStartConsensus
+			}
+
+			start, err := ReadInputScanStart(t.Context(), view, contracts)
 
 			require.NoError(t, err)
 			require.Equal(t, test.start, start.Block())
 			require.Equal(t, []uint64{view}, application.reads)
+			if test.consensus != 0 {
+				require.Equal(t, []uint64{view}, consensus.reads)
+			}
 			require.Equal(t, test.countReads, inputBox.reads)
 			wantBefore := uint64(0)
 			if test.countReads != nil {
@@ -80,7 +97,7 @@ func TestReadInputScanStart(t *testing.T) {
 			require.Equal(t, InputScanStart{
 				InputBox: scanStartInputBox, InputBoxBlock: 10,
 				Application: scanStartApplication, ApplicationBlock: test.application,
-				InputsBefore: wantBefore,
+				DaveConsensusBlock: test.consensus, InputsBefore: wantBefore,
 			}, start)
 		})
 	}
@@ -96,6 +113,8 @@ func TestReadInputScanStartErrors(t *testing.T) {
 		inputBoxBlock uint64
 		application   *big.Int
 		applicationEr error
+		consensus     *big.Int
+		consensusErr  error
 		count         *big.Int
 		countErr      error
 		notDeployed   bool
@@ -118,21 +137,34 @@ func TestReadInputScanStartErrors(t *testing.T) {
 			countErr: bind.ErrNoCode, message: "read input count at block 119"},
 		{name: "count without value", inputBoxBlock: 10, application: big.NewInt(120),
 			message: "invalid input count <nil> at block 119"},
+		{name: "consensus without code", inputBoxBlock: 10, application: big.NewInt(120), consensus: new(big.Int),
+			consensusErr: bind.ErrNoCode, notDeployed: true,
+			message: "consensus 0x0000000000000000000000000000000000000033: contract not deployed at block 200"},
+		{name: "consensus block after view", inputBoxBlock: 10, application: big.NewInt(120), consensus: big.NewInt(201),
+			message: "consensus 0x0000000000000000000000000000000000000033: invalid deployment block 201 at block 200"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			application := &deploymentBlockStub{block: test.application, err: test.applicationEr}
 			inputBox := &inputCountStub{count: test.count, err: test.countErr}
-
-			start, err := ReadInputScanStart(t.Context(), view, InputScanContracts{
+			contracts := InputScanContracts{
 				InputBox: inputBox, InputBoxAddress: scanStartInputBox, InputBoxBlock: test.inputBoxBlock,
 				Application: application, ApplicationAddress: scanStartApplication,
-			})
+			}
+			if test.consensus != nil {
+				contracts.DaveConsensus = &deploymentBlockStub{block: test.consensus, err: test.consensusErr}
+				contracts.DaveConsensusAddress = scanStartConsensus
+			}
+
+			start, err := ReadInputScanStart(t.Context(), view, contracts)
 
 			require.ErrorContains(t, err, test.message)
 			require.Equal(t, test.notDeployed, errors.Is(err, ErrContractNotDeployedAtBlock))
 			require.Equal(t, InputScanStart{}, start)
 			if test.application == nil {
 				require.Empty(t, application.reads)
+			}
+			if test.consensus != nil {
+				require.Empty(t, inputBox.reads, "no count read before the consensus block is known")
 			}
 		})
 	}
@@ -148,4 +180,11 @@ func TestInputScanStartRefusal(t *testing.T) {
 		"InputBox 0x0000000000000000000000000000000000000011 holds 2 inputs of application "+
 		"0x0000000000000000000000000000000000000022 before block 120, the first block of the input scan "+
 		"(InputBox deployment block 10, application deployment block 120)", start.Refusal())
+
+	start.ApplicationBlock, start.DaveConsensusBlock = 100, 90
+	require.Equal(t, "unsupported application, the InputBox holds inputs before the scan start block: "+
+		"InputBox 0x0000000000000000000000000000000000000011 holds 2 inputs of application "+
+		"0x0000000000000000000000000000000000000022 before block 90, the first block of the input scan "+
+		"(InputBox deployment block 10, application deployment block 100, consensus deployment block 90)",
+		start.Refusal())
 }
