@@ -17,8 +17,7 @@ var EpochStatus = &struct {
 	ClaimSubmitted  postgres.StringExpression
 	ClaimStaged     postgres.StringExpression
 	ClaimAccepted   postgres.StringExpression
-	ClaimRejected   postgres.StringExpression
-	ClaimForeclosed postgres.StringExpression
+	ClaimLost       postgres.StringExpression
 }{
 	Open:            postgres.NewEnumValue("OPEN"),
 	Closed:          postgres.NewEnumValue("CLOSED"),
@@ -27,6 +26,5 @@ var EpochStatus = &struct {
 	ClaimSubmitted:  postgres.NewEnumValue("CLAIM_SUBMITTED"),
 	ClaimStaged:     postgres.NewEnumValue("CLAIM_STAGED"),
 	ClaimAccepted:   postgres.NewEnumValue("CLAIM_ACCEPTED"),
-	ClaimRejected:   postgres.NewEnumValue("CLAIM_REJECTED"),
-	ClaimForeclosed: postgres.NewEnumValue("CLAIM_FORECLOSED"),
+	ClaimLost:       postgres.NewEnumValue("CLAIM_LOST"),
 }
