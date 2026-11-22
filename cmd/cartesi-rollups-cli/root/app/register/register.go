@@ -33,7 +33,9 @@ var Cmd = &cobra.Command{
 	Long: `
 The command refuses an application whose InputBox holds inputs of it before
 the scan start block: the later of the application and InputBox deployment
-blocks. The node does not support such an application and refuses it too.
+blocks. For PRT, the earlier of the application and consensus deployment
+blocks takes the place of the application deployment block. The node does
+not support such an application and refuses it too.
 
 Supported Environment Variables:
   CARTESI_DATABASE_CONNECTION                    Database connection string

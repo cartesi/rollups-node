@@ -17,6 +17,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/cartesi/rollups-node/pkg/contracts/cartesistatetransition"
+	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/contracts/imultileveltournamentfactory"
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
@@ -46,6 +47,11 @@ func (s *EchoPrtSuite) TestEchoPrtDeploymentPins() {
 	r.NoError(err)
 	r.NotNil(epoch)
 	r.NotNil(epoch.Commitment)
+	application, err := iapplication.NewIApplication(app.IApplicationAddress, s.ethClient)
+	r.NoError(err)
+	deployment, err := application.GetDeploymentBlockNumber(&bind.CallOpts{Context: s.ctx})
+	r.NoError(err)
+	r.Equal(deployment.Uint64(), epoch.FirstBlock, "epoch 0 must start at the application deployment block")
 	commitment, err := repo.GetCommitment(s.ctx, s.appName, 0, tournament.Address.Hex(), epoch.Commitment.Hex())
 	r.NoError(err)
 	r.NotNil(commitment)

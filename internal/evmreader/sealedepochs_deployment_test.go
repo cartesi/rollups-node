@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/cartesi/rollups-node/pkg/contracts/iinputbox"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
@@ -77,14 +79,12 @@ func (s *SealedEpochsSuite) TestDaveScanWaitsForDeploymentAndResumes() {
 	tournament := common.HexToAddress("0x1234")
 	s.dave.On("GetDeploymentBlockNumber", blockRange(deploymentBlock, deploymentBlock+1)).
 		Return(new(big.Int).SetUint64(deploymentBlock), nil).Once()
-	s.repository.On("UpdateEventLastCheckBlock", s.ctx, []int64{app.application.ID},
-		model.MonitoredEvent_EpochSealed, deploymentBlock).Return(nil).Once()
+	expectApplicationDeployment(&app, deploymentBlock, deploymentBlock)
 	sealed := &model.Epoch{
-		Index: 0, FirstBlock: app.application.IInputBoxBlock, LastBlock: deploymentBlock,
+		Index: 0, FirstBlock: deploymentBlock, LastBlock: deploymentBlock,
 		Status: model.EpochStatus_Closed, TournamentAddress: &tournament,
 	}
 	s.repository.On("GetLastNonOpenEpoch", s.ctx, app1Addr.Hex()).Return(sealed, nil).Once()
-	s.repository.On("GetEpoch", s.ctx, app1Addr.Hex(), uint64(0)).Return(nil, nil).Once()
 	s.repository.On("GetEpoch", s.ctx, app1Addr.Hex(), uint64(1)).Return(nil, nil).Once()
 	s.dave.On("GetCurrentSealedEpoch", blockRange(deploymentBlock, deploymentBlock+1)).
 		Return(makeSealedEpochResult(0, 0, 0, tournament), nil).Twice()
@@ -93,13 +93,11 @@ func (s *SealedEpochsSuite) TestDaveScanWaitsForDeploymentAndResumes() {
 	})).Return([]*idaveconsensus.IDaveConsensusEpochSealed{
 		makeSealedEpochEvent(0, 0, 0, deploymentBlock, tournament),
 	}, nil).Once()
-	s.repository.On("CreateEpochsAndInputs", s.ctx, app1Addr.Hex(),
-		mock.MatchedBy(func(epochs map[*model.Epoch][]*model.Input) bool {
-			for epoch := range epochs {
-				return len(epochs) == 1 && epoch.Index == 0 && epoch.Status == model.EpochStatus_Closed
-			}
-			return false
-		}), deploymentBlock-1).Return(nil).Once()
+	s.repository.On("StoreSealedEpochs", s.ctx, app.application.ID, uint64(0), deploymentBlock,
+		mock.MatchedBy(func(seals []repository.SealedEpoch) bool {
+			return len(seals) == 1 && seals[0].Epoch.Index == 0 &&
+				seals[0].Epoch.Status == model.EpochStatus_Closed && seals[0].Acceptance == nil
+		})).Return(nil).Once()
 	s.repository.On("GetEventLastCheckBlock", s.ctx, app.application.ID, model.MonitoredEvent_InputAdded).
 		Return(deploymentBlock-1, nil).Once()
 	s.repository.On("GetNumberOfInputs", s.ctx, app1Addr.Hex()).Return(uint64(0), nil).Once()
@@ -129,7 +127,7 @@ func TestFailedSealedInitializationWaitsForDeploymentAgain(t *testing.T) {
 			dave := newMockDaveConsensus()
 			inputBox := newMockInputBox()
 			var output bytes.Buffer
-			r := &Service{repository: repo}
+			r := &Service{client: canonicalTestClient{}, repository: repo}
 			r.Logger = slog.New(slog.NewTextHandler(&output, nil))
 			app := newDaveAppContracts(inputBox, dave)
 			app.application.IInputBoxBlock = 10
@@ -137,6 +135,7 @@ func TestFailedSealedInitializationWaitsForDeploymentAgain(t *testing.T) {
 			tournament := common.HexToAddress("0x1234")
 			dave.On("GetDeploymentBlockNumber", blockRange(deploymentBlock, deploymentBlock+1)).
 				Return(new(big.Int).SetUint64(deploymentBlock), nil).Twice()
+			expectApplicationDeployment(&app, deploymentBlock, deploymentBlock)
 			dave.On("GetCurrentSealedEpoch", blockRange(deploymentBlock, deploymentBlock+1)).
 				Return(makeSealedEpochResult(0, 0, 0, tournament), nil)
 			filter := mock.MatchedBy(func(opts *bind.FilterOpts) bool {
@@ -163,12 +162,10 @@ func TestFailedSealedInitializationWaitsForDeploymentAgain(t *testing.T) {
 			dave.On("RetrieveSealedEpochs", filter).Return([]*idaveconsensus.IDaveConsensusEpochSealed{
 				makeSealedEpochEvent(0, 0, 0, deploymentBlock, tournament),
 			}, nil).Once()
-			repo.On("GetEpoch", t.Context(), app1Addr.Hex(), uint64(0)).Return(nil, nil).Once()
-			repo.On("CreateEpochsAndInputs", t.Context(), app1Addr.Hex(), mock.Anything, deploymentBlock-1).Return(nil).Once()
-			repo.On("UpdateEventLastCheckBlock", t.Context(), []int64{app.application.ID},
-				model.MonitoredEvent_EpochSealed, deploymentBlock).Return(nil).Once()
+			repo.On("StoreSealedEpochs", t.Context(), app.application.ID, uint64(0), deploymentBlock, mock.Anything).
+				Return(nil).Once()
 			repo.On("GetLastNonOpenEpoch", t.Context(), app1Addr.Hex()).Return(&model.Epoch{
-				Index: 0, FirstBlock: 10, LastBlock: deploymentBlock, Status: model.EpochStatus_Closed,
+				Index: 0, FirstBlock: deploymentBlock, LastBlock: deploymentBlock, Status: model.EpochStatus_Closed,
 			}, nil).Once()
 			repo.On("GetEpoch", t.Context(), app1Addr.Hex(), uint64(1)).Return(nil, nil).Once()
 			repo.On("GetEventLastCheckBlock", t.Context(), app.application.ID, model.MonitoredEvent_InputAdded).
@@ -185,6 +182,146 @@ func TestFailedSealedInitializationWaitsForDeploymentAgain(t *testing.T) {
 			repo.AssertExpectations(t)
 			dave.AssertExpectations(t)
 			inputBox.AssertExpectations(t)
+		})
+	}
+}
+
+// Epoch 0 holds the inputs that the application has when its consensus is
+// deployed. They start at the earlier of the two deployment blocks, and not
+// before the InputBox deployment. The reader never reads the input count of
+// the application before that block.
+func TestEpochZeroStartsAtEarlierDeployment(t *testing.T) {
+	const head uint64 = 200
+	for _, tc := range []struct {
+		name        string
+		inputBox    uint64
+		application uint64
+		consensus   uint64
+		inputBlocks []uint64
+		want        uint64
+	}{
+		{name: "application older than consensus", inputBox: 10, application: 60, consensus: 100,
+			inputBlocks: []uint64{60, 80}, want: 60},
+		{name: "application newer than consensus", inputBox: 10, application: 150, consensus: 100, want: 100},
+		{name: "application older than InputBox", inputBox: 10, application: 5, consensus: 100, want: 10},
+		{name: "zero InputBox block", inputBox: 0, application: 100, consensus: 100, want: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newMockRepository()
+			dave := newMockDaveConsensus()
+			inputBox := newMockInputBox()
+			for _, m := range []*mock.Mock{&repo.Mock, &dave.Mock, &inputBox.Mock} {
+				m.Test(t)
+			}
+			r := &Service{client: canonicalTestClient{}, repository: repo}
+			r.Logger = testLogger(t)
+			app := newDaveAppContracts(inputBox, dave)
+			app.application.IInputBoxBlock = tc.inputBox
+			application := newMockApplicationContract()
+			application.On("GetDeploymentBlockNumber", blockRange(head, head+1)).
+				Return(new(big.Int).SetUint64(tc.application), nil).Once()
+			app.applicationContract = application
+
+			upper := uint64(len(tc.inputBlocks))
+			tournament := common.HexToAddress("0x1234")
+			dave.On("GetDeploymentBlockNumber", blockRange(head, head+1)).
+				Return(new(big.Int).SetUint64(tc.consensus), nil).Once()
+			dave.On("GetCurrentSealedEpoch", protectedBlockRange(tc.consensus, head+1)).
+				Return(makeSealedEpochResult(0, 0, upper, tournament), nil)
+			dave.On("RetrieveSealedEpochs", inputLogBlock(tc.consensus)).Return(
+				[]*idaveconsensus.IDaveConsensusEpochSealed{makeSealedEpochEvent(0, 0, upper, tc.consensus, tournament)}, nil).Once()
+			for index, block := range tc.inputBlocks {
+				end := tc.consensus + 1
+				if index+1 < len(tc.inputBlocks) {
+					end = tc.inputBlocks[index+1]
+				}
+				inputBox.On("GetNumberOfInputs", protectedBlockRange(block, end), app1Addr).
+					Return(new(big.Int).SetUint64(uint64(index+1)), nil)
+				inputBox.On("RetrieveInputs", inputLogBlock(block), []common.Address{app1Addr}, mock.Anything).
+					Return([]iinputbox.IInputBoxInputAdded{makeInputEvent(app1Addr, uint64(index), block)}, nil).Once()
+			}
+			var stored *repository.SealedEpoch
+			repo.On("StoreSealedEpochs", t.Context(), app.application.ID, uint64(0), tc.consensus, mock.Anything).
+				Run(func(args mock.Arguments) {
+					seals := args.Get(4).([]repository.SealedEpoch)
+					require.Len(t, seals, 1)
+					stored = &seals[0]
+				}).Return(nil).Once()
+			repo.On("StoreSealedEpochs", t.Context(), app.application.ID, tc.consensus, head,
+				[]repository.SealedEpoch(nil)).Return(nil).Once()
+
+			require.NoError(t, r.processApplicationSealedEpochs(t.Context(), app, head))
+			require.NotNil(t, stored)
+			require.Equal(t, tc.want, stored.Epoch.FirstBlock)
+			require.Equal(t, tc.consensus, stored.Epoch.LastBlock)
+			require.Len(t, stored.Inputs, len(tc.inputBlocks))
+			for index, block := range tc.inputBlocks {
+				require.Equal(t, uint64(index), stored.Inputs[index].Index)
+				require.Equal(t, block, stored.Inputs[index].BlockNumber)
+			}
+			require.Equal(t, head, app.application.LastEpochCheckBlock)
+			repo.AssertExpectations(t)
+			dave.AssertExpectations(t)
+			inputBox.AssertExpectations(t)
+			application.AssertExpectations(t)
+		})
+	}
+}
+
+// The reader reads the application deployment block at the observation block,
+// as it reads the consensus deployment block. An application with no code
+// there is not visible yet, and the scan waits for it with no failure. A value
+// that no deployed application can report fails the pass.
+func TestEpochZeroWaitsForApplicationDeployment(t *testing.T) {
+	const (
+		head      uint64 = 200
+		consensus uint64 = 100
+	)
+	for _, tc := range []struct {
+		name    string
+		block   *big.Int
+		err     error
+		scanOK  bool
+		logText string
+	}{
+		{name: "no code", block: new(big.Int), err: bind.ErrNoCode, scanOK: true},
+		{name: "zero", block: new(big.Int), logText: "invalid deployment block 0 at block 200"},
+		{name: "after observation block", block: new(big.Int).SetUint64(head + 1),
+			logText: "invalid deployment block 201 at block 200"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newMockRepository()
+			dave := newMockDaveConsensus()
+			inputBox := newMockInputBox()
+			for _, m := range []*mock.Mock{&repo.Mock, &dave.Mock, &inputBox.Mock} {
+				m.Test(t)
+			}
+			var output bytes.Buffer
+			r := &Service{client: canonicalTestClient{}, repository: repo}
+			r.Logger = slog.New(slog.NewTextHandler(&output, nil))
+			app := newDaveAppContracts(inputBox, dave)
+			app.application.IInputBoxBlock = 10
+			app.application.Status = model.ApplicationStatus_OK
+			application := newMockApplicationContract()
+			application.On("GetDeploymentBlockNumber", blockRange(head, head+1)).Return(tc.block, tc.err).Once()
+			app.applicationContract = application
+			dave.On("GetDeploymentBlockNumber", blockRange(head, head+1)).
+				Return(new(big.Int).SetUint64(consensus), nil).Once()
+
+			require.Equal(t, tc.scanOK, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{app}, head))
+			require.Empty(t, repo.Calls, "no seal, epoch or input is read or stored before epoch 0 has a first block")
+			require.Empty(t, inputBox.Calls)
+			dave.AssertNotCalled(t, "GetCurrentSealedEpoch", mock.Anything)
+			require.Zero(t, app.application.LastEpochCheckBlock)
+			require.Equal(t, model.ApplicationStatus_OK, app.application.Status)
+			if tc.scanOK {
+				require.Empty(t, output.String(), "ordinary deployment lag needs no Info or Error log")
+			} else {
+				require.Contains(t, output.String(), "level=ERROR")
+				require.Contains(t, output.String(), tc.logText)
+			}
+			dave.AssertExpectations(t)
+			application.AssertExpectations(t)
 		})
 	}
 }
