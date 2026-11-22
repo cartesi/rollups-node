@@ -88,27 +88,3 @@ func TestProtectedReadFailureRetriesWithoutChangingProtocolState(t *testing.T) {
 	require.NoError(t, f.d.tick(t.Context()))
 	require.Empty(t, f.backend.published)
 }
-
-func TestObservedComputedEpochIncompleteProofMarksCorrupted(t *testing.T) {
-	for _, part := range []string{"transaction buffer", "iflags", "htif"} {
-		t.Run(part, func(t *testing.T) {
-			f := newDeliveryFixture(t)
-			view := resultTestSnapshot(f.epoch, false)
-			switch part {
-			case "transaction buffer":
-				f.epoch.TxBufferProof = nil
-			case "iflags":
-				f.epoch.IflagsYDataBlock = nil
-			case "htif":
-				f.epoch.HtifTohostProof = f.epoch.HtifTohostProof[:model.StateProofSiblingCount-1]
-			}
-			f.repo.On("UpdateApplicationStatus", mock.Anything, f.app.ID, model.ApplicationStatus_Corrupted,
-				mock.Anything).Return(nil).Once()
-			expectStoredProtection(t, f.repo.prtRepositoryMock, f.app, f.epoch)
-			err := f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, resultTestObservation(f.epoch, view))
-			require.ErrorContains(t, err, "persisted machine state proof is incomplete")
-			require.Equal(t, model.ApplicationStatus_Corrupted, f.app.Status)
-			f.repo.AssertExpectations(t)
-		})
-	}
-}

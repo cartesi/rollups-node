@@ -4,6 +4,8 @@
 package prt
 
 import (
+	"bytes"
+	"log/slog"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -21,12 +23,9 @@ func TestResultPublicationMakesProgressWithContinuousObserverLag(t *testing.T) {
 	f.s.txOptsFactory = ethutil.NewStaticTransactOptsFactory(&bind.TransactOpts{From: common.HexToAddress("0x777")})
 	epoch := checkpointEpoch(0, "0x100")
 	tournament := resultBoundaryTournament(f, epoch, *epoch.Commitment)
-	var stageWriteCoverage []uint64
-	f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, epoch.Index, uint64(100)).
-		Run(func(mock.Arguments) {
-			require.Equal(t, uint64(100), tournament.Snapshot.AsOfBlock, "publish the result window before its staged marker")
-			stageWriteCoverage = append(stageWriteCoverage, f.app.LastTournamentCheckBlock)
-		}).Return(nil).Once()
+	var logs bytes.Buffer
+	f.s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	epoch.HtifTohostDataBlock[16] = 31
 
 	for _, published := range []uint64{99, 100, 101} {
 		configured := published + 1
@@ -50,14 +49,15 @@ func TestResultPublicationMakesProgressWithContinuousObserverLag(t *testing.T) {
 		require.Equal(t, published, tournament.Snapshot.AsOfBlock)
 		require.Less(t, f.app.LastTournamentCheckBlock, configured, "the observer never catches the configured head")
 		require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
+		require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
+		require.Nil(t, epoch.StagedAtBlock)
+		records := prtIORRecords(t, &logs, stagedIORCondition)
 		if staged {
-			require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
-			require.Equal(t, new(uint64(100)), epoch.StagedAtBlock)
-			require.Equal(t, []uint64{100}, stageWriteCoverage, "record once at the next tick, then retain the marker")
+			require.Len(t, records, 1)
+			require.Equal(t, float64(100), records[0]["observation_block"])
+			require.Equal(t, float64(100), records[0]["staged_at_block"])
 		} else {
-			require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
-			require.Nil(t, epoch.StagedAtBlock)
-			require.Empty(t, stageWriteCoverage, "block 99 must not publish the stage from block 100")
+			require.Empty(t, records)
 		}
 	}
 	require.Nil(t, f.s.delivery.sender, "observation never needs a publication owner")

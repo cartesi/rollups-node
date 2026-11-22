@@ -111,11 +111,8 @@ func TestEqualTerminalWinnerRepeatsUntilForeclosure(t *testing.T) {
 	notice.warnedAt = time.Now().Add(-time.Minute)
 	f.d.protectionNotices[f.app.ID][key] = notice
 	f.app.ForecloseBlock = facts.Number
-	f.repo.On("HasUndrainedEpochsBeforeBlock", mock.Anything, f.app.ID, facts.Number).Return(false, nil).Once()
-	f.repo.On("HasUnreconciledClaimsBeforeBlock", mock.Anything, f.app.ID, facts.Number).Return(true, nil).Once()
-	f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{Status: model.NonTerminalEpochStatuses()},
-		repository.Pagination{}, false).Return([]*model.Epoch{f.epoch}, uint64(1), nil).Once()
-	f.repo.On("ForeclosePRTEpoch", mock.Anything, f.app.ID, f.epoch.Index, facts.Number).Return(nil).Once()
+	expectMarkForeclosed(f.repo.prtRepositoryMock, f.app, facts.Number, 1,
+		repository.ForeclosureResult{Ready: true, Block: facts.Number, Changed: 1}, nil)
 	require.NoError(t, f.d.observeApplication(t.Context(), f.app, facts))
 	require.Len(t, prtIORRecords(t, &logs, "stop_epoch_won"), 2)
 	require.NotContains(t, f.d.protectionNotices[f.app.ID], key)
@@ -140,7 +137,7 @@ func TestDivergedStopObserverReportsLaterStageAndAcceptance(t *testing.T) {
 	view.accept.DoAllSentriesAgreeWithStagedTournamentResult = true
 	f.snapshot(view)
 	for range 2 {
-		require.NoError(t, f.d.observeDivergedStopResult(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, facts))
+		require.NoError(t, f.d.observeCurrentStage(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, facts))
 		f.d.reportProtectionStops(t.Context(), f.app, nil, facts, deploymentCompatible, 0, nil)
 	}
 	stage := prtIORRecords(t, &logs, "stop_epoch_result_differs")
@@ -148,7 +145,9 @@ func TestDivergedStopObserverReportsLaterStageAndAcceptance(t *testing.T) {
 	require.EqualValues(t, 100, stage[0]["acceptance_observed_eligible_block"])
 
 	txHash := common.HexToHash("0x992")
-	f.epoch.ClaimTransactionHash = &txHash
+	f.epoch.AcceptedAtBlock = new(uint64(101))
+	f.epoch.AcceptedTransactionHash = &txHash
+	f.epoch.Status = model.EpochStatus_ClaimLost
 	receipt := &types.Receipt{Status: types.ReceiptStatusSuccessful, TxHash: txHash,
 		BlockNumber: big.NewInt(101), BlockHash: observerFacts(101).Hash}
 	raw := types.Log{Address: f.app.IConsensusAddress, TxHash: txHash, BlockNumber: 101, BlockHash: receipt.BlockHash}
@@ -158,8 +157,10 @@ func TestDivergedStopObserverReportsLaterStageAndAcceptance(t *testing.T) {
 	}, nil).Once()
 	client := f.d.client.(*ethClientMock)
 	client.On("TransactionReceipt", mock.Anything, txHash).Return(receipt, nil).Once()
+	f.repo.On("StorePRTChosenResult", mock.Anything, deploymentIdentity(f.app), int64(0), f.epoch.Index,
+		repository.EpochEvent{Block: 101, TransactionHash: txHash}, foreign, common.Hash{}).Return(nil).Once()
 	for range 2 {
-		require.NoError(t, f.d.observeDivergedStopResult(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, observerFacts(102)))
+		require.NoError(t, f.d.compareObservedEpoch(t.Context(), f.app, f.epoch, f.consensus, 0, 102, true))
 		f.d.reportProtectionStops(t.Context(), f.app, nil, facts, deploymentCompatible, 0, nil)
 	}
 	accept := prtIORRecords(t, &logs, "stop_epoch_false_result_accepted")
