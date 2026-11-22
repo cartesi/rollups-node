@@ -383,35 +383,29 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 	// Require an accepted manual yield before the next request.
 	manualResult, err := machine.readManualYieldHeader(ctx)
 	if err != nil {
-		machine.Close()
-		return nil, err
+		return nil, errors.Join(err, machine.Close())
 	}
 	switch manualResult.status {
 	case CompletionStatusAccepted:
 		return machine, nil
 	case CompletionStatusException:
-		machine.Close()
-		return nil, ErrException
+		return nil, errors.Join(ErrException, machine.Close())
 	case CompletionStatusRejected:
-		machine.Close()
-		return nil, ErrRejected
+		return nil, errors.Join(ErrRejected, machine.Close())
 	case CompletionStatusUnexpectedYield:
-		machine.Close()
-		return nil, ErrUnexpectedYield
+		return nil, errors.Join(ErrUnexpectedYield, machine.Close())
 	case CompletionStatusUnknown, CompletionStatusHalted, CompletionStatusOverflow:
-		machine.Close()
-		return nil, fmt.Errorf(
+		return nil, errors.Join(fmt.Errorf(
 			"invalid initial completion status %d: %w",
 			manualResult.status,
 			ErrMachineInternal,
-		)
+		), machine.Close())
 	default:
-		machine.Close()
-		return nil, fmt.Errorf(
+		return nil, errors.Join(fmt.Errorf(
 			"unsupported initial completion status %d: %w",
 			manualResult.status,
 			ErrMachineInternal,
-		)
+		), machine.Close())
 	}
 }
 
