@@ -234,10 +234,6 @@ func (s *Service) finalizeEpoch(ctx context.Context, app *Application, epoch *Ep
 			return s.corruptSnapshot(ctx, app, machine, epoch.Index, boundary.Position, err)
 		}
 		switch {
-		case errors.Is(err, repository.ErrEpochForeclosed):
-			s.Logger.Info("Epoch was foreclosed before state-proof publication; discarding obsolete publication",
-				"application", app.Name, "epoch_index", epoch.Index)
-			return endedPass{err}
 		case errors.Is(err, repository.ErrApplicationRemoved):
 			s.Logger.Info("Application was removed before state-proof publication; discarding obsolete publication",
 				"application", app.Name, "epoch_index", epoch.Index)

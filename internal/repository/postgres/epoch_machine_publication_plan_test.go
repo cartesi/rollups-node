@@ -65,23 +65,19 @@ func TestMachinePublicationGateWithSharedEpochBacklogs(t *testing.T) {
 	for _, app := range []*model.Application{published, terminal, closed} {
 		require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 400000, repotest.UniqueHash(), 400000))
 	}
-	_, err := r.db.Exec(t.Context(), `INSERT INTO epoch(application_id,index,virtual_index,
+	for _, app := range []*model.Application{published, terminal} {
+		_, err := r.db.Exec(t.Context(), `INSERT INTO epoch(application_id,index,virtual_index,
  first_block,last_block,input_index_lower_bound,input_index_upper_bound,machine_hash,tx_buffer_data_block,
- tx_buffer_proof,iflags_y_data_block,iflags_y_proof,htif_tohost_data_block,htif_tohost_proof,status)
- SELECT application_id,i,i,i*10,i*10+9,i,i+1,machine_hash,tx_buffer_data_block,tx_buffer_proof,
- iflags_y_data_block,iflags_y_proof,htif_tohost_data_block,htif_tohost_proof,'INPUTS_PROCESSED'
- FROM epoch CROSS JOIN generate_series(100,20099) i WHERE application_id=$1 AND index=4`, published.ID)
-	require.NoError(t, err)
-	for _, app := range []*model.Application{terminal, closed} {
-		status := model.EpochStatus_ClaimForeclosed
-		if app == closed {
-			status = model.EpochStatus_Closed
-		}
-		_, err = r.db.Exec(t.Context(), `INSERT INTO epoch(application_id,index,virtual_index,
- first_block,last_block,input_index_lower_bound,input_index_upper_bound,status)
- SELECT $1,i,i,i*10,i*10+9,i,i+1,$2::"EpochStatus" FROM generate_series(100,20099) i`, app.ID, status.String())
+ tx_buffer_proof,iflags_y_data_block,iflags_y_proof,htif_tohost_data_block,htif_tohost_proof,status,foreclosed)
+ SELECT $1,i,i,i*10,i*10+9,i,i+1,machine_hash,tx_buffer_data_block,tx_buffer_proof,
+ iflags_y_data_block,iflags_y_proof,htif_tohost_data_block,htif_tohost_proof,'INPUTS_PROCESSED',$2
+ FROM epoch CROSS JOIN generate_series(100,20099) i WHERE application_id=$3 AND index=4`, app.ID, app == terminal, published.ID)
 		require.NoError(t, err)
 	}
+	_, err := r.db.Exec(t.Context(), `INSERT INTO epoch(application_id,index,virtual_index,
+ first_block,last_block,input_index_lower_bound,input_index_upper_bound,status)
+ SELECT $1,i,i,i*10,i*10+9,i,i+1,'CLOSED' FROM generate_series(100,20099) i`, closed.ID)
+	require.NoError(t, err)
 	// A caught-up A/Q layout can retain one OPEN epoch at the foreclosure
 	// boundary. It must not force a walk over all earlier durable IP rows.
 	_, err = r.db.Exec(t.Context(), `INSERT INTO epoch(application_id,index,virtual_index,
@@ -91,8 +87,8 @@ func TestMachinePublicationGateWithSharedEpochBacklogs(t *testing.T) {
 	for range 100 {
 		peer := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
 		_, err = r.db.Exec(t.Context(), `INSERT INTO epoch(application_id,index,virtual_index,
- first_block,last_block,input_index_lower_bound,input_index_upper_bound,status)
- SELECT $1,i,i,i*10,i*10+9,i,i+1,'CLAIM_FORECLOSED' FROM generate_series(0,99) i`, peer.ID)
+ first_block,last_block,input_index_lower_bound,input_index_upper_bound,status,foreclosed)
+ SELECT $1,i,i,i*10,i*10+9,i,i+1,'OPEN',true FROM generate_series(0,99) i`, peer.ID)
 		require.NoError(t, err)
 	}
 	_, err = r.db.Exec(t.Context(), "ANALYZE epoch; ANALYZE application")

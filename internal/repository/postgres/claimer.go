@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/go-jet/jet/v2/postgres"
 	"github.com/jackc/pgx/v5"
 
@@ -19,432 +18,10 @@ import (
 	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/table"
 )
 
-func (r *PostgresRepository) UpdateEpochWithSubmittedClaim(
-	ctx context.Context,
-	applicationID int64,
-	index uint64,
-	transactionHash common.Hash,
-) error {
-	ctx, cancel := beginDatabaseOperation(ctx)
-	defer cancel()
-
-	updStmt := table.Epoch.
-		UPDATE(
-			table.Epoch.ClaimTransactionHash,
-			table.Epoch.Status,
-		).
-		SET(
-			transactionHash,
-			postgres.NewEnumValue(model.EpochStatus_ClaimSubmitted.String()),
-		).
-		FROM(
-			table.Application,
-		).
-		WHERE(
-			table.Epoch.ApplicationID.EQ(postgres.Int64(applicationID)).
-				AND(table.Epoch.Index.EQ(uint64Expr(index))).
-				AND(table.Epoch.Status.EQ(postgres.NewEnumValue(model.EpochStatus_ClaimComputed.String()))),
-		)
-
-	sqlStr, args := updStmt.Sql()
-	cmd, err := r.db.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return fmt.Errorf("executing update for submitted claim (app=%d, index=%d): %w", applicationID, index, err)
-	}
-	if cmd.RowsAffected() == 0 {
-		return repository.ErrNoUpdate
-	}
-	return nil
-}
-
-// RefreshClaimObservation corrects same-content re-inclusion metadata without
-// rolling claim progress back or replacing a concurrent observation.
-func (r *PostgresRepository) RefreshClaimObservation(
-	ctx context.Context, expected *model.Epoch, transactionHash *common.Hash, stagedAtBlock *uint64,
-) error {
-	ctx, cancel := beginDatabaseOperation(ctx)
-	defer cancel()
-
-	if expected == nil || expected.MachineHash == nil || expected.TxBufferDataBlock == nil ||
-		(expected.Status != model.EpochStatus_ClaimSubmitted && expected.Status != model.EpochStatus_ClaimStaged) ||
-		(expected.Status == model.EpochStatus_ClaimStaged && stagedAtBlock == nil) ||
-		(transactionHash != nil && *transactionHash == (common.Hash{})) {
-		return fmt.Errorf("claim observation refresh requires an identified submitted or staged claim")
-	}
-	status := enum.EpochStatus.ClaimSubmitted
-	if expected.Status == model.EpochStatus_ClaimStaged {
-		status = enum.EpochStatus.ClaimStaged
-	}
-	conditions := []postgres.BoolExpression{
-		table.Epoch.ApplicationID.EQ(postgres.Int64(expected.ApplicationID)),
-		table.Epoch.Index.EQ(uint64Expr(expected.Index)),
-		table.Epoch.Status.EQ(status),
-		table.Epoch.LastBlock.EQ(uint64Expr(expected.LastBlock)),
-		table.Epoch.MachineHash.EQ(postgres.Bytea(expected.MachineHash.Bytes())),
-		table.Epoch.TxBufferDataBlock.EQ(postgres.Bytea(expected.TxBufferDataBlock.Bytes())),
-		table.Application.ID.EQ(table.Epoch.ApplicationID),
-		table.Application.ConsensusType.IN(enum.Consensus.Authority, enum.Consensus.Quorum),
-	}
-	if expected.ClaimTransactionHash == nil {
-		conditions = append(conditions, table.Epoch.ClaimTransactionHash.IS_NULL())
-	} else {
-		conditions = append(conditions, table.Epoch.ClaimTransactionHash.EQ(postgres.Bytea(expected.ClaimTransactionHash.Bytes())))
-	}
-	if expected.StagedAtBlock == nil {
-		conditions = append(conditions, table.Epoch.StagedAtBlock.IS_NULL())
-	} else {
-		conditions = append(conditions, table.Epoch.StagedAtBlock.EQ(uint64Expr(*expected.StagedAtBlock)))
-	}
-	stmt := table.Epoch.UPDATE(table.Epoch.ClaimTransactionHash).SET(hashToBytes(transactionHash)).
-		FROM(table.Application).WHERE(postgres.AND(conditions...))
-	if stagedAtBlock != nil {
-		stmt = table.Epoch.UPDATE(table.Epoch.ClaimTransactionHash, table.Epoch.StagedAtBlock).
-			SET(hashToBytes(transactionHash), uint64Expr(*stagedAtBlock)).FROM(table.Application).WHERE(postgres.AND(conditions...))
-	}
-	query, args := stmt.Sql()
-	command, err := r.db.Exec(ctx, query, args...)
-	if err != nil {
-		return fmt.Errorf("refreshing claim observation (app=%d, index=%d): %w", expected.ApplicationID, expected.Index, err)
-	}
-	if command.RowsAffected() == 0 {
-		return repository.ErrNoUpdate
-	}
-	return nil
-}
-
-// UpdateEpochWithAcceptedClaim transitions an epoch to CLAIM_ACCEPTED. The
-// source state may be CLAIM_SUBMITTED, CLAIM_STAGED, or CLAIM_COMPUTED — the
-// trigger enforces validity per the v3 state machine:
-//
-//   - CLAIM_STAGED → CLAIM_ACCEPTED is the normal v3 path after the staging
-//     period elapses and the consensus accepts the staged result.
-//   - CLAIM_COMPUTED → CLAIM_ACCEPTED is the deep reader-mode catch-up path,
-//     including a PRT node that first observes an already accepted result.
-//   - CLAIM_SUBMITTED → CLAIM_ACCEPTED is permitted by the trigger but not
-//     reached by the v3 happy path. Kept for resilience.
-//
-// staged_at_block is intentionally left untouched: it is a permanent fact
-// (the chain block at which staging happened), kept across the transition
-// to ACCEPTED for audit/forensics — same convention as
-// claim_transaction_hash. The relaxed staged_requires_block CHECK permits
-// this.
-//
-// txHash is optional:
-//   - When non-nil, claim_transaction_hash is set to the supplied value.
-//     This is the catch-up path: an epoch coming directly from
-//     CLAIM_COMPUTED never went through CLAIM_SUBMITTED, so the column was
-//     never populated. Callers that observed the ClaimAccepted event pass
-//     the event's tx hash here for forensic continuity.
-//   - When nil, claim_transaction_hash is left untouched. This is the
-//     normal-flow path: the column was set during the CLAIM_SUBMITTED
-//     transition and carries through the rest of the FSM.
-func (r *PostgresRepository) UpdateEpochWithAcceptedClaim(
-	ctx context.Context,
-	applicationID int64,
-	index uint64,
-	txHash *common.Hash,
-) error {
-	ctx, cancel := beginDatabaseOperation(ctx)
-	defer cancel()
-
-	whereClause := table.Epoch.ApplicationID.EQ(postgres.Int64(applicationID)).
-		AND(table.Epoch.Index.EQ(uint64Expr(index))).
-		AND(table.Epoch.Status.IN(
-			postgres.NewEnumValue(model.EpochStatus_ClaimSubmitted.String()),
-			postgres.NewEnumValue(model.EpochStatus_ClaimStaged.String()),
-			postgres.NewEnumValue(model.EpochStatus_ClaimComputed.String()),
-		))
-
-	var updStmt postgres.UpdateStatement
-	if txHash == nil {
-		updStmt = table.Epoch.
-			UPDATE(table.Epoch.Status).
-			SET(postgres.NewEnumValue(model.EpochStatus_ClaimAccepted.String())).
-			FROM(table.Application).
-			WHERE(whereClause)
-	} else {
-		updStmt = table.Epoch.
-			UPDATE(table.Epoch.Status, table.Epoch.ClaimTransactionHash).
-			SET(postgres.NewEnumValue(model.EpochStatus_ClaimAccepted.String()), *txHash).
-			FROM(table.Application).
-			WHERE(whereClause)
-	}
-
-	sqlStr, args := updStmt.Sql()
-	cmd, err := r.db.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return fmt.Errorf("executing update for accepted claim (app=%d, index=%d): %w", applicationID, index, err)
-	}
-	if cmd.RowsAffected() == 0 {
-		return repository.ErrNoUpdate
-	}
-	return nil
-}
-
-// UpdateEpochWithForeclosedClaim is the Authority/Quorum claimer's foreclosure
-// writer. It changes a non-terminal claim to CLAIM_FORECLOSED after application
-// foreclosure makes submission impossible. Earlier states retain the drain and
-// pending-validation guards; CLAIM_* observations remain reconcilable under
-// every health status. PRT uses ForeclosePRTEpoch or ForecloseDeploymentEpoch.
-func (r *PostgresRepository) UpdateEpochWithForeclosedClaim(
-	ctx context.Context,
-	applicationID int64,
-	index uint64,
-) error {
-	ctx, cancel := beginDatabaseOperation(ctx)
-	defer cancel()
-
-	updStmt := table.Epoch.
-		UPDATE(table.Epoch.Status).
-		SET(postgres.NewEnumValue(model.EpochStatus_ClaimForeclosed.String())).
-		FROM(table.Application).
-		WHERE(
-			table.Epoch.ApplicationID.EQ(postgres.Int64(applicationID)).
-				AND(table.Epoch.Index.EQ(uint64Expr(index))).
-				AND(table.Epoch.Status.IN(nonTerminalEpochStatusExpressions...)).
-				AND(table.Application.ID.EQ(table.Epoch.ApplicationID)).
-				AND(table.Application.ForecloseBlock.GT(uint64Expr(0))).
-				AND(table.Epoch.Status.IN(enum.EpochStatus.ClaimComputed, enum.EpochStatus.ClaimSubmitted, enum.EpochStatus.ClaimStaged).
-					OR(table.Application.Enabled.EQ(postgres.Bool(true)).
-						AND(table.Application.Status.IN(
-							append([]postgres.Expression{enum.ApplicationStatus.Ok}, executionStopStatusExpressions...)...)).
-						AND(table.Epoch.LastBlock.GT_EQ(table.Application.ForecloseBlock).
-							OR(table.Epoch.Status.NOT_EQ(enum.EpochStatus.InputsProcessed).
-								AND(table.Application.Status.EQ(enum.ApplicationStatus.Ok).
-									OR(table.Epoch.Index.LT(table.Application.ProblemEpochIndex))))))),
-		)
-
-	sqlStr, args := updStmt.Sql()
-	cmd, err := r.db.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return fmt.Errorf("executing update for foreclosed claim (app=%d, index=%d): %w", applicationID, index, err)
-	}
-	if cmd.RowsAffected() == 0 {
-		return repository.ErrNoUpdate
-	}
-	return nil
-}
-
-// RejectEpochAndSetApplicationDiverged atomically records that the local claim
-// lost the applicable consensus/dispute process. Quorum rejection is only a
-// normal outcome before the local claim has staged; once CLAIM_STAGED is
-// recorded, a different staged or accepted claim for the same epoch would
-// violate the contract's single-staged claim invariant.
-//
-// Losing consensus does not prove local storage corruption. Record DIVERGED
-// even under an execution stop so earlier publication cannot reopen; keep
-// the first integrity diagnosis. The halt does not depend on an epoch rejection
-// matching a row. The returned flags identify the writes that committed.
-func (r *PostgresRepository) RejectEpochAndSetApplicationDiverged(
-	ctx context.Context,
-	applicationID int64,
-	index uint64,
-	reason string,
-) (repository.RejectEpochAndDivergeResult, error) {
-	ctx, cancel := beginDatabaseOperation(ctx)
-	defer cancel()
-
-	var result repository.RejectEpochAndDivergeResult
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return result, fmt.Errorf("beginning transaction for rejected claim update: %w", err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-
-	// Take the shared aggregate lock before updating the epoch. SELECT FOR NO KEY
-	// UPDATE reads the current status without changing the application row, but
-	// its transaction-scoped row lock conflicts with concurrent application
-	// updates. Matching StoreAdvanceResult and CreateEpochsAndInputs' Application
-	// -> child-row order prevents an Epoch -> Application deadlock cycle.
-	//
-	// Commit or rollback releases the lock. PostgreSQL also aborts the
-	// transaction after detecting a lost node connection, and crash recovery
-	// discards it after a database restart. Detection can be delayed by a network
-	// failure, but the lock is not persisted independently of the transaction.
-	lockAppStmt := table.Application.
-		SELECT(table.Application.Status).
-		WHERE(table.Application.ID.EQ(postgres.Int64(applicationID))).
-		FOR(postgres.NO_KEY_UPDATE())
-	lockAppSQL, lockAppArgs := lockAppStmt.Sql()
-	var applicationStatus model.ApplicationStatus
-	if err := tx.QueryRow(ctx, lockAppSQL, lockAppArgs...).Scan(&applicationStatus); errors.Is(err, pgx.ErrNoRows) {
-		return result, repository.ErrNotFound
-	} else if err != nil {
-		return result, fmt.Errorf("locking application for rejected claim update (app=%d, index=%d): %w", applicationID, index, err)
-	}
-
-	rejectStmt := table.Epoch.
-		UPDATE(table.Epoch.Status).
-		SET(postgres.NewEnumValue(model.EpochStatus_ClaimRejected.String())).
-		WHERE(
-			table.Epoch.ApplicationID.EQ(postgres.Int64(applicationID)).
-				AND(table.Epoch.Index.EQ(uint64Expr(index))).
-				AND(table.Epoch.Status.IN(
-					postgres.NewEnumValue(model.EpochStatus_ClaimComputed.String()),
-					postgres.NewEnumValue(model.EpochStatus_ClaimSubmitted.String()),
-				)),
-		)
-
-	// The epoch reject is best-effort: an epoch outside CLAIM_COMPUTED/
-	// CLAIM_SUBMITTED is left untouched. For a non-terminal application, the
-	// DIVERGED transition below is independent of whether this update matched.
-	sqlStr, args := rejectStmt.Sql()
-	rejectCmd, err := tx.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return result, fmt.Errorf("executing rejected claim update (app=%d, index=%d): %w", applicationID, index, err)
-	}
-	result.EpochRejected = rejectCmd.RowsAffected() == 1
-
-	// Preserve the first integrity stop. A genuine mismatch after an execution stop must
-	// become durable so the next tick cannot reopen earlier publication.
-	if applicationStatus != model.ApplicationStatus_Diverged && applicationStatus != model.ApplicationStatus_Corrupted {
-		appStmt := table.Application.
-			UPDATE(
-				table.Application.Status,
-				table.Application.Reason,
-			).
-			SET(
-				model.ApplicationStatus_Diverged,
-				&reason,
-			).
-			WHERE(table.Application.ID.EQ(postgres.Int64(applicationID)))
-
-		sqlStr, args = appStmt.Sql()
-		cmd, err := tx.Exec(ctx, sqlStr, args...)
-		if err != nil {
-			return repository.RejectEpochAndDivergeResult{}, fmt.Errorf(
-				"executing diverged application update (app=%d, index=%d): %w",
-				applicationID, index, err)
-		}
-		if cmd.RowsAffected() == 0 {
-			return repository.RejectEpochAndDivergeResult{}, repository.ErrNotFound
-		}
-		result.ApplicationDiverged = true
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return repository.RejectEpochAndDivergeResult{}, fmt.Errorf(
-			"committing rejected claim update (app=%d, index=%d): %w",
-			applicationID, index, err)
-	}
-	return result, nil
-}
-
-// UpdateEpochToStaged transitions an epoch from CLAIM_SUBMITTED to
-// CLAIM_STAGED, recording the on-chain staging block.
-func (r *PostgresRepository) UpdateEpochToStaged(
-	ctx context.Context,
-	applicationID int64,
-	index uint64,
-	stagedAtBlock uint64,
-) error {
-	ctx, cancel := beginDatabaseOperation(ctx)
-	defer cancel()
-
-	updStmt := table.Epoch.
-		UPDATE(
-			table.Epoch.Status,
-			table.Epoch.StagedAtBlock,
-		).
-		SET(
-			postgres.NewEnumValue(model.EpochStatus_ClaimStaged.String()),
-			uint64Expr(stagedAtBlock),
-		).
-		FROM(
-			table.Application,
-		).
-		WHERE(
-			table.Epoch.ApplicationID.EQ(postgres.Int64(applicationID)).
-				AND(table.Epoch.Index.EQ(uint64Expr(index))).
-				AND(table.Epoch.Status.EQ(
-					postgres.NewEnumValue(model.EpochStatus_ClaimSubmitted.String()))),
-		)
-
-	sqlStr, args := updStmt.Sql()
-	cmd, err := r.db.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return fmt.Errorf("executing update to staged (app=%d, index=%d): %w", applicationID, index, err)
-	}
-	if cmd.RowsAffected() == 0 {
-		return repository.ErrNoUpdate
-	}
-	return nil
-}
-
-// UpdateEpochStagingBlock records same-content re-inclusion without replacing
-// an accepted epoch or a staging observation committed by another writer.
-func (r *PostgresRepository) UpdateEpochStagingBlock(
-	ctx context.Context, applicationID int64, index, expectedOldBlock, newBlock uint64,
-) error {
-	ctx, cancel := beginDatabaseOperation(ctx)
-	defer cancel()
-
-	stmt := table.Epoch.UPDATE(table.Epoch.StagedAtBlock).SET(uint64Expr(newBlock)).FROM(table.Application).WHERE(
-		table.Epoch.ApplicationID.EQ(postgres.Int64(applicationID)).
-			AND(table.Epoch.Index.EQ(uint64Expr(index))).
-			AND(table.Epoch.Status.EQ(enum.EpochStatus.ClaimStaged)).
-			AND(table.Epoch.StagedAtBlock.EQ(uint64Expr(expectedOldBlock))).
-			AND(table.Application.ID.EQ(table.Epoch.ApplicationID)).
-			AND(table.Application.ConsensusType.EQ(enum.Consensus.Prt)))
-	query, args := stmt.Sql()
-	command, err := r.db.Exec(ctx, query, args...)
-	if err != nil {
-		return fmt.Errorf("refreshing epoch staging block (app=%d, index=%d): %w", applicationID, index, err)
-	}
-	if command.RowsAffected() == 0 {
-		return repository.ErrNoUpdate
-	}
-	return nil
-}
-
-// UpdateEpochReconciledStaged transitions an epoch from CLAIM_COMPUTED to
-// CLAIM_STAGED without setting a claim_transaction_hash. Used by the
-// chain reconciliation path when the chain has already staged the local
-// result. Authority/Quorum and PRT can use this path after a restart or in
-// reader mode.
-func (r *PostgresRepository) UpdateEpochReconciledStaged(
-	ctx context.Context,
-	applicationID int64,
-	index uint64,
-	stagedAtBlock uint64,
-) error {
-	ctx, cancel := beginDatabaseOperation(ctx)
-	defer cancel()
-
-	updStmt := table.Epoch.
-		UPDATE(
-			table.Epoch.Status,
-			table.Epoch.StagedAtBlock,
-		).
-		SET(
-			postgres.NewEnumValue(model.EpochStatus_ClaimStaged.String()),
-			uint64Expr(stagedAtBlock),
-		).
-		FROM(
-			table.Application,
-		).
-		WHERE(
-			table.Epoch.ApplicationID.EQ(postgres.Int64(applicationID)).
-				AND(table.Epoch.Index.EQ(uint64Expr(index))).
-				AND(table.Epoch.Status.EQ(
-					postgres.NewEnumValue(model.EpochStatus_ClaimComputed.String()))),
-		)
-
-	sqlStr, args := updStmt.Sql()
-	cmd, err := r.db.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return fmt.Errorf("executing reconciled-staged update (app=%d, index=%d): %w", applicationID, index, err)
-	}
-	if cmd.RowsAffected() == 0 {
-		return repository.ErrNoUpdate
-	}
-	return nil
-}
-
 // selectClaimsPage visits one next application, then reads its oldest row plus
 // a resumed later window. A busy app cannot keep the next app off the next pass.
 func (r *PostgresRepository) selectClaimsPage(
-	ctx context.Context, cursor repository.ClaimCursor, limit uint64, status model.EpochStatus,
+	ctx context.Context, cursor repository.ClaimCursor, limit uint64, condition postgres.BoolExpression,
 ) (repository.ClaimPage, error) {
 	ctx, cancel := beginDatabaseOperation(ctx)
 	defer cancel()
@@ -456,12 +33,12 @@ func (r *PostgresRepository) selectClaimsPage(
 		ConsensusTypes: []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum}}
 	// Rotate over applications with work in this source. Observers keep every
 	// health status; publisher cursors exclude applications that cannot send.
-	next, err := r.nextClaimApplication(ctx, cursor.AfterApplicationID, status, cursor.PublishableOnly)
+	next, err := r.nextClaimApplication(ctx, cursor.AfterApplicationID, condition, cursor.PublishableOnly)
 	if err != nil {
 		return repository.ClaimPage{}, err
 	}
 	if next == 0 && cursor.AfterApplicationID != 0 {
-		next, err = r.nextClaimApplication(ctx, 0, status, cursor.PublishableOnly)
+		next, err = r.nextClaimApplication(ctx, 0, condition, cursor.PublishableOnly)
 		if err != nil {
 			return repository.ClaimPage{}, err
 		}
@@ -481,7 +58,7 @@ func (r *PostgresRepository) selectClaimsPage(
 		return page, err
 	}
 	defer rollbackDeliveryTx(tx)
-	oldest, err := claimWindowRows(ctx, tx, app.ID, status, nil, 1, cursor.PublishableOnly)
+	oldest, err := claimWindowRows(ctx, tx, app.ID, condition, nil, 1, cursor.PublishableOnly)
 	if err != nil {
 		return page, err
 	}
@@ -493,7 +70,7 @@ func (r *PostgresRepository) selectClaimsPage(
 	if saved, ok := cursor.Epochs[app.ID]; ok && saved > after {
 		after = saved
 	}
-	later, err := claimWindowRows(ctx, tx, app.ID, status, &after, int64(limit), cursor.PublishableOnly)
+	later, err := claimWindowRows(ctx, tx, app.ID, condition, &after, int64(limit), cursor.PublishableOnly)
 	if err != nil {
 		return repository.ClaimPage{}, err
 	}
@@ -508,11 +85,11 @@ func (r *PostgresRepository) selectClaimsPage(
 }
 
 func (r *PostgresRepository) nextClaimApplication(
-	ctx context.Context, after int64, status model.EpochStatus, publishableOnly bool,
+	ctx context.Context, after int64, condition postgres.BoolExpression, publishableOnly bool,
 ) (int64, error) {
 	pendingConditions := []postgres.BoolExpression{
 		table.Epoch.ApplicationID.EQ(table.Application.ID),
-		table.Epoch.Status.EQ(postgres.NewEnumValue(status.String())),
+		condition,
 	}
 	if publishableOnly {
 		pendingConditions = append(pendingConditions, claimPublicationCondition())
@@ -552,10 +129,10 @@ func claimPublicationCondition() postgres.BoolExpression {
 }
 
 func claimWindowRows(
-	ctx context.Context, tx pgx.Tx, appID int64, status model.EpochStatus, after *uint64, limit int64, publishableOnly bool,
+	ctx context.Context, tx pgx.Tx, appID int64, condition postgres.BoolExpression, after *uint64, limit int64, publishableOnly bool,
 ) ([]*model.Epoch, error) {
 	conditions := []postgres.BoolExpression{table.Epoch.ApplicationID.EQ(postgres.Int64(appID)),
-		table.Epoch.Status.EQ(postgres.NewEnumValue(status.String()))}
+		condition}
 	if after != nil {
 		conditions = append(conditions, table.Epoch.Index.GT(uint64Expr(*after)))
 	}
@@ -567,7 +144,7 @@ func claimWindowRows(
 		table.Epoch.MachineHash, table.Epoch.TxBufferDataBlock, table.Epoch.CalculatedOutputsRoot, table.Epoch.TxBufferProof,
 		table.Epoch.MachineStopped,
 		table.Epoch.IflagsYDataBlock, table.Epoch.IflagsYProof, table.Epoch.HtifTohostDataBlock,
-		table.Epoch.HtifTohostProof, table.Epoch.ClaimTransactionHash, table.Epoch.Status,
+		table.Epoch.HtifTohostProof, table.Epoch.Status, table.Epoch.Foreclosed, table.Epoch.AcceptedAtBlock,
 		table.Epoch.StagedAtBlock, table.Epoch.VirtualIndex, table.Epoch.CreatedAt, table.Epoch.UpdatedAt).
 		WHERE(postgres.AND(conditions...)).ORDER_BY(table.Epoch.Index.ASC()).LIMIT(limit)
 	query, args := stmt.Sql()
@@ -583,7 +160,7 @@ func claimWindowRows(
 			&epoch.MachineHash, &epoch.TxBufferDataBlock, &epoch.CalculatedOutputsRoot, &epoch.TxBufferProof,
 			&epoch.MachineStopped,
 			&epoch.IflagsYDataBlock, &epoch.IflagsYProof, &epoch.HtifTohostDataBlock, &epoch.HtifTohostProof,
-			&epoch.ClaimTransactionHash, &epoch.Status, &epoch.StagedAtBlock, &epoch.VirtualIndex,
+			&epoch.Status, &epoch.Foreclosed, &epoch.AcceptedAtBlock, &epoch.StagedAtBlock, &epoch.VirtualIndex,
 			&epoch.CreatedAt, &epoch.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -592,20 +169,58 @@ func claimWindowRows(
 	return result, rows.Err()
 }
 
-func (r *PostgresRepository) SelectClaimsToSubmitPage(
+func (r *PostgresRepository) SelectClaimsToPublishPage(
 	ctx context.Context, cursor repository.ClaimCursor, limit uint64,
 ) (repository.ClaimPage, error) {
-	return r.selectClaimsPage(ctx, cursor, limit, model.EpochStatus_ClaimComputed)
+	cursor.PublishableOnly = true
+	condition := table.Epoch.CalculatedOutputsRoot.IS_NOT_NULL().
+		AND(table.Epoch.AcceptedAtBlock.IS_NULL()).
+		AND(postgres.NOT(table.Epoch.Foreclosed)).
+		AND(postgres.RawBool("epoch.status <> 'CLAIM_LOST'"))
+	return r.selectClaimsPage(ctx, cursor, limit, condition)
 }
 
-func (r *PostgresRepository) SelectClaimsToStagePage(
+func (r *PostgresRepository) SelectQuorumSubmissionsPage(
 	ctx context.Context, cursor repository.ClaimCursor, limit uint64,
 ) (repository.ClaimPage, error) {
-	return r.selectClaimsPage(ctx, cursor, limit, model.EpochStatus_ClaimSubmitted)
+	quorum := table.Application.SELECT(table.Application.ID).
+		WHERE(table.Application.ID.EQ(table.Epoch.ApplicationID).
+			AND(table.Application.ConsensusType.EQ(enum.Consensus.Quorum)))
+		// A crash can leave the first equal vote committed before its status.
+	awaitingVote := table.Epoch.Status.EQ(enum.EpochStatus.ClaimLost).AND(table.Epoch.SubmittedAtBlock.IS_NULL())
+	condition := table.Epoch.CalculatedOutputsRoot.IS_NOT_NULL().
+		AND(table.Epoch.Status.EQ(enum.EpochStatus.ClaimComputed).OR(awaitingVote)).
+		AND(postgres.EXISTS(quorum))
+	return r.selectClaimsPage(ctx, cursor, limit, condition)
 }
 
-func (r *PostgresRepository) SelectClaimsToAcceptPage(
-	ctx context.Context, cursor repository.ClaimCursor, limit uint64,
+func (r *PostgresRepository) SelectClaimDiagnosticsPage(
+	ctx context.Context, cursor repository.ClaimCursor, limit uint64, provisional bool,
 ) (repository.ClaimPage, error) {
-	return r.selectClaimsPage(ctx, cursor, limit, model.EpochStatus_ClaimStaged)
+	settled, matches := epochOutputsRootExpressions()
+	different := postgres.NOT(matches)
+	condition := different.AND(settled)
+	if provisional {
+		openStage := table.Epoch.StagedAtBlock.IS_NOT_NULL().AND(table.Epoch.AcceptedAtBlock.IS_NULL())
+		// Match the partial index predicate in this disjunction. A stage can
+		// need a refresh before the local result is computed.
+		condition = different.OR(openStage).AND(settled.OR(openStage))
+	}
+	return r.selectClaimsPage(ctx, cursor, limit, condition)
+}
+
+func (r *PostgresRepository) ReadCoveringClaimAcceptance(
+	ctx context.Context, appID int64, from, head uint64,
+) (*repository.CoveringClaimAcceptance, error) {
+	ctx, cancel := beginDatabaseOperation(ctx)
+	defer cancel()
+	var found repository.CoveringClaimAcceptance
+	err := r.db.QueryRow(ctx, `SELECT last_block, accepted_at_block, accepted_transaction_hash FROM epoch
+        WHERE application_id=$1 AND last_block >= $2::text::uint64 AND accepted_at_block <= $3::text::uint64
+        ORDER BY accepted_at_block,index LIMIT 1`, appID, unsignedText(from), unsignedText(head)).
+		Scan(&found.WindowEnd, &found.Block, &found.TransactionHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &found, err
 }

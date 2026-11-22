@@ -87,28 +87,19 @@ func TestSyntheticClaimWriterBoundary(t *testing.T) {
 	}
 }
 
-func TestSyntheticDeploymentDrainTerminalSuffix(t *testing.T) {
-	for _, suffix := range []bool{false, true} {
-		name := "earlier prefix stays protected"
-		if suffix {
-			name = "terminal cutoff keeps sealed producer"
-		}
-		t.Run(name, func(t *testing.T) {
-			r, app, epoch, request := deploymentDrainFixture(t, false)
-			cutoff := epoch.Index
-			if !suffix {
-				cutoff++
-			}
-			setSyntheticExecutionBoundary(t, r, app.ID, cutoff)
-			before, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
-			require.NoError(t, err)
-			err = r.ForecloseDeploymentEpoch(t.Context(), request)
-			require.ErrorIs(t, err, repository.ErrNoUpdate)
-			after, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
-			require.NoError(t, err)
-			require.Equal(t, before, after)
-			require.False(t, claimValidated(t, r, app.ID, epoch.Index))
-		})
+func TestSyntheticForeclosureFlagsHealthyPrefixAndStoppedSuffix(t *testing.T) {
+	for _, cutoff := range []uint64{0, 1} {
+		r, app, epoch, request := deploymentDrainFixture(t, false)
+		setSyntheticExecutionBoundary(t, r, app.ID, cutoff)
+		result, err := r.MarkForeclosedEpochs(t.Context(), request)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, result.Changed)
+		after, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
+		require.NoError(t, err)
+		expected := *epoch
+		expected.Foreclosed, expected.UpdatedAt = true, after.UpdatedAt
+		require.Equal(t, expected, *after)
+		require.False(t, claimValidated(t, r, app.ID, epoch.Index))
 	}
 
 }

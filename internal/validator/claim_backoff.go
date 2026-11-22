@@ -70,6 +70,6 @@ func (s *Service) failedClaim(key claimRetryKey, address string, cause error) er
 // A cancellation branch must not hide an independent operational failure.
 func claimFailureNeedsBackoff(err error) bool {
 	var recorded *claimStatusRecorded
-	return err != nil && !errors.As(err, &recorded) && !errors.Is(err, repository.ErrEpochForeclosed) &&
+	return err != nil && !errors.As(err, &recorded) && !errors.Is(err, repository.ErrApplicationNotRunnable) &&
 		!errutil.IsOnlyCancellation(err)
 }

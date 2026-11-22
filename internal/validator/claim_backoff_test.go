@@ -351,8 +351,8 @@ func TestClaimBackoffExemptionsPreserveExistingRetries(t *testing.T) {
 				case claimForeclosedExemption:
 					repo.store = func(_ context.Context, k claimRetryKey) error {
 						if k == key {
-							repo.epoch(k).Status = model.EpochStatus_ClaimForeclosed
-							return fmt.Errorf("late: %w", repository.ErrEpochForeclosed)
+							repo.epoch(k).Foreclosed = true
+							return fmt.Errorf("late: %w", repository.ErrApplicationNotRunnable)
 						}
 						return nil
 					}

@@ -161,26 +161,6 @@ func TestCalculatedOutputsRootRequiresValidatedEpoch(t *testing.T) {
 	}
 }
 
-func TestCalculatedOutputsRootValidationFlagCannotClear(t *testing.T) {
-	r := newEpochPublicationRepository(t).(*PostgresRepository)
-	app, epoch, proof := machinePublicationEpoch(t, r, false)
-	epoch.CalculatedOutputsRoot = new(common.Hash{})
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
-		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
-	require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
-	before, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
-	require.NoError(t, err)
-	require.True(t, claimValidated(t, r, app.ID, epoch.Index), "zero is a present computed root")
-	// This direct flag update does not fire the status/root UPDATE OF trigger.
-	_, err = r.db.Exec(t.Context(), `UPDATE epoch SET claim_validated=false WHERE application_id=$1 AND index=$2`,
-		app.ID, epoch.Index)
-	require.ErrorContains(t, err, "epoch_calculated_outputs_root_check")
-	after, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
-	require.NoError(t, err)
-	require.Equal(t, before, after)
-	require.True(t, claimValidated(t, r, app.ID, epoch.Index))
-}
-
 func TestCalculatedOutputsRootLoadedWithoutReplacingDeclaredRoot(t *testing.T) {
 	for _, calculated := range []common.Hash{{}, common.HexToHash("0xcafe")} {
 		t.Run(calculated.Hex(), func(t *testing.T) {
@@ -210,10 +190,9 @@ func TestCalculatedOutputsRootLoadedWithoutReplacingDeclaredRoot(t *testing.T) {
 			require.EqualValues(t, 1, total)
 			require.Len(t, epochs, 1)
 			check(t, epochs[0], nil)
-			page, err := r.SelectClaimsToSubmitPage(t.Context(), repository.ClaimCursor{}, 2)
+			page, err := r.SelectClaimsToPublishPage(t.Context(), repository.ClaimCursor{}, 2)
 			require.NoError(t, err)
-			require.Len(t, page.Work, 1)
-			check(t, page.Work[0].Epoch, nil)
+			require.Empty(t, page.Work, "mismatched calculated root is ineligible")
 			state, err := r.GetEpochCompletionState(t.Context(), app.Name, epoch.Index)
 			require.NoError(t, err)
 			check(t, state.Epoch, nil)
@@ -228,7 +207,7 @@ func TestCalculatedOutputsRootLoadedWithoutReplacingDeclaredRoot(t *testing.T) {
 
 func TestCalculatedOutputsRootImmutableAcrossLifecycle(t *testing.T) {
 	for _, status := range []model.EpochStatus{model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimStaged,
-		model.EpochStatus_ClaimAccepted, model.EpochStatus_ClaimForeclosed} {
+		model.EpochStatus_ClaimAccepted} {
 		t.Run(status.String(), func(t *testing.T) {
 			r := newEpochPublicationRepository(t).(*PostgresRepository)
 			app, epoch, proof := machinePublicationEpoch(t, r, false)
@@ -237,15 +216,10 @@ func TestCalculatedOutputsRootImmutableAcrossLifecycle(t *testing.T) {
 			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
-			if status == model.EpochStatus_ClaimStaged || status == model.EpochStatus_ClaimAccepted {
-				require.NoError(t, r.UpdateEpochReconciledStaged(t.Context(), app.ID, epoch.Index, 60))
-			}
-			if status == model.EpochStatus_ClaimAccepted {
-				require.NoError(t, r.UpdateEpochWithAcceptedClaim(t.Context(), app.ID, epoch.Index, new(repotest.UniqueHash())))
-			}
-			if status == model.EpochStatus_ClaimForeclosed {
-				require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 49, repotest.UniqueHash(), 80))
-				require.NoError(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, epoch.Index))
+			stored, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
+			require.NoError(t, err)
+			if status != model.EpochStatus_ClaimComputed {
+				repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, stored, status)
 			}
 			for _, query := range []string{
 				`UPDATE epoch SET calculated_outputs_root=$3 WHERE application_id=$1 AND index=$2`,
@@ -256,7 +230,7 @@ func TestCalculatedOutputsRootImmutableAcrossLifecycle(t *testing.T) {
 					require.ErrorContains(t, err, "calculated outputs root cannot change")
 				}
 			}
-			stored, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
+			stored, err = r.GetEpoch(t.Context(), app.Name, epoch.Index)
 			require.NoError(t, err)
 			require.Equal(t, status, stored.Status)
 			require.Equal(t, &calculated, stored.CalculatedOutputsRoot)
@@ -269,42 +243,27 @@ func TestCalculatedOutputsRootImmutableAcrossLifecycle(t *testing.T) {
 	}
 }
 
-func TestCalculatedOutputsRootSurvivesBothForeclosureWriters(t *testing.T) {
-	for _, bulk := range []bool{false, true} {
-		writer := "individual"
-		if bulk {
-			writer = "all epochs"
-		}
-		for _, computed := range []bool{false, true} {
-			name := writer + "/uncomputed"
-			if computed {
-				name = writer + "/computed"
+func TestCalculatedOutputsRootSurvivesForeclosure(t *testing.T) {
+	for _, status := range []model.EpochStatus{model.EpochStatus_InputsProcessed, model.EpochStatus_ClaimComputed} {
+		t.Run(status.String(), func(t *testing.T) {
+			r := newEpochPublicationRepository(t).(*PostgresRepository)
+			app, epoch, proof := machinePublicationEpoch(t, r, false)
+			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
+				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
+			var expected *common.Hash
+			if status == model.EpochStatus_ClaimComputed {
+				expected = new(common.HexToHash("0xcafe"))
+				epoch.CalculatedOutputsRoot = expected
+				require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
 			}
-			t.Run(name, func(t *testing.T) {
-				r := newEpochPublicationRepository(t).(*PostgresRepository)
-				app, epoch, proof := machinePublicationEpoch(t, r, false)
-				require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
-					repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
-				var expected *common.Hash
-				if computed {
-					expected = new(common.HexToHash("0xcafe"))
-					epoch.CalculatedOutputsRoot = expected
-					require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
-				}
-				require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 49, repotest.UniqueHash(), 80))
-				if !bulk {
-					require.NoError(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, epoch.Index))
-				} else {
-					count, err := r.ForecloseUnacceptedEpochsAtOrAfterBlock(t.Context(), app.ID, 49)
-					require.NoError(t, err)
-					require.EqualValues(t, 1, count)
-				}
-				stored, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
-				require.NoError(t, err)
-				require.Equal(t, model.EpochStatus_ClaimForeclosed, stored.Status)
-				require.Equal(t, expected, stored.CalculatedOutputsRoot)
-				require.Equal(t, computed, claimValidated(t, r, app.ID, epoch.Index))
-			})
-		}
+			result, err := r.MarkForeclosedEpochs(t.Context(), prepareForeclosureFixture(t, r, app, 80))
+			require.NoError(t, err)
+			require.EqualValues(t, 1, result.Changed)
+			stored, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
+			require.NoError(t, err)
+			require.True(t, stored.Foreclosed)
+			require.Equal(t, status, stored.Status)
+			require.Equal(t, expected, stored.CalculatedOutputsRoot)
+		})
 	}
 }

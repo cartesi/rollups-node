@@ -80,6 +80,7 @@ func TestIOROutputMismatchDoesNotBlockLaterScans(t *testing.T) {
 	for block := iorFirstScanBlock; block <= iorFirstScanBlock+2; block++ {
 		require.True(t, reader.readAndUpdateOutputs(t.Context(), observedApp, cursor, block))
 		require.Equal(t, block, cursor)
+		require.Nil(t, mismatch.ExecutionBlock, "different bytes must never be marked executed")
 		require.Nil(t, mismatch.ExecutionTransactionHash, "different bytes must never be marked executed")
 		require.Equal(t, model.ApplicationStatus_OK, app.Status)
 	}
