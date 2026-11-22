@@ -74,6 +74,8 @@ DROP INDEX IF EXISTS "epoch_status_idx";
 DROP INDEX IF EXISTS "epoch_last_block_idx";
 DROP INDEX IF EXISTS "epoch_unreconciled_idx";
 DROP INDEX IF EXISTS "epoch_unpublished_idx";
+DROP TABLE IF EXISTS "prt_child_opening";
+
 DROP TABLE IF EXISTS "epoch";
 DROP FUNCTION IF EXISTS "enforce_prt_child_computation_immutability";
 

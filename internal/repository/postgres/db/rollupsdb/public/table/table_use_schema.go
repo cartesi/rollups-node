@@ -21,6 +21,7 @@ func UseSchema(schema string) {
 	Matches = Matches.FromSchema(schema)
 	NodeConfig = NodeConfig.FromSchema(schema)
 	Output = Output.FromSchema(schema)
+	PrtChildOpening = PrtChildOpening.FromSchema(schema)
 	PrtRootEntrySamples = PrtRootEntrySamples.FromSchema(schema)
 	Report = Report.FromSchema(schema)
 	SchemaMigrations = SchemaMigrations.FromSchema(schema)
