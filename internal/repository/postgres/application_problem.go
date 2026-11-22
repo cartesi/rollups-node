@@ -9,18 +9,10 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
-	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/enum"
 	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/table"
 	"github.com/go-jet/jet/v2/postgres"
 	"github.com/jackc/pgx/v5"
 )
-
-// Execution stops preserve a valid earlier prefix; FAILED/DC do not grant
-// permission to discard work, even when a previous stop boundary is retained.
-var executionStopStatusExpressions = []postgres.Expression{
-	enum.ApplicationStatus.GuestException, enum.ApplicationStatus.MachineHalted,
-	enum.ApplicationStatus.McycleOverflow, enum.ApplicationStatus.UnexpectedYield,
-}
 
 type rowQueryer interface {
 	QueryRow(context.Context, string, ...any) pgx.Row

@@ -187,17 +187,25 @@ func TestStoppedRootForeclosurePreservesConcurrentValidatorEvidence(t *testing.T
 			calculated.CalculatedOutputsRoot = calculated.TxBufferDataBlock
 			calculated.Commitment = new(repotest.UniqueHash())
 			calculated.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
-			root := prtForeclosureRoot(app, calculated)
-			require.NoError(t, r.CreateTournament(ctx, app.Name, root))
+			request := prepareForeclosureFixture(t, r, app, prtForeclosureHead)
 			if early {
-				require.ErrorIs(t, other.ForeclosePRTEpoch(ctx, app.ID, epoch.Index, prtForeclosureHead), repository.ErrNoUpdate)
+				result, err := other.MarkForeclosedEpochs(ctx, request)
+				require.NoError(t, err)
+				require.EqualValues(t, 1, result.Changed)
 			}
 			require.NoError(t, r.StoreClaimAndProofs(ctx, calculated, nil))
-			require.NoError(t, other.ForeclosePRTEpoch(ctx, app.ID, epoch.Index, prtForeclosureHead))
+			result, err := other.MarkForeclosedEpochs(ctx, request)
+			require.NoError(t, err)
+			if early {
+				require.Zero(t, result.Changed)
+			} else {
+				require.EqualValues(t, 1, result.Changed)
+			}
 			retired, err := r.GetEpoch(ctx, app.Name, epoch.Index)
 			require.NoError(t, err)
 			require.True(t, retired.MachineStopped)
-			require.Equal(t, model.EpochStatus_ClaimForeclosed, retired.Status)
+			require.True(t, retired.Foreclosed)
+			require.Equal(t, model.EpochStatus_ClaimComputed, retired.Status)
 			require.Equal(t, calculated.Commitment, retired.Commitment)
 			require.Equal(t, calculated.CalculatedOutputsRoot, retired.CalculatedOutputsRoot)
 			require.True(t, retired.HasCompleteStateProof())

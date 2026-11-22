@@ -46,6 +46,9 @@ func orderEpochs(epochInputsMap map[*model.Epoch][]*model.Input) []*model.Epoch 
 	}
 
 	sort.Slice(epochs, func(i, j int) bool {
+		if epochs[i].FirstBlock == epochs[j].FirstBlock {
+			return epochs[i].Index < epochs[j].Index
+		}
 		return epochs[i].FirstBlock < epochs[j].FirstBlock
 	})
 
@@ -93,8 +96,27 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 	epochInputsMap map[*model.Epoch][]*model.Input,
 	blockNumber uint64,
 ) error {
-	appID := postgres.Int64(app.ID)
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
 
+	if err := lockScannedApplication(ctx, tx, app); err != nil {
+		return err
+	}
+	if err := storeEpochInputs(ctx, tx, app.ID, epochInputsMap, false); err != nil {
+		return err
+	}
+	if err := publishInputCoverage(ctx, tx, app.ID, blockNumber); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func storeEpochInputs(ctx context.Context, tx pgx.Tx, appID int64,
+	epochInputsMap map[*model.Epoch][]*model.Input, verifyReplay bool,
+) error {
 	// The loops build a new INSERT for each row: Jet VALUES appends a row to
 	// its statement, so a statement built once here would send every earlier
 	// row again.
@@ -121,21 +143,25 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 		table.Input.LogIndex,
 	}
 
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-
-	if err := lockScannedApplication(ctx, tx, app); err != nil {
-		return err
-	}
-
 	epochs := orderEpochs(epochInputsMap)
 	for _, epoch := range epochs {
 		inputs := epochInputsMap[epoch]
 
-		nextVirtualIndex, err := getEpochNextVirtualIndex(ctx, tx, app.ID)
+		skipEpochWrite := false
+		if verifyReplay {
+			var err error
+			skipEpochWrite, err = verifySealedEpoch(ctx, tx, appID, epoch)
+			if err != nil {
+				return err
+			}
+		}
+		if skipEpochWrite {
+			if err := verifySealedInputReplay(ctx, tx, appID, epoch.Index, inputs, true); err != nil {
+				return err
+			}
+			continue
+		}
+		nextVirtualIndex, err := getEpochNextVirtualIndex(ctx, tx, appID)
 		if err != nil {
 			return err
 		}
@@ -146,7 +172,6 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 		} else {
 			tournamentAddress = postgres.ByteaExp(postgres.NULL)
 		}
-
 		// Guard: only update epoch fields when the existing row is still OPEN.
 		// Once an epoch is sealed (CLOSED) or beyond, its status, block range,
 		// input bounds, and tournament address are finalized and must not be
@@ -156,7 +181,7 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 		)
 
 		sqlStr, args := table.Epoch.INSERT(epochColumns).VALUES(
-			appID,
+			postgres.Int64(appID),
 			uint64Expr(epoch.Index),
 			uint64Expr(epoch.FirstBlock),
 			uint64Expr(epoch.LastBlock),
@@ -199,7 +224,7 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 			batch := &pgx.Batch{}
 			for _, input := range inputs {
 				sqlStr, args := table.Input.INSERT(inputColumns).VALUES(
-					appID,
+					postgres.Int64(appID),
 					uint64Expr(epoch.Index),
 					uint64Expr(input.Index),
 					uint64Expr(input.BlockNumber),
@@ -214,40 +239,35 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 			}
 
 			br := tx.SendBatch(ctx, batch)
-			for range inputs {
-				_, err := br.Exec()
+			var duplicates []*model.Input
+			for _, input := range inputs {
+				command, err := br.Exec()
 				if err != nil {
 					br.Close()
 					return wrapInputLogIdentityConflict(err)
+				}
+				if verifyReplay && command.RowsAffected() == 0 {
+					duplicates = append(duplicates, input)
 				}
 			}
 			if err := br.Close(); err != nil {
 				return wrapInputLogIdentityConflict(err)
 			}
+			if len(duplicates) > 0 {
+				if err := verifySealedInputReplay(ctx, tx, appID, epoch.Index, duplicates, false); err != nil {
+					return err
+				}
+			}
 		}
 	}
 
-	// Update the input cursor monotonically. Dave sealed-epoch catch-up may
-	// revisit an older block after open-epoch ingestion has already scanned
-	// farther ahead; that historical write must not rewind drain readiness.
-	appUpdateStmt := table.Application.
-		UPDATE(
-			table.Application.LastInputCheckBlock,
-		).
-		SET(
-			uint64Expr(blockNumber),
-		).
-		WHERE(table.Application.ID.EQ(appID).AND(
-			table.Application.LastInputCheckBlock.LT(uint64Expr(blockNumber)),
-		))
+	return nil
+}
 
-	sqlStr, args := appUpdateStmt.Sql()
-	_, err = tx.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
+func publishInputCoverage(ctx context.Context, tx pgx.Tx, appID int64, block uint64) error {
+	_, err := tx.Exec(ctx, `UPDATE application SET last_input_check_block=$2::text::uint64
+        WHERE id=$1 AND last_input_check_block<$2::text::uint64`, appID, unsignedText(block))
+	return err
 }
 
 // sqlstateUniqueViolation is the PostgreSQL error code for unique constraint
@@ -307,10 +327,17 @@ func getEpoch(
 			table.Epoch.HtifTohostProof,
 			table.Epoch.Commitment,
 			table.Epoch.CommitmentProof,
-			table.Epoch.ClaimTransactionHash,
+			table.Epoch.Foreclosed,
+			table.Epoch.SubmittedAtBlock,
+			table.Epoch.SubmittedTransactionHash,
+			table.Epoch.ChainMachineHash,
+			table.Epoch.ChainOutputsRoot,
+			table.Epoch.StagedAtBlock,
+			table.Epoch.StagedTransactionHash,
+			table.Epoch.AcceptedAtBlock,
+			table.Epoch.AcceptedTransactionHash,
 			table.Epoch.TournamentAddress,
 			table.Epoch.Status,
-			table.Epoch.StagedAtBlock,
 			table.Epoch.VirtualIndex,
 			table.Epoch.CreatedAt,
 			table.Epoch.UpdatedAt,
@@ -348,10 +375,17 @@ func getEpoch(
 		&ep.HtifTohostProof,
 		&ep.Commitment,
 		&ep.CommitmentProof,
-		&ep.ClaimTransactionHash,
+		&ep.Foreclosed,
+		&ep.SubmittedAtBlock,
+		&ep.SubmittedTransactionHash,
+		&ep.ChainMachineHash,
+		&ep.ChainOutputsRoot,
+		&ep.StagedAtBlock,
+		&ep.StagedTransactionHash,
+		&ep.AcceptedAtBlock,
+		&ep.AcceptedTransactionHash,
 		&ep.TournamentAddress,
 		&ep.Status,
-		&ep.StagedAtBlock,
 		&ep.VirtualIndex,
 		&ep.CreatedAt,
 		&ep.UpdatedAt,
@@ -388,10 +422,6 @@ func getEpoch(
 // The block bound is inclusive because any valid InputAdded event in the
 // Foreclosure block must have executed before Foreclosure; a later same-block
 // addInput call would revert and emit no event.
-//
-// Authority/Quorum also uses the broader
-// [PostgresRepository.HasUnreconciledClaimsBeforeBlock] gate so it waits for
-// read-only claim reconciliation or CLAIM_FORECLOSED terminalization.
 func (r *PostgresRepository) HasUndrainedEpochsBeforeBlock(
 	ctx context.Context,
 	appID int64,
@@ -467,85 +497,6 @@ func unpublishedEpochBeforeBlockSQL(appID int64, blockBound uint64) (string, []a
 		ORDER_BY(epoch.FirstBlock).
 		LIMIT(1)
 	return stmt.Sql()
-}
-
-// ForecloseUnacceptedEpochsAtOrAfterBlock makes local Authority/Quorum epoch
-// rows terminal when their claim cannot be accepted because the application was
-// foreclosed within that epoch. Earlier epochs retain validation and
-// reconciliation, including after a machine stop. Accepted claims stay accepted.
-func (r *PostgresRepository) ForecloseUnacceptedEpochsAtOrAfterBlock(
-	ctx context.Context,
-	appID int64,
-	blockBound uint64,
-) (int64, error) {
-	ctx, cancel := beginDatabaseOperation(ctx)
-	defer cancel()
-
-	updateStmt := table.Epoch.
-		UPDATE(table.Epoch.Status).
-		SET(enum.EpochStatus.ClaimForeclosed).
-		FROM(table.Application).
-		WHERE(
-			table.Epoch.ApplicationID.EQ(postgres.Int64(appID)).
-				AND(table.Epoch.FirstBlock.LT_EQ(uint64Expr(blockBound))).
-				AND(table.Epoch.LastBlock.GT_EQ(uint64Expr(blockBound))).
-				AND(table.Epoch.Status.IN(nonTerminalEpochStatusExpressions...)).
-				AND(table.Application.ID.EQ(table.Epoch.ApplicationID)).
-				AND(table.Application.ForecloseBlock.GT(uint64Expr(0))).
-				AND(table.Application.Enabled.EQ(postgres.Bool(true))).
-				AND(table.Application.Status.IN(
-					append([]postgres.Expression{enum.ApplicationStatus.Ok}, executionStopStatusExpressions...)...)).
-				AND(table.Application.ConsensusType.NOT_EQ(enum.Consensus.Prt)),
-		)
-
-	sqlStr, args := updateStmt.Sql()
-	cmd, err := r.db.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return 0, fmt.Errorf("foreclosing unaccepted epochs (app=%d, block=%d): %w", appID, blockBound, err)
-	}
-	return cmd.RowsAffected(), nil
-}
-
-// HasUnreconciledClaimsBeforeBlock returns true while any epoch for appID
-// has first_block <= blockBound AND status in OPEN/CLOSED/INPUTS_PROCESSED or
-// CLAIM_COMPUTED/CLAIM_SUBMITTED/CLAIM_STAGED. The extra states ensure the
-// Authority/Quorum claimer's foreclosure drain waits for the read-only
-// CLAIM_COMPUTED → CLAIM_ACCEPTED reconciliation path, or the
-// CLAIM_* → CLAIM_FORECLOSED terminalization path, to finish. Otherwise a
-// new-node bootstrap against an already-foreclosed app could drain before
-// mirroring pre-foreclosure on-chain state into the local DB.
-//
-// The predicate is `first_block <= blockBound` (not `last_block < blockBound`)
-// to catch straddling epochs: an epoch that started before the foreclosure
-// block but extends past it is still pre-foreclosure work the claimer must
-// drive to CLAIM_ACCEPTED or CLAIM_FORECLOSED. The inclusive bound catches a
-// valid same-block input that executed before Foreclosure. Authority/Quorum
-// never creates empty epoch rows, so `first_block <= blockBound` does not
-// introduce false positives.
-func (r *PostgresRepository) HasUnreconciledClaimsBeforeBlock(
-	ctx context.Context,
-	appID int64,
-	blockBound uint64,
-) (bool, error) {
-	ctx, cancel := beginDatabaseOperation(ctx)
-	defer cancel()
-
-	stmt := table.Epoch.
-		SELECT(table.Epoch.Index).
-		WHERE(
-			table.Epoch.ApplicationID.EQ(postgres.Int(appID)).
-				AND(table.Epoch.FirstBlock.LT_EQ(uint64Expr(blockBound))).
-				AND(table.Epoch.Status.IN(nonTerminalEpochStatusExpressions...)),
-		).
-		LIMIT(1)
-
-	sqlStr, args := stmt.Sql()
-	rows, err := r.db.Query(ctx, sqlStr, args...)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	return rows.Next(), rows.Err()
 }
 
 // nonTerminalEpochStatusExpressions is initialized once and shared read-only by queries.
@@ -647,10 +598,17 @@ func (r *PostgresRepository) GetLastNonOpenEpoch(
 			table.Epoch.HtifTohostProof,
 			table.Epoch.Commitment,
 			table.Epoch.CommitmentProof,
-			table.Epoch.ClaimTransactionHash,
+			table.Epoch.Foreclosed,
+			table.Epoch.SubmittedAtBlock,
+			table.Epoch.SubmittedTransactionHash,
+			table.Epoch.ChainMachineHash,
+			table.Epoch.ChainOutputsRoot,
+			table.Epoch.StagedAtBlock,
+			table.Epoch.StagedTransactionHash,
+			table.Epoch.AcceptedAtBlock,
+			table.Epoch.AcceptedTransactionHash,
 			table.Epoch.TournamentAddress,
 			table.Epoch.Status,
-			table.Epoch.StagedAtBlock,
 			table.Epoch.VirtualIndex,
 			table.Epoch.CreatedAt,
 			table.Epoch.UpdatedAt,
@@ -690,10 +648,17 @@ func (r *PostgresRepository) GetLastNonOpenEpoch(
 		&ep.HtifTohostProof,
 		&ep.Commitment,
 		&ep.CommitmentProof,
-		&ep.ClaimTransactionHash,
+		&ep.Foreclosed,
+		&ep.SubmittedAtBlock,
+		&ep.SubmittedTransactionHash,
+		&ep.ChainMachineHash,
+		&ep.ChainOutputsRoot,
+		&ep.StagedAtBlock,
+		&ep.StagedTransactionHash,
+		&ep.AcceptedAtBlock,
+		&ep.AcceptedTransactionHash,
 		&ep.TournamentAddress,
 		&ep.Status,
-		&ep.StagedAtBlock,
 		&ep.VirtualIndex,
 		&ep.CreatedAt,
 		&ep.UpdatedAt,
@@ -734,10 +699,17 @@ func (r *PostgresRepository) GetEpochByVirtualIndex(
 			table.Epoch.HtifTohostProof,
 			table.Epoch.Commitment,
 			table.Epoch.CommitmentProof,
-			table.Epoch.ClaimTransactionHash,
+			table.Epoch.Foreclosed,
+			table.Epoch.SubmittedAtBlock,
+			table.Epoch.SubmittedTransactionHash,
+			table.Epoch.ChainMachineHash,
+			table.Epoch.ChainOutputsRoot,
+			table.Epoch.StagedAtBlock,
+			table.Epoch.StagedTransactionHash,
+			table.Epoch.AcceptedAtBlock,
+			table.Epoch.AcceptedTransactionHash,
 			table.Epoch.TournamentAddress,
 			table.Epoch.Status,
-			table.Epoch.StagedAtBlock,
 			table.Epoch.VirtualIndex,
 			table.Epoch.CreatedAt,
 			table.Epoch.UpdatedAt,
@@ -775,10 +747,17 @@ func (r *PostgresRepository) GetEpochByVirtualIndex(
 		&ep.HtifTohostProof,
 		&ep.Commitment,
 		&ep.CommitmentProof,
-		&ep.ClaimTransactionHash,
+		&ep.Foreclosed,
+		&ep.SubmittedAtBlock,
+		&ep.SubmittedTransactionHash,
+		&ep.ChainMachineHash,
+		&ep.ChainOutputsRoot,
+		&ep.StagedAtBlock,
+		&ep.StagedTransactionHash,
+		&ep.AcceptedAtBlock,
+		&ep.AcceptedTransactionHash,
 		&ep.TournamentAddress,
 		&ep.Status,
-		&ep.StagedAtBlock,
 		&ep.VirtualIndex,
 		&ep.CreatedAt,
 		&ep.UpdatedAt,
@@ -790,41 +769,6 @@ func (r *PostgresRepository) GetEpochByVirtualIndex(
 		return nil, err
 	}
 	return &ep, nil
-}
-
-func (r *PostgresRepository) UpdateEpochClaimTransactionHash(
-	ctx context.Context,
-	nameOrAddress string,
-	e *model.Epoch,
-) error {
-
-	whereClause := getWhereClauseFromNameOrAddress(nameOrAddress)
-
-	updStmt := table.Epoch.
-		UPDATE(
-			table.Epoch.ClaimTransactionHash,
-		).
-		SET(
-			e.ClaimTransactionHash,
-		).
-		FROM(
-			table.Application,
-		).
-		WHERE(
-			whereClause.
-				AND(table.Epoch.ApplicationID.EQ(table.Application.ID)).
-				AND(table.Epoch.Index.EQ(uint64Expr(e.Index))),
-		)
-
-	sqlStr, args := updStmt.Sql()
-	cmd, err := r.db.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return err
-	}
-	if cmd.RowsAffected() == 0 {
-		return repository.ErrNotFound
-	}
-	return nil
 }
 
 func (r *PostgresRepository) UpdateEpochStatus(
@@ -970,44 +914,16 @@ func (r *PostgresRepository) UpdateEpochInputsProcessed(
 
 	var position uint64
 	err = tx.QueryRow(ctx, sqlStr, args...).Scan(&position)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return repository.ErrNoUpdate
+	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			statusQuery := table.Epoch.SELECT(table.Epoch.Status).FROM(
-				table.Epoch.INNER_JOIN(table.Application, table.Epoch.ApplicationID.EQ(table.Application.ID)),
-			).WHERE(postgres.AND(whereClause, table.Epoch.Index.EQ(uint64Expr(epochIndex))))
-			return classifyEpochPublicationMiss(ctx, tx, statusQuery)
-		}
 		return err
 	}
 	if err := requireEpochSnapshot(ctx, tx, appID, position, boundary, proof.MachineHash, templateHash); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-// classifyEpochPublicationMiss distinguishes a completed foreclosure from a
-// missing row or another rejected state transition. The caller must select the
-// status with the same application and epoch identity as the rejected update.
-func classifyEpochPublicationMiss(
-	ctx context.Context,
-	queryer interface {
-		QueryRow(context.Context, string, ...any) pgx.Row
-	},
-	statusQuery postgres.SelectStatement,
-) error {
-	statusSQL, statusArgs := statusQuery.Sql()
-	row := queryer.QueryRow(ctx, statusSQL, statusArgs...)
-	var status string
-	if err := row.Scan(&status); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return repository.ErrNoUpdate
-		}
-		return fmt.Errorf("reading epoch status after rejected publication: %w", err)
-	}
-	if status == model.EpochStatus_ClaimForeclosed.String() {
-		return repository.ErrEpochForeclosed
-	}
-	return repository.ErrNoUpdate
 }
 
 func (r *PostgresRepository) ListEpochs(
@@ -1092,10 +1008,17 @@ func (r *PostgresRepository) ListEpochs(
 			table.Epoch.IflagsYDataBlock,
 			table.Epoch.HtifTohostDataBlock,
 			table.Epoch.Commitment,
-			table.Epoch.ClaimTransactionHash,
+			table.Epoch.Foreclosed,
+			table.Epoch.SubmittedAtBlock,
+			table.Epoch.SubmittedTransactionHash,
+			table.Epoch.ChainMachineHash,
+			table.Epoch.ChainOutputsRoot,
+			table.Epoch.StagedAtBlock,
+			table.Epoch.StagedTransactionHash,
+			table.Epoch.AcceptedAtBlock,
+			table.Epoch.AcceptedTransactionHash,
 			table.Epoch.TournamentAddress,
 			table.Epoch.Status,
-			table.Epoch.StagedAtBlock,
 			table.Epoch.VirtualIndex,
 			table.Epoch.CreatedAt,
 			table.Epoch.UpdatedAt,
@@ -1142,10 +1065,17 @@ func (r *PostgresRepository) ListEpochs(
 			&ep.IflagsYDataBlock,
 			&ep.HtifTohostDataBlock,
 			&ep.Commitment,
-			&ep.ClaimTransactionHash,
+			&ep.Foreclosed,
+			&ep.SubmittedAtBlock,
+			&ep.SubmittedTransactionHash,
+			&ep.ChainMachineHash,
+			&ep.ChainOutputsRoot,
+			&ep.StagedAtBlock,
+			&ep.StagedTransactionHash,
+			&ep.AcceptedAtBlock,
+			&ep.AcceptedTransactionHash,
 			&ep.TournamentAddress,
 			&ep.Status,
-			&ep.StagedAtBlock,
 			&ep.VirtualIndex,
 			&ep.CreatedAt,
 			&ep.UpdatedAt,

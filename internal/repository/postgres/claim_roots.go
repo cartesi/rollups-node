@@ -28,7 +28,7 @@ const claimRootsSQL = `SELECT a.epoch_length,a.last_input_check_block,a.template
  ORDER BY e.last_block DESC,e.index DESC LIMIT 1) last_epoch ON true
  LEFT JOIN LATERAL (
  SELECT e.index,e.status FROM epoch e WHERE e.application_id=a.id
- AND e.first_block <= $2::numeric AND NOT e.claim_validated
+ AND e.first_block <= $2::numeric AND e.calculated_outputs_root IS NULL
  ORDER BY e.first_block LIMIT 1) blocker ON true WHERE a.id=$1`
 
 func (r *PostgresRepository) ReadClaimRoots(ctx context.Context, appID int64, covered uint64) (repository.ClaimRoots, error) {

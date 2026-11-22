@@ -130,6 +130,7 @@ func (r *PostgresRepository) GetOutput(
 			table.Output.RawData,
 			table.Output.Hash,
 			table.Output.OutputHashesSiblings,
+			table.Output.ExecutionBlock,
 			table.Output.ExecutionTransactionHash,
 			table.Output.CreatedAt,
 			table.Output.UpdatedAt,
@@ -161,6 +162,7 @@ func (r *PostgresRepository) GetOutput(
 		&o.RawData,
 		&o.Hash,
 		&o.OutputHashesSiblings,
+		&o.ExecutionBlock,
 		&o.ExecutionTransactionHash,
 		&o.CreatedAt,
 		&o.UpdatedAt,
@@ -212,11 +214,16 @@ func (r *PostgresRepository) UpdateOutputsExecution(
 				app.Name, o.Index,
 			)
 		}
+		if o.ExecutionBlock == nil {
+			return fmt.Errorf("output ExecutionBlock is required when updating app %s output %d", app.Name, o.Index)
+		}
 		updStmt := table.Output.
 			UPDATE(
+				table.Output.ExecutionBlock,
 				table.Output.ExecutionTransactionHash,
 			).
 			SET(
+				uint64Expr(*o.ExecutionBlock),
 				postgres.Bytea(o.ExecutionTransactionHash.Bytes()),
 			).
 			WHERE(
@@ -343,6 +350,7 @@ func (r *PostgresRepository) ListOutputs(
 			table.Output.RawData,
 			table.Output.Hash,
 			table.Output.OutputHashesSiblings,
+			table.Output.ExecutionBlock,
 			table.Output.ExecutionTransactionHash,
 			table.Output.CreatedAt,
 			table.Output.UpdatedAt,
@@ -382,6 +390,7 @@ func (r *PostgresRepository) ListOutputs(
 			&out.RawData,
 			&out.Hash,
 			&out.OutputHashesSiblings,
+			&out.ExecutionBlock,
 			&out.ExecutionTransactionHash,
 			&out.CreatedAt,
 			&out.UpdatedAt,

@@ -280,6 +280,41 @@ func TestSnapshotRetentionUsesGreatestAcceptedEpoch(t *testing.T) {
 	}
 }
 
+func TestDaveAcceptanceWithoutSubmissionReleasesOldSnapshot(t *testing.T) {
+	r := newEpochPublicationRepository(t)
+	ctx := t.Context()
+	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(ctx, t, r)
+	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).WithInputBounds(0, 2).Build()
+	inputs := []*model.Input{repotest.NewInputBuilder().Build(), repotest.NewInputBuilder().WithIndex(1).Build()}
+	require.NoError(t, r.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: inputs}, 10))
+
+	proof := repotest.DummyStateProof()
+	const earlyURI = "dave/first"
+	const finalURI = "dave/final"
+	for index, uri := range []string{earlyURI, finalURI} {
+		require.NoError(t, r.StoreAdvanceResult(ctx, app.ID, &model.AdvanceResult{
+			InputIndex: uint64(index), Status: model.InputCompletionStatus_Accepted,
+			StateProof: *proof, SnapshotURI: &uri,
+		}))
+	}
+	require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, proof,
+		repository.SnapshotBoundary{Position: 2, URI: finalURI}))
+	epoch, err := r.GetEpoch(ctx, app.Name, epoch.Index)
+	require.NoError(t, err)
+	repotest.AdvanceEpochStatus(ctx, t, r, app.Name, epoch, model.EpochStatus_ClaimAccepted)
+	require.Nil(t, epoch.SubmittedAtBlock)
+	require.Nil(t, epoch.SubmittedTransactionHash)
+	reference, err := r.SnapshotReleaseReference(ctx, app.ID)
+	require.NoError(t, err)
+	require.NotNil(t, reference)
+	require.Equal(t, epoch.Index, reference.EpochIndex)
+	require.EqualValues(t, 2, reference.Position)
+	reference.URI = finalURI
+	released, err := r.ReleaseSnapshots(ctx, app.ID, *reference)
+	require.NoError(t, err)
+	require.Equal(t, []repository.SnapshotBoundary{{Position: 1, URI: earlyURI}}, released)
+}
+
 func TestSnapshotTemplateBoundaryRequiresCanonicalRoot(t *testing.T) {
 	repo := newEpochPublicationRepository(t)
 	ctx := t.Context()

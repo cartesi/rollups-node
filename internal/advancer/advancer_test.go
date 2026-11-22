@@ -2061,6 +2061,7 @@ type MockRepository struct {
 	StoreAdvanceFailCount        int
 	UpdateApplicationStatusError error
 	UpdateEpochsError            error
+	BeforeEpochPublication       func()
 
 	StoredResults               []*AdvanceResult
 	StoredAppIDs                []int64
@@ -2246,6 +2247,9 @@ func (mock *MockRepository) UpdateEpochInputsProcessed(
 	mock.PublishedStateProof = proof
 	mock.PublishedAppIDs = append(mock.PublishedAppIDs, appID)
 	mock.TestPublishedBoundary = []repository.SnapshotBoundary{boundary}
+	if mock.BeforeEpochPublication != nil {
+		mock.BeforeEpochPublication()
+	}
 	return mock.UpdateEpochsError
 }
 

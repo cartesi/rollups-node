@@ -10,6 +10,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/table"
 	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/go-jet/jet/v2/postgres"
@@ -40,19 +41,38 @@ func TestDeliveryProvenanceAndRegistrationDoNotWaitForApplicationLock(t *testing
 	require.NoError(t, err, "startup registration must no longer share application-deletion locks")
 }
 
-func TestDeliveryTerminalClaimsRequireExistingProvenance(t *testing.T) {
-	for _, status := range []model.EpochStatus{model.EpochStatus_ClaimRejected, model.EpochStatus_ClaimForeclosed} {
-		t.Run(status.String(), func(t *testing.T) {
+func TestDeliveryClaimEvidenceRequiresExistingProvenance(t *testing.T) {
+	for _, name := range []string{"lost result", "uncomputed stage", "covered empty range", "foreclosed epoch"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
 			r := newEpochPublicationRepository(t).(*PostgresRepository)
-			_, err := r.RegisterObserver(t.Context(), deliveryObserverKey, config.PersistentChainConfig{
+			_, err := r.RegisterObserver(ctx, deliveryObserverKey, config.PersistentChainConfig{
 				DefaultBlock: model.DefaultBlock_Finalized, ChainID: 1,
 			})
 			require.NoError(t, err)
-			app := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
+			app := repotest.NewApplicationBuilder().Create(ctx, t, r)
 			epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).Build()
-			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{epoch: {}}, 10))
-			repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epoch, status)
-			_, err = r.RegisterSubmitter(t.Context(), deliveryClaimerKey, config.PersistentSubmitterConfig{
+			require.NoError(t, r.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: {}}, 10))
+			switch name {
+			case "lost result":
+				repotest.AdvanceEpochStatus(ctx, t, r, app.Name, epoch, model.EpochStatus_ClaimLost)
+			case "uncomputed stage":
+				stage := repository.EpochEvent{Block: 10, TransactionHash: repotest.UniqueHash()}
+				require.NoError(t, r.StoreClaimFacts(ctx, app.ID, 0, 10, []repository.ClaimFact{
+					{WindowEnd: 9, Machine: repotest.UniqueHash(), Outputs: repotest.UniqueHash(), Stage: &stage},
+				}))
+				stored, err := r.GetEpoch(ctx, app.Name, epoch.Index)
+				require.NoError(t, err)
+				require.Equal(t, model.EpochStatus_Closed, stored.Status)
+				require.Equal(t, &stage.TransactionHash, stored.StagedTransactionHash)
+			case "covered empty range":
+				require.NoError(t, r.StoreClaimFacts(ctx, app.ID, 0, 10, nil))
+			case "foreclosed epoch":
+				// Model a restored database whose claim role record is missing.
+				_, err := r.db.Exec(ctx, "UPDATE epoch SET foreclosed=true WHERE application_id=$1 AND index=$2", app.ID, epoch.Index)
+				require.NoError(t, err)
+			}
+			_, err = r.RegisterSubmitter(ctx, deliveryClaimerKey, config.PersistentSubmitterConfig{
 				DefaultBlock: model.DefaultBlock_Finalized, ChainID: 1,
 				ClaimSubmissionEnabled: true, ResolvedSignerAddress: repotest.UniqueAddress(),
 			})

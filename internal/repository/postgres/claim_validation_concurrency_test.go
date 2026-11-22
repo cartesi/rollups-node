@@ -8,25 +8,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/test/tooling/db"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
-const validationWins = "validation"
+const validationFirst = "validation"
 
 func TestClaimValidationConcurrentForeclosure(t *testing.T) {
-	for _, first := range []string{validationWins, "foreclosure"} {
-		t.Run(first+" wins", func(t *testing.T) {
+	for _, first := range []string{validationFirst, "foreclosure"} {
+		t.Run(first+" locks first", func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			r := newEpochPublicationRepository(t).(*PostgresRepository)
 			app, epoch, proof := machinePublicationEpoch(t, r, false)
 			require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, proof,
 				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
-			require.NoError(t, r.UpdateApplicationForeclosure(ctx, app.ID, 49, repotest.UniqueHash(), 80))
+			request := prepareForeclosureFixture(t, r, app, 80)
 			endpoint, err := db.GetTestDatabaseEndpoint()
 			require.NoError(t, err)
 			worker := func() (*PostgresRepository, uint32) {
@@ -64,10 +63,10 @@ func TestClaimValidationConcurrentForeclosure(t *testing.T) {
 				waitBlocked(publisherPID)
 			}
 			startForeclosure := func() {
-				go func() { foreclosed <- forecloser.UpdateEpochWithForeclosedClaim(ctx, app.ID, epoch.Index) }()
+				go func() { _, err := forecloser.MarkForeclosedEpochs(ctx, request); foreclosed <- err }()
 				waitBlocked(forecloserPID)
 			}
-			if first == validationWins {
+			if first == validationFirst {
 				startPublication()
 				startForeclosure()
 			} else {
@@ -85,18 +84,17 @@ func TestClaimValidationConcurrentForeclosure(t *testing.T) {
 			}
 			select {
 			case e := <-published:
-				if first == validationWins {
-					require.NoError(t, e)
-				} else {
-					require.ErrorIs(t, e, repository.ErrEpochForeclosed)
-				}
+				require.NoError(t, e)
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			require.Equal(t, first == validationWins, claimValidated(t, r, app.ID, epoch.Index))
+			stored, err := r.GetEpoch(ctx, app.Name, epoch.Index)
+			require.NoError(t, err)
+			require.True(t, stored.Foreclosed)
+			require.True(t, claimValidated(t, r, app.ID, epoch.Index))
 			roots, err := r.ReadClaimRoots(ctx, app.ID, 59)
 			require.NoError(t, err)
-			require.Equal(t, first == validationWins, roots.Ready)
+			require.True(t, roots.Ready)
 			if roots.Ready {
 				require.Equal(t, proof.MachineHash, roots.MachineHash)
 				require.Equal(t, proof.TxBufferDataBlock, roots.OutputsRoot)

@@ -20,9 +20,8 @@ var (
 	ErrNotFound           = errors.New("not found")
 	ErrNoUpdate           = errors.New("update did not take effect")
 	ErrApplicationEnabled = errors.New("application must be disabled before removal")
-	// ErrEpochForeclosed means a stale epoch publication lost to foreclosure.
-	// The stored epoch is CLAIM_FORECLOSED; no new claim or proof was stored.
-	ErrEpochForeclosed = errors.New("epoch publication superseded by foreclosure")
+	// ErrApplicationDisabled means the operator disabled the application before the write.
+	ErrApplicationDisabled = errors.New("application is disabled")
 	// ErrApplicationNotRunnable means an advance result or an epoch state proof
 	// cannot be stored because the application's durable status does not allow
 	// machine execution.
@@ -238,7 +237,6 @@ type EpochRepository interface {
 	GetLastNonOpenEpochIndex(ctx context.Context, nameOrAddress string) (*uint64, error)
 	GetEpochByVirtualIndex(ctx context.Context, nameOrAddress string, index uint64) (*Epoch, error)
 
-	UpdateEpochClaimTransactionHash(ctx context.Context, nameOrAddress string, e *Epoch) error
 	UpdateEpochStatus(ctx context.Context, nameOrAddress string, e *Epoch) error
 	// UpdateEpochInputsProcessed selects the application by name or address.
 	// It returns ErrApplicationRemoved when no row has that name or address,
@@ -265,26 +263,6 @@ type EpochRepository interface {
 	// data and does not keep the machine. The caller separately gates on the
 	// input scanner reaching foreclosure and on HasUndrainedEpochsBeforeBlock.
 	HasUnpublishedEpochBeforeBlock(ctx context.Context, appID int64, blockBound uint64) (bool, error)
-
-	// HasUnreconciledClaimsBeforeBlock is the broader gate used by the
-	// Authority/Quorum claimer: it returns true while any epoch for the
-	// given application is still in OPEN/CLOSED/INPUTS_PROCESSED OR in
-	// CLAIM_COMPUTED/CLAIM_SUBMITTED/CLAIM_STAGED with FirstBlock <=
-	// blockBound. The extra states cover the new-node-bootstrap path
-	// (a fresh DB entry for an already-foreclosed contract): each
-	// pre-foreclosure on-chain-accepted claim must be mirrored to
-	// CLAIM_ACCEPTED locally, or marked CLAIM_FORECLOSED when the contract
-	// state proves acceptance is impossible, before the app is considered
-	// drained. Otherwise downstream tooling sees a final state that diverges
-	// from chain reality.
-	HasUnreconciledClaimsBeforeBlock(ctx context.Context, appID int64, blockBound uint64) (bool, error)
-
-	// ForecloseUnacceptedEpochsAtOrAfterBlock marks Authority/Quorum epochs
-	// that overlap the foreclosure block as CLAIM_FORECLOSED. Earlier epochs
-	// retain validation and reconciliation. Accepted claims stay accepted.
-	// Failed, diverged, corrupted, and disabled applications cannot authorize
-	// this transition.
-	ForecloseUnacceptedEpochsAtOrAfterBlock(ctx context.Context, appID int64, blockBound uint64) (int64, error)
 }
 
 type InputRepository interface {
@@ -437,12 +415,15 @@ type BondEventRepository interface {
 // a completed scan window. Batches are ordered with parents before children:
 // a child tournament references a match written in its parent's batch.
 type TournamentEventBatch struct {
-	Tournament      *Tournament
-	Commitments     []*Commitment
-	Matches         []*Match
-	MatchAdvances   []*MatchAdvanced
-	StandingChanges []*StandingChanged
-	BondEvents      []*BondEvent
+	// RootResultAdmission is a current compatible deployment assessment for
+	// publishing the winner's final state together with the root interval.
+	RootResultAdmission *DeploymentAssessment
+	Tournament          *Tournament
+	Commitments         []*Commitment
+	Matches             []*Match
+	MatchAdvances       []*MatchAdvanced
+	StandingChanges     []*StandingChanged
+	BondEvents          []*BondEvent
 }
 
 type BulkOperationsRepository interface {
@@ -466,86 +447,11 @@ type ClaimRoots struct {
 	Reason         string
 }
 
-// TODO: migrate ClaimRow -> Application + Epoch and use the other interfaces
 type ClaimerRepository interface {
+	SelectClaimDiagnosticsPage(ctx context.Context, cursor ClaimCursor, limit uint64, provisional bool) (ClaimPage, error)
 	ReadClaimRoots(ctx context.Context, appID int64, covered uint64) (ClaimRoots, error)
-	SelectClaimsToSubmitPage(ctx context.Context, cursor ClaimCursor, limit uint64) (ClaimPage, error)
-	SelectClaimsToStagePage(ctx context.Context, cursor ClaimCursor, limit uint64) (ClaimPage, error)
-	SelectClaimsToAcceptPage(ctx context.Context, cursor ClaimCursor, limit uint64) (ClaimPage, error)
-
-	UpdateEpochWithSubmittedClaim(
-		ctx context.Context,
-		applicationID int64,
-		index uint64,
-		transactionHash common.Hash,
-	) error
-	// RefreshClaimObservation replaces only audit metadata for the same still-open
-	// claim. The caller verifies matching events at the selected observation view.
-	// A nil hash records the absence of canonical own-vote evidence; it does not
-	// prevent recording the staging clock of a valid majority claim.
-	RefreshClaimObservation(ctx context.Context, expected *Epoch, transactionHash *common.Hash, stagedAtBlock *uint64) error
-	UpdateEpochToStaged(
-		ctx context.Context,
-		applicationID int64,
-		index uint64,
-		stagedAtBlock uint64,
-	) error
-	// UpdateEpochStagingBlock refreshes only a still-staged PRT epoch whose saved
-	// staging block matches the caller's previous observation. The caller must
-	// verify that the claim content is unchanged at the selected chain view.
-	UpdateEpochStagingBlock(ctx context.Context, applicationID int64, index, expectedOldBlock, newBlock uint64) error
-	UpdateEpochReconciledStaged(
-		ctx context.Context,
-		applicationID int64,
-		index uint64,
-		stagedAtBlock uint64,
-	) error
-	// UpdateEpochWithAcceptedClaim transitions an epoch to CLAIM_ACCEPTED.
-	// txHash is optional: pass non-nil to record claim_transaction_hash
-	// (catch-up reconciliations where the epoch never went through the
-	// CLAIM_SUBMITTED transition); pass nil to leave the column untouched
-	// (the normal-flow case where the column was populated during
-	// CLAIM_SUBMITTED).
-	UpdateEpochWithAcceptedClaim(
-		ctx context.Context,
-		applicationID int64,
-		index uint64,
-		txHash *common.Hash,
-	) error
-	// UpdateEpochWithForeclosedClaim transitions a single epoch's non-terminal
-	// claim status to CLAIM_FORECLOSED after application foreclosure makes the
-	// claim path impossible for the Authority/Quorum claimer. PRT uses
-	// ForeclosePRTEpoch with its separate evidence conditions.
-	UpdateEpochWithForeclosedClaim(
-		ctx context.Context,
-		applicationID int64,
-		index uint64,
-	) error
-	// ForeclosePRTEpoch closes only a positive PRT terminal branch at observedHead.
-	// Healthy sealed producer work remains pending. A computed target needs the
-	// exact covered terminal root, with a matching final state or ROOT_FAILED.
-	// Stored CLAIM_STAGED evidence also permits closure without a new root comparison.
-	ForeclosePRTEpoch(ctx context.Context, applicationID int64, index, observedHead uint64) error
-	// RejectEpochAndSetApplicationDiverged atomically attempts to mark an epoch
-	// as CLAIM_REJECTED and the application as DIVERGED. The returned result
-	// reports which conditional writes applied, so callers can mirror only the
-	// durable transitions. An existing DIVERGED/CORRUPTED diagnosis remains
-	// unchanged; execution stops may escalate while retaining their cutoff.
-	// An epoch outside CLAIM_COMPUTED/CLAIM_SUBMITTED is
-	// likewise left unchanged.
-	RejectEpochAndSetApplicationDiverged(
-		ctx context.Context,
-		applicationID int64,
-		index uint64,
-		reason string,
-	) (RejectEpochAndDivergeResult, error)
-}
-
-// RejectEpochAndDivergeResult describes the two conditional writes performed
-// by RejectEpochAndSetApplicationDiverged when the returned error is nil.
-type RejectEpochAndDivergeResult struct {
-	EpochRejected       bool
-	ApplicationDiverged bool
+	SelectClaimsToPublishPage(ctx context.Context, cursor ClaimCursor, limit uint64) (ClaimPage, error)
+	SelectQuorumSubmissionsPage(ctx context.Context, cursor ClaimCursor, limit uint64) (ClaimPage, error)
 }
 
 type Repository interface {
@@ -555,6 +461,7 @@ type Repository interface {
 	SnapshotRepository
 	ApplicationRepository
 	EpochRepository
+	EpochProgressRepository
 	InputRepository
 	OutputRepository
 	ReportRepository

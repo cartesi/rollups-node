@@ -21,7 +21,7 @@ import (
 // observations of new descendants. Known children have independent cursors.
 func (r *PostgresRepository) StoreTournamentInterval(
 	ctx context.Context, appID int64, expectedAsOf *uint64, batches []*repository.TournamentEventBatch,
-) error {
+) (err error) {
 	ctx, cancel := beginDatabaseOperation(ctx)
 	defer cancel()
 
@@ -39,6 +39,12 @@ func (r *PostgresRepository) StoreTournamentInterval(
 		return fmt.Errorf("beginning tournament interval: %w", err)
 	}
 	defer rollbackDeliveryTx(tx)
+	if batches[0].RootResultAdmission != nil {
+		defer classifyLockTimeout(&err)
+		if err := setLocalLockTimeout(ctx, tx); err != nil {
+			return err
+		}
+	}
 	// Match guarded deletion: application first, before tournament or event rows.
 	stmt := table.Application.SELECT(table.Application.ID).
 		WHERE(table.Application.ID.EQ(postgres.Int64(appID))).FOR(postgres.NO_KEY_UPDATE())
@@ -70,6 +76,12 @@ func (r *PostgresRepository) StoreTournamentInterval(
 		}
 		if err = insertChunked(ctx, tx, appID, batch.BondEvents, insertBondEventChunk); err != nil {
 			return fmt.Errorf("storing tournament bonds: %w", err)
+		}
+	}
+	if admission := batches[0].RootResultAdmission; admission != nil {
+		root := batches[0].Tournament
+		if err := storeObservedRootResult(ctx, tx, *admission, root.EpochIndex, through); err != nil {
+			return err
 		}
 	}
 	// This is a diagnostic high-water mark, not application-wide coverage.

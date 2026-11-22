@@ -92,7 +92,8 @@ func TestStoredClocksRetainEveryRootAndError(t *testing.T) {
 
 func TestStoredClocksExcludeValidPrefixAndRetiredRoots(t *testing.T) {
 	repo, app := clockFixture()
-	repo.epochs[1].ClaimTransactionHash = new(common.HexToHash("0xabc"))
+	repo.epochs[1].AcceptedAtBlock = new(uint64(100))
+	repo.epochs[1].AcceptedTransactionHash = new(common.HexToHash("0xabc"))
 	clocks, err := StoredClocks(t.Context(), repo, app, 1)
 	require.NoError(t, err)
 	require.Len(t, clocks, 1)

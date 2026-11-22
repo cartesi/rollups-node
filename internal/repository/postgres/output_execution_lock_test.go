@@ -28,11 +28,13 @@ func seedOutputExecutionLocks(t *testing.T) (*PostgresRepository, *model.Applica
 		Outputs: [][]byte{[]byte("zero"), []byte("one"), []byte("two")},
 	}))
 	require.NoError(t, repo.UpdateEventLastCheckBlock(t.Context(), []int64{seed.App.ID}, model.MonitoredEvent_OutputExecuted, 100))
+	const executionBlock uint64 = 150
 	outputs := make([]*model.Output, 3)
 	for i := range outputs {
 		output, err := repo.GetOutput(t.Context(), seed.App.Name, uint64(i))
 		require.NoError(t, err)
 		require.NotNil(t, output)
+		output.ExecutionBlock = new(executionBlock)
 		output.ExecutionTransactionHash = new(repotest.UniqueHash())
 		outputs[i] = output
 	}
@@ -76,6 +78,7 @@ func TestOutputsExecutionLocksInIndexOrder(t *testing.T) {
 	for _, expected := range eventOrder {
 		stored, err := repo.GetOutput(ctx, app.Name, expected.Index)
 		require.NoError(t, err)
+		require.Equal(t, expected.ExecutionBlock, stored.ExecutionBlock)
 		require.Equal(t, expected.ExecutionTransactionHash, stored.ExecutionTransactionHash)
 	}
 	cursor, err := repo.GetEventLastCheckBlock(ctx, app.ID, model.MonitoredEvent_OutputExecuted)
@@ -112,6 +115,7 @@ func TestOutputsExecutionBoundsLockWait(t *testing.T) {
 			require.NoError(t, ctx.Err(), "the local lock bound must expire before the request deadline")
 			stored, err := repo.GetOutput(ctx, app.Name, 0)
 			require.NoError(t, err)
+			require.Nil(t, stored.ExecutionBlock)
 			require.Nil(t, stored.ExecutionTransactionHash)
 			cursor, err := repo.GetEventLastCheckBlock(ctx, app.ID, model.MonitoredEvent_OutputExecuted)
 			require.NoError(t, err)
@@ -123,6 +127,7 @@ func TestOutputsExecutionBoundsLockWait(t *testing.T) {
 			require.NoError(t, repo.UpdateOutputsExecution(ctx, app, outputs[:1], 200))
 			stored, err = repo.GetOutput(ctx, app.Name, 0)
 			require.NoError(t, err)
+			require.Equal(t, outputs[0].ExecutionBlock, stored.ExecutionBlock)
 			require.Equal(t, outputs[0].ExecutionTransactionHash, stored.ExecutionTransactionHash)
 			cursor, err = repo.GetEventLastCheckBlock(ctx, app.ID, model.MonitoredEvent_OutputExecuted)
 			require.NoError(t, err)
