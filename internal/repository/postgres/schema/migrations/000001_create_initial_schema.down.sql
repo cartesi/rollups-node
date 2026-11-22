@@ -25,7 +25,6 @@ DROP INDEX IF EXISTS "matches_unique_pair_idx";
 DROP TABLE IF EXISTS "matches";
 
 DROP TRIGGER IF EXISTS "commitments_set_updated_at" ON "commitments";
-DROP INDEX IF EXISTS "commitments_final_state_idx";
 DROP TABLE IF EXISTS "commitments";
 
 DROP TRIGGER IF EXISTS "tournaments_set_updated_at" ON "tournaments";
@@ -69,6 +68,7 @@ DROP FUNCTION IF EXISTS "enforce_input_completion_immutability";
 DROP TRIGGER IF EXISTS "epoch_status_transition_check" ON "epoch";
 DROP TRIGGER IF EXISTS "epoch_set_updated_at" ON "epoch";
 DROP INDEX IF EXISTS "epoch_unvalidated_idx";
+DROP INDEX IF EXISTS "epoch_publishable_candidates_idx";
 DROP INDEX IF EXISTS "epoch_status_idx";
 DROP INDEX IF EXISTS "epoch_last_block_idx";
 DROP INDEX IF EXISTS "epoch_unreconciled_idx";
@@ -76,6 +76,7 @@ DROP INDEX IF EXISTS "epoch_unpublished_idx";
 DROP TABLE IF EXISTS "epoch";
 
 DROP FUNCTION IF EXISTS "enforce_epoch_status_transition";
+DROP FUNCTION IF EXISTS "enforce_epoch_accept_submission";
 DROP FUNCTION IF EXISTS "enforce_epoch_machine_stop";
 
 DROP TRIGGER IF EXISTS "execution_parameters_set_updated_at" ON "execution_parameters";
@@ -88,6 +89,7 @@ DROP TRIGGER IF EXISTS "application_validate_status_transition" ON "application"
 DROP TRIGGER IF EXISTS "application_set_updated_at" ON "application";
 DROP INDEX IF EXISTS "application_foreclosed_idx";
 DROP TABLE IF EXISTS "application";
+DROP FUNCTION IF EXISTS "enforce_application_consensus_immutability";
 
 DROP FUNCTION IF EXISTS "validate_application_status_transition";
 DROP FUNCTION IF EXISTS "update_updated_at_column";

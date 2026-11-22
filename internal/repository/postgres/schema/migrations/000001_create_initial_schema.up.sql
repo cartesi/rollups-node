@@ -37,8 +37,7 @@ CREATE TYPE "EpochStatus" AS ENUM (
     'CLAIM_SUBMITTED',
     'CLAIM_STAGED',
     'CLAIM_ACCEPTED',
-    'CLAIM_REJECTED',
-    'CLAIM_FORECLOSED');
+    'CLAIM_LOST');
 
 
 CREATE TYPE "Consensus" AS ENUM ('AUTHORITY', 'QUORUM', 'PRT');
@@ -128,8 +127,9 @@ CREATE TABLE "application"
     ),
     "last_epoch_check_block" uint64 NOT NULL,
     "last_input_check_block" uint64 NOT NULL,
-    -- Safe prefix for independent ClaimStaged/ClaimAccepted processing.
+    -- Verification can lag behind the complete stage and accept facts.
     "last_claim_check_block" uint64 NOT NULL DEFAULT 0,
+    "last_claim_fact_check_block" uint64 NOT NULL DEFAULT 0,
     "last_output_check_block" uint64 NOT NULL,
     "last_tournament_check_block" uint64 NOT NULL,
     "last_foreclose_check_block" uint64 NOT NULL DEFAULT 0,
@@ -187,6 +187,19 @@ CREATE INDEX "application_foreclosed_idx" ON "application"("id")
 
 CREATE TRIGGER "application_set_updated_at" BEFORE UPDATE ON "application"
 FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+-- A registration keeps the consensus type of its deployment.
+CREATE FUNCTION enforce_application_consensus_immutability() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'application consensus type is fixed after deployment'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'application_consensus_immutable';
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "application_consensus_immutability_check"
+    BEFORE UPDATE OF "consensus_type" ON "application"
+    FOR EACH ROW WHEN (NEW."consensus_type" IS DISTINCT FROM OLD."consensus_type")
+    EXECUTE FUNCTION enforce_application_consensus_immutability();
 
 CREATE OR REPLACE FUNCTION validate_application_status_transition()
 RETURNS TRIGGER AS $$
@@ -321,11 +334,16 @@ CREATE TABLE "epoch"
     "commitment" hash,
     "commitment_proof" BYTEA[],
     "tournament_address" ethereum_address,
-    "claim_transaction_hash" hash,
     "status" "EpochStatus" NOT NULL,
-    -- Validation survives lifecycle completion through CLAIM_FORECLOSED.
-    "claim_validated" BOOLEAN NOT NULL DEFAULT false,
+    "foreclosed" BOOLEAN NOT NULL DEFAULT false,
+    "submitted_at_block" uint64,
+    "submitted_transaction_hash" hash,
+    "chain_machine_hash" hash,
+    "chain_outputs_root" hash,
     "staged_at_block" uint64,
+    "staged_transaction_hash" hash,
+    "accepted_at_block" uint64,
+    "accepted_transaction_hash" hash,
     "virtual_index" uint64 NOT NULL,
     "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -336,11 +354,7 @@ CREATE TABLE "epoch"
     CONSTRAINT "epoch_input_bounds_check" CHECK ("input_index_lower_bound" <= "input_index_upper_bound"),
     -- Local computation keeps its root through settlement and foreclosure.
     CONSTRAINT "epoch_calculated_outputs_root_check" CHECK (
-        ("calculated_outputs_root" IS NOT NULL
-         OR (NOT "claim_validated" AND "status" NOT IN
-             ('CLAIM_COMPUTED', 'CLAIM_SUBMITTED', 'CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_REJECTED')))
-        AND ("calculated_outputs_root" IS NULL OR "claim_validated")
-        AND (NOT "claim_validated" OR "status" NOT IN ('OPEN', 'CLOSED', 'INPUTS_PROCESSED'))
+        ("calculated_outputs_root" IS NULL) = ("status" IN ('OPEN', 'CLOSED', 'INPUTS_PROCESSED'))
     ),
     CONSTRAINT "epoch_tx_buffer_proof_elements_check" CHECK (check_hash_siblings("tx_buffer_proof")),
     CONSTRAINT "epoch_iflags_y_proof_elements_check" CHECK (check_hash_siblings("iflags_y_proof")),
@@ -371,15 +385,9 @@ CREATE TABLE "epoch"
             AND cardinality("htif_tohost_proof") = 59
         )
     ),
-    -- Every published claim candidate carries the complete accepted-state
-    -- machine proof. CLAIM_FORECLOSED is excluded because foreclosure
-    -- may terminalize an epoch before the machine can publish a proof. A
-    -- previously validated epoch must retain its complete proof after that.
+    -- Every published epoch carries the complete machine proof.
     CONSTRAINT "epoch_published_validity_proof_check" CHECK (
-        "status" NOT IN ('INPUTS_PROCESSED', 'CLAIM_COMPUTED',
-                         'CLAIM_SUBMITTED', 'CLAIM_STAGED',
-                         'CLAIM_ACCEPTED', 'CLAIM_REJECTED')
-        AND NOT "claim_validated"
+        "status" IN ('OPEN', 'CLOSED')
         OR (
             "machine_hash" IS NOT NULL
             AND "tx_buffer_data_block" IS NOT NULL
@@ -393,150 +401,152 @@ CREATE TABLE "epoch"
             AND cardinality("htif_tohost_proof") = 59
         )
     ),
-    -- staged_at_block is set when an epoch is staged on chain and is then
-    -- kept historically — same lifetime convention as claim_transaction_hash.
-    -- We only enforce the forward direction: if you're in CLAIM_STAGED you
-    -- must have a staging block. After transitioning out to CLAIM_ACCEPTED,
-    -- the column is retained as audit info.
-    CONSTRAINT "epoch_staged_requires_block" CHECK ("status" <> 'CLAIM_STAGED' OR "staged_at_block" IS NOT NULL)
+    CONSTRAINT "epoch_submission_pair_check" CHECK (
+        ("submitted_at_block" IS NULL) = ("submitted_transaction_hash" IS NULL)
+    ),
+    CONSTRAINT "epoch_stage_pair_check" CHECK (
+        ("staged_at_block" IS NULL) = ("staged_transaction_hash" IS NULL)
+    ),
+    CONSTRAINT "epoch_accept_pair_check" CHECK (
+        ("accepted_at_block" IS NULL) = ("accepted_transaction_hash" IS NULL)
+    ),
+    CONSTRAINT "epoch_foreclosed_accept_check" CHECK (NOT "foreclosed" OR "accepted_at_block" IS NULL),
+    CONSTRAINT "epoch_matching_submission_check" CHECK (
+        "status" NOT IN ('CLAIM_SUBMITTED', 'CLAIM_STAGED') OR "submitted_at_block" IS NOT NULL
+    ),
+    CONSTRAINT "epoch_staged_requires_block" CHECK ("status" <> 'CLAIM_STAGED' OR "staged_at_block" IS NOT NULL),
+    CONSTRAINT "epoch_accepted_requires_block" CHECK ("status" <> 'CLAIM_ACCEPTED' OR "accepted_at_block" IS NOT NULL),
+    CONSTRAINT "epoch_matching_result_check" CHECK (
+        "status" NOT IN ('CLAIM_STAGED', 'CLAIM_ACCEPTED')
+        OR ("chain_machine_hash" IS NOT NULL AND "machine_hash" IS NOT NULL AND "chain_machine_hash" = "machine_hash"
+            AND "chain_outputs_root" IS NOT NULL AND "tx_buffer_data_block" IS NOT NULL
+            AND "chain_outputs_root" = "tx_buffer_data_block")
+    ),
+    CONSTRAINT "epoch_lost_result_check" CHECK (
+        "status" <> 'CLAIM_LOST'
+        OR ("chain_machine_hash" IS NOT NULL AND "machine_hash" IS NOT NULL AND "chain_machine_hash" <> "machine_hash")
+        OR ("chain_outputs_root" IS NOT NULL AND "tx_buffer_data_block" IS NOT NULL
+            AND "chain_outputs_root" <> "tx_buffer_data_block")
+    )
 );
 
 CREATE INDEX "epoch_last_block_idx" ON "epoch"("application_id", "last_block");
 CREATE INDEX "epoch_status_idx" ON "epoch"("application_id", "status");
 CREATE INDEX "epoch_accepted_snapshot_idx" ON "epoch"("application_id", "index")
     WHERE "status" = 'CLAIM_ACCEPTED';
--- Seek an unvalidated predecessor without scanning a future suffix.
+CREATE INDEX "epoch_accepted_without_submission_idx" ON "epoch"("application_id", "index")
+    WHERE "status" = 'CLAIM_ACCEPTED' AND "submitted_at_block" IS NULL;
 CREATE INDEX "epoch_unvalidated_idx" ON "epoch"("application_id", "first_block")
-    WHERE NOT "claim_validated";
--- Seek unpublished epochs without walking an INPUTS_PROCESSED prefix. At the
--- caught-up A/Q foreclosure frontier there is at most one OPEN boundary epoch.
+    WHERE "calculated_outputs_root" IS NULL;
 CREATE INDEX "epoch_unpublished_idx" ON "epoch"("application_id", "first_block")
     WHERE "status" IN ('OPEN','CLOSED');
--- Supports HasUnreconciledClaimsBeforeBlock: the broad Authority/Quorum drain
--- gate scans epoch rows for (application_id, first_block <= $foreclose_block)
--- restricted to the set of actionable pre-terminal statuses. A partial index keyed on
--- (application_id, first_block) with the same status predicate keeps the
--- scan an index-only lookup; the bare epoch_status_idx covers the status
--- filter but adds a per-row comparison on first_block.
---
--- The status list below MUST match NonTerminalEpochStatuses in
--- internal/model/models.go. If they drift, the query stops
--- matching this partial index and silently degrades to a full table scan.
 CREATE INDEX "epoch_unreconciled_idx" ON "epoch"("application_id", "first_block")
-    WHERE "status" IN ('OPEN','CLOSED','INPUTS_PROCESSED',
-                       'CLAIM_COMPUTED','CLAIM_SUBMITTED','CLAIM_STAGED');
+    WHERE NOT "foreclosed" AND "accepted_at_block" IS NULL;
+CREATE INDEX "epoch_claim_diagnostics_idx" ON "epoch"("application_id", "index")
+  WHERE NOT (substring("htif_tohost_data_block", 17, 4) = '\x20000000'::bytea
+             AND "calculated_outputs_root" = "tx_buffer_data_block")
+        OR ("staged_at_block" IS NOT NULL AND "accepted_at_block" IS NULL);
+CREATE INDEX "epoch_publishable_candidates_idx" ON "epoch"("application_id", "index")
+    WHERE "calculated_outputs_root" IS NOT NULL AND "accepted_at_block" IS NULL
+      AND NOT "foreclosed" AND "status" <> 'CLAIM_LOST';
 
 CREATE TRIGGER "epoch_set_updated_at" BEFORE UPDATE ON "epoch"
 FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
--- Enforce valid epoch status transitions.
--- The state machine is:
---   OPEN → CLOSED → INPUTS_PROCESSED → CLAIM_COMPUTED
---   CLAIM_COMPUTED → CLAIM_SUBMITTED → CLAIM_STAGED → CLAIM_ACCEPTED      (v3 normal)
---   CLAIM_COMPUTED → CLAIM_STAGED                                         (chain already staged, including Dave/PRT)
---   CLAIM_COMPUTED → CLAIM_ACCEPTED                                       (deep reader-mode catch-up, including PRT)
---   CLAIM_COMPUTED  → CLAIM_REJECTED                                      (conflicting Quorum claim staged/accepted before we submitted)
---   CLAIM_SUBMITTED → CLAIM_REJECTED                                      (we submitted, then a different Quorum claim was staged/accepted)
---   OPEN            → CLAIM_FORECLOSED                                    (guardian foreclosed before epoch could finish)
---   CLOSED          → CLAIM_FORECLOSED                                    (guardian foreclosed before inputs/proofs could finish)
---   INPUTS_PROCESSED → CLAIM_FORECLOSED                                   (guardian foreclosed before claim could be computed)
---   CLAIM_COMPUTED  → CLAIM_FORECLOSED                                    (guardian foreclosed before claim could progress)
---   CLAIM_SUBMITTED → CLAIM_FORECLOSED                                    (guardian foreclosed before claim could stage)
---   CLAIM_STAGED    → CLAIM_FORECLOSED                                    (guardian foreclosed before claim could be accepted)
---   CLAIM_STAGED    → CLAIM_ACCEPTED                                      (normal acceptance path)
--- Any other transition (including backwards) is rejected.
--- Same-status updates are allowed (idempotent no-ops).
---
--- The epoch_published_validity_proof_check table constraint requires the
--- complete three-leaf machine proof from INPUTS_PROCESSED onward. When
--- transitioning to CLAIM_COMPUTED, this trigger additionally requires the
--- PRT commitment and commitment proof.
---
--- Dave/PRT also uses CLAIM_STAGED while its tournament result waits for
--- sentry agreement or the claim-staging period. Like Authority/Quorum, every
--- CLAIM_STAGED row must record the corresponding on-chain staging block.
 CREATE FUNCTION enforce_epoch_status_transition() RETURNS trigger AS $$
 DECLARE
-    valid_transitions text[][] := ARRAY[
-        ARRAY['OPEN',             'CLOSED'],
-        ARRAY['OPEN',             'CLAIM_FORECLOSED'],
-        ARRAY['CLOSED',           'INPUTS_PROCESSED'],
-        ARRAY['CLOSED',           'CLAIM_FORECLOSED'],
-        ARRAY['INPUTS_PROCESSED', 'CLAIM_COMPUTED'],
-        ARRAY['INPUTS_PROCESSED', 'CLAIM_FORECLOSED'],
-        ARRAY['CLAIM_COMPUTED',   'CLAIM_SUBMITTED'],
-        ARRAY['CLAIM_COMPUTED',   'CLAIM_STAGED'],
-        ARRAY['CLAIM_COMPUTED',   'CLAIM_ACCEPTED'],
-        ARRAY['CLAIM_COMPUTED',   'CLAIM_REJECTED'],
-        ARRAY['CLAIM_COMPUTED',   'CLAIM_FORECLOSED'],
-        ARRAY['CLAIM_SUBMITTED',  'CLAIM_STAGED'],
-        ARRAY['CLAIM_SUBMITTED',  'CLAIM_ACCEPTED'],
-        ARRAY['CLAIM_SUBMITTED',  'CLAIM_REJECTED'],
-        ARRAY['CLAIM_SUBMITTED',  'CLAIM_FORECLOSED'],
-        ARRAY['CLAIM_STAGED',     'CLAIM_FORECLOSED'],
-        ARRAY['CLAIM_STAGED',     'CLAIM_ACCEPTED']
-    ];
-    is_valid boolean := false;
-    app_consensus text;
+    app_consensus "Consensus";
+    observation_policy text;
 BEGIN
-    NEW.claim_validated := OLD.claim_validated;
+    IF OLD.foreclosed AND NOT NEW.foreclosed THEN
+        RAISE EXCEPTION 'cannot clear epoch foreclosure';
+    END IF;
     IF OLD.calculated_outputs_root IS NOT NULL
        AND NEW.calculated_outputs_root IS DISTINCT FROM OLD.calculated_outputs_root THEN
         RAISE EXCEPTION 'calculated outputs root cannot change after local computation';
     END IF;
+    IF OLD.calculated_outputs_root IS NOT NULL
+       AND ROW(NEW.commitment, NEW.commitment_proof) IS DISTINCT FROM ROW(OLD.commitment, OLD.commitment_proof) THEN
+        RAISE EXCEPTION 'cannot replace the published epoch commitment or its proof'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'epoch_evidence_immutable';
+    END IF;
+    IF (OLD.submitted_at_block IS NOT NULL
+          AND ROW(NEW.submitted_at_block, NEW.submitted_transaction_hash)
+              IS DISTINCT FROM ROW(OLD.submitted_at_block, OLD.submitted_transaction_hash))
+       OR (OLD.accepted_at_block IS NOT NULL
+          AND ROW(NEW.accepted_at_block, NEW.accepted_transaction_hash)
+              IS DISTINCT FROM ROW(OLD.accepted_at_block, OLD.accepted_transaction_hash))
+       OR (OLD.chain_machine_hash IS NOT NULL AND NEW.chain_machine_hash IS DISTINCT FROM OLD.chain_machine_hash)
+       OR (OLD.chain_outputs_root IS NOT NULL AND NEW.chain_outputs_root IS DISTINCT FROM OLD.chain_outputs_root) THEN
+        RAISE EXCEPTION 'cannot replace observed epoch evidence'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'epoch_evidence_immutable';
+    END IF;
+    IF OLD.staged_at_block IS NOT NULL
+       AND ROW(NEW.staged_at_block, NEW.staged_transaction_hash)
+           IS DISTINCT FROM ROW(OLD.staged_at_block, OLD.staged_transaction_hash) THEN
+        SELECT value->>'DefaultBlock' INTO observation_policy FROM node_config WHERE key = 'claimer';
+        IF (observation_policy IN ('SAFE', 'LATEST')
+            AND NEW.staged_at_block IS NOT NULL
+            AND OLD.accepted_at_block IS NULL AND NEW.accepted_at_block IS NULL
+            AND OLD.chain_machine_hash IS NOT NULL AND OLD.chain_outputs_root IS NOT NULL
+            AND NEW.chain_machine_hash IS NOT DISTINCT FROM OLD.chain_machine_hash
+            AND NEW.chain_outputs_root IS NOT DISTINCT FROM OLD.chain_outputs_root) IS NOT TRUE THEN
+            RAISE EXCEPTION 'cannot replace observed epoch stage'
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'epoch_evidence_immutable';
+        END IF;
+    END IF;
     IF OLD.status = NEW.status THEN
         RETURN NEW;
     END IF;
-    FOR i IN 1..array_length(valid_transitions, 1) LOOP
-        IF OLD.status::text = valid_transitions[i][1]
-           AND NEW.status::text = valid_transitions[i][2] THEN
-            is_valid := true;
-            EXIT;
+    IF NOT (CASE OLD.status
+        WHEN 'OPEN' THEN NEW.status = 'CLOSED'
+        WHEN 'CLOSED' THEN NEW.status = 'INPUTS_PROCESSED'
+        WHEN 'INPUTS_PROCESSED' THEN NEW.status = 'CLAIM_COMPUTED'
+        WHEN 'CLAIM_COMPUTED' THEN NEW.status IN ('CLAIM_SUBMITTED', 'CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST')
+        WHEN 'CLAIM_SUBMITTED' THEN NEW.status IN ('CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST')
+        WHEN 'CLAIM_STAGED' THEN NEW.status IN ('CLAIM_ACCEPTED', 'CLAIM_LOST')
+        ELSE false
+    END) THEN
+        RAISE EXCEPTION 'invalid epoch status transition: % -> %', OLD.status, NEW.status;
+    END IF;
+    IF NEW.status IN ('CLAIM_COMPUTED', 'CLAIM_SUBMITTED', 'CLAIM_STAGED') THEN
+        SELECT a.consensus_type INTO app_consensus FROM application a WHERE a.id = NEW.application_id;
+        IF NEW.status = 'CLAIM_COMPUTED' AND app_consensus = 'PRT'
+           AND (NEW.commitment IS NULL OR NEW.commitment_proof IS NULL) THEN
+            RAISE EXCEPTION 'CLAIM_COMPUTED for PRT requires commitment and commitment proof';
         END IF;
-    END LOOP;
-    IF NOT is_valid THEN
-        RAISE EXCEPTION 'invalid epoch status transition: % -> %',
-            OLD.status, NEW.status;
-    END IF;
-
-    IF OLD.status = 'INPUTS_PROCESSED' AND NEW.status = 'CLAIM_COMPUTED' THEN
-        NEW.claim_validated := true;
-    END IF;
-
-    -- Enforce PRT-specific claim fields when entering CLAIM_COMPUTED.
-    IF NEW.status::text = 'CLAIM_COMPUTED' THEN
-        SELECT a.consensus_type::text INTO app_consensus
-          FROM application a
-         WHERE a.id = NEW.application_id;
-
-        IF app_consensus = 'PRT' THEN
-            IF NEW.commitment IS NULL
-               OR NEW.commitment_proof IS NULL THEN
-                RAISE EXCEPTION
-                    'CLAIM_COMPUTED for PRT apps requires commitment '
-                    'and commitment_proof to be non-null';
-            END IF;
+        IF (NEW.status = 'CLAIM_SUBMITTED' AND app_consensus <> 'QUORUM')
+           OR (NEW.status = 'CLAIM_STAGED' AND app_consensus = 'PRT') THEN
+            RAISE EXCEPTION 'epoch status % is unavailable for consensus %', NEW.status, app_consensus;
         END IF;
     END IF;
-
-    -- staged_at_block is required when entering CLAIM_STAGED. The
-    -- staged_requires_block table CHECK constraint also enforces this; the
-    -- trigger gives a clearer error message on the state-machine path.
-    IF NEW.status::text = 'CLAIM_STAGED' THEN
-        IF NEW.staged_at_block IS NULL THEN
-            RAISE EXCEPTION
-                'CLAIM_STAGED requires staged_at_block to be non-null';
-        END IF;
-    END IF;
-
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER "epoch_status_transition_check"
-    BEFORE UPDATE OF "status", "calculated_outputs_root" ON "epoch"
+    BEFORE UPDATE OF "status", "calculated_outputs_root", "commitment", "commitment_proof", "foreclosed",
+      "submitted_at_block", "submitted_transaction_hash", "chain_machine_hash", "chain_outputs_root",
+      "staged_at_block", "staged_transaction_hash", "accepted_at_block", "accepted_transaction_hash" ON "epoch"
     FOR EACH ROW
     EXECUTE FUNCTION enforce_epoch_status_transition();
+
+CREATE FUNCTION enforce_epoch_accept_submission() RETURNS trigger AS $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM "application" a
+                   WHERE a."id" = NEW."application_id" AND a."consensus_type" = 'PRT') THEN
+        RAISE EXCEPTION 'CLAIM_ACCEPTED requires the submission for consensus other than PRT'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'epoch_matching_submission_check';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- The trigger follows epoch_status_transition_check so evidence errors retain their cause.
+CREATE TRIGGER "epoch_submission_requirement_check"
+    BEFORE INSERT OR UPDATE OF "status", "submitted_at_block", "submitted_transaction_hash", "application_id" ON "epoch"
+    FOR EACH ROW WHEN (NEW."status" = 'CLAIM_ACCEPTED' AND NEW."submitted_at_block" IS NULL)
+    EXECUTE FUNCTION enforce_epoch_accept_submission();
 
 -- The advancer records the absorbing machine state for the stop and its suffix.
 ALTER TABLE "epoch" ADD COLUMN "machine_stopped" BOOLEAN NOT NULL DEFAULT false;
@@ -683,6 +693,7 @@ CREATE TABLE "output"
     "raw_data" BYTEA NOT NULL,
     "hash" hash,
     "output_hashes_siblings" BYTEA[],
+    "execution_block" uint64,
     "execution_transaction_hash" hash,
     "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -998,9 +1009,6 @@ CREATE TABLE "commitments"
       REFERENCES "tournaments"("application_id","epoch_index","address")
       ON DELETE CASCADE
 );
-
-CREATE INDEX "commitments_final_state_idx"
-  ON "commitments"("final_state_hash");
 
 CREATE TRIGGER "commitments_set_updated_at"
 BEFORE UPDATE ON "commitments"
