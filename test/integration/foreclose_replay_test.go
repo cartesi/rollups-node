@@ -395,6 +395,16 @@ func (s *ForecloseReplaySuite) TestOutputExecutionAfterForeclosureReplaysOnRereg
 	execCancel()
 	r.NoError(err, "A should record post-foreclosure output execution")
 
+	client := newIntegrationEthClient(s.ctx, s.T())
+	defer client.Close()
+	receipt, err := client.TransactionReceipt(s.ctx, common.HexToHash(txHash))
+	r.NoError(err, "read post-foreclosure execution receipt")
+	requireOutputExecutionRPC(s.ctx, s.T(), appAName, voucherIdx, receipt)
+
+	// B must scan beyond the receipt block so that the scan head cannot
+	// accidentally match the reported execution block.
+	r.NoError(anvilMine(s.ctx, 1), "advance the head before starting the replay")
+
 	r.NoError(disableApplication(s.ctx, appAName), "disable A before remove")
 	r.NoError(removeApplication(s.ctx, appAName), "remove A")
 
@@ -422,6 +432,7 @@ func (s *ForecloseReplaySuite) TestOutputExecutionAfterForeclosureReplaysOnRereg
 	err = waitForExecutionRecorded(execCtx, s.T(), appBName, voucherIdx)
 	execCancel()
 	r.NoError(err, "B should replay the post-foreclosure OutputExecuted event")
+	requireOutputExecutionRPC(s.ctx, s.T(), appBName, voucherIdx, receipt)
 }
 
 // appSnapshot is the subset of an application's persisted state we compare
