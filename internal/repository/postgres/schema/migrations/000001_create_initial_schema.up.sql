@@ -881,6 +881,22 @@ CREATE TYPE "BondEventType" AS ENUM (
 -- Tournament, commitment, and match views describe current state at their
 -- as_of_block. These rows are not a historical snapshot API. Event facts are
 -- immutable and are published atomically with each current-state window.
+-- Verified local computation for a child commitment. These rows do not
+-- assert that a join or any other transition happened on chain.
+CREATE TABLE "prt_child_opening"
+(
+    "application_id" int4 NOT NULL,
+    "epoch_index" uint64 NOT NULL,
+    "tournament_address" ethereum_address NOT NULL,
+    "generation" hash NOT NULL,
+    "root" hash NOT NULL,
+    "left_node" hash NOT NULL,
+    "right_node" hash NOT NULL,
+    "conflicted" BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY ("application_id", "epoch_index", "tournament_address", "generation"),
+    FOREIGN KEY ("application_id", "epoch_index") REFERENCES "epoch"("application_id", "index") ON DELETE CASCADE
+);
+
 CREATE TABLE "tournaments"
 (
     "application_id" INT4 NOT NULL,
