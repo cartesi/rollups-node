@@ -21,7 +21,7 @@ import (
 // selectClaimsPage visits one next application, then reads its oldest row plus
 // a resumed later window. A busy app cannot keep the next app off the next pass.
 func (r *PostgresRepository) selectClaimsPage(
-	ctx context.Context, cursor repository.ClaimCursor, limit uint64, condition postgres.BoolExpression,
+	ctx context.Context, cursor repository.ClaimCursor, limit uint64, condition postgres.BoolExpression, includeAcceptance bool,
 ) (repository.ClaimPage, error) {
 	ctx, cancel := beginDatabaseOperation(ctx)
 	defer cancel()
@@ -58,7 +58,7 @@ func (r *PostgresRepository) selectClaimsPage(
 		return page, err
 	}
 	defer rollbackDeliveryTx(tx)
-	oldest, err := claimWindowRows(ctx, tx, app.ID, condition, nil, 1, cursor.PublishableOnly)
+	oldest, err := claimWindowRows(ctx, tx, app.ID, condition, nil, 1, cursor.PublishableOnly, includeAcceptance)
 	if err != nil {
 		return page, err
 	}
@@ -70,7 +70,7 @@ func (r *PostgresRepository) selectClaimsPage(
 	if saved, ok := cursor.Epochs[app.ID]; ok && saved > after {
 		after = saved
 	}
-	later, err := claimWindowRows(ctx, tx, app.ID, condition, &after, int64(limit), cursor.PublishableOnly)
+	later, err := claimWindowRows(ctx, tx, app.ID, condition, &after, int64(limit), cursor.PublishableOnly, includeAcceptance)
 	if err != nil {
 		return repository.ClaimPage{}, err
 	}
@@ -130,6 +130,7 @@ func claimPublicationCondition() postgres.BoolExpression {
 
 func claimWindowRows(
 	ctx context.Context, tx pgx.Tx, appID int64, condition postgres.BoolExpression, after *uint64, limit int64, publishableOnly bool,
+	includeAcceptance bool,
 ) ([]*model.Epoch, error) {
 	conditions := []postgres.BoolExpression{table.Epoch.ApplicationID.EQ(postgres.Int64(appID)),
 		condition}
@@ -140,12 +141,16 @@ func claimWindowRows(
 		conditions = append(conditions, postgres.EXISTS(table.Application.SELECT(table.Application.ID).
 			WHERE(table.Application.ID.EQ(table.Epoch.ApplicationID).AND(claimPublicationCondition()))))
 	}
-	stmt := table.Epoch.SELECT(table.Epoch.ApplicationID, table.Epoch.Index, table.Epoch.FirstBlock, table.Epoch.LastBlock,
+	columns := []postgres.Projection{table.Epoch.ApplicationID, table.Epoch.Index, table.Epoch.FirstBlock, table.Epoch.LastBlock,
 		table.Epoch.MachineHash, table.Epoch.TxBufferDataBlock, table.Epoch.CalculatedOutputsRoot, table.Epoch.TxBufferProof,
 		table.Epoch.MachineStopped,
 		table.Epoch.IflagsYDataBlock, table.Epoch.IflagsYProof, table.Epoch.HtifTohostDataBlock,
 		table.Epoch.HtifTohostProof, table.Epoch.Status, table.Epoch.Foreclosed, table.Epoch.AcceptedAtBlock,
-		table.Epoch.StagedAtBlock, table.Epoch.VirtualIndex, table.Epoch.CreatedAt, table.Epoch.UpdatedAt).
+		table.Epoch.StagedAtBlock, table.Epoch.VirtualIndex, table.Epoch.CreatedAt, table.Epoch.UpdatedAt}
+	if includeAcceptance {
+		columns = append(columns, table.Epoch.AcceptedTransactionHash, table.Epoch.ChainMachineHash, table.Epoch.ChainOutputsRoot)
+	}
+	stmt := table.Epoch.SELECT(columns[0], columns[1:]...).
 		WHERE(postgres.AND(conditions...)).ORDER_BY(table.Epoch.Index.ASC()).LIMIT(limit)
 	query, args := stmt.Sql()
 	rows, err := tx.Query(ctx, query, args...)
@@ -156,12 +161,16 @@ func claimWindowRows(
 	var result []*model.Epoch
 	for rows.Next() {
 		epoch := new(model.Epoch)
-		if err := rows.Scan(&epoch.ApplicationID, &epoch.Index, &epoch.FirstBlock, &epoch.LastBlock,
+		targets := []any{&epoch.ApplicationID, &epoch.Index, &epoch.FirstBlock, &epoch.LastBlock,
 			&epoch.MachineHash, &epoch.TxBufferDataBlock, &epoch.CalculatedOutputsRoot, &epoch.TxBufferProof,
 			&epoch.MachineStopped,
 			&epoch.IflagsYDataBlock, &epoch.IflagsYProof, &epoch.HtifTohostDataBlock, &epoch.HtifTohostProof,
 			&epoch.Status, &epoch.Foreclosed, &epoch.AcceptedAtBlock, &epoch.StagedAtBlock, &epoch.VirtualIndex,
-			&epoch.CreatedAt, &epoch.UpdatedAt); err != nil {
+			&epoch.CreatedAt, &epoch.UpdatedAt}
+		if includeAcceptance {
+			targets = append(targets, &epoch.AcceptedTransactionHash, &epoch.ChainMachineHash, &epoch.ChainOutputsRoot)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, err
 		}
 		result = append(result, epoch)
@@ -177,7 +186,7 @@ func (r *PostgresRepository) SelectClaimsToPublishPage(
 		AND(table.Epoch.AcceptedAtBlock.IS_NULL()).
 		AND(postgres.NOT(table.Epoch.Foreclosed)).
 		AND(postgres.RawBool("epoch.status <> 'CLAIM_LOST'"))
-	return r.selectClaimsPage(ctx, cursor, limit, condition)
+	return r.selectClaimsPage(ctx, cursor, limit, condition, false)
 }
 
 func (r *PostgresRepository) SelectQuorumSubmissionsPage(
@@ -191,7 +200,7 @@ func (r *PostgresRepository) SelectQuorumSubmissionsPage(
 	condition := table.Epoch.CalculatedOutputsRoot.IS_NOT_NULL().
 		AND(table.Epoch.Status.EQ(enum.EpochStatus.ClaimComputed).OR(awaitingVote)).
 		AND(postgres.EXISTS(quorum))
-	return r.selectClaimsPage(ctx, cursor, limit, condition)
+	return r.selectClaimsPage(ctx, cursor, limit, condition, false)
 }
 
 func (r *PostgresRepository) SelectClaimDiagnosticsPage(
@@ -206,7 +215,7 @@ func (r *PostgresRepository) SelectClaimDiagnosticsPage(
 		// need a refresh before the local result is computed.
 		condition = different.OR(openStage).AND(settled.OR(openStage))
 	}
-	return r.selectClaimsPage(ctx, cursor, limit, condition)
+	return r.selectClaimsPage(ctx, cursor, limit, condition, true)
 }
 
 func (r *PostgresRepository) ReadCoveringClaimAcceptance(

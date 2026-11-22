@@ -34,23 +34,12 @@ type CreateInfo struct {
 type Service struct {
 	service.TickServiceTemplate
 
-	repository    iclaimerRepository
-	blockchain    iclaimerBlockchain
-	claimObserver *independentClaimObserver
-	iorStages     map[iorStageKey]iorStageNotice // Owned by the epoch observer.
-	iorScans      map[iorScanKey]iorScanProgress // Successful prefixes owned by the epoch observer.
+	blockchain       claimHeadReader
+	claimObserver    *independentClaimObserver
+	claimDiagnostics repository.ClaimCursor
+	iorStages        map[iorStageKey]iorStageNotice // Owned by the epoch observer.
 
-	// publisher owns all volatile transaction state. PostgreSQL is the only
-	// handoff to the observer's independent domain traversal.
-	publisher           *claimPublisher
-	pageCursors         [3]repository.ClaimCursor
-	foreclosePageCursor int64
-
-	// consensusAddressChecks memoizes consensus-address drift checks during one
-	// Tick. An app can move through multiple claim stages in a single tick, and
-	// each stage guards against consensus replacement. The underlying eth_call is
-	// block-pinned, so one result per (app, block) is enough.
-	consensusAddressChecks map[consensusAddressCheckKey]error
+	publisher *claimPublisher
 
 	submissionEnabled       bool
 	defaultBlock            model.DefaultBlock
@@ -170,7 +159,6 @@ func Create(ctx context.Context, c *CreateInfo) (service.SupervisedService, erro
 		s.publisher = publisher
 	}
 
-	s.repository = c.Repository
 	blockchain := &claimerBlockchain{
 		logger:        s.Logger,
 		client:        ethClient,

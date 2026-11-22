@@ -281,8 +281,8 @@ func (s *DivergentClaimSuite) TestDivergentClaimReplay() {
 	r.NoError(err)
 	targetEpoch, err := readEpoch(s.ctx, appAName, targetEpochIndex)
 	r.NoError(err, "read locally validated target epoch")
-	expectedA := expectClaimDivergence(s.T(), appAName, appAddr, consensusAddr,
-		model.Consensus_Authority, proofSourceEpoch, targetEpoch)
+	r.Equal(model.EpochStatus_ClaimLost, targetEpoch.Status)
+	expectedA := expectClaimDivergence(s.T(), appAName, appAddr, proofSourceEpoch, targetEpoch, submitReceipt)
 	firstReason := expectedA.requireReason(s.T(), statusA)
 	expectedLogs := append([]ExpectedLog{anvilBlockOutOfRangeAllowlist}, expectedA.expectedLogs(true)...)
 	s.SetExpectedLogs(s.T(), expectedLogs...)
@@ -338,10 +338,10 @@ func (s *DivergentClaimSuite) TestDivergentClaimReplay() {
 	r.NoError(err)
 	replayedTarget, err := readEpoch(s.ctx, appBName, targetEpochIndex)
 	r.NoError(err, "read replayed target epoch")
+	r.Equal(model.EpochStatus_ClaimLost, replayedTarget.Status)
 	r.Equal(targetEpoch.MachineHash, replayedTarget.MachineHash)
 	r.Equal(targetEpoch.TxBufferDataBlock, replayedTarget.TxBufferDataBlock)
-	expectedB := expectClaimDivergence(s.T(), appBName, appAddr, consensusAddr,
-		model.Consensus_Authority, proofSourceEpoch, replayedTarget)
+	expectedB := expectClaimDivergence(s.T(), appBName, appAddr, proofSourceEpoch, replayedTarget, submitReceipt)
 	expectedB.requireReason(s.T(), statusB)
 	r.Contains(statusB, "Foreclose block:", "B must have observed the already closed intervention window")
 	claim, err := authorityBinding.GetClaim(&bind.CallOpts{Context: s.ctx}, appAddr,
@@ -352,7 +352,7 @@ func (s *DivergentClaimSuite) TestDivergentClaimReplay() {
 	r.Equal(*proofSourceEpoch.TxBufferDataBlock, common.Hash(claim.StagedOutputsMerkleRoot))
 	// B replays a chain already foreclosed. Require its correct verdict, not
 	// a staging-window alarm after that window has closed. Keep A's required
-	// alarm while allowing only B's claim-specific legacy diagnostics.
+	// alarm and allow B's committed verdict.
 	expectedLogs = append(expectedLogs, expectedB.expectedLogs(false)...)
 	s.SetExpectedLogs(s.T(), expectedLogs...)
 	for _, index := range inputEpochs {

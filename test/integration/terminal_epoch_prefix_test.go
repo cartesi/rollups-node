@@ -353,10 +353,8 @@ func (s *EchoQuorumSuite) requireStoppedQuorumAcceptance(
 	// Give the observer both events in one read by completing the external
 	// stage and accept while the node is stopped.
 	stopSharedNode(t)
-	first, err := s.client.TransactionReceipt(s.ctx, s.submitQuorumClaim(deployment, target, quorumValidatorIndexA, earlier))
-	r.NoError(err)
-	stage, err := s.client.TransactionReceipt(s.ctx, s.submitQuorumClaim(deployment, target, quorumValidatorIndexB, earlier))
-	r.NoError(err)
+	first := s.submitQuorumClaim(deployment, target, quorumValidatorIndexA, earlier)
+	stage := s.submitQuorumClaim(deployment, target, quorumValidatorIndexB, earlier)
 	r.Less(first.BlockNumber.Uint64(), stage.BlockNumber.Uint64())
 	f.minePast(stage.BlockNumber.Uint64() + quorumClaimStagingPeriod)
 	actor := transactorForMnemonicIndex(s.ctx, t, s.client, quorumValidatorIndexA)
@@ -386,33 +384,27 @@ func (s *EchoQuorumSuite) requireStoppedQuorumAcceptance(
 			name, target.LastBlock, accepted.BlockNumber.Uint64(), accepted.TxHash.Hex())),
 		Level: LevelError, Required: true, Reason: "the acceptance diagnostic gives the stop input index as a number",
 	}
-	r.NotNil(earlier.TxBufferDataBlock)
-	r.NotNil(target.TxBufferDataBlock)
-	legacyReason := fmt.Sprintf(
-		`quorum_divergence_at_acceptance: divergent ClaimAccepted observed at reconcileUnstagedClaimAcceptance\. `+
-			`on-chain outputsMerkleRoot=%s machineMerkleRoot=%s, our outputsMerkleRoot=%s machineMerkleRoot=%s, `+
-			`epoch %d \(lastBlock %d\)\..*Acceptance in block %d finalized the covered inputs\.`,
-		earlier.TxBufferDataBlock.Hex(), earlier.MachineHash.Hex(), target.TxBufferDataBlock.Hex(),
-		target.MachineHash.Hex(), target.Index, target.LastBlock, accepted.BlockNumber.Uint64())
-	legacyDivergence := ExpectedLog{
-		Pattern: regexp.MustCompile(fmt.Sprintf(
-			`(?i)\bclaim divergence detected service=claimer application=%s address=%s epoch_index=%d reason="`,
-			name, deployment.appAddress.Hex(), target.Index) + legacyReason),
-		Level: LevelError, Required: true, ExactlyOnce: true,
-		Reason: "the Claimer reports this application's divergent acceptance",
-	}
-	// The Tick line has no application field. Require the same reason with
-	// both roots, the epoch boundary and the acceptance block.
-	legacyTick := ExpectedLog{
-		Pattern: regexp.MustCompile(`(?i)\bTick service=claimer\b.*\berror="` + legacyReason),
-		Level:   LevelError, Required: true, ExactlyOnce: true,
-		Reason: "the Claimer tick reports the same acceptance",
-	}
-	s.SetExpectedLogs(t, append(s.expectedLogs, acceptanceLog, legacyDivergence, legacyTick, ExpectedLog{
-		Pattern: regexp.MustCompile(`marking application as diverged \(terminal\) service=claimer application=` + name +
-			fmt.Sprintf(` .*\breason="independent_claim_mismatch: covered block %d,`, target.LastBlock)),
+	expected := make([]ExpectedLog, 0, len(s.expectedLogs)+4)
+	expected = append(expected, s.expectedLogs...)
+	expected = append(expected, acceptanceLog, ExpectedLog{
+		Pattern: regexp.MustCompile(fmt.Sprintf(`(?i)\bcondition=epoch_claim_lost phase=accepted application=%s .*`+
+			`\bepoch_index=%d .*\baccepted_at_block=%d accept_transaction=%s\b`,
+			name, target.Index, accepted.BlockNumber.Uint64(), accepted.TxHash.Hex())),
 		Level: LevelError, Reason: "the stopped window took a different result on chain",
-	})...)
+	})
+	for _, vote := range []struct {
+		account uint32
+		receipt *types.Receipt
+	}{{quorumValidatorIndexA, first}, {quorumValidatorIndexB, stage}} {
+		validator := mnemonicAddress(t, vote.account)
+		expected = append(expected, ExpectedLog{
+			Pattern: regexp.MustCompile(fmt.Sprintf(`(?i)\bcondition=quorum_different_claim_voted application=%s .*`+
+				`\bvalidator=%s epoch_index=%d covered_block=%d vote_block=%d vote_tx=%s\b`,
+				name, validator.Hex(), target.Index, target.LastBlock, vote.receipt.BlockNumber.Uint64(), vote.receipt.TxHash.Hex())),
+			Level: LevelError, Reason: "a peer voted in favor of the earlier proof for the stopped window",
+		})
+	}
+	s.SetExpectedLogs(t, expected...)
 	startSharedNode(t)
 	ctx, cancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
 	defer cancel()

@@ -155,7 +155,6 @@ func TestClaimEventScansMatchCurrentEpochAfterLaterEpochFirst(t *testing.T) {
 				var lastBlock *big.Int
 				var currentRoot common.Hash
 				var eventBlock uint64
-				var matches, complete bool
 				switch name {
 				case claimAcceptedEventName:
 					_, current, covering, err := cb.findClaimAcceptedEventAndSucc(t.Context(), app, epoch, epoch.LastBlock+1, 100)
@@ -166,27 +165,25 @@ func TestClaimEventScansMatchCurrentEpochAfterLaterEpochFirst(t *testing.T) {
 					require.Equal(t, uint64(40), covering.Raw.BlockNumber)
 					lastBlock = current.LastProcessedBlockNumber
 					currentRoot, eventBlock = current.OutputsMerkleRoot, current.Raw.BlockNumber
-					matches, complete = claimAcceptedEventMatches(app, epoch, current)
+
 				case "ClaimStaged":
 					_, current, _, err := cb.findClaimStagedEventAndSucc(t.Context(), app, epoch, epoch.LastBlock+1, 100)
 					require.NoError(t, err)
 					require.NotNil(t, current)
 					lastBlock = current.LastProcessedBlockNumber
 					currentRoot, eventBlock = current.OutputsMerkleRoot, current.Raw.BlockNumber
-					matches, complete = claimStagedEventMatches(app, epoch, current)
+
 				case claimSubmittedEventName:
 					_, current, err := cb.findClaimSubmittedEventAndSucc(t.Context(), app, epoch, epoch.LastBlock+1, 100)
 					require.NoError(t, err)
 					require.NotEmpty(t, current)
 					lastBlock = current[0].LastProcessedBlockNumber
 					currentRoot, eventBlock = current[0].OutputsMerkleRoot, current[0].Raw.BlockNumber
-					matches, complete = claimSubmittedEventMatches(app, epoch, current[0])
+
 				}
 				require.Equal(t, epoch.LastBlock, lastBlock.Uint64(), "skip the later epoch's earlier event")
 				require.Equal(t, uint64(45), eventBlock)
 				require.Equal(t, root, currentRoot, "a different claim for this epoch must remain visible")
-				require.True(t, complete)
-				require.Equal(t, !divergent, matches)
 
 				if name == claimAcceptedEventName {
 					api.replaceHeadOnLogs.Store(true)

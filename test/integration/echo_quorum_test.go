@@ -21,6 +21,7 @@ import (
 	"github.com/cartesi/rollups-node/pkg/ethutil"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/stretchr/testify/require"
@@ -256,12 +257,12 @@ func (s *EchoQuorumSuite) TestDivergentMajorityMarksApplicationDiverged() {
 	)
 
 	s.submitQuorumClaim(app, epoch, quorumValidatorIndexA, staleEpoch)
-	s.submitQuorumClaim(app, epoch, quorumValidatorIndexB, staleEpoch)
+	stageReceipt := s.submitQuorumClaim(app, epoch, quorumValidatorIndexB, staleEpoch)
 
 	rejectedCtx, rejectedCancel := context.WithTimeout(s.ctx, 5*time.Minute)
-	_, err := waitForEpochStatus(rejectedCtx, s.T(), app.appName, epoch.Index, model.EpochStatus_ClaimRejected)
+	_, err := waitForEpochStatus(rejectedCtx, s.T(), app.appName, epoch.Index, model.EpochStatus_ClaimLost)
 	rejectedCancel()
-	s.Require().NoError(err, "wait for outvoted quorum epoch to become CLAIM_REJECTED")
+	s.Require().NoError(err, "wait for outvoted quorum epoch to become CLAIM_LOST")
 
 	stateCtx, stateCancel := context.WithTimeout(s.ctx, time.Minute)
 	err = waitForApplicationStatus(stateCtx, s.T(), app.appName, "DIVERGED")
@@ -270,8 +271,7 @@ func (s *EchoQuorumSuite) TestDivergentMajorityMarksApplicationDiverged() {
 
 	status, err := readApplicationStatus(s.ctx, app.appName)
 	s.Require().NoError(err, "read app status after quorum divergence")
-	expected := expectClaimDivergence(s.T(), app.appName, app.appAddress, app.consensusAddress,
-		model.Consensus_Quorum, staleEpoch, epoch)
+	expected := expectClaimDivergence(s.T(), app.appName, app.appAddress, staleEpoch, epoch, stageReceipt)
 	expected.requireReason(s.T(), status)
 	expectedLogs := append([]ExpectedLog{anvilBlockOutOfRangeAllowlist}, expected.expectedLogs(true)...)
 	s.SetExpectedLogs(s.T(), expectedLogs...)
@@ -323,10 +323,10 @@ func (s *EchoQuorumSuite) TestForecloseQuorumClaimBeforeAcceptanceMarksClaimFore
 	r.NoError(err, "app did not record foreclose_block after guardian foreclose()")
 
 	foreclosedCtx, foreclosedCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	epoch, err = waitForEpochStatus(foreclosedCtx, s.T(), app.appName, epoch.Index, model.EpochStatus_ClaimForeclosed)
+	epoch, err = waitForEpochForeclosed(foreclosedCtx, s.T(), app.appName, epoch.Index)
 	foreclosedCancel()
-	r.NoError(err, "foreclosed quorum claim should become CLAIM_FORECLOSED instead of stalling in CLAIM_SUBMITTED")
-	r.NotNil(epoch.TxBufferDataBlock, "local claim data should be preserved when terminalizing as CLAIM_FORECLOSED")
+	r.NoError(err, "foreclosed quorum claim should record foreclosure without losing submission evidence")
+	r.NotNil(epoch.TxBufferDataBlock, "local claim data should be preserved after foreclosure")
 
 	// Ordinary foreclosure keeps the app's health status OK, keeps it
 	// enabled for L1 observation, and surfaces the marker in `app status`.
@@ -511,26 +511,10 @@ func (s *EchoQuorumSuite) prepareQuorumDivergence(
 	sourcePayload string,
 	targetPayload string,
 ) (*model.Epoch, *model.Epoch) {
-	sourceEpoch := s.prepareQuorumEpoch(app.appName, sourcePayload)
-
-	sourceCtx, sourceCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	sourceEpoch, err := waitForEpochStatus(
-		sourceCtx,
-		s.T(),
-		app.appName,
-		sourceEpoch.Index,
-		model.EpochStatus_ClaimSubmitted,
-	)
-	sourceCancel()
-	s.Require().NoError(err, "wait for node to submit source quorum claim")
-
-	s.submitQuorumClaim(app, sourceEpoch, quorumValidatorIndexA, sourceEpoch)
-	s.submitQuorumClaim(app, sourceEpoch, quorumValidatorIndexB, sourceEpoch)
-	s.waitForQuorumAccepted(app.appName, sourceEpoch.Index)
-
+	sourceEpoch := s.prepareAcceptedQuorumEpoch(app, sourcePayload)
 	targetEpoch := s.prepareQuorumEpochAtInput(app.appName, targetPayload, 1)
 	targetCtx, targetCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	targetEpoch, err = waitForEpochStatus(
+	targetEpoch, err := waitForEpochStatus(
 		targetCtx,
 		s.T(),
 		app.appName,
@@ -544,6 +528,18 @@ func (s *EchoQuorumSuite) prepareQuorumDivergence(
 		"source proof must diverge from the target machine root")
 
 	return sourceEpoch, targetEpoch
+}
+
+func (s *EchoQuorumSuite) prepareAcceptedQuorumEpoch(app quorumAppDeployment, payload string) *model.Epoch {
+	epoch := s.prepareQuorumEpoch(app.appName, payload)
+	ctx, cancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
+	defer cancel()
+	epoch, err := waitForEpochStatus(ctx, s.T(), app.appName, epoch.Index, model.EpochStatus_ClaimSubmitted)
+	s.Require().NoError(err, "wait for node to submit source quorum claim")
+	s.submitQuorumClaim(app, epoch, quorumValidatorIndexA, epoch)
+	s.submitQuorumClaim(app, epoch, quorumValidatorIndexB, epoch)
+	s.waitForQuorumAccepted(app.appName, epoch.Index)
+	return epoch
 }
 
 func (s *EchoQuorumSuite) waitForEpochAvailable(appName string, epochIndex uint64) *model.Epoch {
@@ -615,9 +611,10 @@ func isQuorumClaimReadyStatus(status model.EpochStatus) bool {
 		model.EpochStatus_ClaimStaged,
 		model.EpochStatus_ClaimAccepted:
 		return true
-	default:
+	case model.EpochStatus_Open, model.EpochStatus_Closed, model.EpochStatus_InputsProcessed, model.EpochStatus_ClaimLost:
 		return false
 	}
+	return false
 }
 
 func (s *EchoQuorumSuite) waitForQuorumAccepted(appName string, epochIndex uint64) {
@@ -653,7 +650,7 @@ func (s *EchoQuorumSuite) submitQuorumClaim(
 	claimedEpoch *model.Epoch,
 	accountIndex uint32,
 	proofEpoch *model.Epoch,
-) common.Hash {
+) *types.Receipt {
 	r := s.Require()
 	machineRoot, proof := quorumMachineValidityProof(s.T(), proofEpoch)
 
@@ -678,7 +675,7 @@ func (s *EchoQuorumSuite) submitQuorumClaim(
 	r.Equal(uint64(1), receipt.Status, "validator %d quorum submit tx must succeed", accountIndex)
 	s.T().Logf("    validator mnemonic[%d] submitClaim mined in block %d tx=%s proof_epoch=%d",
 		accountIndex, receipt.BlockNumber.Uint64(), tx.Hash().Hex(), proofEpoch.Index)
-	return tx.Hash()
+	return receipt
 }
 
 func quorumMachineValidityProof(t testing.TB, epoch *model.Epoch) (common.Hash, iquorum.MachineValidityProof) {

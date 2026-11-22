@@ -32,6 +32,7 @@ const claimCounterHistoryCase = "counter history"
 const claimWrongHashCase = "wrong hash"
 
 var (
+	watchSubmitTopic = crypto.Keccak256Hash([]byte("ClaimSubmitted(address,address,uint256,bytes32,bytes32)"))
 	watchStageTopic  = crypto.Keccak256Hash([]byte("ClaimStaged(address,uint256,bytes32,bytes32)"))
 	watchAcceptTopic = crypto.Keccak256Hash([]byte("ClaimAccepted(address,uint256,bytes32,bytes32)"))
 )
@@ -46,6 +47,9 @@ type watchRPCHistory struct {
 	applicationFrom  uint64
 	bindingError     error
 	head             uint64
+	epochLength      uint64
+	votesThrough     func(uint64) uint64
+	receipts         map[common.Hash]*types.Receipt
 	headers          map[uint64]*types.Header
 	byHash           map[common.Hash]uint64
 	logs             []types.Log
@@ -188,6 +192,10 @@ func (s *watchRPCHistory) Call(_ context.Context, call watchCallArgs, block rpc.
 		return hexutil.Bytes{}, nil
 	}
 	switch {
+	case is("getEpochLength()"):
+		return watchWord(new(big.Int).SetUint64(s.epochLength)), nil
+	case is("getNumberOfSubmittedClaims(address)"):
+		return watchWord(new(big.Int).SetUint64(s.votesThrough(height))), nil
 	case is("getNumberOfStagedClaims(address)"):
 		s.stagedReads++
 		staged, _, err := s.counters(height)
@@ -217,6 +225,13 @@ func (s *watchRPCHistory) Call(_ context.Context, call watchCallArgs, block rpc.
 	default:
 		return nil, fmt.Errorf("unexpected selector %x", selector)
 	}
+}
+
+func (s *watchRPCHistory) GetTransactionReceipt(_ context.Context, tx common.Hash) any {
+	if receipt := s.receipts[tx]; receipt != nil {
+		return receipt
+	}
+	return nil
 }
 
 func (s *watchRPCHistory) GetLogs(_ context.Context, filter acceptedOrderFilter) ([]types.Log, error) {
@@ -257,8 +272,8 @@ func watchLog(s *watchRPCHistory, topic common.Hash, covered *big.Int, block uin
 func newClaimScanHistory(t *testing.T) (*claimerBlockchain, *watchRPCHistory, *model.Application) {
 	t.Helper()
 	app := makeApplication()
-	app.ID, app.Enabled, app.IInputBoxBlock = 1, true, 90
-	api := &watchRPCHistory{app: app.IApplicationAddress, consensus: app.IConsensusAddress, head: 100,
+	app.ID, app.Enabled, app.IInputBoxBlock, app.LastInputCheckBlock = 1, true, 90, 100
+	api := &watchRPCHistory{app: app.IApplicationAddress, consensus: app.IConsensusAddress, head: 100, epochLength: 10,
 		headers: map[uint64]*types.Header{}, byHash: map[common.Hash]uint64{}, noCode: map[uint64]bool{},
 		staged: big.NewInt(1), accepted: new(big.Int), clock: big.NewInt(40), period: big.NewInt(7),
 		claimStatus: claimStatusStaged, machine: common.HexToHash("0x33"), roots: common.HexToHash("0x22")}
@@ -380,6 +395,7 @@ func TestIndependentClaimScanBoundAndEmptyTail(t *testing.T) {
 	t.Run("zero range has an internal cap", func(t *testing.T) {
 		chain, api, app := newClaimScanHistory(t)
 		api.head = 10000
+		app.LastInputCheckBlock = api.head
 		chain.observed = txsender.BlockRef{Number: api.head, Hash: api.header(api.head).Hash()}
 		api.counterAt = func(n uint64) (*big.Int, *big.Int, error) {
 			if n < 9000 {
@@ -473,59 +489,45 @@ func TestIndependentClaimScanYoungDeploymentAndUnavailableHistory(t *testing.T) 
 }
 
 func TestIndependentClaimClosureAuthenticatesFlagAtCertifiedRead(t *testing.T) {
-	const (
-		latestCase = "latest"
-		safeCase   = "safe"
-	)
-	for _, scenario := range []string{
-		"true", "false before actual foreclosure", latestCase, safeCase,
-		"future reference", claimWrongHashCase, "RPC error", "post-read reorg",
+	for _, tc := range []struct {
+		name                              string
+		policy                            model.DefaultBlock
+		foreclosure, inputs, cursor, want uint64
+		noncanonical                      bool
+	}{
+		{"F is included", model.DefaultBlock_Finalized, 40, 100, 0, 40, false},
+		{"before F", model.DefaultBlock_Finalized, 60, 40, 0, 40, false},
+		{"latest uses input coverage", model.DefaultBlock_Latest, 40, 100, 0, 100, false},
+		{"safe uses input coverage", model.DefaultBlock_Safe, 40, 100, 0, 100, false},
+		{"F beyond head", model.DefaultBlock_Finalized, 101, 101, 0, 100, false},
+		{"noncanonical prefix", model.DefaultBlock_Finalized, 41, 100, 39, 0, true},
+		{"F already covered", model.DefaultBlock_Finalized, 40, 100, 40, 0, false},
+		{"inputs already covered", model.DefaultBlock_Finalized, 41, 40, 40, 0, false},
 	} {
-		t.Run(scenario, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			chain, api, app := newClaimScanHistory(t)
-			chain.defaultBlock = model.DefaultBlock_Finalized
-			app.ForecloseBlock = 1 // a stale event hint cannot prove the storage gate
-			ref := txsender.BlockRef{Number: 40, Hash: api.header(40).Hash()}
-			wantClosed := true
-			var wantErr error
-			api.foreclosedAt = func(block uint64) (bool, error) { return block >= 40, nil }
-			switch scenario {
-			case "false before actual foreclosure":
-				ref = txsender.BlockRef{Number: 29, Hash: api.header(29).Hash()}
-				wantClosed = false
-			case latestCase:
-				chain.defaultBlock = model.DefaultBlock_Latest
-				wantErr = txsender.ErrInconclusive
-			case safeCase:
-				chain.defaultBlock = model.DefaultBlock_Safe
-				wantErr = txsender.ErrInconclusive
-			case "future reference":
-				ref = txsender.BlockRef{Number: 101, Hash: api.header(101).Hash()}
-				wantErr = txsender.ErrInconclusive
-			case claimWrongHashCase:
-				ref.Hash = common.HexToHash("0xdead")
-				wantErr = txsender.ErrNonCanonical
-			case "RPC error":
-				wantErr = errors.New("foreclosure state unavailable")
-				api.foreclosedAt = func(uint64) (bool, error) { return false, wantErr }
-			case "post-read reorg":
-				ref = chain.observed // The post-call check must not reuse the Tick-start head.
-				wantErr = txsender.ErrNonCanonical
-				api.foreclosedAt = func(block uint64) (bool, error) {
-					header := *api.header(block)
-					header.Extra = []byte("replacement branch")
-					api.headers[block] = &header
-					return true, nil
-				}
+			chain.defaultBlock = tc.policy
+			app.ForecloseBlock, app.LastInputCheckBlock = tc.foreclosure, tc.inputs
+			var previous *claimRead
+			if tc.noncanonical {
+				previous = &claimRead{At: txsender.BlockRef{Number: tc.cursor, Hash: common.HexToHash("0xdead")},
+					Staged: new(big.Int), Accepted: new(big.Int)}
 			}
-			closed, err := chain.claimForeclosureFinalized(t.Context(), app, ref)
-			if wantErr == nil {
-				require.NoError(t, err)
-				require.Equal(t, wantClosed, closed)
-				require.Equal(t, []uint64{ref.Number}, api.foreclosureReads, "the gate must use the certified read, not head 100")
-			} else {
-				require.ErrorContains(t, err, wantErr.Error())
-				require.False(t, closed)
+			batch, err := chain.scanClaims(t.Context(), app, tc.cursor, previous, 0)
+			if tc.noncanonical {
+				require.ErrorIs(t, err, txsender.ErrNonCanonical)
+				require.Nil(t, batch)
+				return
+			}
+			require.NoError(t, err)
+			if tc.want == 0 {
+				require.Nil(t, batch)
+				return
+			}
+			require.Equal(t, api.header(tc.want).Hash(), batch.Read.At.Hash)
+			require.Equal(t, tc.want, batch.Read.At.Number)
+			if len(batch.Claims) > 0 {
+				require.LessOrEqual(t, batch.Claims[0].Stage.BlockNumber, tc.want)
 			}
 		})
 	}

@@ -110,6 +110,7 @@ type deliveryBackend struct {
 	owner            common.Address
 	voted            bool
 	matchingVote     bool
+	matchingVoteErr  error
 	votesAt          map[uint64]bool
 	matchingVotesAt  map[uint64]bool
 	claimReadErr     error
@@ -238,6 +239,9 @@ func (b *deliveryBackend) Call(ctx context.Context, msg ethereum.CallMsg, ref tx
 			}
 			return method.Outputs.Pack(b.voted)
 		case "isValidatorInFavorOf":
+			if b.matchingVoteErr != nil {
+				return nil, b.matchingVoteErr
+			}
 			if voted, ok := b.matchingVotesAt[args[1].(*big.Int).Uint64()]; ok {
 				return method.Outputs.Pack(voted)
 			}
@@ -300,12 +304,11 @@ func (b *deliveryBackend) finalize(t *testing.T) {
 }
 func newDeliveryFixture(t *testing.T, policies ...model.DefaultBlock) (*Service, *deliveryBackend, *deliveryLookup) {
 	t.Helper()
-	s, _, chain := newServiceMock(t)
+	s, _ := newServiceMock()
 	key, err := crypto.HexToECDSA("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
 	require.NoError(t, err)
 	opts, err := bind.NewKeyedTransactorWithChainID(key, big.NewInt(31337))
 	require.NoError(t, err)
-	chain.submitterAddress = opts.From
 	backend := &deliveryBackend{
 		apps: map[common.Address]*model.Application{}, claims: map[int64]iconsensus.IConsensusClaim{},
 		owner: opts.From, fail: map[common.Address]error{}, last: 50, final: 45,
@@ -333,13 +336,16 @@ func newDeliveryFixture(t *testing.T, policies ...model.DefaultBlock) (*Service,
 // Only publication pages use this committed-state fixture. The observer keeps
 // its own repository mock, so publication cannot see observer-owned traversal.
 type deliveryCandidateRepository struct {
-	iclaimerRepository
 	lookup *deliveryLookup
 }
 
-func (r *deliveryCandidateRepository) page(after repository.ClaimCursor, limit uint64, status model.EpochStatus) (
+func (r *deliveryCandidateRepository) SelectClaimsToPublishPage(_ context.Context, after repository.ClaimCursor, limit uint64) (
 	repository.ClaimPage, error,
 ) {
+	eligible := func(app *model.Application, epoch *model.Epoch) bool {
+		return epoch.CalculatedOutputsRoot != nil && !epoch.Foreclosed && epoch.AcceptedAtBlock == nil &&
+			epoch.Status != model.EpochStatus_ClaimLost && fixtureClaimPublishable(app, epoch, r.lookup.problems[app.ID])
+	}
 	if r.lookup.pageErr != nil {
 		return repository.ClaimPage{}, r.lookup.pageErr
 	}
@@ -347,8 +353,7 @@ func (r *deliveryCandidateRepository) page(after repository.ClaimCursor, limit u
 	for address, app := range r.lookup.apps {
 		pending := false
 		for _, epoch := range r.lookup.epochs[address] {
-			publishable := !after.PublishableOnly || fixtureClaimPublishable(app, epoch, r.lookup.problems[app.ID])
-			pending = pending || epoch.Status == status && publishable
+			pending = pending || eligible(app, epoch)
 		}
 		if app.Enabled && !r.lookup.hidden[app.ID] && pending {
 			ids = append(ids, app.ID)
@@ -372,7 +377,7 @@ func (r *deliveryCandidateRepository) page(after repository.ClaimCursor, limit u
 		}
 		var epochs []*model.Epoch
 		for _, epoch := range r.lookup.epochs[address] {
-			if epoch.Status == status && (!after.PublishableOnly || fixtureClaimPublishable(app, epoch, r.lookup.problems[app.ID])) {
+			if eligible(app, epoch) {
 				epochs = append(epochs, epoch)
 			}
 		}
@@ -410,23 +415,6 @@ func (r *deliveryCandidateRepository) page(after repository.ClaimCursor, limit u
 
 	return page, nil
 }
-func (r *deliveryCandidateRepository) SelectClaimsToSubmitPage(_ context.Context, after repository.ClaimCursor, limit uint64) (
-	repository.ClaimPage, error,
-) {
-	return r.page(after, limit, model.EpochStatus_ClaimComputed)
-}
-func (r *deliveryCandidateRepository) SelectClaimsToAcceptPage(_ context.Context, after repository.ClaimCursor, limit uint64) (
-	repository.ClaimPage, error,
-) {
-	return r.page(after, limit, model.EpochStatus_ClaimStaged)
-}
-
-func (r *deliveryCandidateRepository) SelectClaimsToStagePage(_ context.Context, after repository.ClaimCursor, limit uint64) (
-	repository.ClaimPage, error,
-) {
-	return r.page(after, limit, model.EpochStatus_ClaimSubmitted)
-}
-
 func deliveryApplication(id int64, consensus model.Consensus) (*model.Application, *model.Epoch) {
 	app := makeApplication()
 	app.ID = id

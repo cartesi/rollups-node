@@ -10,220 +10,172 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
-	"github.com/cartesi/rollups-node/pkg/contracts/iconsensus"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/stretchr/testify/mock"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
 )
+
+func claimRefreshEpoch(api *watchRPCHistory, app *model.Application) *model.Epoch {
+	epoch := makeStagedEpoch(app, 2, 40)
+	epoch.LastBlock = 29
+	epoch.ChainMachineHash, epoch.ChainOutputsRoot = &api.machine, &api.roots
+	epoch.StagedTransactionHash = new(api.logs[0].TxHash)
+	return epoch
+}
+
+func claimWatchReceipt(log types.Log, logs ...*types.Log) *types.Receipt {
+	return &types.Receipt{TxHash: log.TxHash, BlockNumber: new(big.Int).SetUint64(log.BlockNumber),
+		BlockHash: log.BlockHash, Status: types.ReceiptStatusSuccessful, Logs: append([]*types.Log{}, logs...)}
+}
 
 func TestProvisionalObserverRefreshesMatchingStageMetadataAtSelectedView(t *testing.T) {
 	for _, policy := range []model.DefaultBlock{model.DefaultBlock_Latest, model.DefaultBlock_Safe} {
 		for _, sameHeight := range []bool{false, true} {
 			t.Run(policy.String()+map[bool]string{false: "/new block", true: "/same block"}[sameHeight], func(t *testing.T) {
-				s, repo, chain := newServiceMock(t)
-				s.defaultBlock = policy
-				app := makeApplication()
-				epoch := makeStagedEpoch(app, 3, 44)
-				oldHash := *epoch.ClaimTransactionHash
-				staged := uint64(46)
-				if sameHeight {
-					staged = 44
+				chain, api, app := newClaimScanHistory(t)
+				chain.defaultBlock = policy
+				epoch := claimRefreshEpoch(api, app)
+				old := api.logs[0]
+				// The vote transaction was re-included, but it no longer emitted the stage.
+				api.receipts = map[common.Hash]*types.Receipt{old.TxHash: claimWatchReceipt(old)}
+				if !sameHeight {
+					api.clock.SetUint64(46)
 				}
-				event := makeStagedEvent(app, epoch)
-				event.Raw.BlockNumber, event.Raw.TxHash = staged, common.HexToHash("0xcafe")
-				if sameHeight {
-					chain.On("claimTransactionCanonical", mock.Anything, oldHash, uint64(60)).Return(false, nil).Once()
-				}
-				chain.On("findClaimStagedEventAndSucc", mock.Anything, app, epoch, staged, staged).
-					Return(&iconsensus.IConsensus{}, event, (*iconsensus.IConsensusClaimStaged)(nil), nil).Once()
-				repo.On("RefreshClaimObservation", mock.Anything, epoch, new(event.Raw.TxHash), new(staged)).
-					Run(func(args mock.Arguments) {
-						expected := args.Get(1).(*model.Epoch)
-						require.Equal(t, oldHash, *expected.ClaimTransactionHash)
-						require.Equal(t, uint64(44), *expected.StagedAtBlock)
-					}).Return(nil).Once()
-				result, done := s.handlePreAcceptClaimStatus(t.Context(), app, epoch,
-					makeClaimStatus(claimStatusStaged, epoch, staged), 60)
-				require.NoError(t, result.err)
-				require.False(t, done)
-				require.Equal(t, event.Raw.TxHash, *epoch.ClaimTransactionHash)
-				require.Equal(t, staged, *epoch.StagedAtBlock)
-				require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
-				chain.AssertExpectations(t)
-				repo.AssertExpectations(t)
+				raw := watchLog(api, watchStageTopic, big.NewInt(29), api.clock.Uint64(), 1)
+				raw.TxHash = common.HexToHash("0xcafe")
+				api.logs = []types.Log{raw}
+				replacement, err := chain.findReplacementStage(t.Context(), app, epoch, chain.observed)
+				require.NoError(t, err)
+				require.Equal(t, &repository.EpochEvent{Block: raw.BlockNumber, TransactionHash: raw.TxHash}, replacement)
+				require.Equal(t, old.TxHash, *epoch.StagedTransactionHash, "the lookup waits for the caller's atomic write")
+				require.Equal(t, uint64(40), *epoch.StagedAtBlock)
+				require.Len(t, api.filters, 1)
+				require.EqualValues(t, raw.BlockNumber, api.filters[0].FromBlock.ToInt().Uint64())
+				require.EqualValues(t, raw.BlockNumber, api.filters[0].ToBlock.ToInt().Uint64())
 			})
 		}
 	}
 }
 
-func TestProvisionalObserverRejectsInconsistentOrConcurrentStageRefresh(t *testing.T) {
-	for _, conflict := range []string{"other epoch", "different root", "different block", "concurrent acceptance"} {
+func TestProvisionalObserverRejectsInconsistentStageReplacement(t *testing.T) {
+	for _, conflict := range []string{otherEpochCase, "different root", "different block", "removed event", "duplicate stage"} {
 		t.Run(conflict, func(t *testing.T) {
-			concurrent := conflict == "concurrent acceptance"
-			s, repo, chain := newServiceMock(t)
-			s.defaultBlock = model.DefaultBlock_Latest
-			app := makeApplication()
-			epoch := makeStagedEpoch(app, 3, 44)
-			beforeHash, beforeBlock := *epoch.ClaimTransactionHash, *epoch.StagedAtBlock
-			event := makeStagedEvent(app, epoch)
-			event.Raw.BlockNumber, event.Raw.TxHash = 46, common.HexToHash("0xcafe")
+			chain, api, app := newClaimScanHistory(t)
+			epoch := claimRefreshEpoch(api, app)
+			original := *epoch.StagedTransactionHash
+			api.clock.SetUint64(46)
+			raw := watchLog(api, watchStageTopic, big.NewInt(29), 46, 1)
+			raw.TxHash = common.HexToHash("0xcafe")
 			switch conflict {
-			case "other epoch":
-				event.LastProcessedBlockNumber = new(big.Int).SetUint64(epoch.LastBlock + 10)
+			case otherEpochCase:
+				raw.Data[31] = 39
 			case "different root":
-				event.OutputsMerkleRoot = common.HexToHash("0xbad")
+				raw.Data[63] ^= 1
 			case "different block":
-				event.Raw.BlockNumber = 47
+				raw.BlockNumber = 47
+			case "removed event":
+				raw.Removed = true
 			}
-			chain.On("findClaimStagedEventAndSucc", mock.Anything, app, epoch, uint64(46), uint64(46)).
-				Return(&iconsensus.IConsensus{}, event, (*iconsensus.IConsensusClaimStaged)(nil), nil).Once()
-			if concurrent {
-				repo.On("RefreshClaimObservation", mock.Anything, epoch, new(event.Raw.TxHash), new(uint64(46))).
-					Return(repository.ErrNoUpdate).Once()
+			api.getLogs = func(uint64, uint64) ([]types.Log, error) {
+				if conflict == "duplicate stage" {
+					other := raw
+					other.Index++
+					other.TxHash = common.HexToHash("0xbee")
+					return []types.Log{raw, other}, nil
+				}
+				return []types.Log{raw}, nil
 			}
-			err := s.refreshStagedClaim(t.Context(), app, epoch, makeClaimStatus(claimStatusStaged, epoch, 46), 60)
-			if concurrent {
-				require.ErrorIs(t, err, repository.ErrNoUpdate)
-			} else {
-				require.ErrorIs(t, err, txsender.ErrInconclusive)
-			}
-			require.Equal(t, beforeHash, *epoch.ClaimTransactionHash)
-			require.Equal(t, beforeBlock, *epoch.StagedAtBlock)
-			repo.AssertExpectations(t)
+			replacement, err := chain.findReplacementStage(t.Context(), app, epoch, chain.observed)
+			require.ErrorIs(t, err, txsender.ErrInconclusive)
+			require.Nil(t, replacement)
+			require.Equal(t, original, *epoch.StagedTransactionHash)
+			require.Equal(t, uint64(40), *epoch.StagedAtBlock)
 		})
 	}
 }
 
-func TestProvisionalSubmittedObserverRefreshesOnlyMatchingLocalVote(t *testing.T) {
-	s, repo, chain := newServiceMock(t)
-	s.defaultBlock = model.DefaultBlock_Safe
-	app := makeApplication()
+func TestUnchangedCanonicalStageLocatorDoesNotRescanHistory(t *testing.T) {
+	chain, api, app := newClaimScanHistory(t)
+	epoch := claimRefreshEpoch(api, app)
+	raw := api.logs[0]
+	api.receipts = map[common.Hash]*types.Receipt{raw.TxHash: claimWatchReceipt(raw, &raw)}
+	replacement, err := chain.findReplacementStage(t.Context(), app, epoch, chain.observed)
+	require.NoError(t, err)
+	require.Equal(t, &repository.EpochEvent{Block: raw.BlockNumber, TransactionHash: raw.TxHash}, replacement)
+	require.Empty(t, api.filters)
+	require.Zero(t, api.claimReads)
+}
+
+func TestQuorumFirstEqualVoteCanBelongToAnotherSigner(t *testing.T) {
+	t.Run("complete", func(t *testing.T) { requireFirstQuorumVote(t, 41, false) })
+	t.Run("missing equal vote log", func(t *testing.T) { requireFirstQuorumVote(t, 41, true) })
+}
+
+func TestQuorumFirstEqualVoteRespectsSelectedHeadAndCanResume(t *testing.T) {
+	chain, api, app := newClaimScanHistory(t)
 	app.ConsensusType = model.Consensus_Quorum
-	epoch := makeComputedEpoch(app, 3)
-	epoch.Status = model.EpochStatus_ClaimSubmitted
-	other := makeSubmittedEventWithTxHash(app, epoch, common.HexToHash("0x1234"))
-	other.Submitter = common.HexToAddress("0xbeef")
-	local := makeSubmittedEventWithTxHash(app, epoch, common.HexToHash("0xcafe"))
-	local.Submitter = chain.submitterAddress
-	chain.On("claimTransactionCanonical", mock.Anything, *epoch.ClaimTransactionHash, uint64(60)).Return(false, nil).Once()
-	chain.On("findClaimSubmittedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, uint64(60)).
-		Return(&iconsensus.IConsensus{}, []*iconsensus.IConsensusClaimSubmitted{other, local}, nil).Once()
-	repo.On("RefreshClaimObservation", mock.Anything, epoch, new(local.Raw.TxHash), (*uint64)(nil)).Return(nil).Once()
-	require.NoError(t, s.refreshSubmittedClaim(t.Context(), app, epoch, 60))
-	require.Equal(t, local.Raw.TxHash, *epoch.ClaimTransactionHash)
-	require.Equal(t, model.EpochStatus_ClaimSubmitted, epoch.Status)
-	require.Nil(t, epoch.StagedAtBlock)
-	repo.AssertExpectations(t)
+	epoch := makeComputedEpoch(app, 2)
+	epoch.LastBlock = 29
+	voteLog := watchVote(api, 101, 1, common.HexToAddress("0xcafe"), *epoch.MachineHash, *epoch.TxBufferDataBlock)
+	api.logs = []types.Log{voteLog}
+	api.votesThrough = func(height uint64) uint64 {
+		if height >= 101 {
+			return 1
+		}
+		return 0
+	}
+	vote, err := chain.firstEqualVote(t.Context(), app, epoch, 30, chain.observed)
+	require.NoError(t, err)
+	require.Nil(t, vote)
+	require.Empty(t, api.filters)
+	api.head = 101
+	chain.observed = txsender.BlockRef{Number: 101, Hash: api.header(101).Hash()}
+	vote, err = chain.firstEqualVote(t.Context(), app, epoch, 101, chain.observed)
+	require.NoError(t, err)
+	require.Equal(t, &repository.EpochEvent{Block: 101, TransactionHash: voteLog.TxHash}, vote)
+	require.Len(t, api.filters, 1)
+	require.EqualValues(t, 101, api.filters[0].FromBlock.ToInt().Uint64())
 }
 
-func TestClaimMetadataRefreshRejectsSubmissionAboveSelectedView(t *testing.T) {
-	s, repo, chain := newServiceMock(t)
-	app := makeApplication()
-	epoch := makeComputedEpoch(app, 3)
-	epoch.Status = model.EpochStatus_ClaimSubmitted
-	original := *epoch.ClaimTransactionHash
-	event := makeSubmittedEventWithTxHash(app, epoch, common.HexToHash("0xcafe"))
-	event.Raw.BlockNumber = 61
-	chain.On("claimTransactionCanonical", mock.Anything, original, uint64(60)).Return(false, nil).Once()
-	chain.On("findClaimSubmittedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, uint64(60)).
-		Return(&iconsensus.IConsensus{}, []*iconsensus.IConsensusClaimSubmitted{event}, nil).Once()
-	require.ErrorIs(t, s.refreshSubmittedClaim(t.Context(), app, epoch, 60), txsender.ErrInconclusive)
-	require.Equal(t, original, *epoch.ClaimTransactionHash)
-	repo.AssertNotCalled(t, "RefreshClaimObservation", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-}
-
-func TestUnchangedCanonicalClaimMetadataDoesNotRescanHistory(t *testing.T) {
-	s, repo, chain := newServiceMock(t)
-	epoch := makeStagedEpoch(makeApplication(), 3, 44)
-	chain.On("claimTransactionCanonical", mock.Anything, *epoch.ClaimTransactionHash, uint64(60)).Return(true, nil).Twice()
-	require.NoError(t, s.refreshStagedClaim(t.Context(), makeApplication(), epoch,
-		makeClaimStatus(claimStatusStaged, epoch, 44), 60))
-	require.NoError(t, s.refreshSubmittedClaim(t.Context(), makeApplication(), epoch, 60))
-	chain.AssertNotCalled(t, "findClaimStagedEventAndSucc", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-	chain.AssertNotCalled(t, "findClaimSubmittedEventAndSucc", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-	repo.AssertNotCalled(t, "RefreshClaimObservation", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-}
-
-func TestRepairedStageAcceptedBetweenPollsRefreshesAuditBeforeTerminalWrite(t *testing.T) {
-	for _, eventPath := range []bool{false, true} {
-		t.Run(map[bool]string{false: "state read", true: "event"}[eventPath], func(t *testing.T) {
-			s, repo, chain := newServiceMock(t)
-			s.defaultBlock = model.DefaultBlock_Safe
-			app := makeApplication()
-			epoch := makeStagedEpoch(app, 3, 44)
-			staged := makeStagedEvent(app, epoch)
-			staged.Raw.BlockNumber, staged.Raw.TxHash = 46, common.HexToHash("0xcafe")
-			claim := makeClaimStatus(claimStatusAccepted, epoch, 46)
-			chain.On("findClaimStagedEventAndSucc", mock.Anything, app, epoch, uint64(46), uint64(46)).
-				Return(&iconsensus.IConsensus{}, staged, (*iconsensus.IConsensusClaimStaged)(nil), nil).Once()
-			refresh := repo.On("RefreshClaimObservation", mock.Anything, epoch, new(staged.Raw.TxHash), new(uint64(46))).Return(nil).Once()
-			if eventPath {
-				accepted := makeAcceptedEvent(app, epoch)
-				accepted.Raw.TxHash = common.HexToHash("0xacce")
-				chain.On("getConsensusAddress", mock.Anything, app, big.NewInt(60)).Return(app.IConsensusAddress, nil).Once()
-				chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, uint64(60)).
-					Return(&iconsensus.IConsensus{}, accepted, (*iconsensus.IConsensusClaimAccepted)(nil), nil).Once()
-				chain.On("getClaimStatus", mock.Anything, app, epoch, big.NewInt(60)).Return(claim, nil).Once()
-				repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, epoch.Index, new(accepted.Raw.TxHash)).
-					Return(nil).NotBefore(refresh).Once()
-				result := s.processAcceptedClaimEvent(t.Context(), claimWork{app: app, epoch: epoch}, big.NewInt(60))
-				require.NoError(t, result.err)
-				require.Equal(t, 1, result.progress)
-			} else {
-				repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, epoch.Index, (*common.Hash)(nil)).
-					Return(nil).NotBefore(refresh).Once()
-				result, done := s.handlePreAcceptClaimStatus(t.Context(), app, epoch, claim, 60)
-				require.True(t, done)
-				require.NoError(t, result.err)
-			}
-			require.Equal(t, uint64(46), *epoch.StagedAtBlock)
-			require.Equal(t, staged.Raw.TxHash, *epoch.ClaimTransactionHash)
-			chain.AssertExpectations(t)
-			repo.AssertExpectations(t)
+func TestRepairedStageAndAcceptanceBetweenPollsPublishTogether(t *testing.T) {
+	for _, policy := range []model.DefaultBlock{model.DefaultBlock_Latest, model.DefaultBlock_Safe} {
+		t.Run(policy.String(), func(t *testing.T) {
+			s, repo, chain, app, _ := newIORDiagnosticFixture(t)
+			s.claimObserver.policy = policy
+			epoch := iorEpoch(app)
+			original := repository.EpochEvent{Block: *epoch.StagedAtBlock, TransactionHash: *epoch.StagedTransactionHash}
+			repo.epochs = map[uint64]*model.Epoch{epoch.LastBlock / app.EpochLength: epoch}
+			chain.stage = &repository.EpochEvent{Block: 82, TransactionHash: common.HexToHash("0xcafe")}
+			fact := observerFact(epoch.LastBlock, 82, *epoch.ChainMachineHash, *epoch.ChainOutputsRoot)
+			fact.Stage = nil
+			fact.Acceptance = &types.Log{BlockNumber: 91, TxHash: common.HexToHash("0xacc")}
+			require.NoError(t, s.claimObserver.publishClaimFacts(t.Context(), app, 90, observerBatch(100, fact)))
+			require.Equal(t, []repository.ClaimFact{{
+				WindowEnd: epoch.LastBlock, Stage: chain.stage, ReplacedStage: &original,
+				Acceptance: &repository.EpochEvent{Block: 91, TransactionHash: fact.Acceptance.TxHash},
+				Machine:    *epoch.ChainMachineHash, Outputs: *epoch.ChainOutputsRoot,
+			}}, repo.facts[app.ID])
+			require.Equal(t, uint64(100), repo.factCoverage[app.ID])
 		})
 	}
 }
 
-func TestSubmittedObservationFallbackRepairsTheLocalVoteHash(t *testing.T) {
-	s, repo, chain := newServiceMock(t)
-	s.defaultBlock = model.DefaultBlock_Safe
-	app := makeApplication()
-	app.ConsensusType = model.Consensus_Quorum
-	epoch := makeSubmittedEpoch(app, 3)
-	old := *epoch.ClaimTransactionHash
-	event := makeSubmittedEventWithTxHash(app, epoch, common.HexToHash("0xcafe"))
-	event.Submitter, event.Raw.BlockNumber = chain.submitterAddress, 45
-	chain.On("getConsensusAddress", mock.Anything, app, big.NewInt(60)).Return(app.IConsensusAddress, nil).Once()
-	chain.On("findClaimStagedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, uint64(60)).
-		Return(&iconsensus.IConsensus{}, (*iconsensus.IConsensusClaimStaged)(nil), (*iconsensus.IConsensusClaimStaged)(nil), nil).Once()
-	chain.On("claimTransactionCanonical", mock.Anything, old, uint64(60)).Return(false, nil).Once()
-	chain.On("findClaimSubmittedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, uint64(60)).
-		Return(&iconsensus.IConsensus{}, []*iconsensus.IConsensusClaimSubmitted{event}, nil).Once()
-	repo.On("RefreshClaimObservation", mock.Anything, epoch, new(event.Raw.TxHash), (*uint64)(nil)).Return(nil).Once()
-	result := s.processSubmittedClaim(t.Context(), claimWork{app: app, epoch: epoch}, big.NewInt(60))
-	require.NoError(t, result.err)
-	require.Zero(t, result.progress)
-	require.Equal(t, event.Raw.TxHash, *epoch.ClaimTransactionHash)
-	require.Equal(t, model.EpochStatus_ClaimSubmitted, epoch.Status)
-	chain.AssertExpectations(t)
-	repo.AssertExpectations(t)
-}
-
-func TestProvisionalAcceptedEventCannotOverrideDisagreeingClaimState(t *testing.T) {
-	s, repo, chain := newServiceMock(t)
-	s.defaultBlock = model.DefaultBlock_Latest
-	app := makeApplication()
-	epoch := makeStagedEpoch(app, 3, 44)
-	event := makeAcceptedEvent(app, epoch)
-	chain.On("getConsensusAddress", mock.Anything, app, big.NewInt(60)).Return(app.IConsensusAddress, nil).Once()
-	chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, uint64(60)).
-		Return(&iconsensus.IConsensus{}, event, (*iconsensus.IConsensusClaimAccepted)(nil), nil).Once()
-	chain.On("getClaimStatus", mock.Anything, app, epoch, big.NewInt(60)).
-		Return(makeClaimStatus(claimStatusStaged, epoch, 44), nil).Once()
-	result := s.processAcceptedClaimEvent(t.Context(), claimWork{app: app, epoch: epoch}, big.NewInt(60))
-	require.ErrorIs(t, result.err, txsender.ErrInconclusive)
-	require.Zero(t, result.progress)
-	require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
-	repo.AssertNotCalled(t, "UpdateEpochWithAcceptedClaim", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-	chain.AssertExpectations(t)
+func TestReplacementStageCannotCertifyRemovedObservationHead(t *testing.T) {
+	chain, api, app := newClaimScanHistory(t)
+	epoch := claimRefreshEpoch(api, app)
+	api.clock.SetUint64(46)
+	raw := watchLog(api, watchStageTopic, big.NewInt(29), 46, 1)
+	raw.TxHash = common.HexToHash("0xcafe")
+	api.getLogs = func(uint64, uint64) ([]types.Log, error) {
+		original := api.header(api.head)
+		replacement := types.CopyHeader(original)
+		replacement.Extra = []byte("reorganization during stage recovery")
+		api.headers[api.head] = replacement
+		api.byHash[replacement.Hash()] = api.head
+		return []types.Log{raw}, nil
+	}
+	replacement, err := chain.findReplacementStage(t.Context(), app, epoch, chain.observed)
+	require.ErrorIs(t, err, txsender.ErrNonCanonical)
+	require.Nil(t, replacement)
+	require.Equal(t, uint64(40), *epoch.StagedAtBlock)
 }

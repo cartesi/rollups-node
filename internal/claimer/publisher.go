@@ -18,17 +18,11 @@ import (
 )
 
 const claimCandidateRetryDelay = 30 * time.Second
-const (
-	submitCandidatePage = iota
-	acceptCandidatePage
-	repairCandidatePage
-	candidatePageCount
-)
 
 // The publisher owns its traversal and short-lived candidate window. It stores
 // no copy of the sender's current request or historical transaction outcomes.
 type claimPublisher struct {
-	repository                                            iclaimerRepository
+	repository                                            claimCandidateRepository
 	lookup                                                claimLookup
 	backend                                               txsender.Backend
 	sender                                                *txsender.Sender[claimAction]
@@ -38,7 +32,8 @@ type claimPublisher struct {
 	interval                                              time.Duration
 	cooldowns                                             map[claimAction]time.Time
 	stagingWarnings                                       map[claimAction]time.Time
-	pages                                                 [candidatePageCount]repository.ClaimCursor
+	quorumVoteWarnings                                    map[quorumVoteWarning]time.Time
+	page                                                  repository.ClaimCursor
 	failure                                               *atomic.Pointer[error]
 	candidates                                            []claimCandidate
 	prepared                                              bool
@@ -107,6 +102,11 @@ func (s *claimPublisher) tick(ctx context.Context) error {
 	for epoch, until := range s.stagingWarnings {
 		if !now.Before(until) {
 			delete(s.stagingWarnings, epoch)
+		}
+	}
+	for action, until := range s.quorumVoteWarnings {
+		if !now.Before(until) {
+			delete(s.quorumVoteWarnings, action)
 		}
 	}
 	var result error
@@ -207,9 +207,10 @@ func (s *claimPublisher) currentDecision(
 
 func (s *claimPublisher) decorate(candidate claimCandidate) txsender.Request {
 	work := repository.ClaimWork{Application: candidate.app, Epoch: candidate.epoch}
-	if isClaimSubmission(candidate.action.Kind) && candidate.epoch.Status != model.EpochStatus_ClaimComputed &&
+	if candidate.action.Kind == submitClaimKind && candidate.epoch.StagedAtBlock != nil &&
 		!time.Now().Before(s.cooldowns[claimPlanningRefusal(work)]) {
-		s.Logger.Warn("Re-publishing recorded claim absent from the current chain view", "application", candidate.app.Name,
+		s.Logger.Warn("Submitting an Authority claim after its recorded stage disappeared from the current view",
+			"application", candidate.app.Name,
 			"address", candidate.app.IApplicationAddress, "epoch", candidate.epoch.Index, "stored_status", candidate.epoch.Status)
 		s.cooldowns[claimPlanningRefusal(work)] = time.Now().Add(claimCandidateRetryDelay)
 	}
@@ -238,50 +239,32 @@ func (s *claimPublisher) warnStagingContradiction(app *model.Application, epoch 
 
 func (s *claimPublisher) prepareCandidates(ctx context.Context, block txsender.BlockRef) error {
 	var result error
-	// Each source reserves later-row capacity. All rows in these windows are
-	// inspected before choosing: a useful oldest row cannot hide its tail.
-	for _, source := range []struct {
-		kind int
-		size uint64
-	}{
-		{acceptCandidatePage, 6}, {repairCandidatePage, 5}, {submitCandidatePage, 5},
-	} {
-		query := s.repository.SelectClaimsToSubmitPage
-		if source.kind == acceptCandidatePage {
-			query = s.repository.SelectClaimsToAcceptPage
-		}
-		if source.kind == repairCandidatePage {
-			query = s.repository.SelectClaimsToStagePage
-		}
-		s.pages[source.kind].PublishableOnly = true
-		page, err := query(ctx, s.pages[source.kind], source.size)
+	page, err := s.repository.SelectClaimsToPublishPage(ctx, s.page, claimPageSize)
+	if err != nil {
+		return err
+	}
+	s.page.AfterApplicationID = page.ApplicationID
+	for _, work := range page.Work {
+		s.page.Advance(work, page)
+		candidate, state, err := s.decide(ctx, block, work, false)
 		if err != nil {
-			result = errors.Join(result, err)
+			var mismatch *claimSignerMismatch
+			if errors.As(err, &mismatch) || errors.Is(err, txsender.ErrUnsupported) {
+				if time.Now().Before(s.cooldowns[claimPlanningRefusal(work)]) {
+					continue
+				}
+				s.cooldowns[claimPlanningRefusal(work)] = time.Now().Add(claimCandidateRetryDelay)
+				s.Logger.Warn("Claim candidate refused; retrying after cooldown", "application", work.Application.Name,
+					"address", work.Application.IApplicationAddress, "epoch", work.Epoch.Index, "signer", s.signer, "error", err)
+			}
+			result = errors.Join(result, fmt.Errorf("application %s (%s), epoch %d: %w",
+				work.Application.Name, work.Application.IApplicationAddress, work.Epoch.Index, err))
 			continue
 		}
-		s.pages[source.kind].AfterApplicationID = page.ApplicationID
-		for _, work := range page.Work {
-			s.pages[source.kind].Advance(work, page)
-			candidate, state, err := s.decide(ctx, block, work, false)
-			if err != nil {
-				var mismatch *claimSignerMismatch
-				if errors.As(err, &mismatch) || errors.Is(err, txsender.ErrUnsupported) {
-					if time.Now().Before(s.cooldowns[claimPlanningRefusal(work)]) {
-						continue
-					}
-					s.cooldowns[claimPlanningRefusal(work)] = time.Now().Add(claimCandidateRetryDelay)
-					s.Logger.Warn("Claim candidate refused; retrying after cooldown", "application", work.Application.Name,
-						"address", work.Application.IApplicationAddress, "epoch", work.Epoch.Index, "signer", s.signer, "error", err)
-				}
-				result = errors.Join(result, fmt.Errorf("application %s (%s), epoch %d: %w",
-					work.Application.Name, work.Application.IApplicationAddress, work.Epoch.Index, err))
-				continue
-			}
-			if state != txsender.Useful || time.Now().Before(s.cooldowns[candidate.action]) {
-				continue
-			}
-			s.candidates = append(s.candidates, candidate)
+		if state != txsender.Useful || time.Now().Before(s.cooldowns[candidate.action]) {
+			continue
 		}
+		s.candidates = append(s.candidates, candidate)
 	}
 	slices.SortStableFunc(s.candidates, func(a, b claimCandidate) int {
 		if a.action.Kind == acceptClaimKind && b.action.Kind != acceptClaimKind {

@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -234,6 +235,8 @@ func runIndependentEmptyClaim(t *testing.T, quorum, lateValidation bool) {
 	require.Nil(t, empty, "an empty A/Q successor has no epoch row")
 	consensus, staged := stageIndependentWatchClaim(t, f, app, proofSource, covered, quorum)
 	confirmIndependentWatchBlock(t, f, staged.Raw.BlockNumber)
+	_, err = f.reader.Tick(ctx)
+	require.NoError(t, err)
 	claim, err := consensus.GetClaim(
 		&bind.CallOpts{Context: ctx}, app.IApplicationAddress, staged.LastProcessedBlockNumber, staged.MachineMerkleRoot)
 	require.NoError(t, err)
@@ -275,17 +278,20 @@ func runIndependentEmptyClaim(t *testing.T, quorum, lateValidation bool) {
 	mismatch := waitIndependentClaimDiagnostic(t, f, watch, &captured, app, true)
 	t.Logf("independent observer verdict: %s", captured.String())
 	require.Equal(t, strconv.FormatUint(covered, 10), mismatch["covered_block"])
-	require.Equal(t, common.Hash(staged.MachineMerkleRoot).Hex(), mismatch["machine_merkle_root"])
-	require.Equal(t, common.Hash(staged.OutputsMerkleRoot).Hex(), mismatch["outputs_merkle_root"])
-	require.Contains(t, mismatch["reason"], target.MachineHash.Hex())
-	require.Contains(t, mismatch["reason"], target.TxBufferDataBlock.Hex())
+	require.Equal(t, json.Number(strconv.FormatUint(staged.Raw.BlockNumber, 10)), mismatch["source_block"])
+	require.Equal(t, staged.Raw.TxHash.Hex(), mismatch["source_transaction"])
+	wantReason := fmt.Sprintf(
+		"independent_claim_mismatch: covered block %d, on-chain machine=%s outputs=%s, validated local machine=%s outputs=%s",
+		covered, common.Hash(staged.MachineMerkleRoot), common.Hash(staged.OutputsMerkleRoot),
+		target.MachineHash, target.TxBufferDataBlock)
+	require.Equal(t, wantReason, mismatch["reason"])
 	after, err := f.client.BlockNumber(ctx)
 	require.NoError(t, err)
 	require.Equal(t, before, after, "ready evidence is rechecked at the same head")
 	stored, err = f.repo.GetApplication(ctx, app.Name)
 	require.NoError(t, err)
 	require.Equal(t, model.ApplicationStatus_Diverged, stored.Status)
-	require.Contains(t, *stored.Reason, "independent_claim_mismatch")
+	require.Equal(t, &wantReason, stored.Reason)
 	empty, err = f.repo.GetEpoch(ctx, app.Name, emptyIndex)
 	require.True(t, err == nil || errors.Is(err, repository.ErrNotFound))
 	require.Nil(t, empty)
@@ -310,7 +316,7 @@ func waitIndependentClaimDiagnostic(t *testing.T, f *terminalPrefixFixture, watc
 			if record["source"] != "independent_claim_observer" || record["application"] != app.Name {
 				continue
 			}
-			if mismatch && record["msg"] == "Divergent on-chain claim observed" {
+			if mismatch && record["condition"] == "claim_result_diverged" && record["phase"] == "staged" {
 				return record
 			}
 			if !mismatch && record["msg"] == "Independent claim verification is incomplete" && record["example_phase"] == "staged" {

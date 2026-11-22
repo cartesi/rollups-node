@@ -12,7 +12,7 @@ import (
 )
 
 func TestClaimerHardCapabilityFailureAffectsReadinessWithoutAHealthWrite(t *testing.T) {
-	s, _, blockchain := newServiceMock(t)
+	s, blockchain := newServiceMock()
 	s.submissionEnabled = false
 	blockchain.On("getDefaultBlockNumber", mock.Anything).Return((*big.Int)(nil), txsender.ErrUnsupported).Once()
 	require.True(t, s.Ready())

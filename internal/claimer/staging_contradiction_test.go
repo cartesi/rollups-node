@@ -5,6 +5,7 @@ package claimer
 
 import (
 	"context"
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -14,7 +15,6 @@ import (
 	"github.com/cartesi/rollups-node/pkg/ethutil"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -128,11 +128,8 @@ func TestUnknownClaimStatusPreservesStopAndRefusesPublication(t *testing.T) {
 			backend.claims[app.ID] = claim
 			require.ErrorIs(t, s.publisher.tick(t.Context()), txsender.ErrUnsupported)
 			require.Empty(t, backend.published)
-			result, done := s.handlePreAcceptClaimStatus(t.Context(), app, epoch, claim, backend.last)
-			require.True(t, done)
-			require.NoError(t, result.err)
 			require.Equal(t, status, app.Status)
-			require.Empty(t, s.repository.(*claimerRepositoryMock).Calls)
+			require.Nil(t, app.Reason, "publisher has no authority to rewrite health")
 		})
 	}
 }
@@ -141,30 +138,18 @@ func TestStagingContradictionRecoveryReason(t *testing.T) {
 	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_OK,
 		model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException} {
 		t.Run(status.String(), func(t *testing.T) {
-			s, _, _ := newDeliveryFixture(t)
-			app := makeApplication()
+			observer, repo, _, app := observerFixture(t)
 			app.Status, app.Reason = status, new("original execution diagnosis")
-			epoch := makeStagedEpoch(app, 3, 30)
-			expected := model.ApplicationStatus_Corrupted
-			if status == model.ApplicationStatus_OK {
-				expected = model.ApplicationStatus_Failed
-			}
-			repo := s.repository.(*claimerRepositoryMock)
-			repo.On("UpdateApplicationStatus", mock.Anything, app.ID, expected, mock.Anything).Return(nil).Once()
-			_, done := s.handlePreAcceptClaimStatus(t.Context(), app, epoch,
-				makeClaimStatus(claimStatusUnstaged, epoch, 0), 50)
-			require.True(t, done)
-			require.Equal(t, expected, app.Status)
-			require.Contains(t, *app.Reason, "UNSTAGED")
-			if status == model.ApplicationStatus_OK {
-				require.Contains(t, *app.Reason, "endpoint")
-				require.Contains(t, *app.Reason, "re-enabling")
-				require.Contains(t, *app.Reason, "fresh database")
-			} else {
-				require.Contains(t, *app.Reason, "fresh database")
-				require.Contains(t, *app.Reason, "foreclosure drain")
-			}
-			repo.AssertExpectations(t)
+			err := fmt.Errorf("%w: immutable stage has a different locator", repository.ErrEpochEvidenceConflict)
+			require.ErrorIs(t, observer.reportFactError(t.Context(), app, err), err)
+			require.Equal(t, model.ApplicationStatus_Corrupted, app.Status)
+			require.Contains(t, *app.Reason, "immutable stage")
+			require.Contains(t, *app.Reason, "claim fact projection conflict")
+			first := *app.Reason
+			other := fmt.Errorf("%w: different later issue", repository.ErrEpochEvidenceConflict)
+			require.ErrorIs(t, observer.reportFactError(t.Context(), app, other), other)
+			require.Equal(t, first, *app.Reason, "the first terminal reason stays intact")
+			require.Equal(t, 1, repo.statusCalls)
 		})
 	}
 }
@@ -176,6 +161,8 @@ func TestMissingStageBelowPersistedStagingHeightWaits(t *testing.T) {
 	app, epoch := queueDelivery(t, backend, lookup, 1)
 	epoch.Status, epoch.StagedAtBlock = model.EpochStatus_ClaimStaged, new(backend.last+1)
 	block := txsender.BlockRef{Number: backend.last, Hash: deliveryHeader(backend.last).Hash()}
-	_, _, err := s.publisher.decide(t.Context(), block, repository.ClaimWork{Application: app, Epoch: epoch}, false)
-	require.ErrorIs(t, err, txsender.ErrInconclusive)
+	for _, held := range []bool{false, true} {
+		_, _, err := s.publisher.decide(t.Context(), block, repository.ClaimWork{Application: app, Epoch: epoch}, held)
+		require.ErrorIs(t, err, txsender.ErrInconclusive)
+	}
 }
