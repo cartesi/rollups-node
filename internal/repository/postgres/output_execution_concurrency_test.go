@@ -48,6 +48,7 @@ func TestStoreClaimAndProofsConcurrentOutputExecution(t *testing.T) {
 			proofOutput.Hash = new(repotest.UniqueHash())
 			proofOutput.OutputHashesSiblings = []common.Hash{repotest.UniqueHash()}
 			executedOutput := *output
+			executedOutput.ExecutionBlock = new(test.requestedBlock - 1)
 			executedOutput.ExecutionTransactionHash = new(repotest.UniqueHash())
 
 			endpoint, err := db.GetTestDatabaseEndpoint()
@@ -144,6 +145,7 @@ func TestStoreClaimAndProofsConcurrentOutputExecution(t *testing.T) {
 			require.NotNil(t, stored)
 			require.Equal(t, proofOutput.Hash, stored.Hash)
 			require.Equal(t, proofOutput.OutputHashesSiblings, stored.OutputHashesSiblings)
+			require.Equal(t, executedOutput.ExecutionBlock, stored.ExecutionBlock)
 			require.Equal(t, executedOutput.ExecutionTransactionHash, stored.ExecutionTransactionHash)
 			storedEpoch, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
 			require.NoError(t, err)

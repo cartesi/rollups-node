@@ -189,11 +189,6 @@ func (b *EpochBuilder) WithTxBufferDataBlock(h common.Hash) *EpochBuilder {
 	return b
 }
 
-func (b *EpochBuilder) WithClaimTransactionHash(h common.Hash) *EpochBuilder {
-	b.epoch.ClaimTransactionHash = &h
-	return b
-}
-
 func (b *EpochBuilder) WithMachineHash(h common.Hash) *EpochBuilder {
 	b.epoch.MachineHash = &h
 	return b
@@ -550,105 +545,162 @@ type SeedResult struct {
 	Input *Input
 }
 
-// AdvanceEpochStatus transitions an epoch through the valid state machine to
-// the target status, finding the shortest path through the transition graph.
-// The graph mirrors the SQL trigger enforce_epoch_status_transition:
-//
-//	OPEN → CLOSED → INPUTS_PROCESSED → CLAIM_COMPUTED
-//	OPEN → CLAIM_FORECLOSED
-//	CLOSED → CLAIM_FORECLOSED
-//	INPUTS_PROCESSED → CLAIM_FORECLOSED
-//	CLAIM_COMPUTED → CLAIM_SUBMITTED → CLAIM_ACCEPTED
-//	CLAIM_COMPUTED → CLAIM_ACCEPTED  (PRT, sync catch-up, or reader-only mode)
-//	CLAIM_COMPUTED → CLAIM_REJECTED  (rejected on-chain before node submits)
-//	CLAIM_SUBMITTED → CLAIM_REJECTED
-//	CLAIM_COMPUTED → CLAIM_FORECLOSED
-//	CLAIM_SUBMITTED → CLAIM_FORECLOSED
-//	CLAIM_STAGED → CLAIM_ACCEPTED
-//	CLAIM_STAGED → CLAIM_FORECLOSED
+// AdvanceEpochStatus persists the proof and chain evidence required by the
+// target status. It uses the same repository entry points as the services.
 func AdvanceEpochStatus(
-	ctx context.Context, t *testing.T,
-	repo repository.Repository,
-	nameOrAddress string,
-	epoch *Epoch,
-	target EpochStatus,
+	ctx context.Context, t *testing.T, repo repository.Repository,
+	nameOrAddress string, epoch *Epoch, target EpochStatus,
 ) {
 	t.Helper()
-
-	// Adjacency list mirrors the SQL trigger's valid transitions.
-	next := map[EpochStatus][]EpochStatus{
-		EpochStatus_Open:            {EpochStatus_Closed, EpochStatus_ClaimForeclosed},
-		EpochStatus_Closed:          {EpochStatus_InputsProcessed, EpochStatus_ClaimForeclosed},
-		EpochStatus_InputsProcessed: {EpochStatus_ClaimComputed, EpochStatus_ClaimForeclosed},
-		EpochStatus_ClaimComputed: {
-			EpochStatus_ClaimSubmitted,
-			EpochStatus_ClaimAccepted,
-			EpochStatus_ClaimRejected,
-			EpochStatus_ClaimForeclosed,
-		},
-		EpochStatus_ClaimSubmitted: {EpochStatus_ClaimAccepted, EpochStatus_ClaimRejected, EpochStatus_ClaimForeclosed},
-		EpochStatus_ClaimStaged:    {EpochStatus_ClaimAccepted, EpochStatus_ClaimForeclosed},
+	if epoch.Status == target {
+		return
 	}
-
-	// BFS to find shortest valid path.
-	type step struct {
-		status EpochStatus
-		path   []EpochStatus
+	if epoch.Status == EpochStatus_Open {
+		epoch.Status = EpochStatus_Closed
+		require.NoError(t, repo.UpdateEpochStatus(ctx, nameOrAddress, epoch))
 	}
-	queue := []step{{status: epoch.Status, path: nil}}
-	visited := map[EpochStatus]bool{epoch.Status: true}
+	if target == EpochStatus_Closed {
+		require.Equal(t, target, epoch.Status)
+		return
+	}
+	if epoch.Status == EpochStatus_Closed {
+		position := epoch.InputIndexUpperBound
+		proof := SnapshotStateProof(ctx, t, repo, nameOrAddress, position)
+		require.NoError(t, repo.UpdateEpochInputsProcessed(
+			ctx, epoch.ApplicationID, nameOrAddress, epoch.Index, proof, SnapshotBoundary(position)))
+		epoch.Status = EpochStatus_InputsProcessed
+		applyStateProofToEpoch(epoch, proof)
+	}
+	if target == EpochStatus_InputsProcessed {
+		require.Equal(t, target, epoch.Status)
+		return
+	}
+	if epoch.Status == EpochStatus_InputsProcessed {
+		setDummyClaimFields(ctx, t, repo, nameOrAddress, epoch)
+	}
+	if target == EpochStatus_ClaimComputed {
+		require.Equal(t, target, epoch.Status)
+		return
+	}
+	app, err := repo.GetApplication(ctx, nameOrAddress)
+	require.NoError(t, err)
+	require.NotNil(t, app)
+	if app.ConsensusType == Consensus_PRT {
+		require.Equal(t, EpochStatus_ClaimAccepted, target)
+		storePRTAcceptedFixture(ctx, t, repo, app, epoch)
+		return
+	}
+	observeAQClaimFixture(ctx, t, repo, app, epoch, target)
+}
 
-	var path []EpochStatus
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur.status == target {
-			path = cur.path
-			break
+func observeAQClaimFixture(
+	ctx context.Context, t *testing.T, repo repository.Repository,
+	app *Application, epoch *Epoch, target EpochStatus,
+) {
+	t.Helper()
+	require.NotNil(t, epoch.MachineHash)
+	require.NotNil(t, epoch.TxBufferDataBlock)
+	cursor, err := repo.GetEventLastCheckBlock(ctx, app.ID, MonitoredEvent_ClaimFacts)
+	require.NoError(t, err)
+	block := max(cursor, epoch.LastBlock) + 1
+	fact := repository.ClaimFact{WindowEnd: epoch.LastBlock, Machine: *epoch.MachineHash, Outputs: *epoch.TxBufferDataBlock}
+	if target == EpochStatus_ClaimLost {
+		fact.Machine = UniqueHash()
+	}
+	if target == EpochStatus_ClaimStaged || target == EpochStatus_ClaimAccepted || target == EpochStatus_ClaimLost {
+		if epoch.StagedAtBlock == nil {
+			fact.Stage = &repository.EpochEvent{Block: block, TransactionHash: UniqueHash()}
 		}
-		for _, n := range next[cur.status] {
-			if !visited[n] {
-				visited[n] = true
-				p := make([]EpochStatus, len(cur.path)+1)
-				copy(p, cur.path)
-				p[len(cur.path)] = n
-				queue = append(queue, step{n, p})
-			}
+		if target == EpochStatus_ClaimAccepted {
+			block++
+			fact.Acceptance = &repository.EpochEvent{Block: block, TransactionHash: UniqueHash()}
+		}
+		require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, nil, block))
+		require.NoError(t, repo.StoreClaimFacts(ctx, app.ID, cursor, block, []repository.ClaimFact{fact}))
+	}
+	if target != EpochStatus_ClaimLost && epoch.SubmittedAtBlock == nil {
+		submission := repository.EpochEvent{Block: block, TransactionHash: UniqueHash()}
+		if app.ConsensusType == Consensus_Authority {
+			require.NotNil(t, fact.Stage, "an Authority fixture submits when it stages")
+			submission = *fact.Stage
+		} else if fact.Stage != nil {
+			submission.Block = fact.Stage.Block
+		}
+		require.NoError(t, repo.StoreEpochSubmission(ctx, app.ID, epoch.Index, submission, nil))
+	}
+	result, err := repo.ReconcileEpochClaim(ctx, repository.EpochClaimRequest{
+		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: block,
+	})
+	require.NoError(t, err)
+	require.Equal(t, target, result.Status)
+	stored, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	*epoch = *stored
+}
+
+func storePRTAcceptedFixture(ctx context.Context, t *testing.T, repo repository.Repository, app *Application, epoch *Epoch) {
+	t.Helper()
+	cursor, err := repo.GetEventLastCheckBlock(ctx, app.ID, MonitoredEvent_EpochSealed)
+	require.NoError(t, err)
+	next, err := repo.GetEpoch(ctx, app.Name, epoch.Index+1)
+	require.NoError(t, err)
+	if next == nil {
+		next = &Epoch{
+			Index: epoch.Index + 1, FirstBlock: epoch.LastBlock, LastBlock: max(cursor, epoch.LastBlock) + 1, Status: EpochStatus_Closed,
+			InputIndexLowerBound: epoch.InputIndexUpperBound, InputIndexUpperBound: epoch.InputIndexUpperBound,
+			TournamentAddress: new(UniqueAddress()),
 		}
 	}
-	if path == nil {
-		t.Fatalf("AdvanceEpochStatus: no valid path from %s to %s",
-			epoch.Status, target)
+	block := next.LastBlock
+	acceptance := repository.EpochEvent{Block: block, TransactionHash: UniqueHash()}
+	require.NoError(t, repo.StoreSealedEpochs(ctx, app.ID, cursor, block, []repository.SealedEpoch{
+		{Epoch: next, Acceptance: &acceptance},
+	}))
+	identity := repository.DeploymentIdentity{
+		ApplicationID: app.ID, ApplicationAddress: app.IApplicationAddress, ConsensusAddress: app.IConsensusAddress,
 	}
+	state, err := repo.GetDeploymentAdmissionState(ctx, identity)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	require.NoError(t, repo.StorePRTChosenResult(ctx, identity, state.ResetGeneration, epoch.Index, acceptance,
+		*epoch.MachineHash, *epoch.TxBufferDataBlock))
+	result, err := repo.ReconcileEpochClaim(ctx, repository.EpochClaimRequest{
+		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: block,
+		Deployment: &repository.DeploymentAssessment{Identity: identity, ResetGeneration: state.ResetGeneration},
+	})
+	require.NoError(t, err)
+	require.Equal(t, EpochStatus_ClaimAccepted, result.Status)
+	stored, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	*epoch = *stored
+}
 
-	for _, s := range path {
-		if s == EpochStatus_InputsProcessed {
-			position := epoch.InputIndexUpperBound
-			proof := SnapshotStateProof(ctx, t, repo, nameOrAddress, position)
-			err := repo.UpdateEpochInputsProcessed(
-				ctx, epoch.ApplicationID, nameOrAddress, epoch.Index, proof, SnapshotBoundary(position),
-			)
-			require.NoError(t, err)
-			persisted, err := repo.GetEpoch(ctx, nameOrAddress, epoch.Index)
-			require.NoError(t, err)
-			require.Equal(t, EpochStatus_InputsProcessed, persisted.Status)
-			epoch.Status = s
-			applyStateProofToEpoch(epoch, proof)
-			continue
+// MarkForeclosedFixture supplies observation provenance and runs the single
+// foreclosure writer. The test must persist the application foreclosure first.
+func MarkForeclosedFixture(
+	ctx context.Context, t *testing.T, repo repository.Repository, app *Application, block uint64,
+) repository.ForeclosureResult {
+	t.Helper()
+	request := repository.ForeclosureRequest{ApplicationID: app.ID, ObservedBlock: block}
+	role := "claimer"
+	if app.ConsensusType == Consensus_PRT {
+		role = "prt"
+		identity := repository.DeploymentIdentity{
+			ApplicationID: app.ID, ApplicationAddress: app.IApplicationAddress, ConsensusAddress: app.IConsensusAddress,
 		}
-
-		// PRT claims need dummy commitment fields when entering
-		// CLAIM_COMPUTED. The final state proof was published by the
-		// preceding INPUTS_PROCESSED transition.
-		if s == EpochStatus_ClaimComputed {
-			setDummyClaimFields(ctx, t, repo, nameOrAddress, epoch)
-			epoch.Status = s
-			continue
-		}
-		epoch.Status = s
-		err := repo.UpdateEpochStatus(ctx, nameOrAddress, epoch)
+		state, err := repo.GetDeploymentAdmissionState(ctx, identity)
 		require.NoError(t, err)
+		require.NotNil(t, state)
+		request.Deployment, request.ResetGeneration = &identity, state.ResetGeneration
 	}
+	for _, key := range []string{"evm-reader", role} {
+		require.NoError(t, repo.(NodeConfigWriter).SaveNodeConfigRaw(ctx, key, []byte("{\"DefaultBlock\":\"FINALIZED\"}")))
+	}
+	result, err := repo.MarkForeclosedEpochs(ctx, request)
+	require.NoError(t, err)
+	return result
 }
 
 func proofSiblingsToHashes(siblings [][32]byte) []common.Hash {

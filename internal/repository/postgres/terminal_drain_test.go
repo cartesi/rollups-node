@@ -43,7 +43,6 @@ func terminalDrainFixture(t *testing.T, consensus model.Consensus) (*PostgresRep
 	require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 		EpochIndex: 2, InputIndex: 2, Status: model.InputCompletionStatus_MachineHalted, StateProof: *repotest.DummyTerminalStateProof(),
 	}))
-	require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 35, repotest.UniqueHash(), 40))
 	return r, app
 }
 
@@ -51,6 +50,7 @@ func TestTerminalInputDrainCountsPendingStoppedSuffixAfterEarlierIOR(t *testing.
 	for _, consensus := range model.ConsensusAllValues {
 		t.Run(consensus.String(), func(t *testing.T) {
 			r, app := terminalDrainFixture(t, consensus)
+			_ = prepareForeclosureFixture(t, r, app, 35)
 			pending, err := r.HasUndrainedEpochsBeforeBlock(t.Context(), app.ID, 35)
 			require.NoError(t, err)
 			require.True(t, pending, "the same-block input still needs a fixed-state result")
@@ -80,137 +80,213 @@ func TestTerminalInputDrainCountsPendingStoppedSuffixAfterEarlierIOR(t *testing.
 	}
 }
 
-func TestTerminalForeclosureDrainsSuffixPreservingValidationAndAcceptance(t *testing.T) {
+func TestTerminalForeclosureFlagsSuffixAndPreservesAcceptance(t *testing.T) {
 	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
 		t.Run(consensus.String(), func(t *testing.T) {
 			r, app := terminalDrainFixture(t, consensus)
+			storeTestIORClaim(t, r, app, 1)
+			accepted, err := r.GetEpoch(t.Context(), app.Name, 1)
+			require.NoError(t, err)
+			repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, accepted, model.EpochStatus_ClaimAccepted)
+			request := prepareForeclosureFixture(t, r, app, 35)
+			result, err := r.MarkForeclosedEpochs(t.Context(), request)
+			require.NoError(t, err)
+			require.EqualValues(t, 3, result.Changed)
+			for index := range uint64(4) {
+				epoch, err := r.GetEpoch(t.Context(), app.Name, index)
+				require.NoError(t, err)
+				require.Equal(t, index != 1, epoch.Foreclosed)
+				require.Equal(t, index == 2, epoch.MachineStopped)
+				if index == 1 {
+					require.Equal(t, accepted, epoch)
+				}
+				if index >= 2 {
+					require.Equal(t, model.EpochStatus_Closed, epoch.Status)
+					require.Nil(t, epoch.CalculatedOutputsRoot)
+				}
+			}
 			batch, err := r.StoreStoppedInputs(t.Context(), app.ID, 2)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, batch.InputCount)
-			count, err := r.ForecloseUnacceptedEpochsAtOrAfterBlock(t.Context(), app.ID, 35)
-			require.NoError(t, err)
-			require.Equal(t, int64(1), count, "only the foreclosure boundary can exit before comparison")
+			require.EqualValues(t, 2, batch.PublishedEpochs)
 			stop, err := r.GetEpoch(t.Context(), app.Name, 2)
 			require.NoError(t, err)
-			require.Equal(t, model.EpochStatus_InputsProcessed, stop.Status)
 			require.True(t, stop.MachineStopped)
+			require.True(t, stop.Foreclosed)
 			stop.CalculatedOutputsRoot = stop.TxBufferDataBlock
 			require.NoError(t, r.StoreClaimAndProofs(t.Context(), stop, nil))
-			require.NoError(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, stop.Index))
-			for i := range uint64(2) {
-				epoch, err := r.GetEpoch(t.Context(), app.Name, i)
-				require.NoError(t, err)
-				require.Equal(t, model.EpochStatus_InputsProcessed, epoch.Status, "earlier validation remains required")
-			}
-			storeTestIORClaim(t, r, app, 1)
-			count, err = r.ForecloseUnacceptedEpochsAtOrAfterBlock(t.Context(), app.ID, 35)
+			suffix, err := r.GetEpoch(t.Context(), app.Name, 3)
 			require.NoError(t, err)
-			require.Zero(t, count, "a completed earlier IOR does not move the real terminal boundary")
-			epoch, err := r.GetEpoch(t.Context(), app.Name, 0)
+			require.True(t, suffix.MachineStopped)
+			require.True(t, suffix.Foreclosed)
+			suffix.CalculatedOutputsRoot = suffix.TxBufferDataBlock
+			require.ErrorIs(t, r.StoreClaimAndProofs(t.Context(), suffix, nil), repository.ErrApplicationNotRunnable)
+			result, err = r.MarkForeclosedEpochs(t.Context(), request)
 			require.NoError(t, err)
-			epoch.CalculatedOutputsRoot = epoch.TxBufferDataBlock
-			require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
-			accepted := repotest.UniqueHash()
-			require.NoError(t, r.UpdateEpochWithAcceptedClaim(t.Context(), app.ID, 0, &accepted))
-			require.NoError(t, r.UpdateEpochWithAcceptedClaim(t.Context(), app.ID, 1, &accepted))
-			count, err = r.ForecloseUnacceptedEpochsAtOrAfterBlock(t.Context(), app.ID, 35)
-			require.NoError(t, err)
-			require.Zero(t, count)
-			epoch, err = r.GetEpoch(t.Context(), app.Name, 0)
-			require.NoError(t, err)
-			require.Equal(t, model.EpochStatus_ClaimAccepted, epoch.Status)
-			require.Equal(t, &accepted, epoch.ClaimTransactionHash)
-			pending, err := r.HasUnreconciledClaimsBeforeBlock(t.Context(), app.ID, 35)
-			require.NoError(t, err)
-			require.False(t, pending)
+			require.Zero(t, result.Changed)
 		})
 	}
 }
 
-func TestTerminalForeclosureDrainRetainsGlobalStopGuards(t *testing.T) {
-	for _, stop := range []string{terminalDrainDisabledCase, terminalDrainDivergedCase, terminalDrainCorruptedCase} {
-		t.Run(stop, func(t *testing.T) {
-			r, app := terminalDrainFixture(t, model.Consensus_Authority)
-			if stop == terminalDrainDisabledCase {
-				require.NoError(t, r.UpdateApplicationEnabled(t.Context(), app.ID, false))
-			} else {
-				status := model.ApplicationStatus_Diverged
-				if stop == terminalDrainCorruptedCase {
-					status = model.ApplicationStatus_Corrupted
-				}
-				require.NoError(t, r.UpdateApplicationStatus(t.Context(), app.ID, status, new("integrity failure")))
-			}
-			count, err := r.ForecloseUnacceptedEpochsAtOrAfterBlock(t.Context(), app.ID, 35)
-			require.NoError(t, err)
-			require.Zero(t, count)
-			require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 0), repository.ErrNoUpdate)
-			require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 2), repository.ErrNoUpdate)
-			epoch, err := r.GetEpoch(t.Context(), app.Name, 2)
-			require.NoError(t, err)
-			require.Equal(t, model.EpochStatus_Closed, epoch.Status)
-		})
-	}
-}
-
-func TestTerminalIndividualDrainPreservesPrefixAwaitingValidator(t *testing.T) {
-	r, app := terminalDrainFixture(t, model.Consensus_PRT)
-	require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 0), repository.ErrNoUpdate)
-	storeTestIORClaim(t, r, app, 1)
-	require.NoError(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 1))
-	require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 2), repository.ErrNoUpdate)
-	epoch, err := r.GetEpoch(t.Context(), app.Name, 0)
-	require.NoError(t, err)
-	require.Equal(t, model.EpochStatus_InputsProcessed, epoch.Status)
-}
-
-// CLAIM_* reconciliation existed before terminal-prefix draining. Unhealthy or
-// disabled applications must not leave these already-computed rows retrying forever.
-func TestForeclosedClaimReconciliationPreservesHealthAndEnableState(t *testing.T) {
+func TestTerminalForeclosureRetainsHealthAndEnableState(t *testing.T) {
 	for _, stop := range []string{
-		terminalDrainFailedCase, terminalDrainDivergedCase, terminalDrainCorruptedCase, terminalDrainDisabledCase,
+		terminalDrainDisabledCase, terminalDrainDivergedCase, terminalDrainCorruptedCase, terminalDrainFailedCase,
 	} {
-		for _, claimStatus := range []model.EpochStatus{
-			model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimSubmitted, model.EpochStatus_ClaimStaged,
-		} {
-			t.Run(stop+"/"+claimStatus.String(), func(t *testing.T) {
-				r := newEpochPublicationRepository(t)
-				app, epochs := seedProblemEpochs(t, r)
-				require.NoError(t, r.StoreClaimAndProofs(t.Context(), epochs[0], nil))
-				if claimStatus != model.EpochStatus_ClaimComputed {
-					require.NoError(t, r.UpdateEpochWithSubmittedClaim(t.Context(), app.ID, 0, repotest.UniqueHash()))
+		t.Run(stop, func(t *testing.T) {
+			var r *PostgresRepository
+			var app *model.Application
+			if stop == terminalDrainFailedCase {
+				r = newEpochPublicationRepository(t).(*PostgresRepository)
+				app, _ = seedProblemEpochs(t, r)
+			} else {
+				r, app = terminalDrainFixture(t, model.Consensus_Authority)
+			}
+			request := prepareForeclosureFixture(t, r, app, 35)
+			switch stop {
+			case terminalDrainDisabledCase:
+				require.NoError(t, r.UpdateApplicationEnabled(t.Context(), app.ID, false))
+			case terminalDrainDivergedCase:
+				require.NoError(t, r.UpdateApplicationStatus(t.Context(), app.ID, model.ApplicationStatus_Diverged, new("diverged")))
+			case terminalDrainCorruptedCase:
+				require.NoError(t, r.UpdateApplicationStatus(t.Context(), app.ID,
+					model.ApplicationStatus_Corrupted, new("integrity failure")))
+			case terminalDrainFailedCase:
+				require.NoError(t, r.UpdateApplicationStatus(t.Context(), app.ID, model.ApplicationStatus_Failed, new("runtime failure")))
+			}
+			before, err := r.GetApplication(t.Context(), app.Name)
+			require.NoError(t, err)
+			result, err := r.MarkForeclosedEpochs(t.Context(), request)
+			require.NoError(t, err)
+			require.Equal(t, stop == terminalDrainDivergedCase, result.Ready)
+			if result.Ready {
+				require.EqualValues(t, 4, result.Changed)
+			} else {
+				require.Zero(t, result.Changed)
+			}
+			after, err := r.GetApplication(t.Context(), app.Name)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+}
+
+func TestStoppedSuffixRefusesAdvancerAndValidatorAfterLoss(t *testing.T) {
+	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
+		for _, loss := range []bool{false, true} {
+			label := "before loss"
+			if loss {
+				label = "after loss"
+			}
+			t.Run(consensus.String()+"/"+label, func(t *testing.T) {
+				ctx := t.Context()
+				r := newEpochPublicationRepository(t).(*PostgresRepository)
+				app := repotest.NewApplicationBuilder().WithConsensus(consensus).Create(ctx, t, r)
+				stopped := repotest.NewEpochBuilder(app.ID).WithIndex(0).WithStatus(model.EpochStatus_Closed).
+					WithBlocks(0, 9).WithInputBounds(0, 2).Build()
+				suffix := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithStatus(model.EpochStatus_Closed).
+					WithBlocks(10, 19).WithInputBounds(2, 3).Build()
+				pendingEpoch := repotest.NewEpochBuilder(app.ID).WithIndex(2).WithStatus(model.EpochStatus_Closed).
+					WithBlocks(20, 29).WithInputBounds(3, 4).Build()
+				row := func(index, block uint64) *model.Input {
+					return repotest.NewInputBuilder().WithIndex(index).WithBlockNumber(block).Build()
 				}
-				if claimStatus == model.EpochStatus_ClaimStaged {
-					require.NoError(t, r.UpdateEpochToStaged(t.Context(), app.ID, 0, 20))
+				require.NoError(t, r.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{
+					stopped: {row(0, 4), row(1, 5)}, suffix: {row(2, 12)}, pendingEpoch: {row(3, 22)},
+				}, 35))
+				proof := repotest.DummyTerminalStateProof()
+				require.NoError(t, r.StoreAdvanceResult(ctx, app.ID, &model.AdvanceResult{
+					EpochIndex: stopped.Index, InputIndex: 0, Status: model.InputCompletionStatus_MachineHalted, StateProof: *proof,
+				}))
+				batch, err := r.StoreStoppedInputs(ctx, app.ID, 2)
+				require.NoError(t, err)
+				require.EqualValues(t, 2, batch.InputCount)
+				require.EqualValues(t, 2, batch.PublishedEpochs)
+				computed, err := r.GetEpoch(ctx, app.Name, stopped.Index)
+				require.NoError(t, err)
+				require.True(t, computed.MachineStopped)
+				computed.CalculatedOutputsRoot = &proof.TxBufferDataBlock
+				require.NoError(t, r.StoreClaimAndProofs(ctx, computed, nil))
+
+				foreign := repotest.UniqueHash()
+				stage := repository.EpochEvent{Block: 14, TransactionHash: repotest.UniqueHash()}
+				require.NoError(t, r.StoreClaimFacts(ctx, app.ID, 0, 35, []repository.ClaimFact{{
+					WindowEnd: stopped.LastBlock, Machine: foreign, Outputs: proof.TxBufferDataBlock, Stage: &stage,
+				}}))
+				flag, err := r.MarkForeclosedEpochs(ctx, prepareForeclosureFixture(t, r, app, 35))
+				require.NoError(t, err)
+				require.True(t, flag.Ready)
+				require.EqualValues(t, 3, flag.Changed)
+				before, err := r.GetApplication(ctx, app.Name)
+				require.NoError(t, err)
+				require.Equal(t, model.ApplicationStatus_MachineHalted, before.Status)
+
+				prepared, err := r.GetEpoch(ctx, app.Name, suffix.Index)
+				require.NoError(t, err)
+				require.Equal(t, model.EpochStatus_InputsProcessed, prepared.Status)
+				prepared.CalculatedOutputsRoot = &proof.TxBufferDataBlock
+				if !loss {
+					require.NoError(t, r.StoreClaimAndProofs(ctx, prepared, nil))
+					published, err := r.GetEpoch(ctx, app.Name, suffix.Index)
+					require.NoError(t, err)
+					require.Equal(t, model.EpochStatus_ClaimComputed, published.Status)
+					require.Equal(t, prepared.CalculatedOutputsRoot, published.CalculatedOutputsRoot)
+					require.True(t, published.Foreclosed)
+					return
 				}
-				require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 35, repotest.UniqueHash(), 40))
-				if stop == terminalDrainDisabledCase {
-					require.NoError(t, r.UpdateApplicationEnabled(t.Context(), app.ID, false))
-				} else {
-					status := model.ApplicationStatus_Failed
-					switch stop {
-					case terminalDrainDivergedCase:
-						status = model.ApplicationStatus_Diverged
-					case terminalDrainCorruptedCase:
-						status = model.ApplicationStatus_Corrupted
-					}
-					require.NoError(t, r.UpdateApplicationStatus(t.Context(), app.ID, status, new("independent stop")))
-				}
-				before, err := r.GetApplication(t.Context(), app.Name)
+				verdict, err := r.ReconcileEpochClaim(ctx, repository.EpochClaimRequest{
+					ApplicationID: app.ID, Index: stopped.Index, ObservedBlock: 35, Reason: "a different stopped epoch result",
+				})
 				require.NoError(t, err)
-				require.NoError(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 0))
-				epoch, err := r.GetEpoch(t.Context(), app.Name, 0)
+				require.Equal(t, model.EpochStatus_ClaimLost, verdict.Status)
+				require.True(t, verdict.ApplicationDiverged)
+				require.ErrorIs(t, r.StoreClaimAndProofs(ctx, prepared, nil), repository.ErrApplicationNotRunnable)
+				refused, err := r.StoreStoppedInputs(ctx, app.ID, 1)
 				require.NoError(t, err)
-				require.Equal(t, model.EpochStatus_ClaimForeclosed, epoch.Status)
-				require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 0), repository.ErrNoUpdate)
-				after, err := r.GetApplication(t.Context(), app.Name)
+				require.Zero(t, refused.InputCount)
+				require.Zero(t, refused.PublishedEpochs)
+
+				after, err := r.GetApplication(ctx, app.Name)
 				require.NoError(t, err)
-				require.Equal(t, before.Status, after.Status)
-				require.Equal(t, before.Reason, after.Reason)
-				require.Equal(t, before.Enabled, after.Enabled)
-				// Reopening reconciliation does not grant permission to drain
-				// unvalidated prefix or suffix rows under the same stop.
-				require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 1), repository.ErrNoUpdate)
-				require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 2), repository.ErrNoUpdate)
+				require.Equal(t, model.ApplicationStatus_Diverged, after.Status)
+				require.Equal(t, before.MachineStop, after.MachineStop)
+				require.EqualValues(t, 3, after.ProcessedInputs)
+				final, err := r.GetEpoch(ctx, app.Name, stopped.Index)
+				require.NoError(t, err)
+				require.True(t, final.Foreclosed)
+				require.True(t, final.MachineStopped)
+				require.Equal(t, model.EpochStatus_ClaimLost, final.Status)
+				require.Equal(t, &stage.TransactionHash, final.StagedTransactionHash)
+				require.Equal(t, &foreign, final.ChainMachineHash)
+				require.Nil(t, final.AcceptedAtBlock)
+				finalProof, err := final.StateProof()
+				require.NoError(t, err)
+				require.Equal(t, *proof, finalProof)
+
+				fixed, err := r.GetInput(ctx, app.Name, 1)
+				require.NoError(t, err)
+				require.Equal(t, model.InputCompletionStatus_NotExecuted, fixed.Status)
+				require.Equal(t, &proof.MachineHash, fixed.MachineHash)
+				fixedSuffix, err := r.GetInput(ctx, app.Name, 2)
+				require.NoError(t, err)
+				require.Equal(t, model.InputCompletionStatus_NotExecuted, fixedSuffix.Status)
+				require.Equal(t, &proof.MachineHash, fixedSuffix.MachineHash)
+				unvalidated, err := r.GetEpoch(ctx, app.Name, suffix.Index)
+				require.NoError(t, err)
+				require.Equal(t, model.EpochStatus_InputsProcessed, unvalidated.Status)
+				require.True(t, unvalidated.MachineStopped)
+				require.True(t, unvalidated.Foreclosed)
+				require.Nil(t, unvalidated.CalculatedOutputsRoot)
+				suffixProof, err := unvalidated.StateProof()
+				require.NoError(t, err)
+				require.Equal(t, *proof, suffixProof)
+				pending, err := r.GetInput(ctx, app.Name, 3)
+				require.NoError(t, err)
+				require.Equal(t, model.InputCompletionStatus_None, pending.Status)
+				blocked, err := r.GetEpoch(ctx, app.Name, pendingEpoch.Index)
+				require.NoError(t, err)
+				require.True(t, blocked.Foreclosed)
+				require.False(t, blocked.MachineStopped)
+				require.Equal(t, model.EpochStatus_Closed, blocked.Status)
 			})
 		}
 	}

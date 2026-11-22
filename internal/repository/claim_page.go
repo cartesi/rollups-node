@@ -19,7 +19,7 @@ type ClaimPage struct {
 
 // ClaimCursor rotates application IDs and resumes epochs independently within
 // each application. Epoch numbers from different applications are never compared.
-// Observer and publisher keep separate cursors for each stored claim status.
+// Observation and publication each keep their own cursor.
 type ClaimCursor struct {
 	AfterApplicationID int64
 	Epochs             map[int64]uint64

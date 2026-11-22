@@ -18,11 +18,12 @@ import (
 )
 
 const (
-	missingBoundaryCase      = "missing boundary"
-	snapshotReadFailedCase   = "snapshot read failed"
-	divergedApplicationCase  = "diverged"
-	failedApplicationCase    = "failed"
-	corruptedApplicationCase = "corrupted"
+	missingBoundaryCase       = "missing boundary"
+	snapshotReadFailedCase    = "snapshot read failed"
+	divergedApplicationCase   = "diverged"
+	failedApplicationCase     = "failed"
+	corruptedApplicationCase  = "corrupted"
+	foreclosedApplicationCase = "foreclosed"
 )
 
 func setClaimTestStop(lookup *deliveryLookup, app *model.Application, cutoff uint64, kind model.ApplicationStatus) {
@@ -100,11 +101,28 @@ func TestClaimMissingBoundaryIsInconclusiveForRetainedWork(t *testing.T) {
 }
 
 func TestClaimPostSignRechecksTerminalPrefix(t *testing.T) {
-	for _, change := range []string{"later stop", "cutoff", failedApplicationCase, divergedApplicationCase,
-		corruptedApplicationCase, missingBoundaryCase, snapshotReadFailedCase} {
-		t.Run(change, func(t *testing.T) {
+	for _, test := range []struct {
+		change    string
+		consensus model.Consensus
+	}{
+		{"later stop", model.Consensus_Authority},
+		{"cutoff", model.Consensus_Authority},
+		{failedApplicationCase, model.Consensus_Authority},
+		{failedApplicationCase, model.Consensus_Quorum},
+		{divergedApplicationCase, model.Consensus_Authority},
+		{corruptedApplicationCase, model.Consensus_Authority},
+		{corruptedApplicationCase, model.Consensus_Quorum},
+		{foreclosedApplicationCase, model.Consensus_Authority},
+		{foreclosedApplicationCase, model.Consensus_Quorum},
+		{missingBoundaryCase, model.Consensus_Authority},
+		{snapshotReadFailedCase, model.Consensus_Authority},
+	} {
+		change := test.change
+		t.Run(test.consensus.String()+"/"+change, func(t *testing.T) {
 			s, backend, lookup := newDeliveryFixture(t)
-			app, epoch := queueDelivery(t, backend, lookup, 1)
+			app, epoch := deliveryApplication(1, test.consensus)
+			lookup.add(app, epoch)
+			backend.apps[app.IApplicationAddress] = app
 			key, err := crypto.HexToECDSA("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
 			require.NoError(t, err)
 			opts, err := bind.NewKeyedTransactorWithChainID(key, big.NewInt(31337))
@@ -121,6 +139,8 @@ func TestClaimPostSignRechecksTerminalPrefix(t *testing.T) {
 					app.Status = model.ApplicationStatus_Diverged
 				case corruptedApplicationCase:
 					app.Status = model.ApplicationStatus_Corrupted
+				case foreclosedApplicationCase:
+					app.ForecloseBlock = 40
 				case missingBoundaryCase:
 					delete(lookup.problems, app.ID)
 				case snapshotReadFailedCase:

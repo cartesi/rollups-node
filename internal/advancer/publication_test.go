@@ -22,8 +22,6 @@ func (s *AdvancerSuite) TestFinalizeEpochPublicationOutcome() {
 		discarded string
 	}{
 		{name: "published"},
-		{name: "foreclosed during publication", storeErr: fmt.Errorf("state changed: %w", repository.ErrEpochForeclosed),
-			discarded: "Epoch was foreclosed before state-proof publication; discarding obsolete publication"},
 		{name: "application status changed during publication",
 			storeErr:  fmt.Errorf(`%w: application 1 has status "DIVERGED"`, repository.ErrApplicationNotRunnable),
 			discarded: "Application status changed before state-proof publication; discarding obsolete publication"},

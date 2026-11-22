@@ -12,11 +12,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func machinePublicationEpoch(t *testing.T, r *PostgresRepository,
-	foreclosed bool,
+func machinePublicationEpoch(t *testing.T, r *PostgresRepository, foreclosed bool) (*model.Application, *model.Epoch, *model.StateProof) {
+	t.Helper()
+	return machinePublicationEpochWithConsensus(t, r, foreclosed, model.Consensus_Authority)
+}
+
+func machinePublicationEpochWithConsensus(t *testing.T, r *PostgresRepository,
+	foreclosed bool, consensus model.Consensus,
 ) (*model.Application, *model.Epoch, *model.StateProof) {
 	t.Helper()
-	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Authority).Create(t.Context(), t, r)
+	app := repotest.NewApplicationBuilder().WithConsensus(consensus).Create(t.Context(), t, r)
 	epoch := repotest.NewEpochBuilder(app.ID).WithIndex(4).WithBlocks(40, 49).
 		WithStatus(model.EpochStatus_Closed).WithInputBounds(0, 1).Build()
 	input := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(45).Build()
@@ -67,15 +72,16 @@ func TestMachinePublicationGateRequiresAuthorizedCompleteAQEpoch(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r := newEpochPublicationRepository(t).(*PostgresRepository)
-			app, epoch, proof := machinePublicationEpoch(t, r, test.name != "not foreclosed")
+			consensus := model.Consensus_Authority
+			switch test.name {
+			case "quorum":
+				consensus = model.Consensus_Quorum
+			case string(model.Consensus_PRT):
+				consensus = model.Consensus_PRT
+			}
+			app, epoch, proof := machinePublicationEpochWithConsensus(t, r, test.name != "not foreclosed", consensus)
 			bound := uint64(80)
 			switch test.name {
-			case "quorum", string(model.Consensus_PRT):
-				app.ConsensusType = model.Consensus_Quorum
-				if test.name == string(model.Consensus_PRT) {
-					app.ConsensusType = model.Consensus_PRT
-				}
-				require.NoError(t, r.UpdateApplication(t.Context(), app))
 			case "disabled":
 				require.NoError(t, r.UpdateApplicationEnabled(t.Context(), app.ID, false))
 			case string(model.ApplicationStatus_Failed), string(model.ApplicationStatus_Diverged),

@@ -53,13 +53,7 @@ func seedClaimPageEpochs(
 	}
 	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, inputs, uint64(len(statuses))*10))
 	for i, status := range statuses {
-		if status == model.EpochStatus_ClaimStaged {
-			repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epochs[i], model.EpochStatus_ClaimComputed)
-			require.NoError(t, r.UpdateEpochWithSubmittedClaim(t.Context(), app.ID, uint64(i), repotest.UniqueHash()))
-			require.NoError(t, r.UpdateEpochToStaged(t.Context(), app.ID, uint64(i), 100+uint64(i)))
-		} else {
-			repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epochs[i], status)
-		}
+		repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epochs[i], status)
 	}
 	return epochs
 }
@@ -94,7 +88,7 @@ func TestClaimApplicationRotationAndDeepWindows(t *testing.T) {
 			turns := max(test.apps, 1) * (1 + (test.depth+14)/15)
 			var previous int64
 			for turn := range turns {
-				page, err := r.SelectClaimsToSubmitPage(t.Context(), cursor, 16)
+				page, err := r.SelectClaimsToPublishPage(t.Context(), cursor, 16)
 				require.NoError(t, err)
 				require.LessOrEqual(t, len(page.Work), 16)
 				if test.apps == 0 {
@@ -123,11 +117,11 @@ func TestClaimApplicationRotationAndDeepWindows(t *testing.T) {
 
 func TestClaimPageSourcesAreIndependentAndContainCompleteProofs(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
-	app := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
+	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Quorum).Create(t.Context(), t, r)
 	seedClaimPageEpochs(t, r, app, model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimSubmitted,
 		model.EpochStatus_ClaimStaged, model.EpochStatus_ClaimComputed)
 	for _, query := range []func(context.Context, repository.ClaimCursor, uint64) (repository.ClaimPage, error){
-		r.SelectClaimsToSubmitPage, r.SelectClaimsToStagePage, r.SelectClaimsToAcceptPage,
+		r.SelectClaimsToPublishPage, r.SelectQuorumSubmissionsPage,
 	} {
 		page, err := query(t.Context(), repository.ClaimCursor{}, 16)
 		require.NoError(t, err)
@@ -140,7 +134,8 @@ func TestClaimPageSourcesAreIndependentAndContainCompleteProofs(t *testing.T) {
 			expected, err := stored.StateProof()
 			require.NoError(t, err)
 			require.Equal(t, expected, actual)
-			require.Equal(t, stored.ClaimTransactionHash, work.Epoch.ClaimTransactionHash)
+			require.Equal(t, stored.CalculatedOutputsRoot, work.Epoch.CalculatedOutputsRoot)
+			require.Equal(t, stored.Status, work.Epoch.Status)
 			require.Equal(t, stored.StagedAtBlock, work.Epoch.StagedAtBlock)
 		}
 	}
@@ -153,14 +148,14 @@ func TestClaimPageInsertionDeletionAndDisabledApplications(t *testing.T) {
 	seedClaimPageEpochs(t, r, first, model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimComputed)
 	seedClaimPageEpochs(t, r, second, model.EpochStatus_ClaimComputed)
 	cursor := repository.ClaimCursor{}
-	page, err := r.SelectClaimsToSubmitPage(t.Context(), cursor, 16)
+	page, err := r.SelectClaimsToPublishPage(t.Context(), cursor, 16)
 	require.NoError(t, err)
 	require.Equal(t, first.ID, page.ApplicationID)
 	consumeClaimPage(&cursor, page)
 	third := repotest.NewApplicationBuilder().WithName("newcomer").Create(t.Context(), t, r)
 	seedClaimPageEpochs(t, r, third, model.EpochStatus_ClaimComputed)
 	require.NoError(t, r.UpdateApplicationEnabled(t.Context(), first.ID, false))
-	page, err = r.SelectClaimsToSubmitPage(t.Context(), cursor, 16)
+	page, err = r.SelectClaimsToPublishPage(t.Context(), cursor, 16)
 	require.NoError(t, err)
 	require.Equal(t, second.ID, page.ApplicationID)
 	consumeClaimPage(&cursor, page)
@@ -170,11 +165,11 @@ func TestClaimPageInsertionDeletionAndDisabledApplications(t *testing.T) {
 	query, args := statement.Sql()
 	_, err = r.db.Exec(t.Context(), query, args...)
 	require.NoError(t, err)
-	page, err = r.SelectClaimsToSubmitPage(t.Context(), cursor, 16)
+	page, err = r.SelectClaimsToPublishPage(t.Context(), cursor, 16)
 	require.NoError(t, err)
 	require.Equal(t, third.ID, page.ApplicationID)
 	consumeClaimPage(&cursor, page)
-	page, err = r.SelectClaimsToSubmitPage(t.Context(), cursor, 16)
+	page, err = r.SelectClaimsToPublishPage(t.Context(), cursor, 16)
 	require.NoError(t, err)
 	require.Equal(t, third.ID, page.ApplicationID, "disabled and deleted apps do not occupy future turns")
 }
@@ -185,7 +180,7 @@ func TestClaimPageRejectsInvalidBounds(t *testing.T) {
 		after int64
 		limit uint64
 	}{{-1, 16}, {0, 0}, {0, 1}, {0, math.MaxUint64}} {
-		_, err := r.SelectClaimsToSubmitPage(t.Context(), repository.ClaimCursor{AfterApplicationID: test.after}, test.limit)
+		_, err := r.SelectClaimsToPublishPage(t.Context(), repository.ClaimCursor{AfterApplicationID: test.after}, test.limit)
 		require.Error(t, err)
 	}
 }
@@ -206,11 +201,11 @@ func TestClaimPageUsesSparseApplicationLocalEpochIndices(t *testing.T) {
 		repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epoch, model.EpochStatus_ClaimComputed)
 	}
 	var cursor repository.ClaimCursor
-	page, err := r.SelectClaimsToSubmitPage(t.Context(), cursor, 3)
+	page, err := r.SelectClaimsToPublishPage(t.Context(), cursor, 3)
 	require.NoError(t, err)
 	require.Equal(t, []uint64{2, 700, 90000}, []uint64{page.Work[0].Epoch.Index, page.Work[1].Epoch.Index, page.Work[2].Epoch.Index})
 	consumeClaimPage(&cursor, page)
-	page, err = r.SelectClaimsToSubmitPage(t.Context(), cursor, 3)
+	page, err = r.SelectClaimsToPublishPage(t.Context(), cursor, 3)
 	require.NoError(t, err)
 	require.Len(t, page.Work, 2)
 	require.Equal(t, uint64(2), page.Work[0].Epoch.Index)
@@ -224,109 +219,61 @@ func TestClaimPagesSkipIdleApplicationsForEverySource(t *testing.T) {
 		seedClaimPageEpochs(t, r, app, model.EpochStatus_ClaimAccepted)
 	}
 	prt := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(t.Context(), t, r)
-	seedClaimPageEpochs(t, r, prt, model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimSubmitted,
-		model.EpochStatus_ClaimStaged)
-	for _, test := range []struct {
-		status model.EpochStatus
-		query  func(context.Context, repository.ClaimCursor, uint64) (repository.ClaimPage, error)
-	}{
-		{model.EpochStatus_ClaimComputed, r.SelectClaimsToSubmitPage},
-		{model.EpochStatus_ClaimSubmitted, r.SelectClaimsToStagePage},
-		{model.EpochStatus_ClaimStaged, r.SelectClaimsToAcceptPage},
-	} {
-		t.Run(test.status.String(), func(t *testing.T) {
-			otherStatus := model.EpochStatus_ClaimComputed
-			if test.status == otherStatus {
-				otherStatus = model.EpochStatus_ClaimStaged
-			}
-			other := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
-			seedClaimPageEpochs(t, r, other, otherStatus)
-			first := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Authority).Create(t.Context(), t, r)
-			second := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Quorum).Create(t.Context(), t, r)
-			seedClaimPageEpochs(t, r, first, test.status)
-			seedClaimPageEpochs(t, r, second, test.status)
-			cursor := repository.ClaimCursor{}
-			for _, expected := range []int64{first.ID, second.ID, first.ID} {
-				page, err := test.query(t.Context(), cursor, 16)
-				require.NoError(t, err)
-				require.Equal(t, expected, page.ApplicationID, "accepted history, another source, and PRT consume no turn")
-				require.Len(t, page.Work, 1)
-				consumeClaimPage(&cursor, page)
-			}
-			require.NoError(t, r.UpdateApplicationEnabled(t.Context(), first.ID, false))
-			require.NoError(t, r.UpdateApplicationEnabled(t.Context(), second.ID, false))
-			require.NoError(t, r.UpdateApplicationEnabled(t.Context(), other.ID, false))
-			page, err := test.query(t.Context(), cursor, 16)
-			require.NoError(t, err)
-			require.Empty(t, page.Work)
-		})
+	seedClaimPageEpochs(t, r, prt, model.EpochStatus_ClaimComputed)
+	first := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Quorum).Create(t.Context(), t, r)
+	second := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Quorum).Create(t.Context(), t, r)
+	for _, app := range []*model.Application{first, second} {
+		seedClaimPageEpochs(t, r, app, model.EpochStatus_ClaimComputed)
 	}
-}
-
-func TestClaimPagesKeepUnhealthyApplicationsObservable(t *testing.T) {
-	r := newEpochPublicationRepository(t).(*PostgresRepository)
-	for _, status := range model.ApplicationStatusAllValues {
-		t.Run(status.String(), func(t *testing.T) {
-			app := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
-			seedClaimPageEpochs(t, r, app, model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimSubmitted,
-				model.EpochStatus_ClaimStaged)
-			require.NoError(t, r.UpdateApplicationStatus(t.Context(), app.ID, status, new("selector observation fixture")))
-			for _, query := range []func(context.Context, repository.ClaimCursor, uint64) (repository.ClaimPage, error){
-				r.SelectClaimsToSubmitPage, r.SelectClaimsToStagePage, r.SelectClaimsToAcceptPage,
-			} {
-				page, err := query(t.Context(), repository.ClaimCursor{}, 16)
-				require.NoError(t, err)
-				require.Equal(t, app.ID, page.ApplicationID)
-				require.Len(t, page.Work, 1)
-				require.Equal(t, status, page.Work[0].Application.Status)
-			}
-			require.NoError(t, r.UpdateApplicationEnabled(t.Context(), app.ID, false))
-		})
+	for _, query := range []func(context.Context, repository.ClaimCursor, uint64) (repository.ClaimPage, error){
+		r.SelectClaimsToPublishPage, r.SelectQuorumSubmissionsPage,
+	} {
+		var cursor repository.ClaimCursor
+		for _, id := range []int64{first.ID, second.ID, first.ID} {
+			page, err := query(t.Context(), cursor, 16)
+			require.NoError(t, err)
+			require.Equal(t, id, page.ApplicationID)
+			require.Len(t, page.Work, 1)
+			consumeClaimPage(&cursor, page)
+		}
+	}
+	for _, app := range []*model.Application{first, second} {
+		require.NoError(t, r.UpdateApplicationEnabled(t.Context(), app.ID, false))
+	}
+	for _, query := range []func(context.Context, repository.ClaimCursor, uint64) (repository.ClaimPage, error){
+		r.SelectClaimsToPublishPage, r.SelectQuorumSubmissionsPage,
+	} {
+		page, err := query(t.Context(), repository.ClaimCursor{}, 16)
+		require.NoError(t, err)
+		require.Empty(t, page.Work)
 	}
 }
 
 func TestClaimPublisherPagesSkipStoppedApplicationsBeforePagination(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
-	statuses := []model.EpochStatus{
-		model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimSubmitted, model.EpochStatus_ClaimStaged,
-	}
-	stopped := make([]*model.Application, 0, 41)
+	statuses := []model.EpochStatus{model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimSubmitted, model.EpochStatus_ClaimStaged}
 	for index := range 40 {
-		app := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
+		app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Quorum).Create(t.Context(), t, r)
 		seedClaimPageEpochs(t, r, app, statuses...)
-		status := model.ApplicationStatusAllValues[1+index%(len(model.ApplicationStatusAllValues)-1)]
+		status := []model.ApplicationStatus{
+			model.ApplicationStatus_Failed, model.ApplicationStatus_Corrupted, model.ApplicationStatus_Diverged,
+		}[index%3]
 		require.NoError(t, r.UpdateApplicationStatus(t.Context(), app.ID, status, new("publisher selection fixture")))
-		stopped = append(stopped, app)
 	}
 	foreclosed := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
-	seedClaimPageEpochs(t, r, foreclosed, statuses...)
+	seedClaimPageEpochs(t, r, foreclosed, model.EpochStatus_ClaimComputed)
 	require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), foreclosed.ID, 100, repotest.UniqueHash(), 100))
-	stopped = append(stopped, foreclosed)
-	first := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
+	first := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Quorum).Create(t.Context(), t, r)
 	second := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Quorum).Create(t.Context(), t, r)
 	seedClaimPageEpochs(t, r, first, statuses...)
 	seedClaimPageEpochs(t, r, second, statuses...)
-	for _, query := range []func(context.Context, repository.ClaimCursor, uint64) (repository.ClaimPage, error){
-		r.SelectClaimsToSubmitPage, r.SelectClaimsToStagePage, r.SelectClaimsToAcceptPage,
-	} {
-		cursor := repository.ClaimCursor{PublishableOnly: true}
-		for _, expected := range []int64{first.ID, second.ID, first.ID} {
-			page, err := query(t.Context(), cursor, 2)
-			require.NoError(t, err)
-			require.Equal(t, expected, page.ApplicationID, "stopped applications must consume no publisher turn")
-			require.Len(t, page.Work, 1)
-			consumeClaimPage(&cursor, page)
-		}
-		// The same source without the publisher flag must still observe every
-		// stopped application, including the foreclosed one, in ID order.
-		cursor = repository.ClaimCursor{}
-		for _, app := range append(stopped, first, second) {
-			page, err := query(t.Context(), cursor, 2)
-			require.NoError(t, err)
-			require.Equal(t, app.ID, page.ApplicationID)
-			require.Len(t, page.Work, 1)
-			consumeClaimPage(&cursor, page)
-		}
+	var cursor repository.ClaimCursor
+	for _, id := range []int64{first.ID, second.ID, first.ID} {
+		page, err := r.SelectClaimsToPublishPage(t.Context(), cursor, 2)
+		require.NoError(t, err)
+		require.Equal(t, id, page.ApplicationID)
+		require.Len(t, page.Work, 2)
+		consumeClaimPage(&cursor, page)
 	}
 }
 
@@ -338,7 +285,7 @@ func TestClaimPublisherPageMembershipChangesAcrossWrap(t *testing.T) {
 		seedClaimPageEpochs(t, r, app, model.EpochStatus_ClaimComputed)
 	}
 	cursor := repository.ClaimCursor{PublishableOnly: true}
-	page, err := r.SelectClaimsToSubmitPage(t.Context(), cursor, 2)
+	page, err := r.SelectClaimsToPublishPage(t.Context(), cursor, 2)
 	require.NoError(t, err)
 	require.Equal(t, first.ID, page.ApplicationID)
 	consumeClaimPage(&cursor, page)
@@ -346,12 +293,12 @@ func TestClaimPublisherPageMembershipChangesAcrossWrap(t *testing.T) {
 	third := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
 	seedClaimPageEpochs(t, r, third, model.EpochStatus_ClaimComputed)
 	require.NoError(t, r.UpdateApplicationEnabled(t.Context(), first.ID, false))
-	page, err = r.SelectClaimsToSubmitPage(t.Context(), cursor, 2)
+	page, err = r.SelectClaimsToPublishPage(t.Context(), cursor, 2)
 	require.NoError(t, err)
 	require.Equal(t, third.ID, page.ApplicationID, "an inserted app is reached past the newly stopped app")
 	consumeClaimPage(&cursor, page)
 	require.NoError(t, r.UpdateApplicationStatus(t.Context(), second.ID, model.ApplicationStatus_OK, nil))
-	page, err = r.SelectClaimsToSubmitPage(t.Context(), cursor, 2)
+	page, err = r.SelectClaimsToPublishPage(t.Context(), cursor, 2)
 	require.NoError(t, err)
 	require.Equal(t, second.ID, page.ApplicationID, "a repaired app rejoins after wrapping; disabled apps stay excluded")
 }
@@ -362,7 +309,7 @@ func TestClaimPublisherPagesSelectOnlyTerminalPrefix(t *testing.T) {
 			model.EpochStatus_ClaimSubmitted, model.EpochStatus_ClaimStaged} {
 			t.Run(kind.String()+"/"+status.String(), func(t *testing.T) {
 				r := newEpochPublicationRepository(t).(*PostgresRepository)
-				app := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
+				app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_Quorum).Create(t.Context(), t, r)
 				seedClaimPageEpochs(t, r, app, status, status, status, status, status)
 				// Source production/rollback has separate real-writer tests.
 				// Keep suffix rows here to check both SQL pagination gates.
@@ -371,13 +318,7 @@ func TestClaimPublisherPagesSelectOnlyTerminalPrefix(t *testing.T) {
                     problem_epoch_index=2,
                     problem_kind=$2, problem_input_index=$3 WHERE id=$1`, app.ID, kind, input)
 				require.NoError(t, err)
-				query := r.SelectClaimsToSubmitPage
-				if status == model.EpochStatus_ClaimSubmitted {
-					query = r.SelectClaimsToStagePage
-				}
-				if status == model.EpochStatus_ClaimStaged {
-					query = r.SelectClaimsToAcceptPage
-				}
+				query := r.SelectClaimsToPublishPage
 				cursor := repository.ClaimCursor{PublishableOnly: true}
 				for range 3 {
 					page, err := query(t.Context(), cursor, 2)
@@ -390,7 +331,7 @@ func TestClaimPublisherPagesSelectOnlyTerminalPrefix(t *testing.T) {
 				}
 				page, err := query(t.Context(), repository.ClaimCursor{}, 16)
 				require.NoError(t, err)
-				require.Len(t, page.Work, 5, "observation keeps every stored claim")
+				require.Len(t, page.Work, 2, "publisher always takes only the eligible prefix")
 				_, err = r.db.Exec(t.Context(), `UPDATE application SET problem_epoch_index=0 WHERE id=$1`, app.ID)
 				require.NoError(t, err)
 				page, err = query(t.Context(), repository.ClaimCursor{PublishableOnly: true}, 16)
@@ -399,5 +340,37 @@ func TestClaimPublisherPagesSelectOnlyTerminalPrefix(t *testing.T) {
 				require.Zero(t, page.ApplicationID)
 			})
 		}
+	}
+}
+
+func TestClaimPagesKeepUnhealthyApplicationsObservable(t *testing.T) {
+	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_Diverged, model.ApplicationStatus_Corrupted} {
+		t.Run(status.String(), func(t *testing.T) {
+			r := openEpochProgressRepository(t)
+			ctx := t.Context()
+			id := seedProgressApplication(t, r, model.Consensus_Quorum)
+			seedProgressEpoch(t, r, id, 0, 0, 9, nil)
+			seedProgressEpoch(t, r, id, 1, 10, 19, nil)
+			valid := publishProgressEpochProof(t, r, id, 0)
+			require.NoError(t, r.StoreClaimAndProofs(ctx, valid, nil))
+			withheld := publishProgressEpochProof(t, r, id, 1)
+			withheld.CalculatedOutputsRoot = new(repotest.UniqueHash())
+			require.NoError(t, r.StoreClaimAndProofs(ctx, withheld, nil))
+			require.NoError(t, r.UpdateApplicationStatus(ctx, id, status, new("integrity failure")))
+
+			page, err := r.SelectQuorumSubmissionsPage(ctx, repository.ClaimCursor{}, 16)
+			require.NoError(t, err)
+			require.Equal(t, id, page.ApplicationID)
+			require.Len(t, page.Work, 2)
+			require.Equal(t, status, page.Work[0].Application.Status)
+			page, err = r.SelectClaimDiagnosticsPage(ctx, repository.ClaimCursor{}, 16, false)
+			require.NoError(t, err)
+			require.Len(t, page.Work, 1)
+			require.EqualValues(t, 1, page.Work[0].Epoch.Index)
+			require.Equal(t, status, page.Work[0].Application.Status)
+			page, err = r.SelectClaimsToPublishPage(ctx, repository.ClaimCursor{}, 16)
+			require.NoError(t, err)
+			require.Empty(t, page.Work)
+		})
 	}
 }

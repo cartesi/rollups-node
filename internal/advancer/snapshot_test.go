@@ -308,7 +308,7 @@ func (s *AdvancerSuite) TestRegisteredSnapshotRootDisagreementStopsBeforeOpening
 	s.Zero(env.repo.EpochInputsProcessedCount)
 }
 
-func (s *AdvancerSuite) TestForeclosureRaceSkipsStaleEpochPageForOnlyThatApplication() {
+func (s *AdvancerSuite) TestForeclosureFlagDoesNotDiscardAdmittedStateProof() {
 	env := s.setupOneApp()
 	writer := enableSnapshotTest(env, 0)
 	app := env.app.Application
@@ -327,17 +327,19 @@ func (s *AdvancerSuite) TestForeclosureRaceSkipsStaleEpochPageForOnlyThatApplica
 		app.IApplicationAddress:                 {newInput(app.ID, 1, 1, marshal(randomAdvanceResult(1)))},
 		sibling.Application.IApplicationAddress: {newInput(sibling.Application.ID, 0, 0, marshal(randomAdvanceResult(0)))},
 	}
-	env.repo.UpdateEpochsError = repository.ErrEpochForeclosed
+	flagWritten := false
+	env.repo.BeforeEpochPublication = func() { flagWritten = true }
 
 	_, err := env.service.Step(s.T().Context())
 
 	s.Require().NoError(err)
 	s.Equal([]uint64{1}, writer.positions)
-	s.Equal([]int64{app.ID}, writer.invalidated)
-	s.Zero(env.mm.Map[app.ID].advanceCalls)
+	s.True(flagWritten)
+	s.Empty(writer.invalidated)
+	s.Equal(1, env.mm.Map[app.ID].advanceCalls)
 	s.Zero(env.mm.Map[app.ID].closeCalls)
 	s.Zero(env.repo.ApplicationStatusRequests)
 	s.Equal(model.ApplicationStatus_OK, app.Status)
 	s.Equal(1, env.mm.Map[sibling.Application.ID].advanceCalls)
-	s.Equal([]int64{sibling.Application.ID}, env.repo.StoredAppIDs)
+	s.ElementsMatch([]int64{app.ID, sibling.Application.ID}, env.repo.StoredAppIDs)
 }

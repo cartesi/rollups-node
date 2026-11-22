@@ -52,7 +52,7 @@ func StoredClocks(ctx context.Context, repo Repository, app *model.Application, 
 	}
 	clocks := make([]Clock, 0, len(epochs))
 	for _, epoch := range epochs {
-		if epoch.Index < firstEpoch || epoch.TournamentAddress == nil || epoch.ClaimTransactionHash != nil ||
+		if epoch.Index < firstEpoch || epoch.TournamentAddress == nil || epoch.AcceptedAtBlock != nil ||
 			!slices.Contains(statuses, epoch.Status) {
 			continue
 		}

@@ -30,14 +30,16 @@ var outputExecution0 = &iapplication.IApplicationOutputExecuted{
 	OutputIndex: output0.Index,
 	Output:      output0.RawData,
 	Raw: types.Log{
-		TxHash: common.HexToHash("0xdeadbeef"),
+		BlockNumber: 0x11,
+		TxHash:      common.HexToHash("0xdeadbeef"),
 	},
 }
 var outputExecution1 = &iapplication.IApplicationOutputExecuted{
 	OutputIndex: output1.Index,
 	Output:      output1.RawData,
 	Raw: types.Log{
-		TxHash: common.HexToHash("0xbeefbeef"),
+		BlockNumber: 0x13,
+		TxHash:      common.HexToHash("0xbeefbeef"),
 	},
 }
 
@@ -118,6 +120,8 @@ func (s *EvmReaderSuite) setupOutputExecution() {
 		output := outputs[0]
 		s.Require().NotNil(output)
 		s.Require().Equal(uint64(0), output.Index)
+		s.Require().NotNil(output.ExecutionBlock)
+		s.Equal(outputExecution0.Raw.BlockNumber, *output.ExecutionBlock)
 		s.Require().Equal(outputExecution0.Raw.TxHash, *output.ExecutionTransactionHash)
 	}).Return(nil).Once()
 	s.repository.On("UpdateOutputsExecution",
@@ -133,6 +137,8 @@ func (s *EvmReaderSuite) setupOutputExecution() {
 		output := outputs[0]
 		s.Require().NotNil(output)
 		s.Require().Equal(uint64(1), output.Index)
+		s.Require().NotNil(output.ExecutionBlock)
+		s.Equal(outputExecution1.Raw.BlockNumber, *output.ExecutionBlock)
 		s.Require().Equal(outputExecution1.Raw.TxHash, *output.ExecutionTransactionHash)
 	}).Return(nil).Once()
 }
@@ -140,8 +146,10 @@ func (s *EvmReaderSuite) setupOutputExecution() {
 func (s *EvmReaderSuite) TestOutputExecution() {
 	s.client.EnqueueNewHead(0x11).Once()
 	s.client.EnqueueNewHead(0x12).Once()
-	s.client.EnqueueNewHead(0x13).Once()
-	called, blocked := newBlockedCallNotification(s.client.EnqueueNewHead(0x13))
+	// The second execution occurs at 0x13 and the reader sees it at 0x14.
+	// The recorded execution block must come from the event, not the scan head.
+	s.client.EnqueueNewHead(0x14).Once()
+	called, blocked := newBlockedCallNotification(s.client.EnqueueNewHead(0x14))
 
 	s.setupOutputExecution()
 
