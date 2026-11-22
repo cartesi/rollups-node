@@ -5,7 +5,6 @@ package prt
 
 import (
 	"context"
-	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -313,44 +312,25 @@ func TestGatherTournamentData_UsesDynamicLastLevel(t *testing.T) {
 
 func TestObservedResultRequiresLocalMachineHash(t *testing.T) {
 	f := newDeliveryFixture(t)
-	view := resultTestSnapshot(f.epoch, false)
 	f.epoch.MachineHash = nil
 	f.repo.On("UpdateApplicationStatus", mock.Anything, f.app.ID, model.ApplicationStatus_Corrupted,
 		mock.MatchedBy(func(reason *string) bool {
-			return reason != nil && strings.Contains(*reason, "missing required fields")
+			return reason != nil && strings.Contains(*reason, "incomplete local result")
 		})).Return(nil).Once()
 	expectStoredProtection(t, f.repo.prtRepositoryMock, f.app, f.epoch)
-	err := f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, resultTestObservation(f.epoch, view))
-	require.ErrorContains(t, err, "missing required fields")
+	err := f.d.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, false)
+	require.ErrorContains(t, err, "incomplete local result")
 	require.Equal(t, model.ApplicationStatus_Corrupted, f.app.Status)
 	f.repo.AssertExpectations(t)
 }
 
-func TestObservedResultChecksLocalMachineState(t *testing.T) {
-	for _, mismatch := range []bool{false, true} {
-		t.Run(fmt.Sprint(mismatch), func(t *testing.T) {
-			f := newDeliveryFixture(t)
-			view := resultTestSnapshot(f.epoch, true)
-			if mismatch {
-				view.sealed.StagedPostEpochMachineStateHash[0] ^= 1
-				f.repo.On("UpdateApplicationStatus", mock.Anything, f.app.ID, model.ApplicationStatus_Diverged,
-					mock.Anything).Return(nil).Once()
-			} else {
-				f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, f.epoch.Index,
-					view.sealed.StagingBlockNumber).Return(nil).Once()
-			}
-			if mismatch {
-				expectStoredProtection(t, f.repo.prtRepositoryMock, f.app, f.epoch)
-			}
-			err := f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, resultTestObservation(f.epoch, view))
-			if mismatch {
-				require.Error(t, err)
-				require.Equal(t, model.ApplicationStatus_Diverged, f.app.Status)
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
-			}
-			f.repo.AssertExpectations(t)
-		})
-	}
+func TestMismatchingProvisionalStageDoesNotMarkEpochLost(t *testing.T) {
+	f := newDeliveryFixture(t)
+	view := resultTestSnapshot(f.epoch, true)
+	view.sealed.StagedPostEpochMachineStateHash[0] ^= 1
+	require.NoError(t, f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, resultTestObservation(f.epoch, view)))
+	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
+	require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
+	require.Nil(t, f.epoch.StagedAtBlock)
+	f.repo.AssertExpectations(t)
 }

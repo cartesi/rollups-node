@@ -20,32 +20,27 @@ func TestPassiveObservationIncludesLocalFailuresAndTerminalEpochs(t *testing.T) 
 	for _, status := range model.ApplicationStatusAllValues {
 		for _, epochStatus := range []model.EpochStatus{
 			model.EpochStatus_Closed, model.EpochStatus_InputsProcessed, model.EpochStatus_ClaimComputed,
-			model.EpochStatus_ClaimStaged, model.EpochStatus_ClaimAccepted, model.EpochStatus_ClaimForeclosed,
+			model.EpochStatus_ClaimAccepted, model.EpochStatus_ClaimLost,
 		} {
 			t.Run(status.String()+"/"+epochStatus.String(), func(t *testing.T) {
 				f := newObserverCheckpointFixture(t)
 				f.s.defaultBlock = model.DefaultBlock_Finalized
 				f.app.Status = status
-				// These applications must remain passive even with signing enabled.
 				f.s.submissionEnabled = status != model.ApplicationStatus_OK
 				epoch := checkpointEpoch(0, "0x100")
 				epoch.Status = epochStatus
-				pendingClaim := epochStatus == model.EpochStatus_ClaimComputed || epochStatus == model.EpochStatus_ClaimStaged
-				if pendingClaim {
-					// A complete claim ensures that invalid local data cannot be
-					// the reason an unhealthy application avoids submission.
+				snapshot := resultTestSnapshot(epoch, false)
+				if epochStatus == model.EpochStatus_ClaimComputed {
 					applyPRTStateProof(epoch, repotest.KeccakStateProof(common.HexToHash("0x1234")))
 					_, err := epoch.StateProof()
 					require.NoError(t, err)
+					snapshot = resultTestSnapshot(epoch, false)
+				} else {
+					epoch.Commitment, epoch.MachineHash, epoch.TxBufferDataBlock, epoch.CalculatedOutputsRoot = nil, nil, nil, nil
 				}
-				snapshot := resultTestSnapshot(epoch, epochStatus == model.EpochStatus_ClaimStaged)
-				if epochStatus == model.EpochStatus_ClaimStaged {
-					epoch.StagedAtBlock = new(uint64(95))
-					snapshot.sealed.StagingBlockNumber = *epoch.StagedAtBlock
-					snapshot.accept.IsClaimStagingPeriodOver = true
-				}
-				if !pendingClaim {
-					epoch.Commitment, epoch.MachineHash, epoch.TxBufferDataBlock = nil, nil, nil
+				if epochStatus == model.EpochStatus_ClaimAccepted {
+					epoch.AcceptedAtBlock = new(uint64(90))
+					epoch.ChainOutputsRoot = new(common.HexToHash("0x500"))
 				}
 				if status.IsExecutionTerminal() {
 					problem := &model.ApplicationProblem{EpochIndex: 0, Kind: status, InputIndex: new(uint64(0))}
@@ -65,19 +60,14 @@ func TestPassiveObservationIncludesLocalFailuresAndTerminalEpochs(t *testing.T) 
 					mock.MatchedBy(func(batches []*repository.TournamentEventBatch) bool {
 						return len(batches) == 1 && batches[0].Tournament.Snapshot.AsOfBlock == 100
 					}), uint64(100)).Return(nil).Once()
-				if status == model.ApplicationStatus_OK && pendingClaim {
-					if pendingClaim {
-						f.unaccepted(epoch, 90)
-					}
-					opts := mock.MatchedBy(resultCallOptsAtBlock(100))
-					f.consensus.On("GetCurrentSealedEpoch", opts).Return(snapshot.sealed, nil).Once()
-					f.consensus.On("CanStageTournamentResult", opts).Return(snapshot.stage, nil).Once()
-					f.consensus.On("CanAcceptStagedTournamentResult", opts).Return(snapshot.accept, nil).Once()
-					f.repo.On("GetEpoch", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.Index).Return(epoch, nil).Once()
+				if status != model.ApplicationStatus_Failed && status != model.ApplicationStatus_Corrupted &&
+					epochStatus == model.EpochStatus_ClaimComputed {
+					f.expectResultBoundarySnapshot(epoch, snapshot, 100)
 				}
 				expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), epoch)
 				observeFailedStage := status == model.ApplicationStatus_Failed &&
-					(pendingClaim || epochStatus == model.EpochStatus_Closed || epochStatus == model.EpochStatus_InputsProcessed)
+					(epochStatus == model.EpochStatus_ClaimComputed || epochStatus == model.EpochStatus_Closed ||
+						epochStatus == model.EpochStatus_InputsProcessed)
 				if observeFailedStage {
 					opts := protectionOpts(observerFacts(100))
 					f.consensus.On("GetCurrentSealedEpoch", opts).Return(snapshot.sealed, nil).Once()
@@ -89,18 +79,12 @@ func TestPassiveObservationIncludesLocalFailuresAndTerminalEpochs(t *testing.T) 
 				require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)
 				require.Equal(t, status, f.app.Status)
 				require.Equal(t, epochStatus, epoch.Status)
+				require.Nil(t, epoch.StagedAtBlock)
 				require.Empty(t, f.s.delivery.sender)
 				f.client.AssertNotCalled(t, "BlockNumber", mock.Anything)
-				f.repo.AssertNotCalled(t, "UpdateEpochReconciledStaged", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-				f.repo.AssertNotCalled(t, "UpdateEpochWithAcceptedClaim", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+				f.repo.AssertNotCalled(t, "StorePRTChosenResult", mock.Anything, mock.Anything, mock.Anything,
+					mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 				f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-				if status != model.ApplicationStatus_OK && !observeFailedStage {
-					// Tick must stop after observation, before any result-action
-					// query. An unexpected broadcast also fails the strict mocks.
-					f.consensus.AssertNumberOfCalls(t, "GetCurrentSealedEpoch", 1)
-					f.consensus.AssertNotCalled(t, "CanStageTournamentResult", mock.Anything)
-					f.consensus.AssertNotCalled(t, "CanAcceptStagedTournamentResult", mock.Anything)
-				}
 			})
 		}
 	}
@@ -130,7 +114,9 @@ func TestForeclosedInvalidOutputsRootObservesWhileInputDrainPending(t *testing.T
 				batches[0].Tournament.Snapshot.BondRecovery.Disposition == model.BondDispositionRecoverable
 		}), uint64(100)).Return(nil).Once()
 
-	f.repo.On("HasUndrainedEpochsBeforeBlock", mock.Anything, f.app.ID, f.app.ForecloseBlock).Return(true, nil).Once()
+	expectMarkForeclosed(f.repo, f.app, 100, 1, repository.ForeclosureResult{Block: 90, InputCoverage: 89}, nil)
+	snapshot := resultTestSnapshot(epoch, false)
+	f.expectResultBoundarySnapshot(epoch, snapshot, 100)
 	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), epoch)
 	err = f.s.delivery.observeApplication(t.Context(), f.app, observerFacts(100))
 
@@ -142,16 +128,15 @@ func TestForeclosedInvalidOutputsRootObservesWhileInputDrainPending(t *testing.T
 	require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
 	require.Empty(t, f.s.delivery.sender)
 	require.Empty(t, f.s.delivery.rootBondRecoveryScans)
-	f.repo.AssertNotCalled(t, "HasUnreconciledClaimsBeforeBlock", mock.Anything, mock.Anything, mock.Anything)
 	f.repo.AssertNotCalled(t, "GetLastNonOpenEpochIndex", mock.Anything, mock.Anything)
 	f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	// The strict tournament mocks permit observation only. A join or recovery
 	// broadcast would fail, as would a new latest-block read for either action.
 	f.client.AssertNotCalled(t, "BlockNumber", mock.Anything)
-	f.consensus.AssertNumberOfCalls(t, "GetCurrentSealedEpoch", 1)
+	f.consensus.AssertNumberOfCalls(t, "GetCurrentSealedEpoch", 2)
 }
 
-func TestHealthyReaderPublishesBeforeRecordingStagedClaim(t *testing.T) {
+func TestHealthyReaderPublishesWithoutPersistingPRTStage(t *testing.T) {
 	f := newObserverCheckpointFixture(t)
 	f.s.defaultBlock = model.DefaultBlock_Finalized
 	f.s.submissionEnabled = false
@@ -169,23 +154,22 @@ func TestHealthyReaderPublishesBeforeRecordingStagedClaim(t *testing.T) {
 		mock.MatchedBy(func(batches []*repository.TournamentEventBatch) bool {
 			return len(batches) == 1 && batches[0].Tournament.Snapshot.AsOfBlock == 100
 		}), uint64(100)).Return(nil).Once()
-	f.unaccepted(epoch, 90)
+
 	f.consensus.On("GetCurrentSealedEpoch", opts).Return(snapshot.sealed, nil).Once()
 	f.consensus.On("CanStageTournamentResult", opts).Return(snapshot.stage, nil).Once()
 	f.consensus.On("CanAcceptStagedTournamentResult", opts).Return(snapshot.accept, nil).Once()
 	f.repo.On("GetEpoch", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.Index).Return(epoch, nil).Once()
-	f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, epoch.Index, uint64(95)).
-		Run(func(mock.Arguments) { require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock) }).Return(nil).Once()
 
 	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), epoch)
 	err := f.s.delivery.observeApplication(t.Context(), f.app, observerFacts(100))
 	require.NoError(t, err)
 	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
-	require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
-	require.Equal(t, new(uint64(95)), epoch.StagedAtBlock)
+	require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
+	require.Nil(t, epoch.StagedAtBlock)
 	require.Empty(t, f.s.delivery.sender)
 	f.client.AssertNotCalled(t, "BlockNumber", mock.Anything)
-	f.repo.AssertNotCalled(t, "UpdateEpochWithAcceptedClaim", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	f.repo.AssertNotCalled(t, "StorePRTChosenResult", mock.Anything, mock.Anything, mock.Anything,
+		mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
@@ -227,20 +211,18 @@ func TestFalseFinalStatePublishesBeforeLocalDivergence(t *testing.T) {
 			require.Equal(t, foreign, *published.Snapshot.WinnerCommitment)
 			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 		}).Return(nil).Once()
-	f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), address.Hex()).
-		Return(&model.Tournament{Snapshot: model.TournamentSnapshot{
-			FinishedAtBlock: 90, WinnerCommitment: &foreign, FinalStateHash: &falseState,
-		}}, nil).Once()
-	f.repo.On("UpdateApplicationStatus", mock.Anything, f.app.ID, model.ApplicationStatus_Diverged, mock.Anything).
-		Run(func(mock.Arguments) {
-			require.NotNil(t, published)
-			require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)
-		}).Return(nil).Once()
+	expectPRTVerdict(f.repo, f.app, epoch, 100, repository.EpochClaimResult{
+		Changed: true, Status: model.EpochStatus_ClaimLost, ApplicationDiverged: true,
+	}, nil).Run(func(mock.Arguments) {
+		require.NotNil(t, published)
+		require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)
+	})
 	expectStoredProtection(t, f.repo, f.app, epoch)
-	deferActions, err := observeEpochsForTest(t.Context(), f.s, f.app, 100)
-	require.ErrorContains(t, err, "inconsistent machine hash")
-	require.True(t, deferActions)
+	_, err := observeEpochsForTest(t.Context(), f.s, f.app, 100)
+	require.NoError(t, err)
 	require.Equal(t, model.ApplicationStatus_Diverged, f.app.Status)
+	require.Equal(t, model.EpochStatus_ClaimLost, epoch.Status)
+
 	require.Empty(t, f.s.delivery.sender)
 	adapter.AssertExpectations(t)
 }

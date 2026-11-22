@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"math/big"
+	"strings"
 	"testing"
 )
 
@@ -174,8 +175,9 @@ func TestTournamentResultPlansPreserveConsensusReadiness(t *testing.T) {
 			}
 			require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
 			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
-			f.repo.AssertNotCalled(t, "UpdateEpochReconciledStaged", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-			f.repo.AssertNotCalled(t, "UpdateEpochWithAcceptedClaim", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+
+			f.repo.AssertNotCalled(t, "StorePRTChosenResult", mock.Anything, mock.Anything, mock.Anything,
+				mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 			f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 		})
 	}
@@ -208,44 +210,25 @@ func TestTournamentResultLatestMismatchIsPure(t *testing.T) {
 	}
 }
 
-func TestTournamentResultObservationRecordsOnlyPublishedStage(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		staged bool
-		stored uint64
-	}{
-		{"matching published stage", true, 0}, {"reader remains passive", false, 0}, {"stored stage is newer", true, 101},
-	} {
-		t.Run(test.name, func(t *testing.T) {
+func TestTournamentResultObservationDoesNotPersistPRTStage(t *testing.T) {
+	for _, staged := range []bool{true, false} {
+		t.Run(fmt.Sprint(staged), func(t *testing.T) {
 			f := newDeliveryFixture(t)
 			f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
 				Return([]*model.Commitment(nil), uint64(0), nil).Maybe()
 
 			f.d.submissionEnabled = false
-			if test.stored != 0 {
-				f.epoch.Status, f.epoch.StagedAtBlock = model.EpochStatus_ClaimStaged, new(test.stored)
-			}
-			view := resultTestSnapshot(f.epoch, test.staged)
+			view := resultTestSnapshot(f.epoch, staged)
 			opts := mock.MatchedBy(resultCallOptsAtBlock(100))
 			f.consensus.On("GetCurrentSealedEpoch", opts).Return(view.sealed, nil).Once()
 			f.consensus.On("CanStageTournamentResult", opts).Return(view.stage, nil).Once()
 			f.consensus.On("CanAcceptStagedTournamentResult", opts).Return(view.accept, nil).Once()
 			f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
 				repository.Pagination{}, false).Return([]*model.Epoch{f.epoch}, uint64(1), nil).Once()
-			if test.staged && test.stored == 0 {
-				f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, f.epoch.Index, uint64(10)).Return(nil).Once()
-			}
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), f.epoch)
 			require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(100)))
-			switch {
-			case test.staged && test.stored == 0:
-				require.Equal(t, model.EpochStatus_ClaimStaged, f.epoch.Status)
-				require.Equal(t, new(uint64(10)), f.epoch.StagedAtBlock)
-			case test.stored != 0:
-				require.Equal(t, new(test.stored), f.epoch.StagedAtBlock)
-			default:
-				require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
-			}
+			require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
+			require.Nil(t, f.epoch.StagedAtBlock)
 			require.Empty(t, f.backend.published)
 			f.repo.AssertExpectations(t)
 			f.consensus.AssertExpectations(t)
@@ -253,18 +236,20 @@ func TestTournamentResultObservationRecordsOnlyPublishedStage(t *testing.T) {
 	}
 }
 
-func TestCheckEpochsAcceptsComputedOrStagedEpochFromExactEpochSealedEvent(t *testing.T) {
-	for _, status := range []model.EpochStatus{
-		model.EpochStatus_ClaimComputed,
-		model.EpochStatus_ClaimStaged,
-	} {
-		t.Run(status.String(), func(t *testing.T) {
+func TestCheckEpochsVerifiesExactEpochSealedEvent(t *testing.T) {
+	for _, knownOutputs := range []bool{true, false} {
+		t.Run(fmt.Sprint(knownOutputs), func(t *testing.T) {
 			app := prtRevertTestApp()
 			app.LastTournamentCheckBlock = 20
-			epoch := resultTestEpoch(status)
+			epoch := resultTestEpoch(model.EpochStatus_ClaimComputed)
+			if !knownOutputs {
+				epoch.CalculatedOutputsRoot = nil
+			}
+			epoch.SubmittedAtBlock = new(uint64(10))
 			epoch.LastBlock = 10
 			acceptTx := common.HexToHash("0x700")
-			epoch.ClaimTransactionHash = &acceptTx
+			epoch.AcceptedAtBlock = new(uint64(12))
+			epoch.AcceptedTransactionHash = &acceptTx
 			header := &types.Header{Number: big.NewInt(12)}
 			wrongEmitterLog := &types.Log{
 				Address: common.HexToAddress("0xbad"), TxHash: acceptTx, BlockNumber: 12, Index: 1,
@@ -293,29 +278,13 @@ func TestCheckEpochsAcceptsComputedOrStagedEpochFromExactEpochSealedEvent(t *tes
 			}
 
 			repo := &prtRepositoryMock{}
-			repo.On("ListEpochs", mock.Anything, app.Name,
-				mock.MatchedBy(func(filter repository.EpochFilter) bool {
-					return filter.HasTournament != nil && *filter.HasTournament && len(filter.Status) == 0
-				}), repository.Pagination{}, false).
-				Return([]*model.Epoch{epoch}, uint64(1), nil).Once()
-			repo.On("GetTournament", mock.Anything, app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
-				Return(&model.Tournament{
-					ApplicationID: app.ID,
-					EpochIndex:    epoch.Index,
-					Address:       *epoch.TournamentAddress,
-					MaxLevel:      3,
-					Level:         0,
-					Snapshot:      model.TournamentSnapshot{FinishedAtBlock: 9, AsOfBlock: 20},
-				}, nil).Once()
-			repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, epoch.Index,
-				mock.MatchedBy(func(hash *common.Hash) bool { return hash != nil && *hash == acceptTx })).
+			repo.On("StorePRTChosenResult", mock.Anything, deploymentIdentity(app), int64(1), epoch.Index,
+				repository.EpochEvent{Block: 12, TransactionHash: acceptTx}, *epoch.MachineHash, *epoch.TxBufferDataBlock).
 				Return(nil).Once()
 
 			consensus := newCompatibleDaveConsensusAdapterMock()
 			consensus.On("ParseEpochSealed", *staleLog).Return(staleEvent, nil).Once()
 			consensus.On("ParseEpochSealed", *exactLog).Return(exactEvent, nil).Once()
-			factory := &adapterFactoryMock{}
-			factory.On("CreateDaveConsensusAdapter", app.IConsensusAddress).Return(consensus, nil).Once()
 			client := &ethClientMock{}
 			client.On("TransactionReceipt", mock.Anything, acceptTx).Return(receipt, nil).Once()
 			client.On("HeaderByNumber", mock.Anything, receipt.BlockNumber).Return(header, nil).Once()
@@ -323,126 +292,88 @@ func TestCheckEpochsAcceptsComputedOrStagedEpochFromExactEpochSealedEvent(t *tes
 			service, _ := newPRTServiceMock()
 			service.repository = repo
 			admitTestDeployment(service, repo, app)
-			service.adapterFactory = factory
 			service.client = client
 			service.submissionEnabled = true
-			deferActions, err := observeEpochsForTest(context.Background(), service, app, 20)
+			err := service.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{epoch}, consensus, 20, false)
 			require.NoError(t, err)
-			require.False(t, deferActions)
+			require.Equal(t, *epoch.TxBufferDataBlock, *epoch.ChainOutputsRoot)
 			require.Empty(t, service.delivery.rootBondRecoveryScans, "acceptance is not a recovery discovery source")
 			repo.AssertExpectations(t)
 			consensus.AssertExpectations(t)
-			factory.AssertExpectations(t)
 			client.AssertExpectations(t)
 		})
 	}
 }
 
-func TestCheckEpochsValidatesAcceptanceReceiptAgainstPinnedHead(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		receipt *types.Receipt
-		wantErr string
-	}{
-		{
-			name: "wrong transaction hash",
-			receipt: &types.Receipt{
-				Status:      types.ReceiptStatusSuccessful,
-				TxHash:      common.HexToHash("0xbad"),
-				BlockNumber: big.NewInt(12),
-			},
-			wantErr: "differs from observed hash",
-		},
-		{
-			name: "receipt after pinned head",
-			receipt: &types.Receipt{
-				Status:      types.ReceiptStatusSuccessful,
-				TxHash:      common.HexToHash("0x700"),
-				BlockNumber: big.NewInt(21),
-			},
-		},
+func TestCheckEpochsRejectsAcceptanceReceiptWithUnverifiedLocator(t *testing.T) {
+	const wrongTransaction = "transaction hash differs"
+	for _, name := range []string{
+		wrongTransaction, "receipt above observation", "orphaned at another height", "canonical without seal",
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			app := prtRevertTestApp()
-			app.LastTournamentCheckBlock = 20
-			epoch := resultTestEpoch(model.EpochStatus_ClaimStaged)
-			acceptTx := common.HexToHash("0x700")
-			epoch.ClaimTransactionHash = &acceptTx
-			repo := &prtRepositoryMock{}
-			repo.On("ListEpochs", mock.Anything, app.Name, mock.Anything, repository.Pagination{}, false).
-				Return([]*model.Epoch{epoch}, uint64(1), nil).Once()
-			repo.On("GetTournament", mock.Anything, app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
-				Return(&model.Tournament{ApplicationID: app.ID, EpochIndex: epoch.Index, Address: *epoch.TournamentAddress,
-					Snapshot: model.TournamentSnapshot{FinishedAtBlock: 9, AsOfBlock: 20}}, nil).Once()
-			consensus := newCompatibleDaveConsensusAdapterMock()
-			factory := &adapterFactoryMock{}
-			factory.On("CreateDaveConsensusAdapter", app.IConsensusAddress).Return(consensus, nil).Once()
-			client := &ethClientMock{}
-			client.On("TransactionReceipt", mock.Anything, acceptTx).Return(test.receipt, nil).Once()
-			service, _ := newPRTServiceMock()
-			service.repository = repo
-			admitTestDeployment(service, repo, app)
-			service.adapterFactory = factory
-			service.client = client
-
-			deferActions, err := observeEpochsForTest(context.Background(), service, app, 20)
-			if test.wantErr == "" {
-				require.NoError(t, err)
-				require.True(t, deferActions)
-			} else {
-				require.ErrorContains(t, err, test.wantErr)
+		t.Run(name, func(t *testing.T) {
+			f := newAcceptanceReceiptFixture(t)
+			switch name {
+			case wrongTransaction:
+				f.receipt.TxHash = common.HexToHash("0xbad")
+				f.client.On("TransactionReceipt", mock.Anything, *f.epoch.AcceptedTransactionHash).Return(f.receipt, nil).Once()
+			case "receipt above observation":
+				f.receipt.BlockNumber = big.NewInt(101)
+				f.client.On("TransactionReceipt", mock.Anything, *f.epoch.AcceptedTransactionHash).Return(f.receipt, nil).Once()
+			case "orphaned at another height":
+				f.header.Number = big.NewInt(99)
+				f.receipt.BlockNumber = f.header.Number
+				f.expectReceipt()
+			case "canonical without seal":
+				f.header.Number = big.NewInt(99)
+				f.receipt.BlockNumber = f.header.Number
+				f.receipt.BlockHash = f.header.Hash()
+				f.receipt.Logs = nil
+				f.expectReceipt()
 			}
-			repo.AssertNotCalled(t, "UpdateEpochWithAcceptedClaim", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-			consensus.AssertNotCalled(t, "ParseEpochSealed", mock.Anything)
-			repo.AssertExpectations(t)
-			consensus.AssertExpectations(t)
-			factory.AssertExpectations(t)
-			client.AssertExpectations(t)
+
+			err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, false)
+			if name == wrongTransaction {
+				require.ErrorContains(t, err, "differs from observed hash")
+			} else {
+				require.ErrorIs(t, err, txsender.ErrInconclusive)
+			}
+			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
+			require.Nil(t, f.epoch.ChainOutputsRoot)
+			f.repo.AssertNumberOfCalls(t, "StorePRTChosenResult", 0)
+			f.consensus.AssertNumberOfCalls(t, "ParseEpochSealed", 0)
 		})
 	}
 }
 
-func TestValidateApplicationDefersActionsForAcceptanceAfterPinnedHead(t *testing.T) {
-	app := prtRevertTestApp()
-	app.LastTournamentCheckBlock = 20
-	epoch := resultTestEpoch(model.EpochStatus_ClaimStaged)
-	acceptTx := common.HexToHash("0x700")
-	epoch.ClaimTransactionHash = &acceptTx
-	repo := &prtRepositoryMock{}
-	repo.On("ListEpochs", mock.Anything, app.Name, mock.Anything, repository.Pagination{}, false).
-		Return([]*model.Epoch{epoch}, uint64(1), nil).Once()
-	repo.On("GetTournament", mock.Anything, app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
-		Return(&model.Tournament{ApplicationID: app.ID, EpochIndex: epoch.Index, Address: *epoch.TournamentAddress,
-			Snapshot: model.TournamentSnapshot{FinishedAtBlock: 9, AsOfBlock: 20}}, nil).Once()
-	consensus := newCompatibleDaveConsensusAdapterMock()
-	view := resultTestSnapshot(epoch, true)
-	consensus.On("GetCurrentSealedEpoch", mock.Anything).Return(view.sealed, nil).Once()
-	consensus.On("CanStageTournamentResult", mock.Anything).Return(view.stage, nil).Once()
-	consensus.On("CanAcceptStagedTournamentResult", mock.Anything).Return(view.accept, nil).Once()
-	factory := &adapterFactoryMock{}
-	factory.On("CreateDaveConsensusAdapter", app.IConsensusAddress).Return(consensus, nil).Once()
-	client := &ethClientMock{}
-	client.On("TransactionReceipt", mock.Anything, acceptTx).Return(&types.Receipt{
-		Status:      types.ReceiptStatusSuccessful,
-		TxHash:      acceptTx,
-		BlockNumber: big.NewInt(21),
+func TestCheckEpochsRejectsCanonicalAcceptanceAtDifferentBlock(t *testing.T) {
+	f := newAcceptanceReceiptFixture(t)
+	f.header.Number = big.NewInt(99)
+	f.receipt.BlockNumber, f.receipt.BlockHash = f.header.Number, f.header.Hash()
+	f.log.BlockNumber, f.log.BlockHash = f.header.Number.Uint64(), f.header.Hash()
+	f.expectReceipt()
+	f.consensus.On("ParseEpochSealed", *f.log).Return(&idaveconsensus.IDaveConsensusEpochSealed{
+		EpochNumber: big.NewInt(1), Raw: *f.log,
 	}, nil).Once()
-	service, _ := newPRTServiceMock()
-	service.repository = repo
-	admitTestDeployment(service, repo, app)
-	service.adapterFactory = factory
-	service.client = client
-	service.defaultBlock = model.DefaultBlock_Finalized
+	expectStoredProtection(t, f.repo, f.app)
+	f.repo.On("UpdateApplicationStatus", mock.Anything, f.app.ID, model.ApplicationStatus_Corrupted,
+		mock.MatchedBy(func(reason *string) bool {
+			return reason != nil && strings.Contains(*reason, "accept receipt block 99 differs from observed block 100")
+		})).Return(nil).Once()
 
-	expectProtectionReads(t, &repo.Mock, factory, consensus, observerFacts(20), epoch)
-	require.NoError(t, service.delivery.observeApplication(t.Context(), app, observerFacts(20)))
-	consensus.AssertNumberOfCalls(t, "GetCurrentSealedEpoch", 2)
-	consensus.AssertNumberOfCalls(t, "CanStageTournamentResult", 1)
-	consensus.AssertNumberOfCalls(t, "CanAcceptStagedTournamentResult", 1)
-	repo.AssertExpectations(t)
-	consensus.AssertExpectations(t)
-	factory.AssertExpectations(t)
-	client.AssertExpectations(t)
+	err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, false)
+	require.ErrorIs(t, err, repository.ErrEpochEvidenceConflict)
+	require.Equal(t, model.ApplicationStatus_Corrupted, f.app.Status)
+	require.Nil(t, f.epoch.ChainOutputsRoot)
+	f.repo.AssertNumberOfCalls(t, "StorePRTChosenResult", 0)
+}
+
+func TestAcceptanceAfterPinnedHeadDoesNotRequestReceipt(t *testing.T) {
+	f := newAcceptanceReceiptFixture(t)
+	err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 99, false)
+	require.NoError(t, err)
+	require.Nil(t, f.epoch.ChainOutputsRoot)
+	require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
+	f.client.AssertNotCalled(t, "TransactionReceipt", mock.Anything, mock.Anything)
 }
 
 func resultCallOptsAtBlock(block uint64) func(*bind.CallOpts) bool {

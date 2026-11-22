@@ -60,7 +60,7 @@ func TestRecoveryRunsDuringKnownSafeTournamentWait(t *testing.T) {
 
 func TestRecoveryRunsWhenJoinIsAwaitingEventSync(t *testing.T) {
 	f := newRecoveryPortFixture(t)
-	f.epoch.ClaimTransactionHash = nil
+	f.epoch.AcceptedTransactionHash = nil
 	call, err := f.plan(t.Context())
 	require.NoError(t, err)
 	require.NotNil(t, call, "published root refund selection requires no local join record")

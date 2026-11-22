@@ -24,19 +24,19 @@ type protectionTarget struct {
 	lower, upper uint64
 }
 
-// observeProtection is diagnostic only. It precedes projection and completion
-// gates, and must never change their readiness, cursors, or error decisions.
+// observeProtection returns the protected seal and reports clocks independently.
+// Errors in clock discovery have no effect on projection.
 func (s *Service) observeProtection(ctx context.Context, app *model.Application, epochs []*model.Epoch,
 	consensus DaveConsensusAdapter, facts txsender.BlockRef, discoveryErr error,
-) []prtprotection.Clock {
+) ([]prtprotection.Clock, *CurrentSealedEpoch, error) {
 	if ctx.Err() != nil {
-		return nil
+		return nil, nil, ctx.Err()
 	}
 	ctx = withLiveBlock(ctx, facts.Number, facts.Hash)
 	var targets []protectionTarget
 	for _, epoch := range epochs {
 		if epoch != nil && epoch.TournamentAddress != nil && epoch.LastBlock <= facts.Number &&
-			epoch.ClaimTransactionHash == nil && slices.Contains(model.NonTerminalEpochStatuses(), epoch.Status) {
+			epoch.AcceptedAtBlock == nil && slices.Contains(model.NonTerminalEpochStatuses(), epoch.Status) {
 			targets = append(targets, protectionTarget{epoch, epoch.Index, *epoch.TournamentAddress,
 				epoch.InputIndexLowerBound, epoch.InputIndexUpperBound})
 		}
@@ -44,16 +44,18 @@ func (s *Service) observeProtection(ctx context.Context, app *model.Application,
 	// The sealed view is independent of stage/accept readiness and event decoding.
 	// A nonempty local list cannot prove that a newer root was ingested.
 	var sealedErr error
+	var current *CurrentSealedEpoch
 	if consensus != nil {
 		sealed, err := consensus.GetCurrentSealedEpoch(pinnedCallOpts(ctx, facts.Number))
 		sealedErr = err
 		if err == nil && sealed.Tournament != (common.Address{}) {
+			current = &sealed
 			known := false
 			for _, epoch := range epochs {
 				if epoch != nil && epoch.Index == sealed.EpochNumber && epoch.TournamentAddress != nil &&
 					*epoch.TournamentAddress == sealed.Tournament {
 					known = true // Preserve observed acceptance and foreclosure facts.
-					if epoch.LastBlock > facts.Number && epoch.ClaimTransactionHash == nil &&
+					if epoch.LastBlock > facts.Number && epoch.AcceptedAtBlock == nil &&
 						slices.Contains(model.NonTerminalEpochStatuses(), epoch.Status) {
 						// Current chain evidence identifies this obligation even when
 						// its local sealing boundary cannot authenticate the clock.
@@ -72,19 +74,19 @@ func (s *Service) observeProtection(ctx context.Context, app *model.Application,
 		}
 	}
 	if txsender.ShutdownOnly(ctx, errors.Join(discoveryErr, sealedErr)) {
-		return nil
+		return nil, current, errors.Join(ctx.Err(), sealedErr)
 	}
 	s.reportProtectionDiscovery(app, protectionClockDiscovery, errors.Join(discoveryErr, sealedErr))
 	clocks := make([]prtprotection.Clock, 0, len(targets))
 	for _, target := range targets {
 		clock := s.readProtectionClock(ctx, app, target, facts)
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return clocks
+			return clocks, current, sealedErr
 		}
 		clocks = append(clocks, clock)
 		s.reportSealBacklog(app, target, clock, facts)
 	}
-	return clocks
+	return clocks, current, sealedErr
 }
 
 func (s *Service) readProtectionClock(ctx context.Context, app *model.Application,

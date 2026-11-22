@@ -59,8 +59,7 @@ func TestIORWinnerObservationReportsCurrentCompatibleResultOnce(t *testing.T) {
 
 	// A staged result retires the held-winner marker without re-emitting it.
 	view = resultTestSnapshot(f.epoch, true)
-	f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, f.epoch.Index,
-		view.sealed.StagingBlockNumber).Return(nil).Once()
+
 	require.NoError(t, f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, observed))
 	require.Empty(t, f.d.iorWinners)
 	require.Len(t, prtIORRecords(t, &logs, withheldIORWinnerCondition), 2)
@@ -99,7 +98,6 @@ func TestIORWinnerObservationRequiresCurrentEligibleCompatibleWinner(t *testing.
 				integrityFailure = true
 			case "different execution":
 				view.stage.WinnerPostEpochMachineStateHash = common.HexToHash("0xdead")
-				integrityFailure = true
 			}
 			if integrityFailure {
 				expectStoredProtection(t, f.repo.prtRepositoryMock, f.app)
@@ -148,8 +146,7 @@ func TestIORStageObservationIncludesCurrentAcceptanceConditions(t *testing.T) {
 			view := resultTestSnapshot(f.epoch, true)
 			view.accept.DoAllSentriesAgreeWithStagedTournamentResult = test.sentriesAgree
 			view.accept.IsClaimStagingPeriodOver = test.periodOver
-			f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, f.epoch.Index,
-				view.sealed.StagingBlockNumber).Return(nil).Once()
+
 			require.NoError(t, f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, resultTestObservation(f.epoch, view)))
 			records := prtIORRecords(t, &logs, stagedIORCondition)
 			require.Len(t, records, 1)
@@ -160,20 +157,18 @@ func TestIORStageObservationIncludesCurrentAcceptanceConditions(t *testing.T) {
 	}
 }
 
-func TestIORStageDiagnosticRequiresSuccessfulProjection(t *testing.T) {
+func TestIORStageDiagnosticRequiresMatchingStage(t *testing.T) {
 	f := newDeliveryFixture(t)
 	var logs bytes.Buffer
 	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	f.epoch.CalculatedOutputsRoot = new(common.HexToHash("0xdecaf"))
 	view := resultTestSnapshot(f.epoch, true)
-	writeErr := errors.New("stage projection failed")
-	f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, f.epoch.Index,
-		view.sealed.StagingBlockNumber).Return(writeErr).Once()
-	err := f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, resultTestObservation(f.epoch, view))
-	require.ErrorIs(t, err, writeErr)
+	view.sealed.StagedPostEpochOutputsMerkleRoot[0] ^= 1
+	view.accept.StagedPostEpochOutputsMerkleRoot = view.sealed.StagedPostEpochOutputsMerkleRoot
+	require.NoError(t, f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, resultTestObservation(f.epoch, view)))
 	require.Empty(t, prtIORRecords(t, &logs, stagedIORCondition))
 	require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
-	f.repo.AssertExpectations(t)
+	require.Nil(t, f.epoch.StagedAtBlock)
 }
 
 func TestIORAcceptanceDiagnosticRequiresSuccessfulProjection(t *testing.T) {
@@ -187,11 +182,9 @@ func TestIORAcceptanceDiagnosticRequiresSuccessfulProjection(t *testing.T) {
 		OutputsMerkleRoot: *f.epoch.TxBufferDataBlock, Raw: *f.log,
 	}, nil).Once()
 	writeErr := errors.New("accept projection failed")
-	f.repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, f.app.ID, f.epoch.Index, f.epoch.ClaimTransactionHash).
-		Return(writeErr).Once()
-	deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, f.log.BlockNumber, nil)
+	f.expectChosenResult(*f.epoch.MachineHash, *f.epoch.TxBufferDataBlock, writeErr)
+	err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, f.log.BlockNumber, false)
 	require.ErrorIs(t, err, writeErr)
-	require.True(t, deferred)
 	require.Empty(t, prtIORRecords(t, &logs, "ior_result_accepted"))
 }
 

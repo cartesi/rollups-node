@@ -214,7 +214,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		return false, errors.New("PRT delivery is not initialized")
 	}
 	err := s.observe(ctx)
-	if txsender.ShutdownOnly(ctx, err, repository.ErrTournamentIntervalStale, txsender.ErrLimit) {
+	if txsender.ShutdownOnly(ctx, err, repository.ErrTournamentIntervalStale, txsender.ErrLimit, repository.ErrLockTimeout) {
 		return false, nil
 	}
 	if errors.Is(err, txsender.ErrFinality) || errors.Is(err, txsender.ErrContent) {
@@ -222,6 +222,11 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 		s.observationHardWarnedAt = time.Now()
+	}
+	if errors.Is(err, repository.ErrLockTimeout) &&
+		txsender.WaitOnly(err, repository.ErrTournamentIntervalStale, txsender.ErrLimit, repository.ErrLockTimeout) {
+		s.Logger.Warn("PRT observation waits for a database lock; retrying at the next tick", "error", err)
+		return false, nil
 	}
 	if deliveryWaitOnly(err) {
 		s.logDeliveryWait(err)
@@ -257,141 +262,45 @@ func (s *Service) serveLoops(ctx context.Context) error {
 	}
 }
 
-func (s *Service) drainForeclosedClaims(
-	ctx context.Context, app *Application, epochs []*Epoch, consensus DaveConsensusAdapter, mostRecentBlock uint64,
+func (s *Service) markForeclosedEpochs(
+	ctx context.Context, app *Application, mostRecentBlock uint64, generation int64,
 ) error {
-	state, generation, gateErr := s.deploymentVerdictState(ctx, app)
-	if gateErr != nil {
-		return gateErr
+	result := repository.ForeclosureResult{
+		WaitCause: repository.ForeclosureObservationPolicy,
+		Block:     app.ForecloseBlock, TransactionHash: app.ForecloseTransaction,
+		InputCoverage: app.LastInputCheckBlock, ConsensusCoverage: app.LastEpochCheckBlock, ApplicationStatus: app.Status,
 	}
-	if state == deploymentNone || state == deploymentPending {
-		return nil
-	}
-	// Another observer can have committed a newer foreclosure. Absence at our
-	// protected head cannot prove that a claim is no longer acceptable there.
-	if app.ForecloseBlock > mostRecentBlock {
-		return txsender.ErrInconclusive
-	}
-	// Bootstrap-readiness guard. The drain gate below answers "given the
-	// rows currently in the local input table, is there any pre-foreclosure
-	// input still status=NONE?". For a freshly registered PRT app against
-	// an already-foreclosed contract, evmreader's checkForForeclosure writes
-	// foreclose_block before checkForEpochsAndInputs has had a chance to
-	// ingest the historical sealed epochs (and their inputs) — so the gate
-	// would see an empty table and return false. Dave writes both scanner
-	// cursors. ForeclosureScanCaughtUp requires last_epoch_check_block AND
-	// last_input_check_block to reach foreclose_block: sealed-epoch coverage
-	// alone does not prove that open-epoch inputs have been ingested.
-	if !app.ForeclosureScanCaughtUp() {
-		s.Logger.Info(
-			"Foreclosed PRT application still ingesting pre-foreclosure sealed epochs and inputs",
-			"application", app.Name,
-			"address", app.IApplicationAddress,
-			"last_epoch_check_block", app.LastEpochCheckBlock,
-			"last_input_check_block", app.LastInputCheckBlock,
-			"foreclose_block", app.ForecloseBlock,
-		)
-		return nil
-	}
-	undrained, err := s.repository.HasUndrainedEpochsBeforeBlock(ctx, app.ID, app.ForecloseBlock)
-	if err != nil {
-		return fmt.Errorf("foreclosed app drain check (%s): %w",
-			app.IApplicationAddress, err)
-	}
-	if undrained {
-		s.Logger.Info(
-			"Foreclosed PRT application still draining pre-foreclosure inputs",
-			"application", app.Name,
-			"address", app.IApplicationAddress,
-			"foreclose_block", app.ForecloseBlock,
-		)
-		return nil
-	}
-	// Epoch-level completion gate. Once every pre-foreclosure epoch is terminal
-	// (CLAIM_ACCEPTED or CLAIM_FORECLOSED), the drain is done and evmreader
-	// continues the post-foreclosure observation (drive-prove, withdrawals).
-	unreconciled, err := s.repository.HasUnreconciledClaimsBeforeBlock(ctx, app.ID, app.ForecloseBlock)
-	if err != nil {
-		return fmt.Errorf("foreclosed app claim-reconciliation check (%s): %w",
-			app.IApplicationAddress, err)
-	}
-	if !unreconciled {
-		return nil
-	}
-	if state == deploymentGeneration {
-		return s.forecloseGenerationClaims(ctx, app, generation, mostRecentBlock)
-	}
-
-	// Reconcile accepted results and compare final-state evidence without
-	// sending transactions. Incomplete evidence stops these comparisons,
-	// but does not stop independent foreclosure exits below.
-	deferActions, err := s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, mostRecentBlock, nil)
-	if err != nil {
-		// A divergence detected here marks the app DIVERGED and returns the
-		// reason; propagate it like the normal validation path does.
-		return err
-	}
-	if deferActions {
-		return nil
-	}
-	// The repository checks each current row and its durable root evidence.
-	// Discovery and reconciliation of an older page do not grant permission.
-	return s.foreclosePendingClaimEpochs(ctx, app, mostRecentBlock)
-}
-
-func (s *Service) foreclosePendingClaimEpochs(ctx context.Context, app *Application, observedHead uint64) error {
-	filter := repository.EpochFilter{Status: NonTerminalEpochStatuses()}
-	epochs, _, err := s.repository.ListEpochs(ctx, app.Name, filter, repository.Pagination{}, false)
-	if err != nil {
-		return fmt.Errorf("listing pending claim epochs for foreclosed app %s: %w",
-			app.IApplicationAddress, err)
-	}
-	s.pruneForeclosureWaitNotices(app.ID, epochs)
-	for _, epoch := range epochs {
-		if epoch.FirstBlock > app.ForecloseBlock {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
+	if s.defaultBlock == DefaultBlock_Finalized {
+		identity := deploymentIdentity(app)
+		var err error
+		result, err = s.repository.MarkForeclosedEpochs(ctx, repository.ForeclosureRequest{
+			ApplicationID: app.ID, ObservedBlock: mostRecentBlock, Deployment: &identity, ResetGeneration: generation,
+		})
+		if err != nil {
 			return err
 		}
-		// Preserve both runtime finalization and validation for a real seal,
-		// including a seal in the foreclosure block. Typed ET exits are separate.
-		if (epoch.Status == EpochStatus_Closed || epoch.Status == EpochStatus_InputsProcessed) && epoch.TournamentAddress != nil {
-			pending, err := s.observerCompletionEpoch(ctx, app, epoch)
-			if err != nil {
-				return err
-			}
-			if pending != nil {
-				continue
-			}
+	}
+	const foreclosureBlockField = "foreclose_block"
+	fields := []any{stageApplicationField, app.Name, stageAddressField, app.IApplicationAddress, foreclosureBlockField, result.Block,
+		"foreclose_transaction", result.TransactionHash, "application_status", result.ApplicationStatus,
+		"observation_policy", s.defaultBlock, "input_coverage", result.InputCoverage,
+		"seal_coverage", result.ConsensusCoverage, "observed_head", mostRecentBlock}
+	key := protectionNoticeKey{kind: protectionForeclosureWait}
+	previous, wasWaiting := s.protectionNotices[app.ID][key]
+	if !result.Ready {
+		identity := protectionNoticeIdentity{cause: string(result.WaitCause), generation: generation, close: result.Block}
+		repeat := result.WaitCause != repository.ForeclosureObservationPolicy
+		if (repeat || !wasWaiting || previous.identity != identity) && s.protectionNoticeDue(app.ID, key, identity) {
+			s.Logger.Warn("Waiting to classify foreclosed epochs", append(fields, "cause", result.WaitCause)...)
 		}
-		if epoch.ClaimTransactionHash != nil {
-			s.Logger.Debug("Skipping foreclose terminalization for epoch with on-chain claim transaction",
-				"application", app.Name,
-				"address", app.IApplicationAddress,
-				"epoch_index", epoch.Index,
-				"tx", epoch.ClaimTransactionHash,
-			)
-			continue
+	} else {
+		switch {
+		case result.Changed > 0:
+			s.Logger.Info("Marked unaccepted epochs foreclosed", append(fields, "epochs", result.Changed)...)
+		case wasWaiting:
+			s.Logger.Info("Foreclosed epoch classification is up to date", fields...)
 		}
-		if err := s.repository.ForeclosePRTEpoch(ctx, app.ID, epoch.Index, observedHead); err != nil {
-			// The guarded transition can lose eligibility after selection. Defer
-			// the no-write result; dependency errors stay visible.
-			if errors.Is(err, repository.ErrNoUpdate) {
-				s.reportForeclosureRefusal(app, epoch, observedHead, 0)
-				continue
-			}
-			return fmt.Errorf("foreclosing epoch %d of app %s: %w",
-				epoch.Index, app.IApplicationAddress, err)
-		}
-		s.clearForeclosureEpochNotices(app.ID, epoch.Index)
-		s.reportForeclosedIOR(app, epoch, observedHead)
-		s.Logger.Info("Terminalized unaccepted epoch of foreclosed application",
-			"application", app.Name,
-			"address", app.IApplicationAddress,
-			"epoch_index", epoch.Index,
-			"foreclose_block", app.ForecloseBlock,
-		)
+		delete(s.protectionNotices[app.ID], key)
 	}
 	return nil
 }

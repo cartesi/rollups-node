@@ -37,17 +37,11 @@ func TestFailedRootRepeatedObservationAndForeclosure(t *testing.T) {
 	app.LastEpochCheckBlock = 100
 	app.LastInputCheckBlock = 100
 	app.LastTournamentCheckBlock = 100
-	repo.On("HasUndrainedEpochsBeforeBlock", mock.Anything, app.ID, app.ForecloseBlock).Return(false, nil).Once()
-	repo.On("HasUnreconciledClaimsBeforeBlock", mock.Anything, app.ID, app.ForecloseBlock).Return(true, nil).Once()
-	repo.On("ListEpochs", mock.Anything, app.Name, repository.EpochFilter{Status: model.NonTerminalEpochStatuses()},
-		repository.Pagination{}, false).Return([]*model.Epoch{epoch}, uint64(1), nil).Once()
-	repo.On("GetTournament", mock.Anything, app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).Return(
-		&model.Tournament{Address: *epoch.TournamentAddress, Snapshot: model.TournamentSnapshot{
-			AsOfBlock: 100, FinishedAtBlock: 90, Standing: model.TournamentStandingRootFailed,
-		}}, nil).Once()
-	repo.On("ForeclosePRTEpoch", mock.Anything, app.ID, epoch.Index, mock.Anything).Return(nil).Once()
+	service.defaultBlock = model.DefaultBlock_Finalized
+	expectMarkForeclosed(repo, app, 100, 1, repository.ForeclosureResult{Ready: true, Block: 100, Changed: 1}, nil)
+	require.NoError(t, service.markForeclosedEpochs(t.Context(), app, 100, 1))
+	require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
 
-	require.NoError(t, service.drainForeclosedClaims(t.Context(), app, []*model.Epoch{epoch}, nil, 100))
 	require.Equal(t, model.ApplicationStatus_OK, app.Status)
 	repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	repo.AssertExpectations(t)

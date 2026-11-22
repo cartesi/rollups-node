@@ -143,7 +143,7 @@ func (f *terminalPrefixFixture) validateEarlier(name string, earlier, terminal *
 	require.Equal(f.t, model.EpochStatus_ClaimComputed, epoch.Status, "NODE-3: ET(P) must not hide valid E from the validator")
 	stopped, err := f.repo.GetEpoch(f.ctx, name, terminal.EpochIndex)
 	require.NoError(f.t, err)
-	require.Nil(f.t, stopped.ClaimTransactionHash)
+	require.Nil(f.t, stopped.AcceptedTransactionHash)
 	require.True(f.t, stopped.MachineStopped)
 	require.False(f.t, stopped.Settles())
 	return epoch
@@ -212,12 +212,20 @@ func (f *terminalPrefixFixture) minePast(block uint64) {
 
 func (f *terminalPrefixFixture) acceptClaim(name string, index uint64) *model.Epoch {
 	f.t.Helper()
-	staged := f.waitEpoch(name, index, func(epoch *model.Epoch) bool {
-		return epoch.StagedAtBlock != nil || epoch.Status == model.EpochStatus_ClaimAccepted
-	})
 	app, err := f.repo.GetApplication(f.ctx, name)
 	require.NoError(f.t, err)
 	require.Greater(f.t, app.ClaimStagingPeriod, uint64(0))
+	if app.IsDaveConsensus() {
+		consensus, bindErr := idaveconsensus.NewIDaveConsensus(app.IConsensusAddress, f.client)
+		require.NoError(f.t, bindErr)
+		_, stageBlock, waitErr := waitForPRTStage(f.ctx, name, index, consensus)
+		require.NoError(f.t, waitErr)
+		f.minePast(stageBlock + app.ClaimStagingPeriod)
+		return f.waitEpoch(name, index, func(epoch *model.Epoch) bool { return epoch.Status == model.EpochStatus_ClaimAccepted })
+	}
+	staged := f.waitEpoch(name, index, func(epoch *model.Epoch) bool {
+		return epoch.StagedAtBlock != nil || epoch.Status == model.EpochStatus_ClaimAccepted
+	})
 	if staged.Status == model.EpochStatus_ClaimAccepted {
 		return staged
 	}
@@ -273,8 +281,8 @@ func (s *TerminalMachineStatesSuite) TestEarlierEpochCompletesAfterLaterMachineH
 		if err != nil || app == nil || !app.IsForeclosed() || !app.ForeclosureScanCaughtUp() {
 			return false, err
 		}
-		pending, err := f.repo.HasUnreconciledClaimsBeforeBlock(s.ctx, app.ID, app.ForecloseBlock)
-		return !pending, err
+		through, err := f.repo.GetEventLastCheckBlock(s.ctx, app.ID, model.MonitoredEvent_ClaimFacts)
+		return through >= app.ForecloseBlock, err
 	})
 	s.Require().NoError(err)
 	s.Require().NoError(disableApplication(s.ctx, s.appName))
@@ -489,7 +497,7 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 	s.Require().Equal(root.Address, *stopped.TournamentAddress)
 	s.Require().True(stopped.MachineStopped)
 	s.Require().False(stopped.Settles())
-	s.Require().Nil(stopped.ClaimTransactionHash)
+	s.Require().Nil(stopped.AcceptedTransactionHash)
 	s.Require().Equal(uint64(3), stopped.InputIndexUpperBound-stopped.InputIndexLowerBound)
 	address, closeBlock := prtProtectionEnd(s.ctx, s.T(), s.ethClient, app.IConsensusAddress, terminal.EpochIndex)
 	s.Require().Equal(root.Address, address)
@@ -543,7 +551,7 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterInvalidOutputsRoot() {
 	s.Require().NoError(err)
 	accepted := f.acceptClaim(s.appName, 0)
 	s.Require().True(accepted.HasMatchingOutputsRoot())
-	s.Require().NotNil(accepted.ClaimTransactionHash)
+	s.Require().NotNil(accepted.AcceptedTransactionHash)
 
 	s.waitForRecoveryFixtureCommitment(f.repo, f.cfg.BlockchainDefaultBlock, later.EpochIndex)
 	state, err = f.repo.GetEpochCompletionState(s.ctx, s.appName, later.EpochIndex)
@@ -557,5 +565,5 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterInvalidOutputsRoot() {
 	s.Require().Equal("length", state.Epoch.InvalidOutputsRootCause())
 	s.Require().Equal(state.Epoch.CalculatedOutputsRoot, state.Epoch.TxBufferDataBlock)
 	s.Require().NotNil(state.Epoch.Commitment)
-	s.Require().Nil(state.Epoch.ClaimTransactionHash)
+	s.Require().Nil(state.Epoch.AcceptedTransactionHash)
 }

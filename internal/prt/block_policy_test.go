@@ -4,6 +4,7 @@
 package prt
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"github.com/cartesi/rollups-node/internal/config"
@@ -14,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"log/slog"
 	"math/big"
 	"testing"
 	"time"
@@ -161,10 +163,11 @@ func TestPRTLatestStageReorgDoesNotLatchLocalState(t *testing.T) {
 	}
 }
 
-func TestPRTStageIsPersistedOnlyWhenTrustedHeadCatchesUp(t *testing.T) {
+func TestPRTStageNoticeWaitsForTrustedHead(t *testing.T) {
 	f := newDeliveryFixture(t)
-	f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
-		Return([]*model.Commitment(nil), uint64(0), nil).Maybe()
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	f.epoch.HtifTohostDataBlock[16] = 31
 	f.app.LastTournamentCheckBlock = 100
 	unstaged := resultTestSnapshot(f.epoch, false)
 	f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
@@ -173,16 +176,20 @@ func TestPRTStageIsPersistedOnlyWhenTrustedHeadCatchesUp(t *testing.T) {
 	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), f.epoch)
 	require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(100)))
 	assertPRTPlanDidNotWrite(t, f)
+	require.Empty(t, prtIORRecords(t, &logs, stagedIORCondition))
 	staged := resultTestSnapshot(f.epoch, true)
 	staged.sealed.StagingBlockNumber = 118
 	f.app.LastTournamentCheckBlock = 119
 	f.repo.publishRoot(f.app, f.epoch, 119)
 	expectPRTBlockSnapshot(f, 119, staged)
-	f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, f.epoch.Index, uint64(118)).Return(nil).Once()
+
 	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(119), f.epoch)
 	require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(119)))
-	require.Equal(t, model.EpochStatus_ClaimStaged, f.epoch.Status)
-	require.Equal(t, new(uint64(118)), f.epoch.StagedAtBlock)
+	require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
+	require.Nil(t, f.epoch.StagedAtBlock)
+	records := prtIORRecords(t, &logs, stagedIORCondition)
+	require.Len(t, records, 1)
+	require.Equal(t, float64(118), records[0]["staged_at_block"])
 	f.repo.AssertExpectations(t)
 }
 
@@ -313,10 +320,11 @@ func TestPRTReaderUsesOnlyConfiguredHead(t *testing.T) {
 	expectPRTBlockSnapshot(f, 100, view)
 	f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
 		Return([]*model.Epoch{f.epoch}, uint64(1), nil).Once()
-	f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, f.epoch.Index, uint64(99)).Return(nil).Once()
+
 	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), f.epoch)
 	require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(100)))
-	require.Equal(t, model.EpochStatus_ClaimStaged, f.epoch.Status)
+	require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
+	require.Nil(t, f.epoch.StagedAtBlock)
 	require.Empty(t, f.backend.headerReads)
 	require.Empty(t, f.backend.published)
 	f.repo.AssertExpectations(t)
@@ -333,5 +341,5 @@ func assertPRTPlanDidNotWrite(t *testing.T, f *deliveryFixture) {
 	t.Helper()
 	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 	f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-	f.repo.AssertNotCalled(t, "UpdateEpochReconciledStaged", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+
 }

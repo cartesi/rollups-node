@@ -75,22 +75,22 @@ func (s *EchoPrtSuite) finalizeEpochAfterStagingPeriod(
 	waitForTournamentWinner(s.ctx, s.T(), r, s.ethClient, s.appName, epochIndex)
 
 	stagedCtx, stagedCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	staged, err := waitForEpochStatus(stagedCtx, s.T(), s.appName, epochIndex, model.EpochStatus_ClaimStaged)
+	staged, stageBlock, err := waitForPRTStage(stagedCtx, s.appName, epochIndex, consensus)
 	stagedCancel()
 	r.NoError(err, "wait for epoch %d staging", epochIndex)
-	r.NotNil(staged.StagedAtBlock, "the node must persist the staging block")
+	r.Nil(staged.StagedAtBlock, "PRT stage is observed on chain in phase 1")
 
 	currentBlock, err := s.ethClient.BlockNumber(s.ctx)
 	r.NoError(err, "read block before claim acceptance")
-	acceptanceBlock := *staged.StagedAtBlock + claimStagingPeriod
+	acceptanceBlock := stageBlock + claimStagingPeriod
 	r.Less(currentBlock, acceptanceBlock, "the test must observe the epoch before acceptance is permitted")
 	callOpts := &bind.CallOpts{Context: s.ctx, BlockNumber: new(big.Int).SetUint64(currentBlock)}
 	sealed, err := consensus.GetCurrentSealedEpoch(callOpts)
 	r.NoError(err, "read staged epoch on chain")
 	r.Zero(sealed.EpochNumber.Cmp(new(big.Int).SetUint64(epochIndex)), "the epoch must not be accepted early")
 	r.True(sealed.IsTournamentResultStaged)
-	r.Zero(sealed.StagingBlockNumber.Cmp(new(big.Int).SetUint64(*staged.StagedAtBlock)),
-		"the persisted staging block must match the contract")
+	r.Zero(sealed.StagingBlockNumber.Cmp(new(big.Int).SetUint64(stageBlock)),
+		"the observed staging block must match the contract")
 	canAccept, err := consensus.CanAcceptStagedTournamentResult(callOpts)
 	r.NoError(err, "read acceptance conditions before the boundary")
 	r.False(canAccept.IsClaimStagingPeriodOver)
@@ -108,8 +108,8 @@ func (s *EchoPrtSuite) finalizeEpochAfterStagingPeriod(
 	r.Zero(sealed.EpochNumber.Cmp(new(big.Int).SetUint64(epochIndex)))
 	// Recovery does not require staging. The dispatcher can recover the bond
 	// before its stage transaction, while this historical snapshot stays exact.
-	r.Equal(recovered.Raw.BlockNumber >= *staged.StagedAtBlock, sealed.IsTournamentResultStaged,
-		"the recovery block's staging view must agree with the recorded stage block")
+	r.Equal(recovered.Raw.BlockNumber >= stageBlock, sealed.IsTournamentResultStaged,
+		"the recovery block's staging view must agree with the observed stage block")
 	canAccept, err = consensus.CanAcceptStagedTournamentResult(callOpts)
 	r.NoError(err, "read acceptance conditions at the recovery block")
 	r.False(canAccept.IsClaimStagingPeriodOver)
@@ -125,9 +125,9 @@ func (s *EchoPrtSuite) finalizeEpochAfterStagingPeriod(
 		"mine to the PRT acceptance boundary")
 	accepted := waitForPrtEpochAcceptedAndBondRecovered(
 		s.ctx, s.T(), r, s.ethClient, s.appName, epochIndex, tournament.Address)
-	r.Equal(staged.StagedAtBlock, accepted.StagedAtBlock, "acceptance must preserve the staging block")
+	r.Nil(accepted.StagedAtBlock)
 
-	receipt, err := s.ethClient.TransactionReceipt(s.ctx, *accepted.ClaimTransactionHash)
+	receipt, err := s.ethClient.TransactionReceipt(s.ctx, *accepted.AcceptedTransactionHash)
 	r.NoError(err, "read the node acceptance receipt")
 	r.Equal(types.ReceiptStatusSuccessful, receipt.Status)
 	r.GreaterOrEqual(receipt.BlockNumber.Uint64(), acceptanceBlock, "acceptance must not occur before the period ends")

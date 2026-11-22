@@ -252,9 +252,9 @@ func (s *ForeclosePrtSuite) TestForeclosePrtBeforeTournamentSettlementStopsParti
 	// The node can now compare its final state and close locally without accepting
 	// on chain. This does not test an indefinite wait on an unresolved active match.
 	claimCtx, claimCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	_, err = waitForEpochStatus(claimCtx, s.T(), s.appName, input.EpochIndex, model.EpochStatus_ClaimForeclosed)
+	_, err = waitForEpochForeclosed(claimCtx, s.T(), s.appName, input.EpochIndex)
 	claimCancel()
-	r.NoError(err, "foreclosed PRT epoch must be terminalized to CLAIM_FORECLOSED")
+	r.NoError(err, "foreclosed PRT epoch must record foreclosure")
 
 	status, err := readApplicationStatus(s.ctx, s.appName)
 	r.NoError(err, "read app status")

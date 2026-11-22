@@ -225,39 +225,29 @@ func (f *observerCheckpointFixture) children(epoch *Epoch, parent *Tournament, c
 
 }
 
-func (f *observerCheckpointFixture) acceptance(epoch *Epoch, tournament *Tournament, writeError error) {
+func (f *observerCheckpointFixture) acceptance(epoch *Epoch, writeError error) *mock.Call {
 	f.t.Helper()
-	observed := *tournament
-	observed.Snapshot.AsOfBlock = 100
-	tournament = &observed
-	f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
-		Return(tournament, nil).Once()
-	log := types.Log{Address: f.app.IConsensusAddress, TxHash: *epoch.ClaimTransactionHash,
+	log := types.Log{Address: f.app.IConsensusAddress, TxHash: *epoch.AcceptedTransactionHash,
 		BlockNumber: 100, BlockHash: observerFacts(100).Hash}
-	receipt := &types.Receipt{TxHash: *epoch.ClaimTransactionHash, BlockNumber: big.NewInt(100),
+	receipt := &types.Receipt{TxHash: *epoch.AcceptedTransactionHash, BlockNumber: big.NewInt(100),
 		BlockHash: log.BlockHash, Status: types.ReceiptStatusSuccessful, Logs: []*types.Log{&log}}
 	expectNumericWindowHeaders(f.client)
-	f.client.On("TransactionReceipt", mock.Anything, *epoch.ClaimTransactionHash).Return(receipt, nil).Once()
+	f.client.On("TransactionReceipt", mock.Anything, *epoch.AcceptedTransactionHash).Return(receipt, nil).Once()
 	f.consensus.On("ParseEpochSealed", log).Return(&idaveconsensus.IDaveConsensusEpochSealed{
 		EpochNumber: new(big.Int).SetUint64(epoch.Index + 1), InitialMachineStateHash: *epoch.MachineHash,
 		OutputsMerkleRoot: *epoch.TxBufferDataBlock, Raw: log,
 	}, nil).Once()
-	f.repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, f.app.ID, epoch.Index, epoch.ClaimTransactionHash).
+	return f.repo.On("StorePRTChosenResult", mock.Anything, deploymentIdentity(f.app), int64(1), epoch.Index,
+		repository.EpochEvent{Block: log.BlockNumber, TransactionHash: log.TxHash}, *epoch.MachineHash, *epoch.TxBufferDataBlock).
 		Run(func(mock.Arguments) { require.Equal(f.t, uint64(100), f.app.LastTournamentCheckBlock) }).Return(writeError).Once()
-}
 
-func (f *observerCheckpointFixture) unaccepted(epoch *Epoch, finish uint64) {
-	f.t.Helper()
-	f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).Return(
-		&Tournament{Address: *epoch.TournamentAddress, Snapshot: TournamentSnapshot{
-			FinishedAtBlock: finish, WinnerCommitment: epoch.Commitment,
-		}}, nil).Once()
 }
 
 func TestObserverCheckpointCommitsAllStoredRootsAndChildrenIndependently(t *testing.T) {
 	f := newObserverCheckpointFixture(t)
 	first, second := checkpointEpoch(0, "0x100"), checkpointEpoch(1, "0x200")
-	first.ClaimTransactionHash = new(common.HexToHash("0x900"))
+	first.AcceptedAtBlock = new(uint64(100))
+	first.AcceptedTransactionHash = new(common.HexToHash("0x900"))
 	f.epochs(first, second)
 	f.consensus.On("TournamentLevelCount", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(uint64(2), nil).Once()
 	parent := f.tournament(first, *first.TournamentAddress, 0, 2, 90, 100, &TournamentEvents{}, nil)
@@ -272,11 +262,11 @@ func TestObserverCheckpointCommitsAllStoredRootsAndChildrenIndependently(t *test
 		require.Len(t, batches, 1)
 		committed = append(committed, batches[0].Tournament.Address)
 	}).Return(nil).Times(4)
-	f.acceptance(first, parent, nil)
-	f.unaccepted(second, 95)
-	deferred, err := observeEpochsForTest(t.Context(), f.s, f.app, 100)
+	f.acceptance(first, nil)
+
+	_, err := observeEpochsForTest(t.Context(), f.s, f.app, 100)
 	require.NoError(t, err)
-	require.False(t, deferred)
+
 	require.ElementsMatch(t, []common.Address{parent.Address, child.Address, secondRoot.Address, lastChild.Address}, committed)
 	require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)
 }
@@ -297,7 +287,7 @@ func TestObserverCheckpointKeepsFinishedSubtreesCurrent(t *testing.T) {
 				mock.MatchedBy(func(batches []*repository.TournamentEventBatch) bool {
 					return len(batches) == 1
 				}), uint64(100)).Return(nil).Twice()
-			f.unaccepted(epoch, finish)
+
 			_, err := observeEpochsForTest(t.Context(), f.s, f.app, 100)
 			require.NoError(t, err)
 			require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)
@@ -429,13 +419,14 @@ func TestObserverCheckpointObservesRootsBeyondIngestionHead(t *testing.T) {
 			f := newObserverCheckpointFixture(t)
 			ready, unprepared := checkpointEpoch(0, "0x100"), checkpointEpoch(1, "0x200")
 			unprepared.Status, unprepared.LastBlock = status, 80
-			unprepared.Commitment, unprepared.MachineHash, unprepared.TxBufferDataBlock = nil, nil, nil
+			unprepared.Commitment, unprepared.MachineHash = nil, nil
+			unprepared.TxBufferDataBlock, unprepared.CalculatedOutputsRoot = nil, nil
 			f.epochs(ready, unprepared)
 			f.consensus.On("TournamentLevelCount", mock.MatchedBy(resultCallOptsAtBlock(120))).Return(uint64(1), nil).Once()
 			f.tournament(ready, *ready.TournamentAddress, 0, 1, 0, 120, &TournamentEvents{}, nil)
 			f.tournament(unprepared, *unprepared.TournamentAddress, 0, 1, 0, 120, &TournamentEvents{}, nil)
 			f.repo.On("StoreTournamentInterval", mock.Anything, f.app.ID, mock.Anything, uint64(120)).Return(nil).Twice()
-			f.unaccepted(ready, 120)
+
 			_, err := observeEpochsForTest(t.Context(), f.s, f.app, 120)
 			require.NoError(t, err)
 			require.Equal(t, uint64(120), f.app.LastTournamentCheckBlock)
@@ -448,7 +439,7 @@ func TestObserverCheckpointObservesRootsBeyondIngestionHead(t *testing.T) {
 		f.consensus.On("TournamentLevelCount", mock.MatchedBy(resultCallOptsAtBlock(120))).Return(uint64(1), nil).Once()
 		f.tournament(epoch, *epoch.TournamentAddress, 0, 1, 0, 120, &TournamentEvents{}, nil)
 		f.repo.On("StoreTournamentInterval", mock.Anything, f.app.ID, mock.Anything, uint64(120)).Return(nil).Once()
-		f.unaccepted(epoch, 120)
+
 		_, err := observeEpochsForTest(t.Context(), f.s, f.app, 120)
 		require.NoError(t, err)
 		require.Equal(t, uint64(120), f.app.LastTournamentCheckBlock)
@@ -458,22 +449,21 @@ func TestObserverCheckpointObservesRootsBeyondIngestionHead(t *testing.T) {
 func TestObserverCheckpointRetriesAcceptanceWithoutNewWindow(t *testing.T) {
 	f := newObserverCheckpointFixture(t)
 	epoch := checkpointEpoch(0, "0x100")
-	epoch.ClaimTransactionHash = new(common.HexToHash("0x900"))
+	epoch.AcceptedAtBlock = new(uint64(100))
+	epoch.AcceptedTransactionHash = new(common.HexToHash("0x900"))
 	f.epochs(epoch)
 	f.consensus.On("TournamentLevelCount", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(uint64(1), nil).Once()
-	tournament := f.tournament(epoch, *epoch.TournamentAddress, 0, 1, 90, 100, &TournamentEvents{}, nil)
+	f.tournament(epoch, *epoch.TournamentAddress, 0, 1, 90, 100, &TournamentEvents{}, nil)
 	f.repo.On("StoreTournamentInterval", mock.Anything, f.app.ID, mock.Anything, uint64(100)).Return(nil).Once()
 	failure := errors.New("acceptance write failed")
-	f.acceptance(epoch, tournament, failure)
-	deferActions, err := observeEpochsForTest(t.Context(), f.s, f.app, 100)
+	f.acceptance(epoch, failure)
+	_, err := observeEpochsForTest(t.Context(), f.s, f.app, 100)
 	require.ErrorIs(t, err, failure)
-	require.True(t, deferActions)
 	require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)
 	f.epochs(epoch)
-	f.acceptance(epoch, tournament, nil)
-	deferActions, err = observeEpochsForTest(t.Context(), f.s, f.app, 100)
+	f.acceptance(epoch, nil)
+	_, err = observeEpochsForTest(t.Context(), f.s, f.app, 100)
 	require.NoError(t, err)
-	require.False(t, deferActions)
 	f.repo.AssertNumberOfCalls(t, "StoreTournamentInterval", 1)
 	f.consensus.AssertNumberOfCalls(t, "TournamentLevelCount", 1)
 }
@@ -486,7 +476,8 @@ func TestObserverCheckpointIncludesUnpreparedCreationBlock(t *testing.T) {
 			ready, unprepared := checkpointEpoch(0, "0x100"), checkpointEpoch(1, "0x200")
 			ready.LastBlock = creation
 			unprepared.Status, unprepared.LastBlock = EpochStatus_Closed, creation
-			unprepared.Commitment, unprepared.MachineHash, unprepared.TxBufferDataBlock = nil, nil, nil
+			unprepared.Commitment, unprepared.MachineHash = nil, nil
+			unprepared.TxBufferDataBlock, unprepared.CalculatedOutputsRoot = nil, nil
 			f.epochs(ready, unprepared)
 			f.consensus.On("TournamentLevelCount", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(uint64(1), nil).Once()
 			f.tournament(ready, *ready.TournamentAddress, 0, 1, 100, 100, &TournamentEvents{}, nil)
@@ -495,7 +486,7 @@ func TestObserverCheckpointIncludesUnpreparedCreationBlock(t *testing.T) {
 				mock.MatchedBy(func(batches []*repository.TournamentEventBatch) bool {
 					return len(batches) == 1
 				}), uint64(100)).Return(nil).Twice()
-			f.unaccepted(ready, 100)
+
 			_, err := observeEpochsForTest(t.Context(), f.s, f.app, 100)
 			require.NoError(t, err)
 			require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)

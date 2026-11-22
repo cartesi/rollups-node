@@ -239,7 +239,7 @@ func (s *delivery) planEpochAction(
 		return nil, err
 	}
 	if revalidating {
-		if epoch.StagedAtBlock != nil && *epoch.StagedAtBlock > snap.Number {
+		if facts.Number > snap.Number {
 			return nil, txsender.ErrInconclusive
 		}
 		if epoch.TournamentAddress != nil {

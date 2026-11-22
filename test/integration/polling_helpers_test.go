@@ -11,7 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository/factory"
+	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 )
 
 // pollUntil polls fn at the given interval until it returns true or the context
@@ -96,6 +100,46 @@ func waitForEpochStatus(
 	})
 }
 
+func waitForEpochForeclosed(ctx context.Context, t testing.TB, appName string, epochIndex uint64) (*model.Epoch, error) {
+	policy, err := config.GetBlockchainDefaultBlock()
+	if err != nil {
+		return nil, err
+	}
+	if policy == model.DefaultBlock_Finalized {
+		return waitForEpoch(ctx, t, appName, epochIndex, func(epoch *model.Epoch) bool { return epoch.Foreclosed })
+	}
+	dsn, err := config.GetDatabaseConnection()
+	if err != nil {
+		return nil, err
+	}
+	repo, err := factory.NewRepositoryFromConnectionString(ctx, dsn.Raw())
+	if err != nil {
+		return nil, err
+	}
+	defer repo.Close()
+	var result *model.Epoch
+	err = pollUntil(ctx, time.Second, func() (bool, error) {
+		app, err := repo.GetApplication(ctx, appName)
+		if err != nil || app == nil || !app.IsForeclosed() || !app.ForeclosureScanCaughtUp() {
+			return false, err
+		}
+		event := model.MonitoredEvent_ClaimFacts
+		if app.IsDaveConsensus() {
+			event = model.MonitoredEvent_EpochSealed
+		}
+		through, err := repo.GetEventLastCheckBlock(ctx, app.ID, event)
+		if err != nil || through < app.ForecloseBlock {
+			return false, err
+		}
+		result, err = repo.GetEpoch(ctx, appName, epochIndex)
+		if result != nil && (result.Foreclosed || result.AcceptedAtBlock != nil) {
+			return false, fmt.Errorf("epoch %d has an unexpected terminal chain outcome under %s", epochIndex, policy)
+		}
+		return result != nil, err
+	})
+	return result, err
+}
+
 func waitForEpoch(ctx context.Context, t testing.TB, appName string, epochIndex uint64,
 	matches func(*model.Epoch) bool,
 ) (*model.Epoch, error) {
@@ -166,4 +210,35 @@ func timed(t testing.TB, phase string) func() {
 	return func() {
 		t.Logf("    [timing] %s took %s", phase, time.Since(start).Round(time.Millisecond))
 	}
+}
+
+func waitForPRTStage(ctx context.Context, appName string, epochIndex uint64, consensus *idaveconsensus.IDaveConsensus,
+) (*model.Epoch, uint64, error) {
+	var stage uint64
+	err := pollUntil(ctx, time.Second, func() (bool, error) {
+		sealed, err := consensus.GetCurrentSealedEpoch(&bind.CallOpts{Context: ctx})
+		if err != nil {
+			return false, err
+		}
+		if sealed.EpochNumber == nil || !sealed.EpochNumber.IsUint64() {
+			return false, fmt.Errorf("invalid current sealed epoch number")
+		}
+		current := sealed.EpochNumber.Uint64()
+		if current > epochIndex {
+			return false, fmt.Errorf("current sealed epoch %d has passed the expected stage of epoch %d", current, epochIndex)
+		}
+		if current < epochIndex || !sealed.IsTournamentResultStaged {
+			return false, nil
+		}
+		if sealed.StagingBlockNumber == nil || !sealed.StagingBlockNumber.IsUint64() || sealed.StagingBlockNumber.Sign() == 0 {
+			return false, fmt.Errorf("invalid staging block for epoch %d", epochIndex)
+		}
+		stage = sealed.StagingBlockNumber.Uint64()
+		return true, nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	epoch, err := readEpoch(ctx, appName, epochIndex)
+	return epoch, stage, err
 }

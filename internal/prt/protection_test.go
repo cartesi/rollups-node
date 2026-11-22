@@ -36,10 +36,19 @@ func protectionOpts(facts txsender.BlockRef) any {
 // expectations. No standing, event, repository, or unknown read is defaulted.
 func expectProtectionReads(t *testing.T, repo *mock.Mock, factory *adapterFactoryMock, consensus *daveConsensusAdapterMock,
 	facts txsender.BlockRef, epochs ...*model.Epoch,
-) {
+) *mock.Call {
 	t.Helper()
 	var sealed CurrentSealedEpoch
-	if len(epochs) > 0 {
+	if len(epochs) == 0 {
+		// A current root can predate its local ingestion.
+		sealed = CurrentSealedEpoch{EpochNumber: 999, Tournament: common.HexToAddress("0x9999")}
+		repo.On("GetTournament", mock.Anything, mock.Anything, sealed.Tournament.Hex()).
+			Return((*model.Tournament)(nil), nil).Once()
+		adapter := &tournamentAdapterMock{}
+		factory.On("CreateTournamentAdapter", sealed.Tournament).Return(adapter, nil).Once()
+		adapter.On("Descriptor", protectionOpts(facts)).Return(TournamentDescriptor{StartInstant: facts.Number, Allowance: 300}, nil).Once()
+		t.Cleanup(func() { adapter.AssertExpectations(t) })
+	} else {
 		epoch := epochs[len(epochs)-1]
 		sealed.EpochNumber = epoch.Index
 		sealed.InputIndexLowerBound, sealed.InputIndexUpperBound = epoch.InputIndexLowerBound, epoch.InputIndexUpperBound
@@ -50,7 +59,8 @@ func expectProtectionReads(t *testing.T, repo *mock.Mock, factory *adapterFactor
 	call := consensus.On("GetCurrentSealedEpoch", protectionOpts(facts)).Return(sealed, nil).Once()
 	consensus.ExpectedCalls = append([]*mock.Call{call}, consensus.ExpectedCalls[:len(consensus.ExpectedCalls)-1]...)
 	for _, epoch := range epochs {
-		if epoch.TournamentAddress == nil || epoch.LastBlock > facts.Number || epoch.ClaimTransactionHash != nil ||
+		if epoch.TournamentAddress == nil || epoch.AcceptedAtBlock != nil ||
+			epoch.LastBlock > facts.Number && epoch.Index != sealed.EpochNumber ||
 			!slices.Contains(model.NonTerminalEpochStatuses(), epoch.Status) {
 			continue
 		}
@@ -65,6 +75,7 @@ func expectProtectionReads(t *testing.T, repo *mock.Mock, factory *adapterFactor
 		}, nil).Once()
 		t.Cleanup(func() { adapter.AssertExpectations(t) })
 	}
+	return call
 }
 
 func expectStoredProtection(t *testing.T, repo *prtRepositoryMock, app *model.Application, epochs ...*model.Epoch) {
@@ -75,7 +86,7 @@ func expectStoredProtection(t *testing.T, repo *prtRepositoryMock, app *model.Ap
 		// This query starts after the health transition. Earlier domain reads
 		// retain their own expectations and cannot consume these clock reads.
 		for _, epoch := range epochs {
-			if epoch.TournamentAddress == nil || epoch.ClaimTransactionHash != nil ||
+			if epoch.TournamentAddress == nil || epoch.AcceptedAtBlock != nil ||
 				!slices.Contains(model.NonTerminalEpochStatuses(), epoch.Status) {
 				continue
 			}
@@ -109,7 +120,7 @@ func TestProtectionIndependentPinnedClocksKeepSiblingAfterFailure(t *testing.T) 
 		}
 		t.Cleanup(func() { adapter.AssertExpectations(t) })
 	}
-	clocks := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{first, second}, f.consensus, facts, nil)
+	clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{first, second}, f.consensus, facts, nil)
 	f.s.reportProtectionStops(t.Context(), f.app, clocks, facts, deploymentCompatible, 0, nil)
 	require.Equal(t, 2, strings.Count(output.String(), "PRT protection stopped"))
 	require.Contains(t, output.String(), "epoch_index=0 root_tournament="+first.TournamentAddress.Hex())
@@ -196,7 +207,7 @@ func TestProtectionExecutionStopKeepsValidPrefix(t *testing.T) {
 				Return(&repository.EpochCompletionState{Application: f.app, Epoch: first, Problem: prtTestProblem(status, 1)}, nil).Once()
 			var output bytes.Buffer
 			f.s.Logger = slog.New(slog.NewTextHandler(&output, nil))
-			clocks := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{first, second}, f.consensus, facts, nil)
+			clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{first, second}, f.consensus, facts, nil)
 			f.s.reportProtectionStops(t.Context(), f.app, clocks, facts, deploymentCompatible, 0, nil)
 			require.Len(t, clocks, 2, "execution terminality preserves both root clocks")
 			require.NotContains(t, output.String(), "PRT protection stopped")
@@ -278,7 +289,11 @@ func TestProtectionQuietShutdownDoesNotRead(t *testing.T) {
 	f := newObserverCheckpointFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	f.s.observeProtection(ctx, f.app, []*model.Epoch{checkpointEpoch(0, "0x100")}, f.consensus, observerFacts(100), nil)
+	clocks, seal, err := f.s.observeProtection(ctx, f.app, []*model.Epoch{checkpointEpoch(0, "0x100")},
+		f.consensus, observerFacts(100), nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, clocks)
+	require.Nil(t, seal)
 	f.consensus.AssertNotCalled(t, "GetCurrentSealedEpoch", mock.Anything)
 	f.factory.AssertNotCalled(t, "CreateTournamentAdapter", mock.Anything)
 }
@@ -297,7 +312,7 @@ func TestProtectionCurrentSealedIdentitySurvivesWrongLocalBoundary(t *testing.T)
 	adapter.On("Descriptor", protectionOpts(facts)).Return(TournamentDescriptor{StartInstant: 90, Allowance: 300}, nil).Once()
 	f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
 		Return((*model.Tournament)(nil), nil).Once()
-	clocks := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{epoch}, f.consensus, facts, nil)
+	clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{epoch}, f.consensus, facts, nil)
 	require.Len(t, clocks, 1)
 	require.Equal(t, epoch.Index, clocks[0].EpochIndex)
 	require.Equal(t, *epoch.TournamentAddress, clocks[0].Root)
@@ -310,12 +325,13 @@ func TestProtectionObservedAcceptanceRetiresClockWithoutReceiptRead(t *testing.T
 	f := newObserverCheckpointFixture(t)
 	f.app.Status = model.ApplicationStatus_Failed
 	epoch := checkpointEpoch(3, "0x333")
-	epoch.ClaimTransactionHash = new(common.HexToHash("0x123"))
+	epoch.AcceptedAtBlock = new(uint64(99))
+	epoch.AcceptedTransactionHash = new(common.HexToHash("0x123"))
 	facts := observerFacts(100)
 	f.consensus.On("GetCurrentSealedEpoch", protectionOpts(facts)).Return(CurrentSealedEpoch{
 		EpochNumber: epoch.Index, Tournament: *epoch.TournamentAddress,
 	}, nil).Once()
-	clocks := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{epoch}, f.consensus, facts, nil)
+	clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{epoch}, f.consensus, facts, nil)
 	require.Empty(t, clocks)
 	f.factory.AssertNotCalled(t, "CreateTournamentAdapter", mock.Anything)
 	f.client.AssertNotCalled(t, "TransactionReceipt", mock.Anything, mock.Anything)

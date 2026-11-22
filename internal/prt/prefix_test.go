@@ -4,8 +4,10 @@
 package prt
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -149,12 +151,15 @@ func TestPRTPostSignRechecksTerminalPrefix(t *testing.T) {
 	}
 }
 
-func TestPRTObserverStagesValidPrefixAfterExecutionStop(t *testing.T) {
+func TestPRTObserverSeesStagedPrefixAfterExecutionStop(t *testing.T) {
 	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException} {
 		t.Run(status.String(), func(t *testing.T) {
 			f := newObserverCheckpointFixture(t)
 			f.app.Status = status
 			epoch := checkpointEpoch(0, "0x100")
+			epoch.HtifTohostDataBlock[16] = 31
+			var logs bytes.Buffer
+			f.s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 			problem := prtTestProblem(status, 1)
 			f.repo.On("GetEpochCompletionState", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.Index).
 				Return(&repository.EpochCompletionState{Application: f.app, Epoch: epoch, Problem: problem}, nil)
@@ -163,12 +168,13 @@ func TestPRTObserverStagesValidPrefixAfterExecutionStop(t *testing.T) {
 			view := resultTestSnapshot(epoch, true)
 			view.sealed.StagingBlockNumber = 100
 			f.expectResultBoundarySnapshot(epoch, view, 100)
-			f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, epoch.Index, uint64(100)).Return(nil).Once()
 
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), epoch)
 			require.NoError(t, f.s.observeApplication(t.Context(), f.app, observerFacts(100)))
 			require.Equal(t, uint64(100), tournament.Snapshot.AsOfBlock)
-			require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
+			require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
+			require.Nil(t, epoch.StagedAtBlock)
+			require.Len(t, prtIORRecords(t, &logs, stagedIORCondition), 1)
 			require.Equal(t, status, f.app.Status)
 		})
 	}
@@ -190,10 +196,7 @@ func TestPRTStopReadFailurePreservesPassiveRootObservation(t *testing.T) {
 				readErr = cause
 			}
 			f.repo.On("GetEpochCompletionState", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.Index).Return(state, readErr)
-			if fault == "consensus read failed" {
-				f.consensus.On("GetCurrentSealedEpoch", mock.MatchedBy(resultCallOptsAtBlock(100))).
-					Return(CurrentSealedEpoch{}, cause).Once()
-			}
+
 			f.epochs(epoch)
 			f.consensus.On("TournamentLevelCount", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(uint64(1), nil).Once()
 			f.tournament(epoch, *epoch.TournamentAddress, 0, 1, 90, 100, &TournamentEvents{}, nil)
@@ -202,17 +205,27 @@ func TestPRTStopReadFailurePreservesPassiveRootObservation(t *testing.T) {
 			f.repo.On("StoreTournamentInterval", mock.Anything, f.app.ID, mock.Anything, uint64(100)).Return(nil).Once()
 
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), epoch)
+			view := resultTestSnapshot(epoch, false)
+			if fault == "consensus read failed" {
+				// The first sealed read supplies protection and root identity.
+				// Stage readiness can fail independently after that read.
+				f.consensus.On("GetCurrentSealedEpoch", protectionOpts(observerFacts(100))).Return(view.sealed, nil).Once()
+				f.consensus.On("CanStageTournamentResult", protectionOpts(observerFacts(100))).
+					Return(CanStageTournamentResult{}, cause).Once()
+			} else {
+				f.expectResultBoundarySnapshot(epoch, view, 100)
+			}
 			err := f.s.observeApplication(t.Context(), f.app, observerFacts(100))
 
-			if fault == missingBoundaryCase {
-				require.ErrorIs(t, err, txsender.ErrInconclusive)
-			} else {
+			if fault == "consensus read failed" {
 				require.ErrorIs(t, err, cause)
+			} else {
+				require.NoError(t, err)
 			}
 			require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)
 			require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
 			f.repo.AssertNumberOfCalls(t, "StoreTournamentInterval", 1)
-			f.repo.AssertNotCalled(t, "UpdateEpochReconciledStaged", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+
 		})
 	}
 }

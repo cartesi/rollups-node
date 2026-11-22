@@ -24,6 +24,7 @@ func TestNewRootRereadsDescriptorUntilCompleteIntervalCommits(t *testing.T) {
 			f := newObserverCheckpointFixture(t)
 			epoch := checkpointEpoch(0, "0xa0")
 			epoch.Status = model.EpochStatus_Closed
+			epoch.CalculatedOutputsRoot = nil
 			root := *epoch.TournamentAddress
 			cause := errors.New("publication acknowledgment unavailable")
 			turns := 2
@@ -106,6 +107,7 @@ func TestRootObservationNeedsNoFactoryLogAcrossVerdicts(t *testing.T) {
 			f := newObserverCheckpointFixture(t)
 			epoch := checkpointEpoch(0, "0xa0")
 			epoch.Status = model.EpochStatus_Closed
+			epoch.CalculatedOutputsRoot = nil
 			f.epochs(epoch)
 			key := deploymentIdentity(f.app)
 			capture := f.s.deployments.capture(key)
