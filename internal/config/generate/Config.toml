@@ -150,6 +150,27 @@ description = """
 How many seconds the node will wait before trying to finish epochs for all applications."""
 used-by = ["prt", "node"]
 
+[rollups.CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS]
+default = "2"
+go-type = "uint64"
+description = """
+Estimated blocks to prepare a leaf proof that is not ready. The planner adds the proof publication estimate."""
+used-by = ["prt", "node"]
+
+[rollups.CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS]
+default = "3"
+go-type = "uint64"
+description = """
+Estimated blocks to check, sign, publish and include a ready leaf proof. Set this estimate from measurements on the target network."""
+used-by = ["prt", "node"]
+
+[rollups.CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS]
+default = "2"
+go-type = "uint64"
+description = """
+Estimated blocks from the first legal timeout head through inclusion. Include poll, signing, queue and nonce replacement delays."""
+used-by = ["prt", "node"]
+
 [rollups.CARTESI_MAX_STARTUP_TIME]
 default = "15"
 go-type = "Duration"
