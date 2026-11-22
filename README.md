@@ -54,6 +54,8 @@ As an **example**, the development values can be found with `make env`.
 Node operators should get familiar with those and customize to their specific setup.
 For more on this topic, consult the [wiki](https://github.com/cartesi/rollups-node/wiki/Configuration).
 See [Transaction delivery](docs/transaction-delivery.md) for signer configuration, limits, recovery and removal.
+See [HTTP deployment posture](docs/http-posture.md) for the HTTP surfaces, request limits, the reverse proxy and outbound endpoint credentials.
+See [Machine stop and foreclosure](docs/stop-epoch.md) for a machine stop, the operator signals and guardian foreclosure.
 
 The node provides multiple binaries, one for each of its modules (advancer, claimer, evm-reader, validator, jsonrpc-api).
 They follow the naming convention `cartesi-rollups-<module>`.
