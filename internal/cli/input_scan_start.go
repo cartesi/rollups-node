@@ -10,6 +10,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
+	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/contracts/iinputbox"
 	"github.com/cartesi/rollups-node/pkg/ethutil"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -32,11 +33,6 @@ type InputScanStartClient interface {
 // registration. All reads use the latest block. A failed read is an error, never
 // a pass.
 func CheckInputsBeforeScanStart(ctx context.Context, client InputScanStartClient, app *model.Application) error {
-	if app.IsDaveConsensus() {
-		// A PRT application starts epoch 0 at the InputBox deployment block, so
-		// no input of it is older than its scan.
-		return nil
-	}
 	block, err := client.BlockNumber(ctx)
 	if err != nil {
 		return fmt.Errorf("read the latest block: %w", err)
@@ -49,13 +45,21 @@ func CheckInputsBeforeScanStart(ctx context.Context, client InputScanStartClient
 	if err != nil {
 		return fmt.Errorf("bind application %s: %w", app.IApplicationAddress, err)
 	}
-	start, err := ethutil.ReadInputScanStart(ctx, block, ethutil.InputScanContracts{
+	contracts := ethutil.InputScanContracts{
 		InputBox:           inputBox,
 		InputBoxAddress:    app.IInputBoxAddress,
 		InputBoxBlock:      app.IInputBoxBlock,
 		Application:        application,
 		ApplicationAddress: app.IApplicationAddress,
-	})
+	}
+	if app.IsDaveConsensus() {
+		consensus, err := idaveconsensus.NewIDaveConsensusCaller(app.IConsensusAddress, client)
+		if err != nil {
+			return fmt.Errorf("bind DaveConsensus %s: %w", app.IConsensusAddress, err)
+		}
+		contracts.DaveConsensus, contracts.DaveConsensusAddress = consensus, app.IConsensusAddress
+	}
+	start, err := ethutil.ReadInputScanStart(ctx, block, contracts)
 	if err != nil {
 		return fmt.Errorf("read the scan start at block %d: %w", block, err)
 	}

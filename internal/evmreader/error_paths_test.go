@@ -8,12 +8,12 @@ import (
 	"math/big"
 
 	. "github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/contracts/iinputbox"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -71,137 +71,76 @@ func (s *EvmReaderSuite) TestCreateEpochsAndInputsErrorDoesNotAdvanceCheckpoint(
 	repo.AssertNumberOfCalls(s.T(), "UpdateEventLastCheckBlock", 0)
 }
 
-// --- Priority 2: Sealed epoch input count mismatch → error, no epoch stored ---
-// When fetchInputs returns fewer inputs than the sealed event
-// declares, processSealedEpochEvent must return an error and NOT store the epoch.
+// A seal with missing inputs cannot publish an acceptance or move the seal cursor.
 func (s *SealedEpochsSuite) TestSealedEpochInputCountMismatchReturnsError() {
-	const sealBlock uint64 = 200
-	tournamentAddr := common.HexToAddress("0xAAAA")
-
+	const (
+		cursor    uint64 = 100
+		sealBlock uint64 = 200
+	)
 	app := newDaveAppContracts(s.inputBox, s.dave)
-	app.application.IInputBoxAddress = inputBoxAddr
 	app.application.IInputBoxBlock = 10
-
-	// Sealed event expects 2 inputs (indices 3 to 5), but only 1 exists on-chain.
-	event := &idaveconsensus.IDaveConsensusEpochSealed{
-		EpochNumber:          big.NewInt(1),
-		InputIndexLowerBound: big.NewInt(3),
-		InputIndexUpperBound: big.NewInt(5),
-		Tournament:           tournamentAddr,
-		Raw:                  types.Log{BlockNumber: sealBlock},
-	}
-
-	// Previous epoch (index 0)
-	s.repository.On("GetEpoch", mock.Anything, mock.Anything, uint64(0)).
-		Return(&Epoch{
-			Index: 0, FirstBlock: 10, LastBlock: 100,
-			InputIndexLowerBound: 0, InputIndexUpperBound: 3,
-		}, nil)
-	s.repository.On("UpdateEpochClaimTransactionHash",
-		mock.Anything, mock.Anything, mock.Anything).Return(nil)
-	// Epoch 1 doesn't exist yet
-	s.repository.On("GetEpoch", mock.Anything, mock.Anything, uint64(1)).
-		Return(nil, nil)
-
-	// On-chain: only 4 inputs total (1 new instead of expected 2)
-	s.inputBox.On("GetNumberOfInputs",
-		mock.MatchedBy(func(opts *bind.CallOpts) bool {
-			return opts.BlockNumber.Uint64() < 150
-		}),
-		mock.Anything,
-	).Return(big.NewInt(3), nil)
-	s.inputBox.On("GetNumberOfInputs",
-		mock.MatchedBy(func(opts *bind.CallOpts) bool {
-			return opts.BlockNumber.Uint64() >= 150
-		}),
-		mock.Anything,
-	).Return(big.NewInt(4), nil)
-	s.inputBox.On("RetrieveInputs",
-		mock.MatchedBy(func(opts *bind.FilterOpts) bool {
-			return opts.Start == 150
-		}),
-		mock.Anything, mock.Anything,
-	).Return([]iinputbox.IInputBoxInputAdded{
-		makeInputEvent(app1Addr, 3, 150),
-	}, nil)
-
-	err := s.evmReader.processSealedEpochEvent(s.ctx, app, event)
-	s.Require().Error(err)
-	s.Require().ErrorIs(err, errInconclusiveEpochView)
-	s.Require().ErrorContains(err, "input count mismatch")
-	s.Require().ErrorContains(err, "expected 2")
-	s.Require().ErrorContains(err, "got 1")
-
-	// Epoch must NOT be stored
-	s.repository.AssertNumberOfCalls(s.T(), "CreateEpochsAndInputs", 0)
-	s.repository.AssertNumberOfCalls(s.T(), "UpdateEventLastCheckBlock", 0)
-
-	// A complete response to the same event can be committed on retry. No
-	// cursor was advanced past either missing input by the first attempt.
-	s.inputBox.Unset("GetNumberOfInputs")
-	s.inputBox.Unset("RetrieveInputs")
-	s.inputBox.On("GetNumberOfInputs", blockRange(0, 150), mock.Anything).Return(big.NewInt(3), nil)
-	s.inputBox.On("GetNumberOfInputs", blockFrom(150), mock.Anything).Return(big.NewInt(5), nil)
+	app.application.LastEpochCheckBlock = cursor
+	event := makeSealedEpochEvent(1, 3, 5, sealBlock, common.HexToAddress("0xAAAA"))
+	s.expectSealedTransition(cursor, event)
+	s.repository.On("GetEpoch", s.ctx, app1Addr.Hex(), uint64(0)).
+		Return(&Epoch{Index: 0, FirstBlock: 10, LastBlock: cursor, InputIndexUpperBound: 3}, nil)
+	s.inputBox.On("GetNumberOfInputs", blockRange(0, 150), app1Addr).Return(big.NewInt(3), nil)
+	s.inputBox.On("GetNumberOfInputs", blockFrom(150), app1Addr).Return(big.NewInt(4), nil)
 	s.inputBox.On("RetrieveInputs", inputLogBlock(150), mock.Anything, mock.Anything).
-		Return([]iinputbox.IInputBoxInputAdded{
-			makeInputEvent(app1Addr, 3, 150), makeInputEvent(app1Addr, 4, 150),
-		}, nil).Once()
-	s.repository.On("CreateEpochsAndInputs", mock.Anything, app1Addr.Hex(), mock.Anything, sealBlock-1).
+		Return([]iinputbox.IInputBoxInputAdded{makeInputEvent(app1Addr, 3, 150)}, nil).Once()
+
+	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, sealBlock)
+	s.Require().ErrorIs(err, errInconclusiveEpochView)
+	s.Require().ErrorContains(err, "incomplete inputs for sealed blocks 100 through 200")
+	s.Equal(cursor, app.application.LastEpochCheckBlock)
+	s.repository.AssertNumberOfCalls(s.T(), "StoreSealedEpochs", 0)
+
+	s.inputBox.Unset("GetNumberOfInputs")
+	s.inputBox.On("GetNumberOfInputs", blockRange(0, 150), app1Addr).Return(big.NewInt(3), nil)
+	s.inputBox.On("GetNumberOfInputs", blockFrom(150), app1Addr).Return(big.NewInt(5), nil)
+	s.inputBox.On("RetrieveInputs", inputLogBlock(150), mock.Anything, mock.Anything).
+		Return([]iinputbox.IInputBoxInputAdded{makeInputEvent(app1Addr, 3, 150), makeInputEvent(app1Addr, 4, 150)}, nil).Once()
+	s.repository.On("StoreSealedEpochs", s.ctx, app.application.ID, cursor, sealBlock, mock.Anything).
 		Run(func(args mock.Arguments) {
-			epochs := args.Get(2).(map[*Epoch][]*Input)
-			s.Require().Len(epochs, 1)
-			for epoch, inputs := range epochs {
-				s.Require().Equal(uint64(1), epoch.Index)
-				s.Require().Equal(EpochStatus_Closed, epoch.Status)
-				s.Require().Len(inputs, 2)
-			}
+			seals := args.Get(4).([]repository.SealedEpoch)
+			s.Require().Len(seals, 1)
+			s.EqualValues(1, seals[0].Epoch.Index)
+			s.Equal(EpochStatus_Closed, seals[0].Epoch.Status)
+			s.Require().Len(seals[0].Inputs, 2)
 		}).Return(nil).Once()
-	s.Require().NoError(s.evmReader.processSealedEpochEvent(s.ctx, app, event))
-	s.repository.AssertNumberOfCalls(s.T(), "CreateEpochsAndInputs", 1)
-	s.repository.AssertNumberOfCalls(s.T(), "UpdateEventLastCheckBlock", 0)
+	s.Require().NoError(s.evmReader.processApplicationSealedEpochs(s.ctx, app, sealBlock))
+	s.Equal(sealBlock, app.application.LastEpochCheckBlock)
+	s.repository.AssertExpectations(s.T())
 }
 
-// --- Priority 3: Existing epoch FirstBlock mismatch → error ---
-// When a sealed epoch already exists in the DB with a different FirstBlock
-// than what the previous epoch's LastBlock implies, processSealedEpochEvent
-// must return a data mismatch error.
+// A stored FirstBlock mismatch rejects the atomic seal and reports a corrupt application.
 func (s *SealedEpochsSuite) TestSealedEpochFirstBlockMismatchReturnsError() {
-	tournamentAddr := common.HexToAddress("0xBBBB")
-
+	const (
+		cursor    uint64 = 100
+		sealBlock uint64 = 200
+	)
 	app := newDaveAppContracts(s.inputBox, s.dave)
-	app.application.IInputBoxAddress = inputBoxAddr
-
-	// Epoch 1 sealed. Previous epoch (0) has LastBlock=100 → firstBlock should be 100.
-	event := &idaveconsensus.IDaveConsensusEpochSealed{
-		EpochNumber:          big.NewInt(1),
-		InputIndexLowerBound: big.NewInt(3),
-		InputIndexUpperBound: big.NewInt(3), // no inputs
-		Tournament:           tournamentAddr,
-		Raw:                  types.Log{BlockNumber: 200},
-	}
-
-	// Previous epoch
-	s.repository.On("GetEpoch", mock.Anything, mock.Anything, uint64(0)).
-		Return(&Epoch{
-			Index: 0, FirstBlock: 10, LastBlock: 100,
-			InputIndexLowerBound: 0, InputIndexUpperBound: 3,
-		}, nil)
-	s.repository.On("UpdateEpochClaimTransactionHash",
-		mock.Anything, mock.Anything, mock.Anything).Return(nil)
-
-	// Existing epoch 1 has WRONG FirstBlock (50 instead of 100)
-	s.repository.On("GetEpoch", mock.Anything, mock.Anything, uint64(1)).
-		Return(&Epoch{
-			Index:                1,
-			FirstBlock:           50, // should be 100 (prevEpoch.LastBlock)
-			InputIndexLowerBound: 3,
-		}, nil)
-
-	err := s.evmReader.processSealedEpochEvent(s.ctx, app, event)
-	s.Require().Error(err)
-	s.Require().ErrorContains(err, "data mismatch")
-
-	s.repository.AssertNumberOfCalls(s.T(), "CreateEpochsAndInputs", 0)
+	app.application.LastEpochCheckBlock = cursor
+	app.application.Status = ApplicationStatus_OK
+	app.application.Enabled = true
+	event := makeSealedEpochEvent(1, 3, 3, sealBlock, common.HexToAddress("0xBBBB"))
+	s.expectSealedTransition(cursor, event)
+	s.repository.On("GetEpoch", s.ctx, app1Addr.Hex(), uint64(0)).
+		Return(&Epoch{Index: 0, LastBlock: cursor, InputIndexUpperBound: 3}, nil).Once()
+	s.repository.On("StoreSealedEpochs", s.ctx, app.application.ID, cursor, sealBlock, mock.Anything).
+		Run(func(args mock.Arguments) {
+			seals := args.Get(4).([]repository.SealedEpoch)
+			s.Require().Len(seals, 1)
+			s.Equal(cursor, seals[0].Epoch.FirstBlock)
+		}).Return(repository.ErrEpochEvidenceConflict).Once()
+	s.repository.On("GetApplication", s.ctx, app1Addr.Hex()).Return(app.application, nil).Once()
+	s.repository.On("UpdateApplicationStatus", s.ctx, app.application.ID, ApplicationStatus_Corrupted, mock.Anything).
+		Return(nil).Once()
+	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, sealBlock)
+	s.Require().ErrorIs(err, errApplicationStatusReported)
+	s.Equal(cursor, app.application.LastEpochCheckBlock)
+	s.Equal(ApplicationStatus_Corrupted, app.application.Status)
+	s.repository.AssertExpectations(s.T())
 }
 
 // --- Priority 4: GetLastNonOpenEpoch nil → app set corrupted ---
@@ -231,39 +170,20 @@ func (s *SealedEpochsSuite) TestOpenEpochWithNoNonOpenEpochSetsCorrupted() {
 	s.repository.AssertNumberOfCalls(s.T(), "CreateEpochsAndInputs", 0)
 }
 
-// --- Priority 5: Epoch 0 with IInputBoxBlock=0 → error ---
-// When processing sealed epoch 0 for an app without a configured InputBox
-// block number, processSealedEpochEvent must return an error immediately.
-func (s *SealedEpochsSuite) TestSealedEpoch0WithNoInputBoxBlockReturnsError() {
-	tournamentAddr := common.HexToAddress("0xCCCC")
-
-	app := appContracts{
-		application: &Application{
-			ID:                  1,
-			Name:                daveTestApplicationName,
-			IApplicationAddress: app1Addr,
-			IInputBoxAddress:    inputBoxAddr,
-			IInputBoxBlock:      0, // misconfigured
-		},
-		inputSource:   s.inputBox,
-		daveConsensus: s.dave,
-	}
-
-	event := &idaveconsensus.IDaveConsensusEpochSealed{
-		EpochNumber:          big.NewInt(0),
-		InputIndexLowerBound: big.NewInt(0),
-		InputIndexUpperBound: big.NewInt(0),
-		Tournament:           tournamentAddr,
-		Raw:                  types.Log{BlockNumber: 100},
-	}
-
-	err := s.evmReader.processSealedEpochEvent(s.ctx, app, event)
-	s.Require().Error(err)
-	s.Require().ErrorContains(err, "no InputBox block number defined")
-
-	// No DB operations should occur
-	s.repository.AssertNumberOfCalls(s.T(), "CreateEpochsAndInputs", 0)
-	s.repository.AssertNumberOfCalls(s.T(), "GetEpoch", 0)
+// No input of epoch 0 can be older than the InputBox. A registered InputBox
+// block after the block of the initial seal is inconsistent: the reader stores
+// nothing and retries from the saved cursor.
+func (s *SealedEpochsSuite) TestSealedEpoch0BeforeInputBoxBlockReturnsError() {
+	app := newDaveAppContracts(s.inputBox, s.dave)
+	app.application.IInputBoxBlock = 101
+	event := makeSealedEpochEvent(0, 0, 0, 100, common.HexToAddress("0xCCCC"))
+	s.dave.On("GetDeploymentBlockNumber", blockRange(100, 101)).Return(big.NewInt(100), nil).Once()
+	expectApplicationDeployment(&app, 100, 100)
+	s.expectSealedTransition(0, event)
+	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, 100)
+	s.Require().ErrorIs(err, errInconclusiveEpochView)
+	s.Require().ErrorContains(err, "inconsistent input bounds")
+	s.repository.AssertNumberOfCalls(s.T(), "StoreSealedEpochs", 0)
 }
 
 // --- Priority 6: UpdateOutputsExecution error → checkpoint not advanced ---
@@ -561,56 +481,29 @@ func (s *EvmReaderSuite) TestEpochLengthZeroSetsAppCorrupted() {
 	repo.AssertNumberOfCalls(s.T(), "UpdateEventLastCheckBlock", 0)
 }
 
-// --- Sealed epoch CreateEpochsAndInputs failure prevents checkpoint advance ---
-// When CreateEpochsAndInputs fails inside processSealedEpochEvent, the error
-// must propagate through processEpochTransition and FindTransitions, causing
-// processApplicationSealedEpochs to return before calling UpdateEventLastCheckBlock.
+// A failing batch leaves both the seal cursor and its empty tail unpublished.
 func (s *SealedEpochsSuite) TestSealedEpochDBFailurePreventsCheckpointAdvance() {
 	const (
 		sealBlock       uint64 = 100
 		mostRecentBlock uint64 = 200
 	)
-	tournamentAddr := common.HexToAddress("0xEEEE")
-
 	app := newDaveAppContracts(s.inputBox, s.dave)
-	app.application.IInputBoxAddress = inputBoxAddr
 	app.application.IInputBoxBlock = 10
-	app.application.LastEpochCheckBlock = 50
-
-	// Oracle: before sealBlock → -1, from sealBlock → 0
-	s.dave.On("GetCurrentSealedEpoch",
-		mock.MatchedBy(func(opts *bind.CallOpts) bool {
-			return opts.BlockNumber.Int64() < int64(sealBlock)
-		}),
-	).Return(makeSealedEpochResult(-1, 0, 0, common.Address{}), nil)
-	s.dave.On("GetCurrentSealedEpoch",
-		mock.MatchedBy(func(opts *bind.CallOpts) bool {
-			return opts.BlockNumber.Uint64() >= sealBlock
-		}),
-	).Return(makeSealedEpochResult(0, 0, 0, tournamentAddr), nil)
-
-	// RetrieveSealedEpochs at transition block
-	s.dave.On("RetrieveSealedEpochs",
-		mock.MatchedBy(func(opts *bind.FilterOpts) bool { return opts.Start == sealBlock }),
-	).Return([]*idaveconsensus.IDaveConsensusEpochSealed{
-		makeSealedEpochEvent(0, 0, 0, sealBlock, tournamentAddr),
-	}, nil)
-
-	// Epoch 0 doesn't exist
-	s.repository.On("GetEpoch", mock.Anything, mock.Anything, uint64(0)).
-		Return(nil, nil)
-
-	// CreateEpochsAndInputs FAILS
-	s.repository.On("CreateEpochsAndInputs",
-		mock.Anything, mock.Anything, mock.Anything, mock.Anything,
-	).Return(errors.New("database connection lost"))
+	tournament := common.HexToAddress("0xEEEE")
+	event := makeSealedEpochEvent(0, 0, 0, sealBlock, tournament)
+	s.dave.On("GetDeploymentBlockNumber", blockRange(mostRecentBlock, mostRecentBlock+1)).
+		Return(big.NewInt(int64(sealBlock)), nil).Once()
+	expectApplicationDeployment(&app, mostRecentBlock, sealBlock)
+	s.dave.On("GetCurrentSealedEpoch", blockRange(sealBlock, mostRecentBlock+1)).
+		Return(makeSealedEpochResult(0, 0, 0, tournament), nil)
+	s.dave.On("RetrieveSealedEpochs", inputLogBlock(sealBlock)).
+		Return([]*idaveconsensus.IDaveConsensusEpochSealed{event}, nil).Once()
+	s.repository.On("StoreSealedEpochs", s.ctx, app.application.ID, uint64(0), sealBlock, mock.Anything).
+		Return(errors.New("database connection lost")).Once()
 
 	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, mostRecentBlock)
-	s.Require().Error(err)
 	s.Require().ErrorContains(err, "database connection lost")
-
-	// CreateEpochsAndInputs was attempted
-	s.repository.AssertNumberOfCalls(s.T(), "CreateEpochsAndInputs", 1)
-	// Checkpoint must NOT be advanced (error prevented reaching UpdateEventLastCheckBlock)
+	s.Zero(app.application.LastEpochCheckBlock)
+	s.repository.AssertNumberOfCalls(s.T(), "StoreSealedEpochs", 1)
 	s.repository.AssertNumberOfCalls(s.T(), "UpdateEventLastCheckBlock", 0)
 }

@@ -41,6 +41,10 @@ type InputScanContracts struct {
 	InputBoxBlock      uint64
 	Application        DeploymentBlockCaller
 	ApplicationAddress common.Address
+	// DaveConsensus is the consensus of a PRT application, and nil for the
+	// other consensus types.
+	DaveConsensus        DeploymentBlockCaller
+	DaveConsensusAddress common.Address
 }
 
 // InputScanStart is the first block of the input scan of an application, with
@@ -50,6 +54,9 @@ type InputScanStart struct {
 	InputBoxBlock    uint64
 	Application      common.Address
 	ApplicationBlock uint64
+	// DaveConsensusBlock is the deployment block of the consensus of a PRT
+	// application, and zero for the other consensus types.
+	DaveConsensusBlock uint64
 	// InputsBefore is the input count of the application at Block() - 1. It is
 	// zero, and not read, when Block() is the InputBox deployment block: no
 	// input is older than the InputBox.
@@ -60,17 +67,30 @@ type InputScanStart struct {
 // for an address that has no code, so no input of the application is older
 // than its deployment block or older than the InputBox. A positive
 // InputsBefore shows that this premise is false for the application.
+//
+// For a PRT application the scan starts with epoch 0. The DaveConsensus
+// constructor seals epoch 0 with each input that the application has at that
+// time, and the application can be deployed before or after its consensus.
+// Thus epoch 0 starts at the earlier of the two deployment blocks.
 func (s InputScanStart) Block() uint64 {
-	return max(s.InputBoxBlock, s.ApplicationBlock)
+	first := s.ApplicationBlock
+	if s.DaveConsensusBlock != 0 {
+		first = min(first, s.DaveConsensusBlock)
+	}
+	return max(s.InputBoxBlock, first)
 }
 
 // Refusal describes an application with inputs before its scan start, in the
 // words that the node and the CLI use.
 func (s InputScanStart) Refusal() string {
+	consensus := ""
+	if s.DaveConsensusBlock != 0 {
+		consensus = fmt.Sprintf(", consensus deployment block %d", s.DaveConsensusBlock)
+	}
 	return fmt.Sprintf("unsupported application, %s: InputBox %s holds %d inputs of application %s before block %d, "+
-		"the first block of the input scan (InputBox deployment block %d, application deployment block %d)",
+		"the first block of the input scan (InputBox deployment block %d, application deployment block %d%s)",
 		InputsBeforeScanStartCause, s.InputBox, s.InputsBefore, s.Application, s.Block(),
-		s.InputBoxBlock, s.ApplicationBlock)
+		s.InputBoxBlock, s.ApplicationBlock, consensus)
 }
 
 // ReadInputScanStart reads, in the view at block, the first block of the input
@@ -94,6 +114,12 @@ func ReadInputScanStart(ctx context.Context, block uint64, c InputScanContracts)
 		InputBoxBlock:    c.InputBoxBlock,
 		Application:      c.ApplicationAddress,
 		ApplicationBlock: applicationBlock,
+	}
+	if c.DaveConsensus != nil {
+		start.DaveConsensusBlock, err = ReadDeploymentBlock(ctx, c.DaveConsensus, block)
+		if err != nil {
+			return InputScanStart{}, fmt.Errorf("consensus %s: %w", c.DaveConsensusAddress, err)
+		}
 	}
 	if start.Block() == start.InputBoxBlock {
 		return start, nil

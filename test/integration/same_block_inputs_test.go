@@ -376,11 +376,10 @@ func (s *SameBlockInputsSuite) TestInputsBeforeAndAfterEpochSealedSameBlock() {
 	waitForTournamentWinner(s.ctx, s.T(), r, s.client, s.appName, 0)
 
 	stagedCtx, stagedCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	stagedEpoch, err := waitForEpochStatus(
-		stagedCtx, s.T(), s.appName, 0, model.EpochStatus_ClaimStaged)
+	stagedEpoch, stageBlock, err := waitForPRTStage(stagedCtx, s.appName, 0, consensus)
 	stagedCancel()
 	r.NoError(err, "wait for epoch 0 tournament result to be staged")
-	r.NotNil(stagedEpoch.StagedAtBlock, "staged PRT epoch must record the staging block")
+	r.Nil(stagedEpoch.StagedAtBlock, "PRT stage is observed on chain in phase 1")
 
 	// Stop the node before entering the acceptance window. Otherwise, the PRT
 	// service can submit its own valid acceptance while this test assembles the
@@ -410,7 +409,7 @@ func (s *SameBlockInputsSuite) TestInputsBeforeAndAfterEpochSealedSameBlock() {
 	// creates the first block in which acceptance is valid.
 	currentBlock, err := s.client.BlockNumber(s.ctx)
 	r.NoError(err, "read block before PRT acceptance batch")
-	acceptanceBlock := *stagedEpoch.StagedAtBlock + claimStagingPeriod
+	acceptanceBlock := stageBlock + claimStagingPeriod
 	r.Less(currentBlock, acceptanceBlock,
 		"epoch must remain staged before the claim staging period ends")
 	if currentBlock+1 < acceptanceBlock {
@@ -465,8 +464,7 @@ func (s *SameBlockInputsSuite) TestInputsBeforeAndAfterEpochSealedSameBlock() {
 	nodeNeedsRestart = false
 	acceptedEpoch := waitForPrtEpochAcceptedAndBondRecovered(
 		s.ctx, s.T(), r, s.client, s.appName, 0, tournament.Address)
-	r.Equal(stagedEpoch.StagedAtBlock, acceptedEpoch.StagedAtBlock,
-		"acceptance must retain the previously observed staging block")
+	r.Nil(acceptedEpoch.StagedAtBlock)
 
 	// The pre-seal input belongs to the just-sealed epoch 1; the post-seal input
 	// belongs to the new open epoch 2.
