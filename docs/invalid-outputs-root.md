@@ -192,8 +192,8 @@ here refer to stored local epochs. Their independent observer can also compare c
 these signals do not add IOR classification for such claims. Quorum's existing INFO for a matching foreign vote includes
 `invalid_outputs_root` and the epoch index. A foreign vote alone does not mean the claim is staged.
 
-For retained IOR epochs in `CLAIM_COMPUTED`, `CLAIM_SUBMITTED` and `CLAIM_STAGED`, the Authority/Quorum
-observer reads the local claim first. It preserves normal event evidence, transaction hashes and comparisons
+For retained IOR epochs, the Authority and Quorum observer checks the stored
+local result and stage evidence. Only Quorum uses `CLAIM_SUBMITTED`. It preserves normal event evidence, transaction hashes and comparisons
 with other claim keys. A point read can confirm acceptance but cannot identify its transaction; only an
 observed event supplies that transaction hash. With `finalized`, it keeps complete scan progress in memory.
 Repeated visits at the same checked head do not rescan that history. Under `safe` and `latest`, each visit scans from the epoch
@@ -224,7 +224,7 @@ not add rollback of stored provisional results or prove that every read in one v
 
 Two shared helpers also apply to healthy epochs. Stage audit reads only the block supplied by the claim's
 staging clock: the contract stores that block and emits the stage event there. Point reconciliation rejects
-an invalid or future staging block and uses the applicable writer for `CLAIM_SUBMITTED` to `CLAIM_STAGED`.
+an invalid or future staging block before refreshing the saved stage evidence.
 Each accepted-event scan checks the canonical hash of its observation block after the scan. This also adds
 a read for healthy epochs. If the reference changes, the observer retries on a later visit.
 
@@ -233,8 +233,8 @@ When the database records a foreclosure, the PRT observer reads `isForeclosed()`
 uses, at the hash of
 the selected block. If the result is true, the end record gives `observation_source=application_state` and
 the observation block and hash. If the call returns false or fails while the block remains valid, the deadline
-continues with `foreclosure_unconfirmed=true`. The epoch keeps its local status, which can be `CLAIM_COMPUTED`
-or `CLAIM_STAGED`. Other PRT result signals follow the existing health, deployment and prefix gates.
+continues with `foreclosure_unconfirmed=true`. In Dave the local status can stay at `CLAIM_COMPUTED` while the
+stage is visible on chain. Other Dave result signals follow their health, deployment and observation gates.
 
 The Validator reports stored stage evidence with its startup verdict. The settlement observers report
 active deadlines. At restart, the Validator reports a stored IOR with `epoch_status=CLAIM_ACCEPTED`
