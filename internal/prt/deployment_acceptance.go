@@ -9,6 +9,7 @@ import (
 	"math/big"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/ethereum/go-ethereum/common"
@@ -20,31 +21,29 @@ import (
 func (s *Service) readEpochAcceptance(ctx context.Context, app *model.Application, epoch *model.Epoch,
 	consensus DaveConsensusAdapter, observedBlock uint64,
 ) (*idaveconsensus.IDaveConsensusEpochSealed, error) {
-	if epoch.ClaimTransactionHash == nil {
+	if epoch.AcceptedAtBlock == nil || epoch.AcceptedTransactionHash == nil || *epoch.AcceptedAtBlock > observedBlock {
 		return nil, nil
 	}
-	receipt, err := s.client.TransactionReceipt(ctx, *epoch.ClaimTransactionHash)
+	receipt, err := s.client.TransactionReceipt(ctx, *epoch.AcceptedTransactionHash)
 	if err != nil {
 		s.logErrorUnlessShutdown(ctx, "failed to fetch transaction receipt for epoch", err, "application", app.Name,
-			"epoch", epoch.Index, "tx", epoch.ClaimTransactionHash)
+			"epoch", epoch.Index, "tx", epoch.AcceptedTransactionHash)
 		return nil, err
 	}
 	if receipt == nil {
 		return nil, fmt.Errorf("epoch %d: acceptance transaction receipt is nil", epoch.Index)
 	}
-	if receipt.TxHash != *epoch.ClaimTransactionHash {
+	if receipt.TxHash != *epoch.AcceptedTransactionHash {
 		return nil, fmt.Errorf("epoch %d: acceptance receipt transaction hash %s differs from observed hash %s",
-			epoch.Index, receipt.TxHash, epoch.ClaimTransactionHash)
+			epoch.Index, receipt.TxHash, epoch.AcceptedTransactionHash)
 	}
 	receiptBlock, err := checkedUint64(receipt.BlockNumber, "acceptance receipt block")
 	if err != nil {
 		return nil, fmt.Errorf("epoch %d: %w", epoch.Index, err)
 	}
 	if receiptBlock > observedBlock {
-		s.Logger.Debug("Acceptance transaction is newer than the published tournament window",
-			"application", app.Name, "epoch", epoch.Index, "tx", epoch.ClaimTransactionHash,
-			"receipt_block", receiptBlock, "snapshot_block", observedBlock)
-		return nil, nil
+		return nil, fmt.Errorf("%w: epoch %d accept receipt block %d is above observation block %d",
+			txsender.ErrInconclusive, epoch.Index, receiptBlock, observedBlock)
 	}
 	if err := s.validateAcceptanceReceipt(ctx, receipt); err != nil {
 		return nil, fmt.Errorf("epoch %d: %w", epoch.Index, err)
@@ -54,13 +53,17 @@ func (s *Service) readEpochAcceptance(ctx context.Context, app *model.Applicatio
 	}
 	expectedEpoch := new(big.Int).Add(new(big.Int).SetUint64(epoch.Index), common.Big1)
 	for _, log := range receipt.Logs {
-		if log == nil || log.Address != app.IConsensusAddress || log.TxHash != *epoch.ClaimTransactionHash ||
+		if log == nil || log.Address != app.IConsensusAddress || log.TxHash != *epoch.AcceptedTransactionHash ||
 			log.BlockNumber != receiptBlock || log.BlockHash != receipt.BlockHash || log.Removed {
 			continue
 		}
 		event, parseErr := consensus.ParseEpochSealed(*log)
 		if parseErr != nil || event == nil || event.EpochNumber == nil || event.EpochNumber.Cmp(expectedEpoch) != 0 {
 			continue
+		}
+		if receiptBlock != *epoch.AcceptedAtBlock {
+			return nil, fmt.Errorf("%w: epoch %d accept receipt block %d differs from observed block %d",
+				repository.ErrEpochEvidenceConflict, epoch.Index, receiptBlock, *epoch.AcceptedAtBlock)
 		}
 		return event, nil
 	}

@@ -20,13 +20,6 @@ func cloneDeploymentRow(row model.DeploymentAdmissionState) model.DeploymentAdmi
 	return row
 }
 
-func (m *prtRepositoryMock) ForecloseDeploymentEpoch(ctx context.Context, request repository.DeploymentDrainRequest) error {
-	if m.deploymentDrain != nil {
-		return m.deploymentDrain(ctx, request)
-	}
-	return m.Called(ctx, request).Error(0)
-}
-
 func (m *prtRepositoryMock) GetDeploymentAdmissionState(ctx context.Context,
 	identity repository.DeploymentIdentity,
 ) (*model.DeploymentAdmissionState, error) {

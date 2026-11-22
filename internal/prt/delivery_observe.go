@@ -145,7 +145,7 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 			return nil
 		}
 	}
-	clocks := s.observeProtection(ctx, app, epochs, consensus, facts, errors.Join(epochErr, err))
+	clocks, sealed, sealErr := s.observeProtection(ctx, app, epochs, consensus, facts, errors.Join(epochErr, err))
 	var deployment deploymentSnapshot
 	if err == nil {
 		deployment, deploymentErr = s.observeDeployment(ctx, app, consensus, facts)
@@ -165,42 +165,34 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	if epochErr != nil || err != nil {
 		return errors.Join(epochErr, err)
 	}
-	var view *daveConsensusSnapshot
-	var eligibilityErr error
-	if completionStatusAllowed(app.Status) && !app.IsForeclosed() {
-		for _, epoch := range epochs {
-			if !pendingTournamentResult(epoch) || epoch.LastBlock > facts.Number {
-				continue
+	var admission *repository.DeploymentAssessment
+	identityMismatch := false
+	if deploymentErr == nil && deployment.Alpha6Shape && deploymentAllowsVerdict(state) &&
+		app.Status != model.ApplicationStatus_Corrupted && app.Status != model.ApplicationStatus_Failed {
+		if sealErr == nil && sealed != nil {
+			sealErr = s.validateObservationBlock(ctx, facts)
+			if errors.Is(sealErr, txsender.ErrFinality) {
+				return sealErr
 			}
-			eligible, readErr := s.observerCompletionEpoch(ctx, app, epoch)
-			if readErr != nil {
-				eligibilityErr = errors.Join(eligibilityErr, readErr)
-				continue
-			}
-			if eligible == nil {
-				continue
-			}
-			snapshot, readErr := readDaveConsensusSnapshot(withLiveBlock(ctx, facts.Number, facts.Hash), consensus, facts.Number)
-			if errors.Is(readErr, bind.ErrNoCode) && app.Status == model.ApplicationStatus_OK {
-				return nil
-			}
-			if readErr != nil {
-				s.recordTournamentObservationFailure(ctx, app, facts.Number, facts.Number, readErr)
-				readErr = fmt.Errorf("application %s (%s), consensus snapshot block %d hash %s: %w",
-					app.Name, app.IApplicationAddress, facts.Number, facts.Hash, readErr)
-				if app.Status == model.ApplicationStatus_OK {
-					return readErr
+		}
+		if sealErr == nil && sealed != nil {
+			for _, epoch := range epochs {
+				if epoch.Index == sealed.EpochNumber && epoch.LastBlock <= facts.Number &&
+					!matchesCurrentSeal(epoch, *sealed) {
+					identityMismatch = true
+					sealErr = s.setApplicationCorrupted(ctx, app,
+						"epoch %d has inconsistent Dave root identity or input bounds", epoch.Index)
+					break
 				}
-				eligibilityErr = errors.Join(eligibilityErr, readErr)
-				break
 			}
-			view = &snapshot
-			break
+		}
+		if sealErr == nil && sealed != nil {
+			admission = &repository.DeploymentAssessment{Identity: deploymentIdentity(app), ResetGeneration: generation}
 		}
 	}
-	observeErr := eligibilityErr
+	var observeErr error
 	if deployment.Alpha6Shape && storedErr == nil {
-		observeErr = errors.Join(observeErr, s.observeStoredTournaments(ctx, app, epochs, consensus, facts, stored))
+		observeErr = s.observeStoredTournaments(ctx, app, epochs, consensus, facts, stored, admission)
 		// The rival report reads stored rows and writes nothing. It also runs
 		// while the application is FAILED (STAT-6 has no exception for FAILED).
 		if canCompare || app.Status == model.ApplicationStatus_Failed && deploymentAllowsVerdict(state) {
@@ -210,64 +202,35 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	if ctx.Err() != nil {
 		return errors.Join(observeErr, ctx.Err())
 	}
-	if app.Status == model.ApplicationStatus_Failed && deploymentErr == nil && deploymentAllowsVerdict(state) {
+	if deploymentErr != nil || !deploymentAllowsVerdict(state) {
+		return observeErr
+	}
+	viewErr := errors.Join(observeErr, sealErr)
+	if invalidObservation(viewErr) {
+		return viewErr
+	}
+	if app.Status == model.ApplicationStatus_Failed {
 		return errors.Join(observeErr, s.observeFailedStage(ctx, app, epochs, consensus, facts))
 	}
-	if app.Status == model.ApplicationStatus_Diverged && app.MachineStop != nil && deploymentErr == nil &&
-		deploymentAllowsVerdict(state) {
-		return errors.Join(observeErr, s.observeDivergedStopResult(ctx, app, epochs, consensus, facts))
-	}
-	// Existing committed roots remain independently usable even if another root
-	// failed. Reconciliation uses each owning root's durable endpoint below.
-	if eligibilityErr != nil || !completionStatusAllowed(app.Status) {
-		return observeErr
+	if app.Status == model.ApplicationStatus_Corrupted || identityMismatch {
+		return errors.Join(observeErr, sealErr)
 	}
 	if app.IsForeclosed() {
-		return errors.Join(observeErr, s.drainForeclosedClaims(ctx, app, epochs, consensus, facts.Number))
+		observeErr = errors.Join(observeErr, s.markForeclosedEpochs(ctx, app, facts.Number, generation))
 	}
-	deferred, reconcileErr := s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, facts.Number,
-		&currentDaveObservation{snapshot: view, block: facts})
-	if reconcileErr != nil || deferred || len(epochs) == 0 {
-		return errors.Join(observeErr, reconcileErr)
-	}
-	hasCurrentRoot := false
-	for _, epoch := range epochs {
-		if !pendingTournamentResult(epoch) || epoch.TournamentAddress == nil {
-			continue
-		}
-		root, loadErr := s.repository.GetTournament(ctx, app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex())
-		if loadErr != nil {
-			return errors.Join(observeErr, loadErr)
-		}
-		if s.rootObservationCovers(root, facts.Number) {
-			hasCurrentRoot = true
-			break
+	reconcileErr := s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, facts.Number, admission != nil)
+	wait, waiting := errors.AsType[*epochAdmissionWait](reconcileErr)
+	if waiting && ctx.Err() == nil {
+		if s.protectionNoticeDue(app.ID, protectionNoticeKey{kind: protectionEpochAdmission}, protectionNoticeIdentity{}) {
+			s.Logger.Warn("PRT observation waits for deployment admission", "writer", wait.writer,
+				stageApplicationField, app.Name, "epoch_index", wait.epoch, observationBlockField, facts.Number)
 		}
 	}
-	if !hasCurrentRoot {
-		return observeErr
+	if admission == nil || waiting || invalidObservation(reconcileErr) {
+		return errors.Join(observeErr, sealErr, reconcileErr)
 	}
-	if view == nil {
-		return observeErr
-	}
-	epoch, err := s.repository.GetEpoch(ctx, app.IApplicationAddress.Hex(), view.sealed.EpochNumber)
-	if err != nil {
-		return errors.Join(observeErr, err)
-	}
-	if pendingTournamentResult(epoch) && (epoch.StagedAtBlock == nil || *epoch.StagedAtBlock <= facts.Number) {
-		epoch, err = s.observerCompletionEpoch(ctx, app, epoch)
-		if err != nil || epoch == nil {
-			return errors.Join(observeErr, err)
-		}
-		root, readErr := s.repository.GetTournament(ctx, app.IApplicationAddress.Hex(), view.sealed.Tournament.Hex())
-		if readErr != nil {
-			return errors.Join(observeErr, readErr)
-		}
-		if s.rootObservationCovers(root, facts.Number) {
-			err = s.recordTournamentResult(ctx, app, epoch, *view, facts)
-		}
-	}
-	return errors.Join(observeErr, err)
+	return errors.Join(observeErr, reconcileErr, s.observeCurrentStage(ctx, app, epochs, consensus, facts))
+
 }
 
 // loadObservedTournaments reports durable failures independently of live
@@ -285,7 +248,7 @@ func (s *Service) loadObservedTournaments(ctx context.Context, app *model.Applic
 
 func (s *Service) observeStoredTournaments(
 	ctx context.Context, app *model.Application, epochs []*model.Epoch, consensus DaveConsensusAdapter, facts txsender.BlockRef,
-	stored []*model.Tournament,
+	stored []*model.Tournament, admission *repository.DeploymentAssessment,
 ) error {
 	known := make(map[common.Address]bool, len(stored))
 	var targets []*model.Tournament
@@ -350,7 +313,15 @@ func (s *Service) observeStoredTournaments(
 			// Revalidate after all reads and before publishing this complete unit.
 			readErr = s.validateObservationBlock(ctx, facts)
 			if readErr == nil {
+				root := batches[0].Tournament
+				if root.Level == uint64(RootLevel) && root.Snapshot.FinalStateHash != nil {
+					batches[0].RootResultAdmission = admission
+				}
 				readErr = s.repository.StoreTournamentInterval(ctx, app.ID, expected, batches)
+				if errors.Is(readErr, repository.ErrEpochEvidenceConflict) {
+					readErr = s.setApplicationCorrupted(ctx, app,
+						"root %s result conflicts with epoch evidence: %v", target.Address, readErr)
+				}
 				if readErr == nil {
 					app.LastTournamentCheckBlock = max(app.LastTournamentCheckBlock, facts.Number)
 					s.logCompletedRootObservation(app, batches, facts.Number)
@@ -386,6 +357,11 @@ func tournamentObservationStart(tournament *model.Tournament) uint64 {
 	return max(tournament.StartInstant, tournament.Snapshot.AsOfBlock+1)
 }
 
+// An invalidated view cannot authorize another observation write.
+func invalidObservation(err error) bool {
+	return txsender.HardFailure(err) || errors.Is(err, txsender.ErrNonCanonical) || errors.Is(err, txsender.ErrStale)
+}
+
 func (s *Service) validateObservationBlock(ctx context.Context, facts txsender.BlockRef) error {
 	header, err := s.client.HeaderByNumber(ctx, new(big.Int).SetUint64(facts.Number))
 	if err != nil {
@@ -408,34 +384,6 @@ func (s *Service) validateObservationBlock(ctx context.Context, facts txsender.B
 
 func completionStatusAllowed(status model.ApplicationStatus) bool {
 	return status == model.ApplicationStatus_OK || status.IsExecutionTerminal()
-}
-
-// Healthy observation retains its existing reconciliation path. Continuing it
-// after an execution stop requires positive local evidence for the healthy prefix or a stopped epoch.
-// Tournament interval observation itself remains independent of that gate.
-func (s *Service) observerCompletionEpoch(ctx context.Context, app *model.Application, epoch *model.Epoch) (*model.Epoch, error) {
-	if !completionStatusAllowed(app.Status) {
-		return nil, txsender.ErrIneligible
-	}
-	if app.Status == model.ApplicationStatus_OK {
-		return epoch, nil
-	}
-	state, err := s.repository.GetEpochCompletionState(ctx, app.IApplicationAddress.Hex(), epoch.Index)
-	if err != nil {
-		return nil, err
-	}
-	if state == nil || state.Application == nil || state.Application.ID != app.ID || !state.Application.Enabled ||
-		!completionStatusAllowed(state.Application.Status) {
-		return nil, txsender.ErrIneligible
-	}
-	allowed, err := state.AllowsEpochComputation()
-	if err != nil {
-		return nil, fmt.Errorf("%w: application %s epoch %d: %w", txsender.ErrInconclusive, app.Name, epoch.Index, err)
-	}
-	if !allowed {
-		return nil, nil
-	}
-	return state.Epoch, nil
 }
 
 // logCompletedRootObservation runs only for newly committed observation units.

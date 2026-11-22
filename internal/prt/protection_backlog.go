@@ -17,14 +17,13 @@ func protectionLocallyReady(epoch *model.Epoch) bool {
 		epoch.CalculatedOutputsRoot == nil {
 		return false
 	}
-	if epoch.Status == model.EpochStatus_ClaimStaged {
+	if epoch.SubmittedAtBlock != nil {
 		return true
 	}
 	if epoch.Status != model.EpochStatus_ClaimComputed {
 		return false
 	}
-	_, err := epoch.StateProof()
-	return err == nil
+	return epoch.HasCompleteStateProof()
 }
 
 func pendingExecutionInputs(lower, upper, processed uint64) (uint64, error) {

@@ -46,7 +46,7 @@ func prtIORRecords(t *testing.T, logs *bytes.Buffer, condition string) []map[str
 	return records
 }
 
-func TestIORStageObservationPersistsAndReconstructsDiagnostic(t *testing.T) {
+func TestIORStageObservationReconstructsDiagnosticFromCurrentView(t *testing.T) {
 	const stagingPeriod = uint64(17)
 	f := newDeliveryFixture(t)
 	var logs bytes.Buffer
@@ -56,8 +56,7 @@ func TestIORStageObservationPersistsAndReconstructsDiagnostic(t *testing.T) {
 	declared, calculated := *f.epoch.TxBufferDataBlock, *f.epoch.CalculatedOutputsRoot
 	view := resultTestSnapshot(f.epoch, true)
 	observed := resultTestObservation(f.epoch, view)
-	f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, f.epoch.Index,
-		view.sealed.StagingBlockNumber).Return(nil).Once()
+
 	require.NoError(t, f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, observed))
 	require.Len(t, prtIORRecords(t, &logs, stagedIORCondition), 1, "the first projection must report immediately")
 	require.NoError(t, f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, observed))
@@ -68,7 +67,7 @@ func TestIORStageObservationPersistsAndReconstructsDiagnostic(t *testing.T) {
 	require.Equal(t, declared.Hex(), record["declared_outputs_root"])
 	require.Equal(t, calculated.Hex(), record["calculated_outputs_root"])
 	require.Equal(t, float64(stagingPeriod), record["staging_period"])
-	require.Equal(t, float64(*f.epoch.StagedAtBlock), record["staged_at_block"])
+	require.Equal(t, float64(view.sealed.StagingBlockNumber), record["staged_at_block"])
 	require.Equal(t, f.epoch.TournamentAddress.Hex(), record["root_tournament"])
 	require.Equal(t, float64(observed.Number), record["observation_block"])
 	require.Equal(t, observed.Hash.Hex(), record["observation_hash"])
@@ -76,21 +75,18 @@ func TestIORStageObservationPersistsAndReconstructsDiagnostic(t *testing.T) {
 	require.Equal(t, "FINALIZED", record["observation_policy"])
 
 	// A new service has no volatile marker and can reconstruct the condition
-	// from the stored staged epoch, without running the validator.
+	// from the current stage, without running the validator.
 	restarted := newDeliveryFixture(t)
 	var restartedLogs bytes.Buffer
 	restarted.d.Logger = slog.New(slog.NewJSONHandler(&restartedLogs, nil))
 	persisted := *f.epoch
 	require.NoError(t, restarted.d.recordTournamentResult(t.Context(), f.app, &persisted, view, observed))
 	require.Len(t, prtIORRecords(t, &restartedLogs, stagedIORCondition), 1)
-	restarted.repo.AssertNotCalled(t, "UpdateEpochReconciledStaged", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 
 	// A different provisional stage identity is a new observation, not spam.
 	f.d.defaultBlock = model.DefaultBlock_Latest
-	oldBlock := *f.epoch.StagedAtBlock
 	view.sealed.StagingBlockNumber++
-	f.repo.On("UpdateEpochStagingBlock", mock.Anything, f.app.ID, f.epoch.Index,
-		oldBlock, view.sealed.StagingBlockNumber).Return(nil).Once()
+
 	observed = resultTestObservation(f.epoch, view)
 	require.NoError(t, f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, observed))
 	require.Len(t, prtIORRecords(t, &logs, stagedIORCondition), 2)
@@ -112,8 +108,7 @@ func TestIORStageObservationRequiresKnownMismatchingRoots(t *testing.T) {
 				f.epoch.CalculatedOutputsRoot = nil
 			}
 			view := resultTestSnapshot(f.epoch, true)
-			f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, f.epoch.Index,
-				view.sealed.StagingBlockNumber).Return(nil).Once()
+
 			require.NoError(t, f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, resultTestObservation(f.epoch, view)))
 			require.Empty(t, prtIORRecords(t, &logs, stagedIORCondition))
 			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
@@ -139,10 +134,10 @@ func TestIORAcceptanceObservationFollowsVerifiedProjection(t *testing.T) {
 			f.service.iorWinners = map[int64]iorWinnerIdentity{f.app.ID: {epochIndex: f.epoch.Index}}
 			f.expectReceipt()
 			f.expectAcceptance()
-			deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app,
-				[]*model.Epoch{f.epoch}, f.consensus, f.log.BlockNumber, nil)
+			err := f.service.reconcileAcceptedEpochs(t.Context(), f.app,
+				[]*model.Epoch{f.epoch}, f.consensus, f.log.BlockNumber, false)
 			require.NoError(t, err)
-			require.False(t, deferred)
+
 			records := prtIORRecords(t, &logs, "ior_result_accepted")
 			if roots == iorMismatchingRootsCase || roots == iorWrongLengthCase {
 				require.Len(t, records, 1)
@@ -153,7 +148,13 @@ func TestIORAcceptanceObservationFollowsVerifiedProjection(t *testing.T) {
 			} else {
 				require.Empty(t, records, "acceptance is projected but only known IOR has its diagnostic")
 			}
-			require.Empty(t, f.service.iorWinners, "acceptance retires the current-winner signal")
+			if roots != "unknown" {
+				require.Empty(t, f.service.iorWinners, "a decided acceptance retires the current-winner signal")
+			} else {
+				require.Nil(t, f.epoch.CalculatedOutputsRoot)
+				require.Equal(t, *f.epoch.TxBufferDataBlock, *f.epoch.ChainOutputsRoot)
+				require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
+			}
 			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 			f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 		})
@@ -275,7 +276,7 @@ func TestFailedPRTObserverReportsStagedIORWithoutCompleting(t *testing.T) {
 	require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
 	require.Nil(t, f.epoch.StagedAtBlock)
 	require.Empty(t, f.backend.published)
-	f.repo.AssertNotCalled(t, "UpdateEpochReconciledStaged", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+
 	f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
@@ -845,16 +846,14 @@ func TestIORForeclosureEndsStageNoticeAfterProjection(t *testing.T) {
 	f := newDeliveryFixture(t)
 	var logs bytes.Buffer
 	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-	f.epoch.Status = model.EpochStatus_ClaimStaged
 	f.epoch.HtifTohostDataBlock[16] = 31
 	f.app.ForecloseBlock = 95
-	filter := repository.EpochFilter{Status: model.NonTerminalEpochStatuses()}
-	f.repo.On("ListEpochs", mock.Anything, f.app.Name, filter, repository.Pagination{}, false).
-		Return([]*model.Epoch{f.epoch}, uint64(1), nil).Once()
-	f.repo.On("ForeclosePRTEpoch", mock.Anything, f.app.ID, f.epoch.Index, uint64(100)).Return(nil).Once()
-	require.NoError(t, f.d.foreclosePendingClaimEpochs(t.Context(), f.app, 100))
+	view := resultTestSnapshot(f.epoch, true)
+	require.NoError(t, f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, observerFacts(100)))
+	require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
+	require.Nil(t, f.epoch.StagedAtBlock)
 	records := prtIORRecords(t, &logs, "ior_result_foreclosed")
-	require.Len(t, records, 1, "the persisted stage supplies the signal after restart")
+	require.Len(t, records, 1, "the current stage supplies the signal without a persisted stage")
 	require.Equal(t, "ERROR", records[0]["level"])
 	require.Equal(t, float64(95), records[0]["foreclose_block"])
 	require.Empty(t, prtIORRecords(t, &logs, "ior_inputs_finalized"))

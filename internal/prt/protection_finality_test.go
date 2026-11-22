@@ -17,9 +17,133 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/lmittmann/tint"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDaveSealFinalityStopsTournamentObservation(t *testing.T) {
+	for _, mismatch := range []bool{false, true} {
+		name := "matching seal"
+		if mismatch {
+			name = "different seal bounds"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newObserverCheckpointFixture(t)
+			f.s.defaultBlock = model.DefaultBlock_Finalized
+			epoch := checkpointEpoch(0, "0x100")
+			facts := observerFacts(100)
+			f.epochs(epoch)
+			root := resultBoundaryTournament(f, epoch, *epoch.Commitment)
+			f.repo.storedTournaments = []*model.Tournament{root}
+			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, facts, epoch)
+			if mismatch {
+				// The mocked seal retains the original bound.
+				epoch.InputIndexUpperBound++
+			}
+
+			header := &types.Header{Number: big.NewInt(100)}
+			conflict := types.CopyHeader(header)
+			conflict.Extra = []byte("different finalized hash")
+			f.client = &ethClientMock{}
+			f.s.client = f.client
+			f.client.On("HeaderByNumber", mock.Anything, header.Number).Return(conflict, nil).Once()
+			f.client.On("HeaderByNumber", mock.Anything, header.Number).Return(header, nil).Maybe().Run(func(mock.Arguments) {
+				t.Fatal("the tournament scan rechecked the invalidated observation block")
+			})
+
+			err := f.s.observeApplication(t.Context(), f.app, facts)
+			require.ErrorIs(t, err, txsender.ErrFinality)
+			require.True(t, f.s.publicationStopped())
+			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
+			require.Equal(t, uint64(50), root.Snapshot.AsOfBlock)
+			f.repo.AssertNumberOfCalls(t, "UpdateApplicationStatus", 0)
+			f.repo.AssertNumberOfCalls(t, "StoreTournamentInterval", 0)
+		})
+	}
+}
+
+func TestDaveLossFinalityContradictionStopsApplicationObservation(t *testing.T) {
+	for _, acceptedResult := range []bool{false, true} {
+		name := "root result"
+		if acceptedResult {
+			name = "accepted result"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newObserverCheckpointFixture(t)
+			f.s.defaultBlock = model.DefaultBlock_Finalized
+			facts := observerFacts(100)
+			f.s.observerFacts = facts
+			var logs, textLogs bytes.Buffer
+			f.s.Logger = slog.New(slog.NewMultiHandler(
+				slog.NewJSONHandler(&logs, nil), tint.NewTextHandler(&textLogs, &tint.Options{NoColor: true}),
+			))
+
+			accepted := checkpointEpoch(0, "0x100")
+			accepted.Status = model.EpochStatus_ClaimAccepted
+			accepted.AcceptedAtBlock = new(uint64(90))
+			accepted.AcceptedTransactionHash = new(common.HexToHash("0x90"))
+			loss := checkpointEpoch(1, "0x200")
+			machine := common.HexToHash("0xbad")
+			loss.ChainMachineHash = &machine
+			if acceptedResult {
+				loss.AcceptedAtBlock = new(uint64(99))
+				loss.AcceptedTransactionHash = new(common.HexToHash("0x99"))
+				loss.ChainOutputsRoot = loss.TxBufferDataBlock
+				loss.HtifTohostDataBlock[16] = 31
+			}
+			f.epochs(accepted, loss)
+			for _, epoch := range []*model.Epoch{accepted, loss} {
+				f.repo.storedTournaments = append(f.repo.storedTournaments, &model.Tournament{
+					ApplicationID: f.app.ID, EpochIndex: epoch.Index, Address: *epoch.TournamentAddress,
+					Snapshot: model.TournamentSnapshot{AsOfBlock: facts.Number},
+				})
+			}
+			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, facts, accepted, loss)
+			f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), loss.TournamentAddress.Hex()).
+				Return(nil, nil).Once()
+			view := resultTestSnapshot(loss, false)
+			view.stage.WinnerPostEpochMachineStateHash = machine
+			f.consensus.On("GetCurrentSealedEpoch", protectionOpts(facts)).Return(view.sealed, nil).Once()
+			f.consensus.On("CanStageTournamentResult", protectionOpts(facts)).Return(view.stage, nil).Once()
+			f.consensus.On("CanAcceptStagedTournamentResult", protectionOpts(facts)).Return(view.accept, nil).Once()
+			expectStoredProtection(t, f.repo, f.app)
+
+			header := &types.Header{Number: big.NewInt(100)}
+			conflict := types.CopyHeader(header)
+			conflict.Extra = []byte("changed after the verdict")
+			f.client = &ethClientMock{}
+			f.s.client = f.client
+			f.client.On("HeaderByNumber", mock.Anything, header.Number).Return(header, nil).Once()
+			expectPRTVerdict(f.repo, f.app, loss, facts.Number, repository.EpochClaimResult{
+				Changed: true, Status: model.EpochStatus_ClaimLost, ApplicationDiverged: true,
+				Reason: "the chain chose a different machine hash",
+			}, nil).Run(func(mock.Arguments) {
+				f.client.On("HeaderByNumber", mock.Anything, header.Number).Return(conflict, nil).Once()
+			})
+			f.repo.On("FindRootJoinByCommitment", mock.Anything, f.app.ID, loss.Index, *loss.TournamentAddress,
+				*loss.Commitment, *loss.MachineHash, facts.Number).Return(nil, nil).Maybe()
+			f.repo.On("ListAcceptedPRTSubmissions", mock.Anything, f.app.ID, facts.Number).Return(nil, nil).Maybe()
+
+			err := f.s.observeApplication(t.Context(), f.app, facts)
+			require.ErrorIs(t, err, txsender.ErrFinality)
+			require.True(t, f.s.publicationStopped())
+			require.Equal(t, model.EpochStatus_ClaimLost, loss.Status)
+			require.Equal(t, model.ApplicationStatus_Diverged, f.app.Status)
+			require.Contains(t, logs.String(), "epoch_claim_lost")
+			if acceptedResult {
+				require.Len(t, prtIORRecords(t, &logs, "ior_inputs_finalized"), 1)
+				require.Contains(t, textLogs.String(), "accepted_at_block=99 accepted_transaction="+loss.AcceptedTransactionHash.Hex())
+			} else {
+				require.Contains(t, textLogs.String(), "accepted_at_block=<nil> accepted_transaction=<nil>")
+			}
+			f.consensus.AssertNumberOfCalls(t, "GetCurrentSealedEpoch", 2)
+			f.repo.AssertNumberOfCalls(t, "FindRootJoinByCommitment", 0)
+			f.repo.AssertNumberOfCalls(t, "ListAcceptedPRTSubmissions", 0)
+			f.repo.AssertNumberOfCalls(t, "StoreEpochSubmission", 0)
+		})
+	}
+}
 
 func TestProtectionReportsMidIntervalFinalityInSameObserverPass(t *testing.T) {
 	f := newObserverCheckpointFixture(t)
@@ -42,9 +166,10 @@ func TestProtectionReportsMidIntervalFinalityInSameObserverPass(t *testing.T) {
 	f.client, f.s.client = client, client
 	client.On("HeaderByNumber", mock.Anything, big.NewInt(rpc.FinalizedBlockNumber.Int64())).Return(header, nil).Once()
 	checks := 0
+	intervalRead := false
 	client.On("HeaderByNumber", mock.Anything, big.NewInt(100)).Return(func(context.Context, *big.Int) *types.Header {
 		checks++
-		if checks < 3 {
+		if !intervalRead {
 			return header
 		}
 		return conflict
@@ -66,6 +191,17 @@ func TestProtectionReportsMidIntervalFinalityInSameObserverPass(t *testing.T) {
 	secondFixture := &observerCheckpointFixture{t: t, s: f.s, repo: f.repo, factory: f.factory,
 		consensus: secondConsensus, client: client, app: &second}
 	secondRoot := secondFixture.tournament(secondEpoch, *secondEpoch.TournamentAddress, 0, 1, 90, 100, &TournamentEvents{}, nil)
+	for _, creation := range f.factory.ExpectedCalls {
+		if creation.Method != "CreateTournamentAdapter" {
+			continue
+		}
+		adapter := creation.ReturnArguments.Get(0).(*tournamentAdapterMock)
+		for _, call := range adapter.ExpectedCalls {
+			if call.Method == "RetrieveAllEvents" {
+				call.Run(func(mock.Arguments) { intervalRead = true })
+			}
+		}
+	}
 	f.repo.On("GetTournament", mock.Anything, second.IApplicationAddress.Hex(), secondRoot.Address.Hex()).Return(secondRoot, nil).Maybe()
 
 	for i, item := range []struct {
@@ -86,8 +222,10 @@ func TestProtectionReportsMidIntervalFinalityInSameObserverPass(t *testing.T) {
 			view.stage.WinnerCommitment, view.stage.WinnerPostEpochMachineStateHash = common.Hash{}, common.Hash{}
 		}
 		item.consensus.On("GetCurrentSealedEpoch", protectionOpts(facts)).Return(view.sealed, nil)
-		item.consensus.On("CanStageTournamentResult", protectionOpts(facts)).Return(view.stage, nil).Once()
-		item.consensus.On("CanAcceptStagedTournamentResult", protectionOpts(facts)).Return(view.accept, nil).Once()
+		if i == 0 {
+			item.consensus.On("CanStageTournamentResult", protectionOpts(facts)).Return(view.stage, nil).Once()
+			item.consensus.On("CanAcceptStagedTournamentResult", protectionOpts(facts)).Return(view.accept, nil).Once()
+		}
 		if i == 1 {
 			item.consensus.On("TournamentLevelCount", protectionOpts(facts)).Return(uint64(1), nil).Once()
 		}
@@ -108,7 +246,8 @@ func TestProtectionReportsMidIntervalFinalityInSameObserverPass(t *testing.T) {
 	require.ErrorIs(t, err, txsender.ErrFinality)
 	require.True(t, f.s.publicationStopped())
 	require.False(t, f.s.Ready())
-	require.GreaterOrEqual(t, checks, 3, "contradiction must occur after interval reads")
+	require.True(t, intervalRead, "contradiction must occur after interval reads")
+	require.GreaterOrEqual(t, checks, 3)
 	require.Empty(t, f.repo.committedTournaments)
 	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 	require.Equal(t, model.ApplicationStatus_OK, second.Status)

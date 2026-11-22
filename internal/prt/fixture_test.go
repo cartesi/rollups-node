@@ -34,7 +34,6 @@ type prtRepositoryMock struct {
 	deploymentRead       func(context.Context, repository.DeploymentIdentity) (*model.DeploymentAdmissionState, error)
 	deploymentAck        func(context.Context, repository.DeploymentAssessment) (*model.DeploymentAdmissionState, error)
 	deploymentCompletion func(context.Context, repository.DeploymentIdentity, uint64) (*repository.DeploymentCompletionState, error)
-	deploymentDrain      func(context.Context, repository.DeploymentDrainRequest) error
 }
 
 func (m *prtRepositoryMock) GetMatch(ctx context.Context, app string, epoch uint64, tournament, id string) (*model.Match, error) {
@@ -120,31 +119,65 @@ func (m *prtRepositoryMock) UpdateApplicationStatus(
 	return args.Error(0)
 }
 
-func (m *prtRepositoryMock) HasUndrainedEpochsBeforeBlock(
-	ctx context.Context,
-	appID int64,
-	blockBound uint64,
-) (bool, error) {
-	args := m.Called(ctx, appID, blockBound)
-	return args.Bool(0), args.Error(1)
+func (m *prtRepositoryMock) hasExpectation(method string) bool {
+	for _, call := range m.ExpectedCalls {
+		if call.Method == method {
+			return true
+		}
+	}
+	return false
 }
 
-func (m *prtRepositoryMock) HasUnreconciledClaimsBeforeBlock(
-	ctx context.Context,
-	appID int64,
-	blockBound uint64,
-) (bool, error) {
-	args := m.Called(ctx, appID, blockBound)
-	return args.Bool(0), args.Error(1)
+func (m *prtRepositoryMock) MarkForeclosedEpochs(
+	ctx context.Context, request repository.ForeclosureRequest,
+) (repository.ForeclosureResult, error) {
+	args := m.Called(ctx, request)
+	result, _ := args.Get(0).(repository.ForeclosureResult)
+	return result, args.Error(1)
 }
 
-func (m *prtRepositoryMock) ForeclosePRTEpoch(
-	ctx context.Context,
-	applicationID int64,
-	index, observedHead uint64,
+func (m *prtRepositoryMock) StoreEpochSubmission(ctx context.Context, appID int64, index uint64,
+	event repository.EpochEvent, deployment *repository.DeploymentAssessment,
 ) error {
-	args := m.Called(ctx, applicationID, index, observedHead)
-	return args.Error(0)
+	return m.Called(ctx, appID, index, event, deployment).Error(0)
+}
+
+func (m *prtRepositoryMock) StorePRTChosenResult(ctx context.Context, deployment repository.DeploymentIdentity,
+	generation int64, index uint64, acceptance repository.EpochEvent, machine, outputs common.Hash,
+) error {
+	return m.Called(ctx, deployment, generation, index, acceptance, machine, outputs).Error(0)
+}
+
+func (m *prtRepositoryMock) FindRootJoinByCommitment(ctx context.Context, appID int64, index uint64,
+	root common.Address, commitment, machine common.Hash, head uint64,
+) (*repository.EpochEvent, error) {
+	if !m.hasExpectation("FindRootJoinByCommitment") {
+		return nil, nil
+	}
+	args := m.Called(ctx, appID, index, root, commitment, machine, head)
+	event, _ := args.Get(0).(*repository.EpochEvent)
+	return event, args.Error(1)
+}
+
+func (m *prtRepositoryMock) ListAcceptedPRTSubmissions(
+	ctx context.Context, appID int64, head uint64,
+) ([]repository.EpochSubmission, error) {
+	if !m.hasExpectation("ListAcceptedPRTSubmissions") {
+		return nil, nil
+	}
+	args := m.Called(ctx, appID, head)
+	submissions, _ := args.Get(0).([]repository.EpochSubmission)
+	return submissions, args.Error(1)
+}
+
+func (m *prtRepositoryMock) ReconcileEpochClaim(ctx context.Context, request repository.EpochClaimRequest,
+) (repository.EpochClaimResult, error) {
+	if !m.hasExpectation("ReconcileEpochClaim") {
+		return repository.EpochClaimResult{}, nil
+	}
+	args := m.Called(ctx, request)
+	result, _ := args.Get(0).(repository.EpochClaimResult)
+	return result, args.Error(1)
 }
 
 func (m *prtRepositoryMock) ListEpochs(
@@ -182,32 +215,6 @@ func (m *prtRepositoryMock) ListRecoverableRootBonds(
 	args := m.Called(ctx, appID, claimer, observedBlock, afterEpoch, throughEpoch, limit)
 	values, _ := args.Get(0).([]repository.RootBondRecoveryCandidate)
 	return values, args.Error(1)
-}
-
-func (m *prtRepositoryMock) UpdateEpochStagingBlock(
-	ctx context.Context, applicationID int64, index, expectedOldBlock, newBlock uint64,
-) error {
-	return m.Called(ctx, applicationID, index, expectedOldBlock, newBlock).Error(0)
-}
-
-func (m *prtRepositoryMock) UpdateEpochReconciledStaged(
-	ctx context.Context,
-	applicationID int64,
-	index uint64,
-	stagedAtBlock uint64,
-) error {
-	args := m.Called(ctx, applicationID, index, stagedAtBlock)
-	return args.Error(0)
-}
-
-func (m *prtRepositoryMock) UpdateEpochWithAcceptedClaim(
-	ctx context.Context,
-	applicationID int64,
-	index uint64,
-	txHash *common.Hash,
-) error {
-	args := m.Called(ctx, applicationID, index, txHash)
-	return args.Error(0)
 }
 
 func (m *prtRepositoryMock) GetTournament(
@@ -554,7 +561,15 @@ func (s *Service) observeTournamentState(
 	if err != nil {
 		return err
 	}
-	return s.observeStoredTournaments(ctx, app, epochs, consensus, facts, stored)
+	state, generation, err := s.deploymentVerdictState(ctx, app)
+	if err != nil {
+		return err
+	}
+	var admission *repository.DeploymentAssessment
+	if deploymentAllowsVerdict(state) {
+		admission = &repository.DeploymentAssessment{Identity: deploymentIdentity(app), ResetGeneration: generation}
+	}
+	return s.observeStoredTournaments(ctx, app, epochs, consensus, facts, stored, admission)
 }
 
 func observeEpochsForTest(ctx context.Context, s *Service, app *model.Application, head uint64) (bool, error) {
@@ -574,9 +589,17 @@ func observeEpochsForTest(ctx context.Context, s *Service, app *model.Applicatio
 		return true, nil
 	}
 	if app.IsForeclosed() {
-		return true, s.drainForeclosedClaims(ctx, app, epochs, consensus, head)
+		state, generation, err := s.deploymentVerdictState(ctx, app)
+		if err != nil {
+			return true, err
+		}
+		if deploymentAllowsVerdict(state) {
+			if err := s.markForeclosedEpochs(ctx, app, head, generation); err != nil {
+				return true, err
+			}
+		}
 	}
-	return s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, head, nil)
+	return false, s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, head, true)
 }
 
 func (s *delivery) observeWindow(ctx context.Context, app *model.Application, epochs []*model.Epoch,

@@ -104,7 +104,7 @@ func (s *Service) reportDivergentAcceptanceIOR(app *model.Application, epoch *mo
 	key := stagedResultKey{app.ID, epoch.Index}
 	previous := s.stagedResults[key]
 	if previous.finalized || previous.closedAt != (txsender.BlockRef{}) ||
-		epoch.Status != model.EpochStatus_ClaimStaged || !epoch.HasInvalidOutputsRoot() {
+		!epoch.HasInvalidOutputsRoot() {
 		return
 	}
 	s.reportIORInputsFinalized(app, epoch.Index, epoch.Index, event)
@@ -119,17 +119,6 @@ func (s *Service) reportIORInputsFinalized(app *model.Application, epochIndex, a
 	s.logStageEnd(app, epochIndex, "ior_inputs_finalized", stageEndAccepted, slog.LevelError,
 		"accepted_epoch_index", acceptedEpoch,
 		"event_block", event.BlockNumber, "event_block_hash", event.BlockHash, "event_transaction", event.TxHash)
-}
-
-func (s *Service) reportForeclosedIOR(app *model.Application, epoch *model.Epoch, observedBlock uint64) {
-	key := stagedResultKey{app.ID, epoch.Index}
-	previous := s.stagedResults[key]
-	delete(s.stagedResults, key)
-	if previous.finalized || previous.closedAt != (txsender.BlockRef{}) ||
-		epoch.Status != model.EpochStatus_ClaimStaged || !epoch.HasInvalidOutputsRoot() {
-		return
-	}
-	s.logIORForeclosure(app, epoch, observedBlock, "foreclose_block", app.ForecloseBlock, "foreclose_transaction", app.ForecloseTransaction)
 }
 
 func (s *Service) logIORForeclosure(app *model.Application, epoch *model.Epoch, observedBlock uint64, evidence ...any) {

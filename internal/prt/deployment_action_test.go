@@ -178,28 +178,30 @@ func TestDeploymentTablePublishesTrueAlternateFinalResult(t *testing.T) {
 func TestDeploymentVerdictGatePreservesTrueResultPolicyAndConsensusBounds(t *testing.T) {
 	for _, state := range []deploymentState{deploymentNone, deploymentPending, deploymentGeneration, deploymentTable} {
 		t.Run(string(state), func(t *testing.T) {
-			f, _, view := preparePRTAction(t, stageTournament)
-			view.stage.WinnerPostEpochMachineStateHash = common.HexToHash("0xbad")
+			f, _, _ := preparePRTAction(t, stageTournament)
+			f.epoch.ChainMachineHash = new(common.HexToHash("0xbad"))
 			var saved *model.DeploymentTier
 			if state == deploymentGeneration {
 				saved = new(model.DeploymentTierGeneration)
 			}
 			if state == deploymentTable {
 				saved = new(model.DeploymentTierTable)
-				f.repo.On("UpdateApplicationStatus", mock.Anything, f.app.ID, model.ApplicationStatus_Diverged, mock.Anything).
-					Return(nil).Once()
+				expectPRTVerdict(f.repo.prtRepositoryMock, f.app, f.epoch, 100, repository.EpochClaimResult{
+					Changed: true, Status: model.EpochStatus_ClaimLost, ApplicationDiverged: true,
+				}, nil)
 				expectStoredProtection(t, f.repo.prtRepositoryMock, f.app)
 			}
 			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 1, state, saved)
-			err := f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, resultTestObservation(f.epoch, view))
+			err := f.d.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, false)
+			require.NoError(t, err)
 			if state == deploymentTable {
-				require.Error(t, err)
-				f.repo.AssertExpectations(t)
+				require.Equal(t, model.ApplicationStatus_Diverged, f.app.Status)
+				require.Equal(t, model.EpochStatus_ClaimLost, f.epoch.Status)
 			} else {
-				require.NoError(t, err)
 				require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
-				f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+				require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
 			}
+			f.repo.AssertExpectations(t)
 		})
 	}
 }
