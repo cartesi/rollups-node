@@ -75,6 +75,9 @@ type ApplicationFilter struct {
 	// recorded by the evmreader; when non-nil and false, returns only apps
 	// without a recorded foreclosure.
 	ForeclosureRecorded *bool
+	// HasDisputeCommitment selects applications with a locally computed root
+	// that can still need defense. Actual obligations come from the live chain.
+	HasDisputeCommitment bool
 }
 
 // ExecutableApplicationsFilter selects apps that may run normal machine work.
@@ -478,6 +481,7 @@ type Repository interface {
 	DaveInputRepository
 	AdvancerIdentityWriter
 	DeploymentRepository
+	DisputeComputationRepository
 	DeliveryRepository
 	ReplayRepository
 	SnapshotRepository
