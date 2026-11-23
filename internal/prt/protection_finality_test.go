@@ -6,6 +6,7 @@ package prt
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"math/big"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -261,4 +263,134 @@ func TestProtectionReportsMidIntervalFinalityInSameObserverPass(t *testing.T) {
 	require.Contains(t, output.String(), "join_close_block=310")
 	require.Contains(t, output.String(), "join_close_block=10")
 	secondConsensus.AssertExpectations(t)
+}
+
+func TestObserverFinalityStopsVisitingTournaments(t *testing.T) {
+	ordinaryErr := errors.New("tournament header temporarily unavailable")
+	header := &types.Header{Number: big.NewInt(100)}
+	conflict := types.CopyHeader(header)
+	conflict.Extra = []byte("contradiction during tournament recheck")
+	for _, test := range []struct {
+		name       string
+		recheck    *types.Header
+		recheckErr error
+		wantErr    error
+	}{
+		{name: "finality contradiction", recheck: conflict, wantErr: txsender.ErrFinality},
+		{name: "ordinary error", recheckErr: ordinaryErr, wantErr: ordinaryErr},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newObserverCheckpointFixture(t)
+			f.s.defaultBlock = model.DefaultBlock_Finalized
+			facts := observerFacts(100)
+			first, second := checkpointEpoch(0, "0x100"), checkpointEpoch(1, "0x200")
+			firstRoot := f.tournament(first, *first.TournamentAddress, 0, 1, 90, facts.Number, &TournamentEvents{}, nil)
+			f.consensus.On("TournamentLevelCount", protectionOpts(facts)).Return(uint64(1), nil).Once()
+			f.client = &ethClientMock{}
+			f.s.client = f.client
+			f.client.On("HeaderByNumber", mock.Anything, header.Number).Return(header, nil).Once()
+			f.client.On("HeaderByNumber", mock.Anything, header.Number).Return(test.recheck, test.recheckErr).Once()
+
+			if errors.Is(test.wantErr, txsender.ErrFinality) {
+				secondRoot := &model.Tournament{
+					ApplicationID: f.app.ID, EpochIndex: second.Index, Address: *second.TournamentAddress, MaxLevel: 1,
+					StartInstant: second.LastBlock, Kind: model.TournamentKindLeaf,
+					Snapshot: model.TournamentSnapshot{AsOfBlock: firstRoot.Snapshot.AsOfBlock},
+				}
+				f.repo.storedTournaments = append(f.repo.storedTournaments, secondRoot)
+				f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), secondRoot.Address.Hex()).
+					Return(secondRoot, nil).Maybe().Run(func(mock.Arguments) {
+					t.Fatal("the observer visited a second tournament after the finality contradiction")
+				})
+			} else {
+				secondRoot := f.tournament(second, *second.TournamentAddress, 0, 1, 95, facts.Number, &TournamentEvents{}, nil)
+				f.client.On("HeaderByNumber", mock.Anything, header.Number).Return(header, nil).Once()
+				f.repo.On("StoreTournamentInterval", mock.Anything, f.app.ID,
+					mock.MatchedBy(func(batches []*repository.TournamentEventBatch) bool {
+						return len(batches) == 1 && batches[0].Tournament.Address == secondRoot.Address
+					}), facts.Number).Return(nil).Once()
+			}
+
+			err := f.s.observeStoredTournaments(t.Context(), f.app, []*model.Epoch{first, second},
+				f.consensus, facts, f.repo.storedTournaments, nil)
+			require.ErrorIs(t, err, test.wantErr)
+			require.NotContains(t, f.repo.committedTournaments, firstRoot.Address)
+			if errors.Is(test.wantErr, txsender.ErrFinality) {
+				require.True(t, f.s.publicationStopped())
+				f.repo.AssertNotCalled(t, "GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), second.TournamentAddress.Hex())
+				require.Empty(t, f.repo.committedTournaments)
+			} else {
+				require.False(t, f.s.publicationStopped())
+				require.Contains(t, f.repo.committedTournaments, *second.TournamentAddress)
+				require.Equal(t, facts.Number, f.repo.committedTournaments[*second.TournamentAddress].Snapshot.AsOfBlock)
+			}
+		})
+	}
+}
+
+func TestObserverFinalityStopsVisitingApplications(t *testing.T) {
+	ordinaryErr := errors.New("header temporarily unavailable")
+	header := &types.Header{Number: big.NewInt(100)}
+	conflict := types.CopyHeader(header)
+	conflict.Extra = []byte("different finalized hash")
+	for _, test := range []struct {
+		name         string
+		recheck      *types.Header
+		recheckErr   error
+		wantErr      error
+		secondVisits int
+	}{
+		{name: "finality contradiction", recheck: conflict, wantErr: txsender.ErrFinality},
+		{name: "ordinary error", recheckErr: ordinaryErr, wantErr: ordinaryErr, secondVisits: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newObserverCheckpointFixture(t)
+			f.s.defaultBlock = model.DefaultBlock_Finalized
+			facts := txsender.BlockRef{Number: 100, Hash: header.Hash()}
+			f.client = &ethClientMock{}
+			f.s.client = f.client
+			f.client.On("HeaderByNumber", mock.Anything, big.NewInt(rpc.FinalizedBlockNumber.Int64())).Return(header, nil).Once()
+			f.client.On("HeaderByNumber", mock.Anything, header.Number).Return(header, nil).Once()
+			f.client.On("HeaderByNumber", mock.Anything, header.Number).Return(test.recheck, test.recheckErr).Once()
+
+			second := prtRevertTestApp()
+			second.ID++
+			second.Name = "second application"
+			second.IApplicationAddress = common.HexToAddress("0x991")
+			second.IConsensusAddress = common.HexToAddress("0x992")
+			filter := repository.ApplicationFilter{ConsensusType: new(model.Consensus_PRT), Enabled: new(true)}
+			f.repo.On("GetApplicationIDBoundary", mock.Anything, filter).Return(second.ID, nil).Once()
+			f.repo.On("ListApplicationsByID", mock.Anything, filter, int64(0), second.ID, deliveryApplicationPageSize).
+				Return([]*model.Application{f.app, second}, nil)
+
+			epoch := checkpointEpoch(0, "0x100")
+			epoch.Status = model.EpochStatus_ClaimAccepted
+			epoch.AcceptedAtBlock = new(uint64(90))
+			epoch.SubmittedAtBlock = new(uint64(80))
+			f.epochs(epoch)
+			f.repo.storedTournaments = []*model.Tournament{{
+				ApplicationID: f.app.ID, EpochIndex: epoch.Index, Address: *epoch.TournamentAddress,
+				Snapshot: model.TournamentSnapshot{AsOfBlock: facts.Number},
+			}}
+			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, facts, epoch)
+
+			secondConsensus := newCompatibleDaveConsensusAdapterMock(second.IConsensusAddress)
+			f.repo.On("ListEpochs", mock.Anything, second.Name, repository.EpochFilter{HasTournament: new(true)},
+				repository.Pagination{}, false).Return(nil, uint64(0), nil).Maybe()
+			f.factory.On("CreateDaveConsensusAdapter", second.IConsensusAddress).Return(secondConsensus, nil).Maybe()
+			secondConsensus.On("GetCurrentSealedEpoch", protectionOpts(facts)).Return(CurrentSealedEpoch{}, bind.ErrNoCode).Maybe()
+			if test.secondVisits == 0 {
+				// The deferred alert may inventory both applications after observation stops.
+				expectStoredProtection(t, f.repo, f.app)
+				expectStoredProtection(t, f.repo, second)
+			}
+
+			err := f.s.observe(t.Context())
+			require.ErrorIs(t, err, test.wantErr)
+			require.Equal(t, test.wantErr == txsender.ErrFinality, f.s.publicationStopped())
+			f.factory.AssertNumberOfCalls(t, "CreateDaveConsensusAdapter", 1+test.secondVisits)
+			secondConsensus.AssertNumberOfCalls(t, "GetCurrentSealedEpoch", test.secondVisits)
+			f.client.AssertExpectations(t)
+		})
+	}
 }
