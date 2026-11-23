@@ -22,7 +22,7 @@ func TestEpochSettlementWritesClassifyLockTimeouts(t *testing.T) {
 	repo, prt, batches := newTournamentInterval(t)
 	aq := repotest.Seed(t.Context(), t, repo)
 	foreclosure := seedDaveForeclosure(t, repo)
-	require.NoError(t, repo.StoreSealedEpochs(t.Context(), foreclosure.ApplicationID, sealForeclosureBlock-1, sealForeclosureBlock, nil))
+	require.NoError(t, repo.StoreDaveSealedEpochs(t.Context(), progressSource(t, repo), sealForeclosureBlock-1, sealForeclosureBlock, nil))
 	require.NoError(t, repo.UpdateEventLastCheckBlock(
 		t.Context(), []int64{foreclosure.ApplicationID}, model.MonitoredEvent_InputAdded, sealForeclosureBlock))
 	batches[0].RootResultAdmission = &repository.DeploymentAssessment{Identity: repository.DeploymentIdentity{
@@ -59,7 +59,7 @@ func TestEpochSettlementWritesClassifyLockTimeouts(t *testing.T) {
 			return err
 		}},
 		{"Dave seals", applicationLock, []any{prt.ID}, func(ctx context.Context) error {
-			return repo.StoreSealedEpochs(ctx, prt.ID, 0, observerCheckpoint, nil)
+			return repo.StoreDaveSealedEpochs(ctx, repository.NewDaveInputSource(prt), 0, observerCheckpoint, nil)
 		}},
 		{"root result interval", applicationLock, []any{prt.ID}, func(ctx context.Context) error {
 			return repo.StoreTournamentInterval(ctx, prt.ID, nil, batches)

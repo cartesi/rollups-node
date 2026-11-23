@@ -28,7 +28,8 @@ func seedDaveForeclosure(t *testing.T, r *PostgresRepository) repository.Foreclo
 	require.NoError(t, err)
 	initial := &model.Epoch{Index: 0, FirstBlock: 1, LastBlock: 10, Status: model.EpochStatus_Closed,
 		TournamentAddress: new(repotest.UniqueAddress())}
-	require.NoError(t, r.StoreSealedEpochs(ctx, id, 0, sealForeclosureBlock-1, []repository.SealedEpoch{{Epoch: initial}}))
+	require.NoError(t, r.StoreDaveSealedEpochs(ctx, repository.NewDaveInputSource(app), 0, sealForeclosureBlock-1,
+		[]repository.SealedEpoch{{Epoch: initial}}))
 	for _, role := range []string{deliveryObserverKey, deliveryPRTKey} {
 		require.NoError(t, r.SaveNodeConfigRaw(ctx, role, []byte(`{"DefaultBlock":"FINALIZED"}`)))
 	}
@@ -53,9 +54,10 @@ func TestDaveSealWriteRejectsDisabledApplicationWithoutMovingCursor(t *testing.T
 	initial := &model.Epoch{Index: 0, FirstBlock: 1, LastBlock: block, Status: model.EpochStatus_Closed,
 		TournamentAddress: new(repotest.UniqueAddress())}
 	seals := []repository.SealedEpoch{{Epoch: initial}}
+	source := progressSource(t, r)
 
 	require.NoError(t, r.UpdateApplicationEnabled(ctx, id, false))
-	require.ErrorIs(t, r.StoreSealedEpochs(ctx, id, 0, block, seals), repository.ErrApplicationDisabled)
+	require.ErrorIs(t, r.StoreDaveSealedEpochs(ctx, source, 0, block, seals), repository.ErrApplicationDisabled)
 	cursor, err := r.GetEventLastCheckBlock(ctx, id, model.MonitoredEvent_EpochSealed)
 	require.NoError(t, err)
 	require.Zero(t, cursor)
@@ -64,8 +66,8 @@ func TestDaveSealWriteRejectsDisabledApplicationWithoutMovingCursor(t *testing.T
 	require.Nil(t, epoch)
 
 	require.NoError(t, r.UpdateApplicationEnabled(ctx, id, true))
-	require.ErrorIs(t, r.StoreSealedEpochs(ctx, id, 1, block, seals), repository.ErrNoUpdate)
-	require.NoError(t, r.StoreSealedEpochs(ctx, id, 0, block, seals))
+	require.ErrorIs(t, r.StoreDaveSealedEpochs(ctx, source, 1, block, seals), repository.ErrNoUpdate)
+	require.NoError(t, r.StoreDaveSealedEpochs(ctx, source, 0, block, seals))
 	require.Equal(t, initial.TournamentAddress, requireProgressEpoch(t, r, 0).TournamentAddress)
 }
 
@@ -82,9 +84,10 @@ func TestDaveForeclosureWaitsForCommittedSealAndInputCoverage(t *testing.T) {
 	require.NoError(t, err)
 
 	seal := successorAtForeclosure(1, 10, 0, 0)
+	source := progressSource(t, r)
 	done := make(chan error, 1)
 	go func() {
-		done <- r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal})
+		done <- r.StoreDaveSealedEpochs(ctx, source, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal})
 	}()
 	waitDeploymentEpochBlocker(t, r, control.Conn().PgConn().PID())
 	waiting, err := r.MarkForeclosedEpochs(ctx, request)
@@ -127,7 +130,7 @@ func TestDaveForeclosureWaitsForCommittedSealAndInputCoverage(t *testing.T) {
 	pending, err := r.HasUndrainedEpochsBeforeBlock(ctx, id, sealForeclosureBlock)
 	require.NoError(t, err)
 	require.False(t, pending, "the accepted prefix and the empty open epoch have no pending inputs")
-	require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
+	require.NoError(t, r.StoreDaveSealedEpochs(ctx, source, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
 }
 
 func TestDaveConflictingAcceptRollsBackSameBlockSeals(t *testing.T) {
@@ -145,7 +148,8 @@ func TestDaveConflictingAcceptRollsBackSameBlockSeals(t *testing.T) {
 	input := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(sealForeclosureBlock).Build()
 	first := successorAtForeclosure(1, 10, 0, 1, input)
 	second := successorAtForeclosure(2, sealForeclosureBlock, 1, 1)
-	err = r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{first, second})
+	err = r.StoreDaveSealedEpochs(ctx, progressSource(t, r), sealForeclosureBlock-1, sealForeclosureBlock,
+		[]repository.SealedEpoch{first, second})
 	require.ErrorIs(t, err, repository.ErrEpochEvidenceConflict)
 	requireConstraint(t, err, "epoch_foreclosed_accept_check")
 
@@ -185,7 +189,8 @@ func TestDaveImmutableAcceptanceRollsBackBatch(t *testing.T) {
 	require.NoError(t, r.UpdateApplicationStatus(ctx, id, model.ApplicationStatus_Diverged, &reason))
 	first := successorAtForeclosure(1, 10, 0, 0)
 	second := successorAtForeclosure(2, sealForeclosureBlock, 0, 0)
-	err = r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{first, second})
+	err = r.StoreDaveSealedEpochs(ctx, progressSource(t, r), sealForeclosureBlock-1, sealForeclosureBlock,
+		[]repository.SealedEpoch{first, second})
 	require.ErrorIs(t, err, repository.ErrEpochEvidenceConflict)
 	requireConstraint(t, err, "epoch_evidence_immutable")
 	var conflict *repository.SealAcceptanceConflict
@@ -209,14 +214,15 @@ func TestDaveImmutableAcceptanceRollsBackBatch(t *testing.T) {
 func TestDaveSealsSplitInputsInForeclosureBlock(t *testing.T) {
 	r := openEpochProgressRepository(t)
 	ctx := t.Context()
-	id := seedDaveForeclosure(t, r).ApplicationID
+	seedDaveForeclosure(t, r)
+	source := progressSource(t, r)
 	left := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(sealForeclosureBlock).Build()
 	right := repotest.NewInputBuilder().WithIndex(1).WithBlockNumber(sealForeclosureBlock).Build()
 	first := successorAtForeclosure(1, 10, 0, 1, left)
 	second := successorAtForeclosure(2, sealForeclosureBlock, 1, 2, right)
 	seals := []repository.SealedEpoch{first, second}
 	for range 2 {
-		require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, seals))
+		require.NoError(t, r.StoreDaveSealedEpochs(ctx, source, sealForeclosureBlock-1, sealForeclosureBlock, seals))
 	}
 	for i, want := range []*model.Input{left, right} {
 		stored, err := r.GetInput(ctx, "progress", want.Index)

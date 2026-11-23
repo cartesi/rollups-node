@@ -59,7 +59,8 @@ func TestPRTReconcilesAcceptedResultObservedBeforeLocalProof(t *testing.T) {
 	request := seedDaveForeclosure(t, r)
 	id := request.ApplicationID
 	seal := successorAtForeclosure(1, 10, 0, 0)
-	require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
+	require.NoError(t, r.StoreDaveSealedEpochs(ctx, progressSource(t, r), sealForeclosureBlock-1, sealForeclosureBlock,
+		[]repository.SealedEpoch{seal}))
 	// The fixture publishes the same hash as both local roots later.
 	expected := common.HexToHash("0x42")
 	acceptance := *seal.Acceptance
@@ -230,7 +231,8 @@ func TestEpochAcceptanceWithoutSubmissionRequiresPRT(t *testing.T) {
 	dave := seedDaveForeclosure(t, r)
 	id := dave.ApplicationID
 	seal := successorAtForeclosure(1, 10, 0, 0)
-	require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
+	require.NoError(t, r.StoreDaveSealedEpochs(ctx, progressSource(t, r), sealForeclosureBlock-1, sealForeclosureBlock,
+		[]repository.SealedEpoch{seal}))
 	computeProgressPRTEpoch(t, r, id, 0)
 	root := common.HexToHash("0x42")
 	require.NoError(t, r.StorePRTChosenResult(ctx, *dave.Deployment, 0, *seal.Acceptance, root, root))
@@ -284,7 +286,8 @@ func TestPRTAdmitsProofAtForeclosureAndComparesCoveredRootWinner(t *testing.T) {
 	request := seedDaveForeclosure(t, r)
 	id := request.ApplicationID
 	seal := successorAtForeclosure(1, 10, 0, 0)
-	require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
+	require.NoError(t, r.StoreDaveSealedEpochs(ctx, progressSource(t, r), sealForeclosureBlock-1, sealForeclosureBlock,
+		[]repository.SealedEpoch{seal}))
 	require.NoError(t, r.CreateEpochsAndInputs(ctx, progressApplication(t, r), nil, sealForeclosureBlock))
 	flag, err := r.MarkForeclosedEpochs(ctx, request)
 	require.NoError(t, err)

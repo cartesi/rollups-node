@@ -42,3 +42,26 @@ func TestAssessedCorruptionRequiresExactCurrentRuntime(t *testing.T) {
 	require.Equal(t, model.ApplicationStatus_Corrupted, changed.Status)
 	require.Equal(t, new("contrary epoch result"), changed.Reason)
 }
+
+func TestDaveWritersCheckTheSourceAndKeepDisableSemantics(t *testing.T) {
+	repo := newEpochPublicationRepository(t).(*PostgresRepository)
+	ctx := t.Context()
+	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(ctx, t, repo)
+	source := repository.NewDaveInputSource(app)
+	stale := source
+	stale.InputBox = repotest.UniqueAddress()
+	require.ErrorIs(t, repo.StoreDaveSealedEpochs(ctx, stale, 0, 15, nil), repository.ErrDaveInputSourceChanged)
+	require.ErrorIs(t, repo.CreateDaveOpenEpochInputs(ctx, stale, nil, 16), repository.ErrDaveInputSourceChanged)
+	unchanged, err := repo.GetApplication(ctx, app.Name)
+	require.NoError(t, err)
+	require.Equal(t, app.LastEpochCheckBlock, unchanged.LastEpochCheckBlock)
+	require.Equal(t, app.LastInputCheckBlock, unchanged.LastInputCheckBlock)
+
+	require.NoError(t, repo.UpdateApplicationEnabled(ctx, app.ID, false))
+	require.ErrorIs(t, repo.StoreDaveSealedEpochs(ctx, source, 0, 15, nil), repository.ErrApplicationDisabled)
+	require.NoError(t, repo.CreateDaveOpenEpochInputs(ctx, source, nil, 16))
+	updated, err := repo.GetApplication(ctx, app.Name)
+	require.NoError(t, err)
+	require.EqualValues(t, 16, updated.LastInputCheckBlock)
+	require.Equal(t, app.LastEpochCheckBlock, updated.LastEpochCheckBlock)
+}

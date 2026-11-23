@@ -61,7 +61,7 @@ func TestDaveInputCheckpointAfterFailedOpenScan(t *testing.T) {
 				Index: 0, FirstBlock: 10, LastBlock: previousSealBlock, Status: EpochStatus_Closed,
 				TournamentAddress: new(repotest.UniqueAddress()),
 			}
-			require.NoError(t, repo.StoreSealedEpochs(ctx, app.ID, 0, forecloseBlock-2,
+			require.NoError(t, repo.StoreDaveSealedEpochs(ctx, repository.NewDaveInputSource(app), 0, forecloseBlock-2,
 				[]repository.SealedEpoch{{Epoch: previousEpoch}}))
 			require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, nil, forecloseBlock-2))
 			app, err = repo.GetApplication(ctx, address)
@@ -109,7 +109,7 @@ func TestDaveInputCheckpointAfterFailedOpenScan(t *testing.T) {
 			contracts := appContracts{application: app, inputSource: inputBox, daveConsensus: dave}
 			reader := &Service{client: canonicalTestClient{}, repository: repo}
 			reader.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-			require.NoError(t, reader.processApplicationSealedEpochs(ctx, contracts, forecloseBlock))
+			require.NoError(t, reader.processApplicationSealedEpochs(ctx, withCheckedDaveSource(contracts), forecloseBlock))
 			for i, event := range events {
 				predecessor, err := repo.GetEpoch(ctx, address, uint64(i))
 				require.NoError(t, err)
@@ -133,7 +133,8 @@ func TestDaveInputCheckpointAfterFailedOpenScan(t *testing.T) {
 			} else {
 				failedRead.Return([]iinputbox.IInputBoxInputAdded{}, context.Canceled)
 			}
-			require.ErrorIs(t, reader.processApplicationOpenEpoch(openCtx, contracts, forecloseBlock), context.Canceled)
+			require.ErrorIs(t, reader.processApplicationOpenEpoch(openCtx, withCheckedDaveSource(contracts), forecloseBlock),
+				context.Canceled)
 			count, err := repo.GetNumberOfInputs(ctx, address)
 			require.NoError(t, err)
 			require.Equal(t, sealedInputs, count)
@@ -161,7 +162,7 @@ func TestDaveInputCheckpointAfterFailedOpenScan(t *testing.T) {
 			contracts.application = app
 			reader = &Service{client: canonicalTestClient{}, repository: repo}
 			reader.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-			reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{contracts}, forecloseBlock+10)
+			reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{withDaveSourceFixture(contracts)}, forecloseBlock+10)
 
 			input, err := repo.GetInput(ctx, address, sealedInputs)
 			require.NoError(t, err)

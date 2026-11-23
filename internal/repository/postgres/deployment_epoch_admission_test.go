@@ -62,11 +62,8 @@ func recordConsensusMismatch(t *testing.T, r *PostgresRepository, admission repo
 	record := app.Verification.DisputeDeployment
 	require.NotNil(t, record)
 	require.Equal(t, model.VerificationVerified, record.Result)
-	_, err = r.db.Exec(t.Context(), `INSERT INTO application_verification
-		(application_id, kind, result, cause, block_number, node_version)
-		VALUES ($1, 'REGISTRATION', 'MISMATCH', 'consensus_address', $2::text::uint64, 'test')`,
-		app.ID, unsignedText(uint64(record.Block)))
-	require.NoError(t, err)
+	source := repository.NewDaveInputSource(app)
+	require.NoError(t, r.RecordRegistrationMismatch(t.Context(), source, uint64(record.Block), "consensus_address"))
 }
 
 func TestDaveSettlementWritesRequireCurrentDeployment(t *testing.T) {
@@ -75,7 +72,8 @@ func TestDaveSettlementWritesRequireCurrentDeployment(t *testing.T) {
 	request := seedDaveForeclosure(t, r)
 	id, admission := request.ApplicationID, *request.Deployment
 	seal := successorAtForeclosure(1, 10, 0, 0)
-	require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
+	require.NoError(t, r.StoreDaveSealedEpochs(ctx, progressSource(t, r), sealForeclosureBlock-1, sealForeclosureBlock,
+		[]repository.SealedEpoch{seal}))
 	computeProgressPRTEpoch(t, r, id, 0)
 	computed := requireProgressEpoch(t, r, 0)
 	acceptance := *seal.Acceptance
@@ -135,7 +133,8 @@ func TestDaveRootObservationContinuesWhileDeploymentBlocksTheResult(t *testing.T
 	request := seedDaveForeclosure(t, r)
 	id, admission := request.ApplicationID, *request.Deployment
 	seal := successorAtForeclosure(1, 10, 0, 0)
-	require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
+	require.NoError(t, r.StoreDaveSealedEpochs(ctx, progressSource(t, r), sealForeclosureBlock-1, sealForeclosureBlock,
+		[]repository.SealedEpoch{seal}))
 	require.NoError(t, r.CreateEpochsAndInputs(ctx, progressApplication(t, r), nil, sealForeclosureBlock))
 	recordConsensusMismatch(t, r, admission)
 	t.Run("foreclosure classification", func(t *testing.T) {
@@ -248,7 +247,8 @@ func TestDaveReconciliationChecksDeploymentAfterTheEpochLock(t *testing.T) {
 			request := seedDaveForeclosure(t, r)
 			id, admission := request.ApplicationID, *request.Deployment
 			seal := successorAtForeclosure(1, 10, 0, 0)
-			require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
+			require.NoError(t, r.StoreDaveSealedEpochs(ctx, progressSource(t, r), sealForeclosureBlock-1, sealForeclosureBlock,
+				[]repository.SealedEpoch{seal}))
 			computeProgressPRTEpoch(t, r, id, 0)
 			computed := requireProgressEpoch(t, r, 0)
 			require.NoError(t, r.StorePRTChosenResult(ctx, admission, 0,

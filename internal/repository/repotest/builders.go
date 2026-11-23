@@ -654,7 +654,7 @@ func storePRTAcceptedFixture(ctx context.Context, t *testing.T, repo repository.
 	}
 	block := next.LastBlock
 	acceptance := repository.EpochEvent{Block: block, TransactionHash: UniqueHash()}
-	require.NoError(t, repo.StoreSealedEpochs(ctx, app.ID, cursor, block, []repository.SealedEpoch{
+	require.NoError(t, repo.StoreDaveSealedEpochs(ctx, repository.NewDaveInputSource(app), cursor, block, []repository.SealedEpoch{
 		{Epoch: next, Acceptance: &acceptance},
 	}))
 	admission := VerifyDeploymentFixture(ctx, t, repo, app, block)

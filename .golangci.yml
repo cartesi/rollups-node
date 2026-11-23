@@ -56,6 +56,8 @@ linters:
           msg: 'The Advancer owns runtime identity and startup version.'
         - pattern: '^.*\.StoreDisputeDeploymentVerification$'
           msg: 'The PRT observer owns dispute deployment verification.'
+        - pattern: '^.*\.RecordRegistrationMismatch$'
+          msg: 'The EVM Reader owns registration mismatch.'
   exclusions:
     generated: lax
     presets:
@@ -76,6 +78,10 @@ linters:
           - forbidigo
       - path: '^internal/(prt|repository/repotest)/'
         text: 'The PRT observer owns dispute deployment verification.'
+        linters:
+          - forbidigo
+      - path: '^internal/evmreader/'
+        text: 'The EVM Reader owns registration mismatch.'
         linters:
           - forbidigo
       # Tests use synthetic URLs and in-process RPC connections to exercise the boundaries.

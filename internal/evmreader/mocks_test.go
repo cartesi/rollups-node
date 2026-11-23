@@ -378,13 +378,6 @@ func (m *MockRepository) GetOutput(
 	return obj.(*Output), args.Error(1)
 }
 
-func (m *MockRepository) StoreSealedEpochs(
-	ctx context.Context, appID int64, from, through uint64, seals []repository.SealedEpoch,
-) error {
-	args := m.Called(ctx, appID, from, through, seals)
-	return args.Error(0)
-}
-
 func (m *MockRepository) GetLastNonOpenEpoch(
 	ctx context.Context, nameOrAddress string,
 ) (*Epoch, error) {
@@ -499,6 +492,7 @@ func (m *MockRepository) GetEventLastCheckBlock(
 
 type MockApplicationContract struct {
 	mock.Mock
+	registeredConsensus common.Address
 }
 
 func newMockApplicationContract() *MockApplicationContract {
@@ -593,6 +587,8 @@ func (m *MockApplicationContract) RetrieveAccountsDriveProvedEvents(
 
 type MockDaveConsensus struct {
 	mock.Mock
+	registeredApp      common.Address
+	registeredInputBox common.Address
 }
 
 func newMockDaveConsensus() *MockDaveConsensus {
@@ -606,6 +602,9 @@ func (m *MockDaveConsensus) Unset(methodName string) {
 func (m *MockDaveConsensus) GetInputBox(
 	opts *bind.CallOpts,
 ) (common.Address, error) {
+	if opts.BlockHash != (common.Hash{}) && !mockExpectsMethod(&m.Mock, "GetInputBox") {
+		return m.registeredInputBox, nil
+	}
 	args := m.Called(opts)
 	return args.Get(0).(common.Address), args.Error(1)
 }
@@ -620,6 +619,9 @@ func (m *MockDaveConsensus) GetCurrentSealedEpoch(
 func (m *MockDaveConsensus) GetApplicationContract(
 	opts *bind.CallOpts,
 ) (common.Address, error) {
+	if opts.BlockHash != (common.Hash{}) && !mockExpectsMethod(&m.Mock, "GetApplicationContract") {
+		return m.registeredApp, nil
+	}
 	args := m.Called(opts)
 	return args.Get(0).(common.Address), args.Error(1)
 }
@@ -680,6 +682,13 @@ func (m *MockAdapterFactory) CreateAdapters(
 		inputSource = newMockInputBox()
 	}
 
+	if application, ok := appContract.(*MockApplicationContract); ok {
+		application.registeredConsensus = app.IConsensusAddress
+	}
+	if dave, ok := daveConsensus.(*MockDaveConsensus); ok {
+		dave.registeredApp, dave.registeredInputBox = app.IApplicationAddress, app.IInputBoxAddress
+	}
+
 	return appContract, inputSource, daveConsensus, args.Error(3)
 }
 
@@ -712,4 +721,63 @@ func (m *MockAdapterFactory) SetupDefaultBehaviorSingleApp(
 		mock.Anything,
 	).Return(appContract, inputBox, nil, nil)
 	return m
+}
+
+func mockExpectsMethod(m *mock.Mock, method string) bool {
+	for _, call := range m.ExpectedCalls {
+		if call.Method == method {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *MockApplicationContract) GetOutputsMerkleRootValidator(opts *bind.CallOpts) (common.Address, error) {
+	if !mockExpectsMethod(&m.Mock, "GetOutputsMerkleRootValidator") {
+		return m.registeredConsensus, nil
+	}
+	args := m.Called(opts)
+	return args.Get(0).(common.Address), args.Error(1)
+}
+
+func (m *MockRepository) RecordRegistrationMismatch(
+	ctx context.Context, source repository.DaveInputSource, block uint64, cause string,
+) error {
+	return m.Called(ctx, source, block, cause).Error(0)
+}
+
+func (m *MockRepository) DeleteRegistrationMismatch(ctx context.Context, source repository.DaveInputSource) error {
+	return m.Called(ctx, source).Error(0)
+}
+
+func (m *MockRepository) CreateDaveOpenEpochInputs(
+	ctx context.Context, source repository.DaveInputSource, epochs map[*Epoch][]*Input, block uint64,
+) error {
+	// The expectations of these tests name the Dave open-epoch write as
+	// CreateEpochsAndInputs of the application address.
+	return m.MethodCalled("CreateEpochsAndInputs", ctx, source.ApplicationAddress.Hex(), epochs, block).Error(0)
+}
+
+func (m *MockRepository) StoreDaveSealedEpochs(
+	ctx context.Context, source repository.DaveInputSource, from, through uint64, seals []repository.SealedEpoch,
+) error {
+	// The expectations of these tests name the Dave sealed-epoch write as
+	// StoreSealedEpochs of the application ID.
+	return m.MethodCalled("StoreSealedEpochs", ctx, source.ApplicationID, from, through, seals).Error(0)
+}
+
+type mockDaveInputRepository struct {
+	*MockRepository
+}
+
+func (m mockDaveInputRepository) StoreDaveSealedEpochs(
+	ctx context.Context, source repository.DaveInputSource, from, through uint64, seals []repository.SealedEpoch,
+) error {
+	return m.Called(ctx, source, from, through, seals).Error(0)
+}
+
+func (m mockDaveInputRepository) CreateDaveOpenEpochInputs(
+	ctx context.Context, source repository.DaveInputSource, epochs map[*Epoch][]*Input, block uint64,
+) error {
+	return m.Called(ctx, source, epochs, block).Error(0)
 }

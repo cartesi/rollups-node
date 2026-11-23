@@ -23,6 +23,20 @@ const writeDisputeVerification = `
 	ON CONFLICT (application_id, kind) DO UPDATE SET result=excluded.result, cause=excluded.cause,
 	    block_number=excluded.block_number, node_version=excluded.node_version, checked_at=now()`
 
+const writeRegistrationMismatch = `
+	INSERT INTO application_verification (application_id, kind, result, cause, block_number, node_version)
+	SELECT a.id, 'REGISTRATION', 'MISMATCH', $6, $7::text::uint64, $8 FROM application a
+	WHERE a.id=$1 AND a.iapplication_address=$2 AND a.iconsensus_address=$3 AND a.consensus_type='PRT'
+	  AND a.iinputbox_address=$4 AND a.iinputbox_block=$5::text::uint64
+	ON CONFLICT (application_id, kind) DO UPDATE SET result=excluded.result, cause=excluded.cause,
+	    block_number=excluded.block_number, node_version=excluded.node_version, checked_at=now()`
+
+const deleteRegistrationMismatch = `
+	DELETE FROM application_verification v USING application a
+	WHERE v.application_id=a.id AND v.kind='REGISTRATION' AND v.result='MISMATCH'
+	  AND a.id=$1 AND a.iapplication_address=$2 AND a.iconsensus_address=$3 AND a.consensus_type='PRT'
+	  AND a.iinputbox_address=$4 AND a.iinputbox_block=$5::text::uint64`
+
 func (r *PostgresRepository) StoreDisputeDeploymentVerification(
 	ctx context.Context, request repository.DisputeDeploymentVerification,
 ) error {
@@ -32,6 +46,22 @@ func (r *PostgresRepository) StoreDisputeDeploymentVerification(
 	return r.writeApplicationVerification(ctx, writeDisputeVerification,
 		request.Identity.ApplicationID, request.Identity.ApplicationAddress.Bytes(), request.Identity.ConsensusAddress.Bytes(),
 		request.MachineIdentity, request.Result, request.Cause, unsignedText(request.Block), version.BuildVersion)
+}
+
+func (r *PostgresRepository) RecordRegistrationMismatch(
+	ctx context.Context, source repository.DaveInputSource, block uint64, cause string,
+) error {
+	return r.writeApplicationVerification(ctx, writeRegistrationMismatch,
+		source.ApplicationID, source.ApplicationAddress.Bytes(), source.ConsensusAddress.Bytes(), source.InputBox.Bytes(),
+		unsignedText(source.ScanFloor), cause, unsignedText(block), version.BuildVersion)
+}
+
+// DeleteRegistrationMismatch removes the REGISTRATION mismatch record of the
+// checked source. No such record gives ErrNoUpdate and writes nothing.
+func (r *PostgresRepository) DeleteRegistrationMismatch(ctx context.Context, source repository.DaveInputSource) error {
+	return r.writeApplicationVerification(ctx, deleteRegistrationMismatch,
+		source.ApplicationID, source.ApplicationAddress.Bytes(), source.ConsensusAddress.Bytes(), source.InputBox.Bytes(),
+		unsignedText(source.ScanFloor))
 }
 
 func (r *PostgresRepository) writeApplicationVerification(ctx context.Context, query string, args ...any) (err error) {

@@ -21,23 +21,29 @@ const daveTestApplicationName = "test-app"
 
 // Keep scan boundaries, InputBox identity, and application status in each test.
 func newDaveAppContracts(inputSource InputSourceAdapter, daveConsensus DaveConsensusAdapter) appContracts {
-	return appContracts{
+	contracts := appContracts{
 		application: &Application{
 			ID: 1, Name: daveTestApplicationName,
 			IApplicationAddress: app1Addr, IConsensusAddress: consensusAddr, IInputBoxAddress: inputBoxAddr,
 		},
 		inputSource: inputSource, daveConsensus: daveConsensus,
 	}
+	return withDaveSourceFixture(contracts)
 }
 
 // expectApplicationDeployment makes the application report block as its
 // deployment block when the reader reads it at head. DaveAppFactory creates the
 // application and its consensus in one transaction, so a test that does not
-// test the order of the two deployments gives the consensus block.
+// test the order of the two deployments gives the consensus block. The
+// expectation goes on the mock of newDaveAppContracts, which also answers the
+// link check.
 func expectApplicationDeployment(app *appContracts, head, block uint64) {
-	contract := newMockApplicationContract()
+	contract, ok := app.applicationContract.(*MockApplicationContract)
+	if !ok {
+		contract = newMockApplicationContract()
+		app.applicationContract = contract
+	}
 	contract.On("GetDeploymentBlockNumber", blockRange(head, head+1)).Return(new(big.Int).SetUint64(block), nil)
-	app.applicationContract = contract
 }
 
 // makeSealedEpochResult constructs the node-owned GetCurrentSealedEpoch result.
@@ -141,7 +147,7 @@ func (s *SealedEpochsSuite) TestSealedEpochsEndToEndTwoTransitions() {
 	s.repository.On("StoreSealedEpochs", s.ctx, app.application.ID, sealBlock1, mostRecentBlock,
 		[]repository.SealedEpoch(nil)).Return(nil).Once()
 
-	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, mostRecentBlock)
+	err := s.evmReader.processApplicationSealedEpochs(s.ctx, withCheckedDaveSource(app), mostRecentBlock)
 	s.Require().NoError(err)
 
 	// Two epochs stored
@@ -234,7 +240,7 @@ func (s *SealedEpochsSuite) TestOpenEpochHappyPathCreatesNewEpoch() {
 		}
 	}).Return(nil)
 
-	err := s.evmReader.processApplicationOpenEpoch(s.ctx, app, mostRecentBlock)
+	err := s.evmReader.processApplicationOpenEpoch(s.ctx, withCheckedDaveSource(app), mostRecentBlock)
 	s.Require().NoError(err)
 
 	s.Require().NotNil(storedEpoch)
@@ -316,7 +322,7 @@ func (s *SealedEpochsSuite) TestOpenEpochExistingEpochAccumulatesInputs() {
 		}
 	}).Return(nil)
 
-	err := s.evmReader.processApplicationOpenEpoch(s.ctx, app, mostRecentBlock)
+	err := s.evmReader.processApplicationOpenEpoch(s.ctx, withCheckedDaveSource(app), mostRecentBlock)
 	s.Require().NoError(err)
 
 	// Existing epoch reused with accumulated inputs
@@ -385,7 +391,7 @@ func (s *SealedEpochsSuite) TestOpenEpochScansBoundaryBlockAfterIntraTickCursorA
 		}
 	}).Return(nil)
 
-	err := s.evmReader.processApplicationOpenEpoch(s.ctx, app, mostRecentBlock)
+	err := s.evmReader.processApplicationOpenEpoch(s.ctx, withCheckedDaveSource(app), mostRecentBlock)
 	s.Require().NoError(err)
 
 	s.Require().NotNil(storedEpoch)
@@ -446,7 +452,7 @@ func (s *SealedEpochsSuite) TestMultipleSealedEpochsInOneBlock() {
 	s.repository.On("StoreSealedEpochs", s.ctx, app.application.ID, sealBlock, mostRecentBlock,
 		[]repository.SealedEpoch(nil)).Return(nil).Once()
 
-	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, mostRecentBlock)
+	err := s.evmReader.processApplicationSealedEpochs(s.ctx, withCheckedDaveSource(app), mostRecentBlock)
 	s.Require().NoError(err)
 
 	s.Require().Len(storedEpochs, 2)
@@ -494,4 +500,29 @@ func (s *SealedEpochsSuite) TestInitializeSealedEpochSyncSkipsBeforeConsensusDep
 	s.Require().ErrorIs(err, bind.ErrNoCode)
 	s.Require().Zero(app.application.LastEpochCheckBlock)
 	s.repository.AssertNumberOfCalls(s.T(), "UpdateEventLastCheckBlock", 0)
+}
+
+func withDaveSourceFixture(app appContracts) appContracts {
+	if app.applicationContract == nil {
+		app.applicationContract = &MockApplicationContract{}
+	}
+	if app.daveConsensus == nil {
+		app.daveConsensus = newMockDaveConsensus()
+	}
+	if contract, ok := app.applicationContract.(*MockApplicationContract); ok {
+		contract.registeredConsensus = app.application.IConsensusAddress
+	}
+	if dave, ok := app.daveConsensus.(*MockDaveConsensus); ok {
+		dave.registeredApp, dave.registeredInputBox = app.application.IApplicationAddress, app.application.IInputBoxAddress
+	}
+	return app
+}
+
+// withCheckedDaveSource gives app the input source that scanDaveConsensusEpochsAndInputs
+// sets after a successful link check. A test that calls processApplicationSealedEpochs
+// or processApplicationOpenEpoch directly and reaches the write must use it.
+func withCheckedDaveSource(app appContracts) appContracts {
+	source := repository.NewDaveInputSource(app.application)
+	app.checkedInputSource = &source
+	return app
 }
