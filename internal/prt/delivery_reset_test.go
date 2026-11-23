@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -15,10 +16,7 @@ import (
 )
 
 func resetDeliveryAdmission(f *deliveryFixture, app *model.Application) {
-	row := f.repo.deploymentRows[app.ID]
-	row.ResetGeneration++
-	row.ConfirmedTier, row.DeploymentReason = nil, nil
-	f.repo.deploymentRows[app.ID] = row
+	delete(f.repo.verificationRows, app.ID)
 }
 
 func TestRetainedResetKeepsIndependentJoinSelection(t *testing.T) {
@@ -46,13 +44,7 @@ func TestRetainedResetKeepsIndependentJoinSelection(t *testing.T) {
 				err = f.d.tick(t.Context())
 				if resetSibling {
 					require.ErrorIs(t, err, txsender.ErrInconclusive)
-					if enabled {
-						require.Len(t, f.backend.published, 1)
-					} else {
-						require.Len(t, f.backend.published, 2)
-						require.Empty(t, f.backend.published[1].Data())
-						require.Equal(t, f.d.sender.From(), *f.backend.published[1].To())
-					}
+					require.Len(t, f.backend.published, 1)
 					return
 				}
 				require.NoError(t, err)
@@ -69,13 +61,17 @@ func TestRetainedResetKeepsIndependentJoinSelection(t *testing.T) {
 }
 
 func TestUnknownDeploymentAllowsIndependentlyObsoleteCancellation(t *testing.T) {
-	for _, state := range []deploymentState{deploymentNone, deploymentPending} {
+	for _, state := range []deploymentState{deploymentNone, deploymentGeneration} {
 		t.Run(string(state), func(t *testing.T) {
 			f, held, _ := preparePRTAction(t, stageTournament)
 			before := submitPRTAction(t, f, held)
 			updatePRTView(f, 110, resultTestSnapshot(f.epoch, true))
-			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 1, state, nil)
-			report, err := f.d.sender.PublishNext(t.Context(), f.d)
+			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, state)
+			eligibility, err := f.d.Recheck(t.Context(), f.block, held.Key)
+			require.NoError(t, err)
+			require.Equal(t, txsender.Obsolete, eligibility)
+			pass := &deliveryPass{delivery: f.d, planned: true}
+			report, err := f.d.sender.PublishNext(t.Context(), pass)
 			require.NoError(t, err)
 			require.True(t, report.Attempted)
 			require.True(t, report.Current.Neutral)
@@ -87,7 +83,7 @@ func TestUnknownDeploymentAllowsIndependentlyObsoleteCancellation(t *testing.T) 
 	}
 }
 
-func TestUnknownHeldJoinYieldsNonceToLaterAuthorizedSibling(t *testing.T) {
+func TestUnknownHeldJoinRetainsNonceAgainstLaterAuthorizedSibling(t *testing.T) {
 	f, held, _ := preparePRTAction(t, joinTournament)
 	before := submitPRTAction(t, f, held)
 	sibling := addDeliveryJoinCandidate(f, 8, 290)
@@ -98,15 +94,14 @@ func TestUnknownHeldJoinYieldsNonceToLaterAuthorizedSibling(t *testing.T) {
 	resetDeliveryAdmission(f, f.app)
 	report, err := f.d.sender.PublishNext(t.Context(), f.d)
 	require.NoError(t, err)
-	require.True(t, report.Attempted)
+	require.False(t, report.Attempted)
 	require.False(t, report.Current.Neutral)
-	require.Equal(t, sibling.ID, report.Current.Action.ApplicationID)
+	require.Equal(t, held.Key.ApplicationID, report.Current.Action.ApplicationID)
 	require.Equal(t, before.Nonce, report.Nonce)
-	require.Len(t, f.backend.published, 2)
-	require.Equal(t, join.Data, f.backend.published[1].Data())
+	require.Len(t, f.backend.published, 1)
 }
 
-func TestUnknownHeldJoinYieldsToAuthorizedZeroDeadlineActions(t *testing.T) {
+func TestUnknownHeldJoinRetainsNonceAgainstAuthorizedZeroDeadlineActions(t *testing.T) {
 	for _, kind := range []actionKind{stageTournament, recoverBond} {
 		t.Run(actionName(kind), func(t *testing.T) {
 			f, held, _ := preparePRTAction(t, joinTournament)
@@ -118,7 +113,9 @@ func TestUnknownHeldJoinYieldsToAuthorizedZeroDeadlineActions(t *testing.T) {
 				target := common.HexToAddress("0x9870")
 				f.factory.On("CreateTournamentAdapter", target).Return(&recoveryPortAdapter{
 					recovery: canonicalBondRecovery(model.BondDispositionRecoverable, f.repo.signer, 1)}, nil)
-				call, err = f.d.recoveryCall(t.Context(), sibling, f.epoch.Index, target, f.block)
+				epoch := f.epoch.Index - 1
+				f.repo.recoveries = []repository.RootBondRecoveryCandidate{{EpochIndex: epoch, Tournament: target}}
+				call, err = f.d.recoveryCall(t.Context(), sibling, epoch, target, f.block)
 			} else {
 				call, err = f.d.planAction(t.Context(), sibling, kind, f.block, observerFacts(100))
 			}
@@ -130,12 +127,11 @@ func TestUnknownHeldJoinYieldsToAuthorizedZeroDeadlineActions(t *testing.T) {
 				planningPolicy: f.d.observedFacts}
 			report, err := f.d.sender.PublishNext(t.Context(), pass)
 			require.NoError(t, err)
-			require.True(t, report.Attempted)
+			require.False(t, report.Attempted)
 			require.False(t, report.Current.Neutral)
-			require.Equal(t, sibling.ID, report.Current.Action.ApplicationID)
+			require.Equal(t, held.Key.ApplicationID, report.Current.Action.ApplicationID)
 			require.Equal(t, before.Nonce, report.Nonce)
-			require.Len(t, f.backend.published, 2)
-			require.Equal(t, call.Data, f.backend.published[1].Data())
+			require.Len(t, f.backend.published, 1)
 		})
 	}
 }
@@ -171,17 +167,18 @@ func TestMissingDeploymentControlOrCacheRetainsUntilIndependentObsolescence(t *t
 			f, call, _ := preparePRTAction(t, stageTournament)
 			before := submitPRTAction(t, f, call)
 			if missing == "control" {
-				delete(f.repo.deploymentRows, f.app.ID)
+				delete(f.repo.verificationRows, f.app.ID)
 			} else {
 				f.d.deployments = deploymentCache{}
 			}
 			report, err := f.d.sender.PublishNext(t.Context(), f.d)
-			require.ErrorIs(t, err, txsender.ErrInconclusive)
+			require.NoError(t, err)
 			require.False(t, report.Attempted)
 			require.Equal(t, before.Current, report.Current)
 			require.Len(t, f.backend.published, 1)
 			updatePRTView(f, 110, resultTestSnapshot(f.epoch, true))
-			report, err = f.d.sender.PublishNext(t.Context(), f.d)
+			pass := &deliveryPass{delivery: f.d, planned: true}
+			report, err = f.d.sender.PublishNext(t.Context(), pass)
 			require.NoError(t, err)
 			require.True(t, report.Attempted)
 			require.True(t, report.Current.Neutral)

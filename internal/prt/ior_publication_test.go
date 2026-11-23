@@ -71,7 +71,7 @@ func TestPRTUncertifiedResultCanJoinWithCompleteEvidence(t *testing.T) {
 					require.Equal(t, txsender.Useful, eligibility)
 				default:
 					require.NoError(t, checkErr)
-					require.Equal(t, txsender.Obsolete, eligibility)
+					require.Equal(t, txsender.ProtocolWait, eligibility)
 				}
 				if source.missing || kind != joinTournament {
 					require.Empty(t, f.backend.published)
@@ -93,13 +93,11 @@ func TestPRTFinalReloadRefusesUncertifiedSettlement(t *testing.T) {
 				) {
 					completion, err := f.repo.GetEpochCompletionState(ctx, key.ApplicationAddress.Hex(), index)
 					require.NoError(t, err)
-					row, err := f.repo.GetDeploymentAdmissionState(ctx, key)
-					require.NoError(t, err)
 					current := *completion.Epoch
 					source.set(&current)
 					completion.Epoch = &current
 					reads++
-					return &repository.DeploymentCompletionState{Completion: completion, Deployment: row}, nil
+					return f.repo.deploymentView(completion), nil
 				}
 				// This rejection fixture simulates an incomplete or invalid final read, not a mutable canonical result.
 				call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
@@ -107,7 +105,9 @@ func TestPRTFinalReloadRefusesUncertifiedSettlement(t *testing.T) {
 				if source.missing {
 					require.ErrorIs(t, err, txsender.ErrInconclusive)
 				} else {
-					require.ErrorIs(t, err, txsender.ErrIneligible)
+					var refusal *model.DeploymentRefusal
+					require.ErrorAs(t, err, &refusal)
+					require.True(t, refusal.Conclusive)
 				}
 				require.Positive(t, reads)
 				require.Empty(t, f.backend.published)
@@ -188,7 +188,7 @@ func TestPRTCurrentIORWithLaterTerminalStillJoins(t *testing.T) {
 }
 
 // The retained bad source is a rejection fixture, not a mutable canonical root.
-func TestPRTRecheckIORIsObsoleteWhileProtocolWaits(t *testing.T) {
+func TestPRTRecheckIORDoesNotAuthorizeNeutralWhileProtocolWaits(t *testing.T) {
 	for _, kind := range []actionKind{stageTournament, acceptTournament} {
 		for _, invalid := range []bool{false, true} {
 			name := "healthy"
@@ -209,11 +209,7 @@ func TestPRTRecheckIORIsObsoleteWhileProtocolWaits(t *testing.T) {
 				updatePRTView(f, f.block.Number+1, view)
 				got, err := f.d.Recheck(t.Context(), f.block, held.Key)
 				require.NoError(t, err)
-				expected := txsender.ProtocolWait
-				if invalid {
-					expected = txsender.Obsolete
-				}
-				require.Equal(t, expected, got)
+				require.Equal(t, txsender.ProtocolWait, got)
 				require.Empty(t, f.backend.published)
 			})
 		}

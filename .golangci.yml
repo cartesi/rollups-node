@@ -52,6 +52,10 @@ linters:
         - pattern: '^rpc\.Client\.Call(Context)?$'
           pkg: '^github\.com/ethereum/go-ethereum/rpc$'
           msg: 'Service delivery must use txsender for every publication.'
+        - pattern: '^.*\.(StoreAdvancerMachineIdentity|StoreAdvancerEmulatorVersion)$'
+          msg: 'The Advancer owns runtime identity and startup version.'
+        - pattern: '^.*\.StoreDisputeDeploymentVerification$'
+          msg: 'The PRT observer owns dispute deployment verification.'
   exclusions:
     generated: lax
     presets:
@@ -64,6 +68,14 @@ linters:
       # These delivery rules cover the two service packages and their adapters.
       - path-except: '^internal/(claimer|prt)/'
         text: 'Service delivery must use txsender for every publication.'
+        linters:
+          - forbidigo
+      - path: '^(internal/(advancer|repository/repotest)/|cmd/cartesi-rollups-(node|advancer)/root/)'
+        text: 'The Advancer owns runtime identity and startup version.'
+        linters:
+          - forbidigo
+      - path: '^internal/(prt|repository/repotest)/'
+        text: 'The PRT observer owns dispute deployment verification.'
         linters:
           - forbidigo
       # Tests use synthetic URLs and in-process RPC connections to exercise the boundaries.

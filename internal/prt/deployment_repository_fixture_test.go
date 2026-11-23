@@ -5,72 +5,43 @@ package prt
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 )
 
-func cloneDeploymentRow(row model.DeploymentAdmissionState) model.DeploymentAdmissionState {
-	if row.ConfirmedTier != nil {
-		row.ConfirmedTier = new(*row.ConfirmedTier)
-	}
-	if row.DeploymentReason != nil {
-		row.DeploymentReason = new(*row.DeploymentReason)
-	}
-	return row
+var testedMachineIdentity = model.AdvancerMachineIdentity{
+	MarchID: model.CartesiMachineMarchID, PristineHash: model.UarchPristineStateHash(), Version: 22000,
 }
 
-func (m *prtRepositoryMock) GetDeploymentAdmissionState(ctx context.Context,
-	identity repository.DeploymentIdentity,
-) (*model.DeploymentAdmissionState, error) {
-	if m.deploymentRead != nil {
-		return m.deploymentRead(ctx, identity)
+var testedMachineIdentityJSON, _ = json.Marshal(testedMachineIdentity)
+
+func (m *prtRepositoryMock) StoreDisputeDeploymentVerification(ctx context.Context, req repository.DisputeDeploymentVerification) error {
+	if m.deploymentWrite != nil {
+		return m.deploymentWrite(ctx, req)
 	}
 	m.deploymentMu.Lock()
 	defer m.deploymentMu.Unlock()
-	row, ok := m.deploymentRows[identity.ApplicationID]
-	if !ok {
-		return nil, nil
+	m.verificationRows[req.Identity.ApplicationID] = &model.ApplicationVerification{
+		Result: req.Result, Cause: req.Cause, Block: hexutil.Uint64(req.Block),
 	}
-	owned := cloneDeploymentRow(row)
-	return &owned, nil
+	return nil
 }
 
-func (m *prtRepositoryMock) BeginDeploymentStartup(_ context.Context, identity repository.DeploymentIdentity,
-	expected int64,
-) (*model.DeploymentAdmissionState, error) {
+func (m *prtRepositoryMock) deploymentView(completion *repository.EpochCompletionState) *repository.DeploymentCompletionState {
 	m.deploymentMu.Lock()
 	defer m.deploymentMu.Unlock()
-	row, ok := m.deploymentRows[identity.ApplicationID]
-	if !ok || row.ResetGeneration != expected {
-		return nil, repository.ErrNoUpdate
+	if completion != nil && completion.Application != nil {
+		current := *completion
+		app := *completion.Application
+		app.Verification.DisputeDeployment = m.verificationRows[app.ID]
+		current.Application = &app
+		completion = &current
 	}
-	row.ResetGeneration++
-	m.deploymentRows[identity.ApplicationID] = row
-	owned := cloneDeploymentRow(row)
-	return &owned, nil
-}
-
-func (m *prtRepositoryMock) AcknowledgeDeploymentAssessment(ctx context.Context,
-	request repository.DeploymentAssessment,
-) (*model.DeploymentAdmissionState, error) {
-	if m.deploymentAck != nil {
-		return m.deploymentAck(ctx, request)
-	}
-	m.deploymentMu.Lock()
-	defer m.deploymentMu.Unlock()
-	row, ok := m.deploymentRows[request.Identity.ApplicationID]
-	if !ok || row.ResetGeneration != request.ResetGeneration {
-		return nil, repository.ErrNoUpdate
-	}
-	previous := cloneDeploymentRow(row)
-	if request.ConfirmedTier != nil {
-		row.ConfirmedTier, row.DeploymentReason = new(*request.ConfirmedTier), new(request.Reason)
-	} else {
-		row.ConfirmedTier, row.DeploymentReason = nil, nil
-	}
-	m.deploymentRows[request.Identity.ApplicationID] = row
-	return &previous, nil
+	return &repository.DeploymentCompletionState{Completion: completion, MachineIdentity: m.measuredIdentity}
 }
 
 func (m *prtRepositoryMock) GetDeploymentCompletionState(ctx context.Context,
@@ -80,47 +51,46 @@ func (m *prtRepositoryMock) GetDeploymentCompletionState(ctx context.Context,
 		return m.deploymentCompletion(ctx, identity, epoch)
 	}
 	completion, err := m.GetEpochCompletionState(ctx, identity.ApplicationAddress.Hex(), epoch)
-	if err != nil {
-		return nil, err
-	}
-	row, err := m.GetDeploymentAdmissionState(ctx, identity)
-	return &repository.DeploymentCompletionState{Completion: completion, Deployment: row}, err
+	return m.deploymentView(completion), err
+}
+
+func fixtureAdmission(app *model.Application) *repository.DeploymentAssessment {
+	return &repository.DeploymentAssessment{Identity: deploymentIdentity(app), MachineIdentity: testedMachineIdentityJSON}
 }
 
 func admitTestDeployment(s *Service, repo *prtRepositoryMock, app *model.Application) {
-	row := model.DeploymentAdmissionState{ApplicationID: app.ID, ResetGeneration: 1}
-	if repo.deploymentRows == nil {
-		repo.deploymentRows = map[int64]model.DeploymentAdmissionState{}
-	}
-	repo.deploymentRows[app.ID] = row
-	key := deploymentIdentity(app)
-	s.deployments.publish(key, deploymentSnapshot{Acknowledged: true, ResetGeneration: 1,
-		Assessment: deploymentAssessment{State: deploymentCompatible}})
+	setTestDeployment(s, repo, app, deploymentCompatible)
 }
 
 func newDeploymentObserverService() *Service {
-	s, repo := newPRTServiceMock()
+	s, _ := newPRTServiceMock()
 	s.deployments = deploymentCache{}
-	app := prtRevertTestApp()
-	repo.deploymentRows = map[int64]model.DeploymentAdmissionState{app.ID: {ApplicationID: app.ID}}
 	return s
 }
 
-func setTestDeployment(s *Service, repo *prtRepositoryMock, app *model.Application,
-	generation int64, state deploymentState, saved *model.DeploymentTier,
-) {
+func setTestDeployment(s *Service, repo *prtRepositoryMock, app *model.Application, state deploymentState) {
 	repo.deploymentMu.Lock()
-	repo.deploymentRows[app.ID] = model.DeploymentAdmissionState{ApplicationID: app.ID,
-		ResetGeneration: generation, ConfirmedTier: saved}
-	if saved != nil {
-		row := repo.deploymentRows[app.ID]
-		row.DeploymentReason = new("confirmed fixture evidence")
-		repo.deploymentRows[app.ID] = row
+	defer repo.deploymentMu.Unlock()
+	if repo.verificationRows == nil {
+		repo.verificationRows = map[int64]*model.ApplicationVerification{}
 	}
-	repo.deploymentMu.Unlock()
-	key := deploymentIdentity(app)
-	s.deployments.publish(key, deploymentSnapshot{Acknowledged: true, ResetGeneration: generation,
-		Assessment: deploymentAssessment{State: state}})
+	repo.measuredIdentity = testedMachineIdentityJSON
+	var record *model.ApplicationVerification
+	snapshot := deploymentSnapshot{State: state, Evidence: compatibleDeploymentEvidence(observerFacts(100)),
+		Measured: testedMachineIdentity, Cause: deploymentCauseComplete}
+	snapshot.Evidence.Candidate = state
+	snapshot.Evidence.Factory = common.HexToAddress("0xfa")
+	if deploymentAllowsVerdict(state) {
+		record = &model.ApplicationVerification{Result: model.VerificationVerified}
+		snapshot.Admission = fixtureAdmission(app)
+	} else if state == deploymentGeneration {
+		snapshot.Cause = deploymentCauseMarchID
+		record = &model.ApplicationVerification{Result: model.VerificationMismatch, Cause: new(string(snapshot.Cause))}
+		snapshot.Admission = fixtureAdmission(app)
+	}
+	repo.verificationRows[app.ID] = record
+	app.Verification.DisputeDeployment = record
+	s.deployments.publish(deploymentIdentity(app), snapshot)
 }
 
 func (r *deliveryRepoFake) GetDeploymentCompletionState(ctx context.Context,
@@ -130,9 +100,5 @@ func (r *deliveryRepoFake) GetDeploymentCompletionState(ctx context.Context,
 		return r.deploymentCompletion(ctx, identity, epoch)
 	}
 	completion, err := r.GetEpochCompletionState(ctx, identity.ApplicationAddress.Hex(), epoch)
-	if err != nil {
-		return nil, err
-	}
-	row, err := r.GetDeploymentAdmissionState(ctx, identity)
-	return &repository.DeploymentCompletionState{Completion: completion, Deployment: row}, err
+	return r.deploymentView(completion), err
 }

@@ -12,7 +12,7 @@ import (
 )
 
 func TestForeclosureRequiresCompatibleDeployment(t *testing.T) {
-	for _, state := range []deploymentState{deploymentNone, deploymentPending, deploymentGeneration} {
+	for _, state := range []deploymentState{deploymentNone, deploymentGeneration} {
 		t.Run(string(state), func(t *testing.T) {
 			f := newDeliveryFixture(t)
 			f.d.defaultBlock = model.DefaultBlock_Finalized
@@ -21,7 +21,10 @@ func TestForeclosureRequiresCompatibleDeployment(t *testing.T) {
 			f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, mock.Anything, false).
 				Return([]*model.Epoch{}, uint64(0), nil).Once()
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100))
-			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 7, state, new(model.DeploymentTierGeneration))
+			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, state)
+			if state == deploymentNone {
+				f.repo.measuredIdentity = nil
+			}
 			require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(100)))
 			f.repo.AssertNotCalled(t, "MarkForeclosedEpochs", mock.Anything, mock.Anything)
 			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)

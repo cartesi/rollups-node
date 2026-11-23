@@ -23,9 +23,7 @@ func seedDaveForeclosure(t *testing.T, r *PostgresRepository) repository.Foreclo
 	id := seedProgressApplication(t, r, model.Consensus_PRT)
 	app, err := r.GetApplication(ctx, "progress")
 	require.NoError(t, err)
-	identity := deploymentKey(app)
-	_, err = r.db.Exec(ctx, "INSERT INTO deployment_admission_state(application_id) VALUES ($1)", id)
-	require.NoError(t, err)
+	admission := repotest.VerifyDeploymentFixture(ctx, t, r, app, sealForeclosureBlock)
 	_, err = r.db.Exec(ctx, "UPDATE application SET last_input_check_block=0 WHERE id=$1", id)
 	require.NoError(t, err)
 	initial := &model.Epoch{Index: 0, FirstBlock: 1, LastBlock: 10, Status: model.EpochStatus_Closed,
@@ -35,7 +33,7 @@ func seedDaveForeclosure(t *testing.T, r *PostgresRepository) repository.Foreclo
 		require.NoError(t, r.SaveNodeConfigRaw(ctx, role, []byte(`{"DefaultBlock":"FINALIZED"}`)))
 	}
 	require.NoError(t, r.UpdateApplicationForeclosure(ctx, id, sealForeclosureBlock, repotest.UniqueHash(), sealForeclosureBlock))
-	return repository.ForeclosureRequest{ApplicationID: id, ObservedBlock: sealForeclosureBlock, Deployment: &identity}
+	return repository.ForeclosureRequest{ApplicationID: id, ObservedBlock: sealForeclosureBlock, Deployment: admission}
 }
 
 func successorAtForeclosure(index, firstBlock, lowerBound, upperBound uint64, inputs ...*model.Input) repository.SealedEpoch {

@@ -188,6 +188,12 @@ func (r *deliveryRepoFake) GetEpochCompletionState(
 	if err != nil {
 		return nil, err
 	}
+	for _, candidate := range r.recoveries {
+		if candidate.EpochIndex == index {
+			epoch := &model.Epoch{Index: index, ApplicationID: app.ID, TournamentAddress: &candidate.Tournament}
+			return &repository.EpochCompletionState{Application: app, Epoch: epoch, Problem: r.problems[app.ID]}, nil
+		}
+	}
 	epoch, err := r.GetEpoch(ctx, address, index)
 	if err != nil {
 		return nil, err
@@ -334,15 +340,8 @@ func (b *deliveryBackendFake) Call(
 		return nil, err
 	}
 	if method, err := appABI.MethodById(msg.Data[:4]); err == nil {
-		switch method.Name {
-		case "isForeclosed":
+		if method.Name == "isForeclosed" {
 			return method.Outputs.Pack(b.foreclosure)
-		case "getOutputsMerkleRootValidator":
-			address := app.IConsensusAddress
-			if b.wrongConsensus {
-				address = common.HexToAddress("0x999")
-			}
-			return method.Outputs.Pack(address)
 		}
 	}
 	method, err := daveABI.MethodById(msg.Data[:4])
@@ -351,6 +350,9 @@ func (b *deliveryBackendFake) Call(
 	}
 	switch method.Name {
 	case "getApplicationContract":
+		if b.wrongConsensus {
+			return method.Outputs.Pack(common.HexToAddress("0x999"))
+		}
 		return method.Outputs.Pack(app.IApplicationAddress)
 	case "getTournamentFactory":
 		return method.Outputs.Pack(common.HexToAddress("0xfa"))

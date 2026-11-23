@@ -28,8 +28,8 @@ const (
 	testFactorySignature     = "getTournamentFactory()"
 	testParametersSignature  = "tournamentParameters(uint64)"
 	testMarchSignature       = "CM_MARCHID()"
-	wantTableDeployment      = "table"
-	wantGenerationDeployment = "generation"
+	wantTableDeployment      = "noncanonical_table"
+	wantGenerationDeployment = "mismatch"
 )
 
 var testDeploymentPristine = common.HexToHash("0x89ae34ba1dc65a8a3668b484bcedf897665c803c41dc9ef9f1faf147b9d443d7")

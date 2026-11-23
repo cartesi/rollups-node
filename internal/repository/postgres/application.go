@@ -12,7 +12,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/go-jet/jet/v2/postgres"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
@@ -173,11 +172,6 @@ func (r *PostgresRepository) CreateApplication(
 		return 0, err
 	}
 
-	sqlStr, args = table.DeploymentAdmissionState.INSERT(table.DeploymentAdmissionState.ApplicationID).VALUES(newID).Sql()
-	if _, err := tx.Exec(ctx, sqlStr, args...); err != nil {
-		return 0, err
-	}
-
 	err = tx.Commit(ctx)
 	if err != nil {
 		return 0, err
@@ -201,6 +195,7 @@ func getApplication(
 
 	whereClause := getWhereClauseFromNameOrAddress(nameOrAddress)
 
+	fromClause, registration, deployment := joinApplicationVerification(applicationWithExecutionParameters())
 	stmt := table.Application.
 		SELECT(
 			table.Application.ID,
@@ -254,19 +249,17 @@ func getApplication(
 			table.ExecutionParameters.MaxConcurrentInspects,
 			table.ExecutionParameters.CreatedAt,
 			table.ExecutionParameters.UpdatedAt,
+			registration.Result, registration.Cause, registration.BlockNumber,
+			deployment.Result, deployment.Cause, deployment.BlockNumber,
 		).
-		FROM(
-			table.Application.INNER_JOIN(
-				table.ExecutionParameters,
-				table.ExecutionParameters.ApplicationID.EQ(table.Application.ID),
-			),
-		).
+		FROM(fromClause).
 		WHERE(whereClause)
 
 	sqlStr, args := stmt.Sql()
 	row := queryer.QueryRow(ctx, sqlStr, args...)
 
 	var app model.Application
+	var registrationRow, deploymentRow verificationProjection
 	var problemEpoch, problemInput *uint64
 	var problemKind *model.ApplicationStatus
 	err := row.Scan(
@@ -321,6 +314,8 @@ func getApplication(
 		&app.ExecutionParameters.MaxConcurrentInspects,
 		&app.ExecutionParameters.CreatedAt,
 		&app.ExecutionParameters.UpdatedAt,
+		&registrationRow.result, &registrationRow.cause, &registrationRow.block,
+		&deploymentRow.result, &deploymentRow.cause, &deploymentRow.block,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil // not found
@@ -331,6 +326,7 @@ func getApplication(
 
 	problem, err := decodeApplicationProblem(problemEpoch, problemKind, problemInput)
 	app.MachineStop = problem
+	app.Verification = verificationFromRows(registrationRow, deploymentRow)
 	return &app, problem, err
 }
 
@@ -439,21 +435,16 @@ func (r *PostgresRepository) UpdateApplicationEnabled(
 	return nil
 }
 
-// EnableApplicationAndResetDeployment enables and resets deployment admission.
+// EnableApplication enables an application.
 // It clears current FAILED health only with observed recovery authorization.
 // Terminal health stays unchanged. Foreclosed apps remain ineligible for execution.
-func (r *PostgresRepository) EnableApplicationAndResetDeployment(
+func (r *PostgresRepository) EnableApplication(
 	ctx context.Context,
 	appID int64,
 	clearFailed bool,
 ) error {
 	ctx, cancel := beginDatabaseOperation(ctx)
 	defer cancel()
-	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer rollbackDeliveryTx(tx)
 	failedRecovery := postgres.Bool(clearFailed).AND(
 		table.Application.Status.EQ(postgres.NewEnumValue(model.ApplicationStatus_Failed.String())),
 	)
@@ -472,24 +463,14 @@ func (r *PostgresRepository) EnableApplicationAndResetDeployment(
 		WHERE(table.Application.ID.EQ(postgres.Int(appID)))
 
 	sqlStr, args := updateStmt.Sql()
-	cmd, err := tx.Exec(ctx, sqlStr, args...)
+	cmd, err := r.db.Exec(ctx, sqlStr, args...)
 	if err != nil {
 		return err
 	}
 	if cmd.RowsAffected() == 0 {
 		return repository.ErrNotFound
 	}
-	// Lock application before control. Every explicit enable starts a fresh episode.
-	control := table.DeploymentAdmissionState
-	sqlStr, args = control.INSERT(control.ApplicationID, control.ResetGeneration).
-		VALUES(appID, int64(1)).ON_CONFLICT(control.ApplicationID).DO_UPDATE(
-		postgres.SET(control.ResetGeneration.SET(control.ResetGeneration.ADD(postgres.Int64(1))),
-			control.ConfirmedTier.SET(postgres.StringExp(postgres.NULL)), control.DeploymentReason.SET(postgres.StringExp(postgres.NULL))),
-	).Sql()
-	if _, err := tx.Exec(ctx, sqlStr, args...); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 // UpdateApplicationLastForecloseCheckBlock advances the per-app record
@@ -807,10 +788,7 @@ func (r *PostgresRepository) listApplications(
 		return nil, 0, fmt.Errorf("pagination exceeds PostgreSQL integer range")
 	}
 
-	fromClause := table.Application.INNER_JOIN(
-		table.ExecutionParameters,
-		table.ExecutionParameters.ApplicationID.EQ(table.Application.ID),
-	)
+	fromClause := applicationWithExecutionParameters()
 
 	conditions := applicationConditions(f)
 
@@ -836,6 +814,7 @@ func (r *PostgresRepository) listApplications(
 
 	}
 
+	verifiedFrom, registration, deployment := joinApplicationVerification(fromClause)
 	sel := table.Application.
 		SELECT(
 			table.Application.ID,
@@ -889,8 +868,10 @@ func (r *PostgresRepository) listApplications(
 			table.ExecutionParameters.MaxConcurrentInspects,
 			table.ExecutionParameters.CreatedAt,
 			table.ExecutionParameters.UpdatedAt,
+			registration.Result, registration.Cause, registration.BlockNumber,
+			deployment.Result, deployment.Cause, deployment.BlockNumber,
 		).
-		FROM(fromClause)
+		FROM(verifiedFrom)
 
 	if len(conditions) > 0 {
 		sel = sel.WHERE(postgres.AND(conditions...))
@@ -922,6 +903,7 @@ func (r *PostgresRepository) listApplications(
 	budget := pageByteBudget{max: p.MaxBytes}
 	for rows.Next() {
 		var app model.Application
+		var registrationRow, deploymentRow verificationProjection
 		var stopEpoch, stopInput *uint64
 		var stopKind *model.ApplicationStatus
 		err := rows.Scan(
@@ -976,6 +958,8 @@ func (r *PostgresRepository) listApplications(
 			&app.ExecutionParameters.MaxConcurrentInspects,
 			&app.ExecutionParameters.CreatedAt,
 			&app.ExecutionParameters.UpdatedAt,
+			&registrationRow.result, &registrationRow.cause, &registrationRow.block,
+			&deploymentRow.result, &deploymentRow.cause, &deploymentRow.block,
 		)
 		if err != nil {
 			return nil, 0, err
@@ -984,6 +968,7 @@ func (r *PostgresRepository) listApplications(
 		if err != nil {
 			return nil, 0, err
 		}
+		app.Verification = verificationFromRows(registrationRow, deploymentRow)
 		if !budget.add(app) {
 			return nil, 0, repository.ErrPageTooLarge
 		}

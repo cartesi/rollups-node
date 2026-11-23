@@ -318,9 +318,7 @@ func TestFailedPRTObserverRequiresCompatibleDeployment(t *testing.T) {
 	f.app.Status = model.ApplicationStatus_Failed
 	f.epoch.HtifTohostDataBlock[16] = 31
 	f.repo.storedTournaments = nil
-	row := f.repo.deploymentRows[f.app.ID]
-	row.ConfirmedTier = new(model.DeploymentTierGeneration)
-	f.repo.deploymentRows[f.app.ID] = row
+	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentGeneration)
 	f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
 		Return([]*model.Epoch{f.epoch}, uint64(1), nil).Once()
 	facts := observerFacts(100)
@@ -608,7 +606,7 @@ func TestFailedPRTObserverReportsStageWithoutWritingVerdict(t *testing.T) {
 					require.NoError(t, f.d.observeFailedStage(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, facts))
 				}
 				observe()
-				f.d.reportProtectionStops(t.Context(), f.app, nil, facts, deploymentCompatible, 0, nil)
+				f.d.reportProtectionStops(t.Context(), f.app, nil, facts, deploymentCompatible, nil)
 				observe()
 				require.Len(t, prtIORRecords(t, &logs, failedStageCondition), 1)
 				time.Sleep(30*time.Second - time.Nanosecond)

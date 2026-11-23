@@ -5,6 +5,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/ethereum/go-ethereum/common"
@@ -17,25 +18,32 @@ type DeploymentIdentity struct {
 	ConsensusAddress   common.Address
 }
 
+func NewDeploymentIdentity(app *model.Application) DeploymentIdentity {
+	return DeploymentIdentity{
+		ApplicationID: app.ID, ApplicationAddress: app.IApplicationAddress, ConsensusAddress: app.IConsensusAddress,
+	}
+}
+
 type DeploymentAssessment struct {
 	Identity        DeploymentIdentity
-	ResetGeneration int64
-	ConfirmedTier   *model.DeploymentTier // Nil clears a saved restriction after fresh compatible recovery.
-	Reason          string
+	MachineIdentity json.RawMessage
+}
+
+type DisputeDeploymentVerification struct {
+	DeploymentAssessment
+	Block  uint64
+	Result model.VerificationResult
+	Cause  *string
 }
 
 // DeploymentCompletionState contains one fresh, closed, read-only RR snapshot.
-// Missing control state never establishes compatible deployment admission.
 type DeploymentCompletionState struct {
-	Completion *EpochCompletionState
-	Deployment *model.DeploymentAdmissionState
+	Completion      *EpochCompletionState
+	MachineIdentity json.RawMessage
 }
 
 type DeploymentRepository interface {
-	GetDeploymentAdmissionState(context.Context, DeploymentIdentity) (*model.DeploymentAdmissionState, error)
-	// BeginDeploymentStartup requires an existing control row and returns only its committed increment.
-	BeginDeploymentStartup(context.Context, DeploymentIdentity, int64) (*model.DeploymentAdmissionState, error)
-	// AcknowledgeDeploymentAssessment stores the nullable tier and returns the previous row after commit.
-	AcknowledgeDeploymentAssessment(context.Context, DeploymentAssessment) (*model.DeploymentAdmissionState, error)
+	MarkAssessedPRTCorrupted(context.Context, DeploymentAssessment, string) error
+	StoreDisputeDeploymentVerification(context.Context, DisputeDeploymentVerification) error
 	GetDeploymentCompletionState(context.Context, DeploymentIdentity, uint64) (*DeploymentCompletionState, error)
 }

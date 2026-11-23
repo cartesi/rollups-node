@@ -30,9 +30,9 @@ type prtRepositoryMock struct {
 	eventCountError      error
 	eventCountRead       func(int64, uint64, common.Address, uint64)
 	deploymentMu         sync.Mutex
-	deploymentRows       map[int64]model.DeploymentAdmissionState
-	deploymentRead       func(context.Context, repository.DeploymentIdentity) (*model.DeploymentAdmissionState, error)
-	deploymentAck        func(context.Context, repository.DeploymentAssessment) (*model.DeploymentAdmissionState, error)
+	verificationRows     map[int64]*model.ApplicationVerification
+	measuredIdentity     []byte
+	deploymentWrite      func(context.Context, repository.DisputeDeploymentVerification) error
 	deploymentCompletion func(context.Context, repository.DeploymentIdentity, uint64) (*repository.DeploymentCompletionState, error)
 }
 
@@ -142,10 +142,10 @@ func (m *prtRepositoryMock) StoreEpochSubmission(ctx context.Context, appID int6
 	return m.Called(ctx, appID, index, event, deployment).Error(0)
 }
 
-func (m *prtRepositoryMock) StorePRTChosenResult(ctx context.Context, deployment repository.DeploymentIdentity,
-	generation int64, index uint64, acceptance repository.EpochEvent, machine, outputs common.Hash,
+func (m *prtRepositoryMock) StorePRTChosenResult(ctx context.Context, deployment repository.DeploymentAssessment,
+	index uint64, acceptance repository.EpochEvent, machine, outputs common.Hash,
 ) error {
-	return m.Called(ctx, deployment, generation, index, acceptance, machine, outputs).Error(0)
+	return m.Called(ctx, deployment, index, acceptance, machine, outputs).Error(0)
 }
 
 func (m *prtRepositoryMock) FindRootJoinByCommitment(ctx context.Context, appID int64, index uint64,
@@ -324,6 +324,9 @@ func (m *prtRepositoryMock) GetCommitment(
 	tournamentAddress string,
 	commitment string,
 ) (*model.Commitment, error) {
+	if !m.hasExpectation("GetCommitment") {
+		return nil, nil
+	}
 	args := m.Called(ctx, nameOrAddress, epochIndex, tournamentAddress, commitment)
 	c, _ := args.Get(0).(*model.Commitment)
 	return c, args.Error(1)
@@ -357,6 +360,14 @@ func (m *prtRepositoryMock) LoadNodeConfigRaw(
 	ctx context.Context,
 	key string,
 ) ([]byte, time.Time, time.Time, error) {
+	if key == model.AdvancerMachineIdentityKey {
+		m.deploymentMu.Lock()
+		defer m.deploymentMu.Unlock()
+		if m.measuredIdentity == nil {
+			return nil, time.Time{}, time.Time{}, repository.ErrNotFound
+		}
+		return m.measuredIdentity, time.Time{}, time.Time{}, nil
+	}
 	args := m.Called(ctx, key)
 	raw, _ := args.Get(0).([]byte)
 	return raw, args.Get(1).(time.Time), args.Get(2).(time.Time), args.Error(3)
@@ -432,7 +443,8 @@ func (m *adapterFactoryMock) CreateDaveConsensusAdapter(addr common.Address) (Da
 
 type daveConsensusAdapterMock struct {
 	mock.Mock
-	deploymentRead func(context.Context, txsender.BlockRef) (DeploymentEvidence, error)
+	deploymentRead  func(context.Context, txsender.BlockRef) (DeploymentEvidence, error)
+	daveApplication func(context.Context, common.Address, txsender.BlockRef) error
 }
 
 var _ DaveConsensusAdapter = (*daveConsensusAdapterMock)(nil)
@@ -561,13 +573,10 @@ func (s *Service) observeTournamentState(
 	if err != nil {
 		return err
 	}
-	state, generation, err := s.deploymentVerdictState(ctx, app)
-	if err != nil {
-		return err
-	}
+	snapshot := s.deployments.capture(deploymentIdentity(app)).snapshot
 	var admission *repository.DeploymentAssessment
-	if deploymentAllowsVerdict(state) {
-		admission = &repository.DeploymentAssessment{Identity: deploymentIdentity(app), ResetGeneration: generation}
+	if deploymentAllowsVerdict(snapshot.State) {
+		admission = snapshot.Admission
 	}
 	return s.observeStoredTournaments(ctx, app, epochs, consensus, facts, stored, admission)
 }
@@ -589,12 +598,9 @@ func observeEpochsForTest(ctx context.Context, s *Service, app *model.Applicatio
 		return true, nil
 	}
 	if app.IsForeclosed() {
-		state, generation, err := s.deploymentVerdictState(ctx, app)
-		if err != nil {
-			return true, err
-		}
-		if deploymentAllowsVerdict(state) {
-			if err := s.markForeclosedEpochs(ctx, app, head, generation); err != nil {
+		snapshot := s.deployments.capture(deploymentIdentity(app)).snapshot
+		if deploymentAllowsVerdict(snapshot.State) {
+			if err := s.markForeclosedEpochs(ctx, app, head, snapshot.Admission); err != nil {
 				return true, err
 			}
 		}
@@ -625,4 +631,17 @@ func newPRTServiceMock() (*Service, *prtRepositoryMock) {
 	// Deployment lifecycle tests replace this with an empty process cache.
 	admitTestDeployment(s, repo, prtRevertTestApp())
 	return s, repo
+}
+
+func (m *prtRepositoryMock) MarkAssessedPRTCorrupted(ctx context.Context, assessment repository.DeploymentAssessment,
+	reason string,
+) error {
+	return m.UpdateApplicationStatus(ctx, assessment.Identity.ApplicationID, model.ApplicationStatus_Corrupted, new(reason))
+}
+
+func (m *daveConsensusAdapterMock) CheckDaveApplication(ctx context.Context, app common.Address, block txsender.BlockRef) error {
+	if m.daveApplication != nil {
+		return m.daveApplication(ctx, app, block)
+	}
+	return nil
 }

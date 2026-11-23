@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/cartesi/rollups-node/internal/model"
-	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -286,7 +285,9 @@ func TestJoinChecksSupportedRootGeometry(t *testing.T) {
 				require.NotNil(t, call)
 				require.Equal(t, joinTournament, call.Key.Kind)
 			} else {
-				require.ErrorIs(t, err, txsender.ErrIneligible)
+				var refusal *model.DeploymentRefusal
+				require.ErrorAs(t, err, &refusal)
+				require.False(t, refusal.Conclusive)
 				require.ErrorContains(t, err, test.observed)
 				require.ErrorContains(t, err, "expected level=0 height=54 stride=38")
 				require.Nil(t, call)

@@ -78,7 +78,7 @@ func (r *PostgresRepository) StoreTournamentInterval(
 			return fmt.Errorf("storing tournament bonds: %w", err)
 		}
 	}
-	if admission := batches[0].RootResultAdmission; admission != nil {
+	if admission := batches[0].RootResultAdmission; admission != nil && admission.Identity.ApplicationID == appID {
 		root := batches[0].Tournament
 		if err := storeObservedRootResult(ctx, tx, *admission, root.EpochIndex, through); err != nil {
 			return err

@@ -65,6 +65,7 @@ func (s *Service) observe(ctx context.Context) error {
 	through, err := s.repository.GetApplicationIDBoundary(ctx, filter)
 	if err != nil || through == 0 {
 		if err == nil {
+			s.deployments.removeInactive(nil)
 			s.protectionNotices = nil
 			s.stagedResults = nil
 			s.iorWinners = nil
@@ -87,6 +88,7 @@ func (s *Service) observe(ctx context.Context) error {
 	s.observerFacts = facts
 	var errs []error
 	active := make(map[int64]struct{})
+	activeDeployments := make(map[repository.DeploymentIdentity]struct{})
 	for after := int64(0); after < through; {
 		apps, listErr := s.repository.ListApplicationsByID(ctx, filter, after, through, deliveryApplicationPageSize)
 		if listErr != nil {
@@ -97,6 +99,7 @@ func (s *Service) observe(ctx context.Context) error {
 		}
 		for _, app := range apps {
 			active[app.ID] = struct{}{}
+			activeDeployments[deploymentIdentity(app)] = struct{}{}
 			after = app.ID
 			if err = s.observeApplication(ctx, app, facts); err != nil {
 				errs = append(errs, fmt.Errorf("observing PRT application %s: %w", app.Name, err))
@@ -106,6 +109,7 @@ func (s *Service) observe(ctx context.Context) error {
 			}
 		}
 	}
+	s.deployments.removeInactive(activeDeployments)
 	for key := range s.stagedResults {
 		if _, ok := active[key.applicationID]; !ok {
 			delete(s.stagedResults, key)
@@ -145,20 +149,29 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 			return nil
 		}
 	}
-	clocks, sealed, sealErr := s.observeProtection(ctx, app, epochs, consensus, facts, errors.Join(epochErr, err))
 	var deployment deploymentSnapshot
 	if err == nil {
 		deployment, deploymentErr = s.observeDeployment(ctx, app, consensus, facts)
 	}
-	state, generation, admissionErr := s.deploymentVerdictState(ctx, app)
-	deploymentErr = errors.Join(deploymentErr, admissionErr)
+	protectionConsensus := consensus
+	if deployment.Cause == deploymentCauseApplicationLinkMismatch {
+		// The refused Dave cannot supply a root for this application. Keep
+		// reporting clocks from the application's authenticated local epochs.
+		protectionConsensus = nil
+	}
+	clocks, sealed, sealErr := s.observeProtection(ctx, app, epochs, protectionConsensus, facts, errors.Join(epochErr, err))
+	state := deployment.State
+	if errors.Is(deploymentErr, txsender.ErrFinality) {
+		return nil // The deferred result includes the finality contradiction.
+	}
 	canCompare := completionStatusAllowed(app.Status) && deploymentAllowsVerdict(state)
 	for key := range s.protectionNotices[app.ID] {
 		if key.kind == protectionStopWinner && (app.IsForeclosed() || !canCompare) {
 			delete(s.protectionNotices[app.ID], key)
 		}
 	}
-	s.reportProtectionStops(ctx, app, clocks, facts, state, generation, deploymentErr)
+	s.reportProtectionStops(ctx, app, clocks, facts, state, deploymentErr)
+	s.reportIncompatibleBonds(app, stored, facts, deployment)
 	if ctx.Err() != nil {
 		return errors.Join(epochErr, err, ctx.Err())
 	}
@@ -167,7 +180,7 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	}
 	var admission *repository.DeploymentAssessment
 	identityMismatch := false
-	if deploymentErr == nil && deployment.Alpha6Shape && deploymentAllowsVerdict(state) &&
+	if deploymentErr == nil && deployment.Evidence.Alpha6Shape && deploymentAllowsVerdict(state) &&
 		app.Status != model.ApplicationStatus_Corrupted && app.Status != model.ApplicationStatus_Failed {
 		if sealErr == nil && sealed != nil {
 			sealErr = s.validateObservationBlock(ctx, facts)
@@ -180,18 +193,18 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 				if epoch.Index == sealed.EpochNumber && epoch.LastBlock <= facts.Number &&
 					!matchesCurrentSeal(epoch, *sealed) {
 					identityMismatch = true
-					sealErr = s.setApplicationCorrupted(ctx, app,
+					sealErr = s.setAssessedApplicationCorrupted(ctx, app, deployment.Admission,
 						"epoch %d has inconsistent Dave root identity or input bounds", epoch.Index)
 					break
 				}
 			}
 		}
 		if sealErr == nil && sealed != nil {
-			admission = &repository.DeploymentAssessment{Identity: deploymentIdentity(app), ResetGeneration: generation}
+			admission = deployment.Admission
 		}
 	}
 	var observeErr error
-	if deployment.Alpha6Shape && storedErr == nil {
+	if deployment.Evidence.Alpha6Shape && storedErr == nil {
 		observeErr = s.observeStoredTournaments(ctx, app, epochs, consensus, facts, stored, admission)
 		if errors.Is(observeErr, txsender.ErrFinality) {
 			return errors.Join(observeErr, sealErr)
@@ -219,7 +232,7 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 		return errors.Join(observeErr, sealErr)
 	}
 	if app.IsForeclosed() {
-		observeErr = errors.Join(observeErr, s.markForeclosedEpochs(ctx, app, facts.Number, generation))
+		observeErr = errors.Join(observeErr, s.markForeclosedEpochs(ctx, app, facts.Number, deployment.Admission))
 	}
 	reconcileErr := s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, facts.Number, admission != nil)
 	wait, waiting := errors.AsType[*epochAdmissionWait](reconcileErr)
@@ -322,7 +335,7 @@ func (s *Service) observeStoredTournaments(
 				}
 				readErr = s.repository.StoreTournamentInterval(ctx, app.ID, expected, batches)
 				if errors.Is(readErr, repository.ErrEpochEvidenceConflict) {
-					readErr = s.setApplicationCorrupted(ctx, app,
+					readErr = s.setAssessedApplicationCorrupted(ctx, app, admission,
 						"root %s result conflicts with epoch evidence: %v", target.Address, readErr)
 				}
 				if readErr == nil {

@@ -38,8 +38,8 @@ func TestFailedRootRepeatedObservationAndForeclosure(t *testing.T) {
 	app.LastInputCheckBlock = 100
 	app.LastTournamentCheckBlock = 100
 	service.defaultBlock = model.DefaultBlock_Finalized
-	expectMarkForeclosed(repo, app, 100, 1, repository.ForeclosureResult{Ready: true, Block: 100, Changed: 1}, nil)
-	require.NoError(t, service.markForeclosedEpochs(t.Context(), app, 100, 1))
+	expectMarkForeclosed(repo, app, 100, repository.ForeclosureResult{Ready: true, Block: 100, Changed: 1}, nil)
+	require.NoError(t, service.markForeclosedEpochs(t.Context(), app, 100, fixtureAdmission(app)))
 	require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
 
 	require.Equal(t, model.ApplicationStatus_OK, app.Status)
