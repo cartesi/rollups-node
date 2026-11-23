@@ -20,7 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func managerNativeYieldGuest(t *testing.T, reason emulator.CmioYieldReason) machine.Machine {
+func managerNativeYieldGuest(t *testing.T, reason emulator.CmioYieldReason, prt bool) machine.Machine {
 	t.Helper()
 	const ramStart = uint64(0x80000000)
 	config, err := json.Marshal(map[string]any{
@@ -57,11 +57,15 @@ func managerNativeYieldGuest(t *testing.T, reason emulator.CmioYieldReason) mach
 	} {
 		require.NoError(t, local.WriteReg(register.id, register.value))
 	}
-	_, err = local.GetRootHash()
+	root, err := local.GetRootHash()
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "machine")
 	require.NoError(t, local.Store(path))
 	machineConfig := machine.DefaultConfig(path)
+	if prt {
+		machineConfig.RequirePrtMachineIdentity = true
+		machineConfig.ExpectedSnapshotRoot = new([32]byte(root))
+	}
 	machineConfig.ExecutionParameters.AdvanceIncDeadline = 2 * time.Second
 	machineConfig.ExecutionParameters.AdvanceMaxDeadline = 2 * time.Second
 	runtime, err := machine.Load(t.Context(), slog.New(slog.NewTextHandler(io.Discard, nil)), machineConfig)
@@ -72,7 +76,7 @@ func managerNativeYieldGuest(t *testing.T, reason emulator.CmioYieldReason) mach
 func TestManagerChecksNativeAcceptedAndRejectedFinalEntries(t *testing.T) {
 	for _, reason := range []emulator.CmioYieldReason{emulator.ManualYieldReasonAccepted, emulator.ManualYieldReasonRejected} {
 		t.Run(fmt.Sprintf("reason=%d", reason), func(t *testing.T) {
-			runtime := managerNativeYieldGuest(t, reason)
+			runtime := managerNativeYieldGuest(t, reason, false)
 			before, err := runtime.Hash(t.Context())
 			require.NoError(t, err)
 			app := &model.Application{ExecutionParameters: model.ExecutionParameters{

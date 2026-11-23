@@ -54,10 +54,12 @@ func (s *ImplementationSuite) TestFork() {
 	mockBackend.On("ForkServer", mock.AnythingOfType("time.Duration")).Return(
 		forkedBackend, "127.0.0.1:54321", uint32(54321), nil)
 
+	identity := model.AdvancerMachineIdentity{MarchID: 22, PristineHash: model.UarchPristineStateHash(), Version: 22000}
 	machine := &machineImpl{
-		backend: mockBackend,
-		address: testMachineAddress,
-		logger:  s.logger,
+		backend:  mockBackend,
+		identity: identity,
+		address:  testMachineAddress,
+		logger:   s.logger,
 		params: model.ExecutionParameters{
 			FastDeadline: time.Second * 5,
 		},
@@ -67,6 +69,9 @@ func (s *ImplementationSuite) TestFork() {
 	require.NoError(err)
 	require.NotNil(forkedMachine)
 	require.Equal("127.0.0.1:54321", forkedMachine.Address())
+	measured, err := LoadedIdentity(forkedMachine)
+	require.NoError(err)
+	require.Equal(identity, measured)
 	mockBackend.AssertExpectations(s.T())
 
 	// Test fork with backend error

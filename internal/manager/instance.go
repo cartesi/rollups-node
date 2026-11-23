@@ -80,6 +80,11 @@ type MachineInstanceImpl struct {
 	logger *slog.Logger
 }
 
+// LoadedIdentity reads the measurement of an unexposed candidate.
+func (m *MachineInstanceImpl) LoadedIdentity() (model.AdvancerMachineIdentity, error) {
+	return machine.LoadedIdentity(m.runtime)
+}
+
 var (
 	ErrInvalidLogger = errors.New("logger must not be nil")
 )

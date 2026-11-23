@@ -5,6 +5,7 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -85,6 +86,7 @@ type MachineManager struct {
 	logger                     *slog.Logger
 	instanceFactory            MachineInstanceFactory
 	boundaryLoader             BoundaryLoader
+	writeIdentity              func(context.Context, model.AdvancerMachineIdentity) (json.RawMessage, error)
 	replayRun                  func(context.Context, repository.ReplayRepository, replay.Executor, replay.Options) (replay.Result, error)
 }
 
@@ -103,6 +105,11 @@ type Option func(*MachineManager)
 // WithInstanceFactory overrides the default MachineInstanceFactory.
 func WithInstanceFactory(f MachineInstanceFactory) Option {
 	return func(m *MachineManager) { m.instanceFactory = f }
+}
+
+// WithAdvancerIdentityWriter installs the Advancer's pre-publication writer.
+func WithAdvancerIdentityWriter(write func(context.Context, model.AdvancerMachineIdentity) (json.RawMessage, error)) Option {
+	return func(m *MachineManager) { m.writeIdentity = write }
 }
 
 type BoundaryLoader interface {
@@ -374,6 +381,16 @@ func (m *MachineManager) UpdateMachines(ctx context.Context, prepare func(contex
 			continue
 		}
 
+		if app.IsDaveConsensus() && m.writeIdentity != nil {
+			if err := m.storeCandidateIdentity(ctx, instance, appLogger); err != nil {
+				closeMachineCandidate(appLogger, instance, "Failed to close machine after identity write failure")
+				if ctx.Err() != nil {
+					return errors.Join(persistenceErr, ctx.Err())
+				}
+				continue
+			}
+		}
+
 		// Add the machine to the manager; close if it fails
 		if !m.addMachine(app.ID, instance) {
 			if err := instance.Close(); err != nil {
@@ -386,6 +403,50 @@ func (m *MachineManager) UpdateMachines(ctx context.Context, prepare func(contex
 	m.removeMachines(excludeFencedApplications(apps, fenced))
 
 	return persistenceErr
+}
+
+func (m *MachineManager) storeCandidateIdentity(ctx context.Context, candidate MachineInstance, logger *slog.Logger) error {
+	identity, err := candidateIdentity(candidate)
+	var previous json.RawMessage
+	if err == nil {
+		previous, err = m.writeIdentity(ctx, identity)
+	}
+	fields := []any{"marchid", identity.MarchID, "uarch_pristine_state_hash", identity.PristineHash,
+		"emulator_version", identity.Version.String()}
+	if err != nil {
+		if ctxErr := ctx.Err(); errors.Is(ctxErr, context.Canceled) {
+			return ctxErr
+		}
+		fields = append(fields, "error", err)
+		switch {
+		case errors.Is(err, repository.ErrLockTimeout):
+			logger.Warn("Advancer machine identity write deferred", append(fields, "cause", "database_lock_timeout")...)
+		default:
+			logger.Error("Advancer machine identity write deferred", fields...)
+		}
+		return err
+	}
+	prior, priorErr := repository.DecodeAdvancerMachineIdentity(previous)
+	switch {
+	case errors.Is(priorErr, repository.ErrInvalidAdvancerMachineIdentity):
+		logger.Warn("Replaced malformed Advancer machine identity", fields...)
+	case priorErr == nil && prior != identity:
+		logger.Warn("Advancer machine identity changed", append(fields, "previous_marchid", prior.MarchID,
+			"previous_uarch_pristine_state_hash", prior.PristineHash, "previous_emulator_version", prior.Version.String())...)
+	default:
+		logger.Info("Recorded loaded Advancer machine identity", fields...)
+	}
+	return nil
+}
+
+func candidateIdentity(candidate MachineInstance) (model.AdvancerMachineIdentity, error) {
+	identified, ok := candidate.(interface {
+		LoadedIdentity() (model.AdvancerMachineIdentity, error)
+	})
+	if !ok {
+		return model.AdvancerMachineIdentity{}, errors.New("machine candidate has no measured PRT identity")
+	}
+	return identified.LoadedIdentity()
 }
 
 func excludeFencedApplications(

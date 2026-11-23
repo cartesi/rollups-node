@@ -162,6 +162,19 @@ func LinkedEmulatorIdentity() (EmulatorIdentity, error) {
 	return identity, errors.Join(marchErr, pristineErr)
 }
 
+// ValidateEmulatorVersion checks that the linked runtime and build header
+// have the same major and minor version.
+func ValidateEmulatorVersion() error {
+	return checkEmulatorVersion(model.EmulatorVersion(emulator.BuildVersion), model.EmulatorVersion(emulator.GetVersion()))
+}
+
+func checkEmulatorVersion(build, runtime model.EmulatorVersion) error {
+	if runtime == 0 || build.MajorMinor() != runtime.MajorMinor() {
+		return fmt.Errorf("emulator version mismatch: header %s, runtime %s; install a compatible emulator library", build, runtime)
+	}
+	return nil
+}
+
 // ValidateEmulatorMarchID checks the compiled header and linked runtime architecture.
 func ValidateEmulatorMarchID() error {
 	if err := model.CheckMarchID("emulator header", emulator.MarchID); err != nil {
