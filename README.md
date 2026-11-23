@@ -59,6 +59,8 @@ See [Machine stop and foreclosure](docs/stop-epoch.md) for a machine stop, the o
 See [Epoch settlement](docs/epoch-settlement.md) for epoch status, settlement evidence and monitoring.
 See [Invalid outputs root handling](docs/invalid-outputs-root.md) for an epoch whose declared outputs root is not the calculated root.
 See [Machine snapshots](docs/snapshots.md) for the snapshot interval, storage and retention.
+See [Application execution parameters](docs/execution-parameters.md) for execution limits and the response to a limit failure.
+See [PRT dispute monitoring](docs/prt-disputes.md) for the defense of Dave tournaments and the related alerts.
 See [PRT dispute storage operations](docs/prt-dispute-store-operations.md) for the commands that save and then delete a wrong dispute storage row.
 
 The node provides multiple binaries, one for each of its modules (advancer, claimer, evm-reader, validator, jsonrpc-api).
