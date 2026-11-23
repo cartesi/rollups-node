@@ -123,7 +123,7 @@ func (s *delivery) disputeCalls(
 		return nil, errDisputeInactive
 	}
 	if current.Status != model.ApplicationStatus_Failed {
-		allowed, err := completion.AllowsEpochCompletion()
+		allowed, err := completion.AllowsRootJoin()
 		if err != nil {
 			return nil, err
 		}

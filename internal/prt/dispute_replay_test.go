@@ -40,6 +40,7 @@ type disputeMachineFixture struct {
 	machine.Machine
 	current common.Hash
 	next    map[byte]common.Hash
+	status  map[byte]machine.CompletionStatus
 	seen    []byte
 	closed  bool
 }
@@ -53,7 +54,11 @@ func (f *disputeMachineFixture) Advance(
 ) (*machine.AdvanceResponse, error) {
 	f.seen = append(f.seen, input[0])
 	f.current = f.next[input[0]]
-	return &machine.AdvanceResponse{Status: machine.CompletionStatusAccepted}, nil
+	status, ok := f.status[input[0]]
+	if !ok {
+		status = machine.CompletionStatusAccepted
+	}
+	return &machine.AdvanceResponse{Status: status}, nil
 }
 
 func (f *disputeMachineFixture) Close() error {
@@ -101,4 +106,49 @@ func TestDisputeReplayClosesAnUnverifiedMachine(t *testing.T) {
 	require.Nil(t, result)
 	require.True(t, runtime.closed)
 	require.Empty(t, runtime.seen)
+}
+
+func TestDisputeReplayReproducesStopBeforeFixedInputs(t *testing.T) {
+	for _, test := range []struct {
+		status     model.InputCompletionStatus
+		completion machine.CompletionStatus
+	}{
+		{model.InputCompletionStatus_Exception, machine.CompletionStatusException},
+		{model.InputCompletionStatus_MachineHalted, machine.CompletionStatusHalted},
+		{model.InputCompletionStatus_Overflow, machine.CompletionStatusOverflow},
+		{model.InputCompletionStatus_UnexpectedYield, machine.CompletionStatusUnexpectedYield},
+	} {
+		t.Run(test.status.String(), func(t *testing.T) {
+			kind, ok := test.status.TerminalApplicationStatus()
+			require.True(t, ok)
+			start, stop := common.HexToHash("0xa1"), common.HexToHash("0xb2")
+			app := &model.Application{ID: 7, TemplateHash: start, Status: kind,
+				MachineStop: &model.ApplicationProblem{Kind: kind, InputIndex: new(uint64), EpochIndex: 2}}
+			epoch := &model.Epoch{ApplicationID: app.ID, Index: 2, InputIndexUpperBound: 2, MachineStopped: true}
+			inputs := disputeInputsFixture{
+				0: {EpochApplicationID: app.ID, Index: 0, EpochIndex: 2, MachineHash: &stop, Status: test.status, RawData: []byte{1}},
+				1: {EpochApplicationID: app.ID, Index: 1, EpochIndex: 2, MachineHash: &stop,
+					Status: model.InputCompletionStatus_NotExecuted, RawData: []byte{2}},
+			}
+			runtime := &disputeMachineFixture{
+				current: start, next: map[byte]common.Hash{1: stop}, status: map[byte]machine.CompletionStatus{1: test.completion},
+			}
+			replay := disputeReplay{inputs: inputs, loader: disputeLoaderFixture{runtime, 0},
+				logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+
+			loaded, root, err := replay.openDisputeBoundary(t.Context(), app, epoch, 2)
+			require.NoError(t, err)
+			require.Same(t, runtime, loaded)
+			require.Equal(t, stop, root)
+			require.Equal(t, []byte{1}, runtime.seen)
+			require.NoError(t, loaded.Close())
+
+			tree, err := replay.openSampleEntry(t.Context(), app, epoch, 1, 0)
+			require.NoError(t, err)
+			require.Equal(t, model.FinalStateEntry(stop), tree.RootHash)
+			inputs[1].MachineHash = &start
+			_, err = replay.openSampleEntry(t.Context(), app, epoch, 1, 0)
+			require.ErrorContains(t, err, "does not preserve a verified stop boundary")
+		})
+	}
 }

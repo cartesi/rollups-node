@@ -6,10 +6,12 @@ package prt
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
@@ -27,13 +29,30 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 	for _, test := range []struct {
 		name            string
 		invalidCreation bool
+		stopped         bool
+		slowChild       bool
+		slowApplication bool
+		identityChanged bool
 		evidenceError   string
 	}{
-		{"omitted join log", false, "CommitmentJoined event count mismatch: expected 1, fetched 0"},
-		{"duplicate child creation", true, "multiple creations of child tournament"},
+		{"omitted join log", false, false, false, false, false, "CommitmentJoined event count mismatch: expected 1, fetched 0"},
+		{"duplicate child creation", true, false, false, false, false, "multiple creations of child tournament"},
+		{"stop epoch with omitted join log", false, true, false, false, false,
+			"CommitmentJoined event count mismatch: expected 1, fetched 0"},
+		{"timed out child read", false, false, true, false, false, "cause=path_timeout"},
+		{"slow deployment read in another application", false, false, false, true, false, ""},
+		{"identity changes after signing", false, false, false, true, true, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newDeliveryFixture(t)
+			if test.stopped {
+				f.app.Status = model.ApplicationStatus_MachineHalted
+				f.epoch.MachineStopped = true
+				f.app.MachineStop = &model.ApplicationProblem{
+					EpochIndex: f.epoch.Index, InputIndex: new(f.epoch.InputIndexLowerBound), Kind: f.app.Status,
+				}
+				f.repo.problems = map[int64]*model.ApplicationProblem{f.app.ID: f.app.MachineStop}
+			}
 			var logs bytes.Buffer
 			f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 			f.d.disputeWorker = &disputeWorker{logger: f.d.Logger, ready: make(map[disputeWorkKey]preparedDisputeWork)}
@@ -58,6 +77,33 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 			child := siblingEvidenceCreation(root.Address, ours, common.HexToAddress("0x1234"), f.chainRef(105), 0)
 			damaged := siblingEvidenceCreation(root.Address, foreign, common.HexToAddress("0x5678"), f.chainRef(105), 1)
 			children := []*itournament.ITournamentNewInnerTournament{damaged, child}
+			parents := []*model.Match{ours, foreign}
+			var slow *slowDisputeDeploymentRead
+			var signedAt time.Time
+			var readsAtSign int
+			if test.slowApplication {
+				children, parents = []*itournament.ITournamentNewInnerTournament{child}, []*model.Match{ours}
+				app := *f.app
+				app.ID, app.Name = f.app.ID-1, "slow deployment read"
+				app.IApplicationAddress, app.IConsensusAddress = common.HexToAddress("0x901"), common.HexToAddress("0x902")
+				app.Status = model.ApplicationStatus_Failed // The application still has defense obligations.
+				f.repo.apps = append(f.repo.apps, &app)
+				f.factory.On("CreateDaveConsensusAdapter", app.IConsensusAddress).Return(f.consensus, nil)
+				admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, &app)
+				f.d.disputeReadTimeout = 100 * time.Millisecond
+				f.d.disputeBudget.timeoutPublication = 2
+				slow = &slowDisputeDeploymentRead{deliveryRepoFake: f.repo, appID: app.ID}
+				f.d.repository = slow
+				signing := deliverySigningFactory{TransactOptsFactory: f.d.txOptsFactory, afterSign: func() {
+					readsAtSign, signedAt = slow.healthyReads, time.Now()
+					if test.identityChanged {
+						f.repo.measuredIdentity = nil
+					}
+				}}
+				sender, err := txsender.New[actionID](f.backend, signing, 31337, f.d.deliveryPolicy, f.d.guardPublication, f.d.Logger)
+				require.NoError(t, err)
+				f.d.sender = sender
+			}
 			if test.invalidCreation {
 				duplicate := *damaged
 				duplicate.Raw.Index++
@@ -72,7 +118,7 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 					key := recentDisputeRootKey{application: f.app.ID, epoch: f.epoch.Index, root: root.Address, head: f.block}
 					f.d.recentDisputeRoots[key] = recentTournament{generation: rootGeneration,
 						children: children,
-						batch: &repository.TournamentEventBatch{Tournament: root, Matches: []*model.Match{ours, foreign},
+						batch: &repository.TournamentEventBatch{Tournament: root, Matches: parents,
 							Commitments: []*model.Commitment{
 								{Commitment: local, FinalStateHash: *f.epoch.MachineHash},
 								{Commitment: peer}, {Commitment: otherOne}, {Commitment: otherTwo},
@@ -82,19 +128,36 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 				return nil
 			}
 
-			match, opening := f.expectHealthyChildTimeout(t, root, ours, child, rootGeneration)
-			if !test.invalidCreation {
+			match, opening := f.expectHealthyChildTimeout(t, root, ours, child, rootGeneration, !test.identityChanged)
+			if !test.invalidCreation && !test.slowApplication {
 				adapter := f.expectSiblingChildReads(t, damaged)
 				adapter.On("BondValue", mock.Anything).Return(big.NewInt(1), nil).Once()
 				counts := zeroStructuralEventCounts()
 				counts.CommitmentJoined.SetUint64(1)
 				adapter.On("StructuralEventCounts", mock.Anything).Return(counts, nil).Once()
-				adapter.On("RetrieveAllEvents", mock.Anything,
-					TournamentEventQuery{Start: 105, End: f.block.Number, Previous: zeroStructuralEventCounts(), Current: counts}).
-					Return(&TournamentEvents{}, nil).Once()
+				readEvents := adapter.On("RetrieveAllEvents", mock.Anything,
+					TournamentEventQuery{Start: 105, End: f.block.Number, Previous: zeroStructuralEventCounts(), Current: counts}).Once()
+				if test.slowChild {
+					f.d.disputeReadTimeout = 100 * time.Millisecond
+					readEvents.Run(func(args mock.Arguments) {
+						<-args.Get(0).(context.Context).Done()
+					}).Return(nil, context.Canceled)
+				} else {
+					readEvents.Return(&TournamentEvents{}, nil)
+				}
 			}
 
-			require.NoError(t, f.d.tick(t.Context()))
+			started := time.Now()
+			err := f.d.tick(t.Context())
+			if test.identityChanged {
+				require.ErrorIs(t, err, txsender.ErrInconclusive)
+				require.False(t, signedAt.IsZero())
+				require.Greater(t, slow.healthyReads, readsAtSign)
+				require.Empty(t, f.backend.published)
+				return
+			}
+			require.NoError(t, err)
+			elapsed := time.Since(started)
 			require.False(t, f.d.publicationStopped())
 			require.Len(t, f.backend.published, 1)
 			tx := f.backend.published[0]
@@ -108,6 +171,20 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 			require.NoError(t, err)
 			require.Equal(t, want, tx.Data())
 
+			if slow != nil {
+				require.Equal(t, 1, slow.timedOut)
+				require.ErrorIs(t, slow.cause, errDisputeReadLimit)
+				require.False(t, signedAt.IsZero())
+				require.Positive(t, readsAtSign, "selection reads the healthy deployment")
+				require.Greater(t, slow.healthyReads, readsAtSign, "post-signing authorization reads the healthy deployment again")
+				deadline := match.LeafSeal.DeadlineOne
+				blocks := f.d.disputeBudget.leafTiming(true).timeoutBlocks
+				require.True(t, canIncludeBefore(f.block.Number, blocks, deadline), "the other application's timeout fits")
+				t.Logf("slow read=%s publication=%s after signing=%s head=%d deadline=%d estimated inclusion=%d blocks",
+					slow.elapsed, elapsed, time.Since(signedAt), f.block.Number, deadline, blocks)
+				return
+			}
+
 			var warnings []string
 			for _, line := range strings.Split(logs.String(), "\n") {
 				if strings.Contains(line, "condition=prt_tournament_evidence_incomplete") {
@@ -120,6 +197,35 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 			require.Contains(t, warnings[0], "clock_available=false")
 			require.Contains(t, warnings[0], test.evidenceError)
 		})
+	}
+}
+
+type slowDisputeDeploymentRead struct {
+	*deliveryRepoFake
+	appID        int64
+	timedOut     int
+	healthyReads int
+	elapsed      time.Duration
+	cause        error
+}
+
+func (r *slowDisputeDeploymentRead) GetDeploymentCompletionState(
+	ctx context.Context, key repository.DeploymentIdentity, epoch uint64,
+) (*repository.DeploymentCompletionState, error) {
+	if key.ApplicationID != r.appID {
+		r.healthyReads++
+		return r.deliveryRepoFake.GetDeploymentCompletionState(ctx, key, epoch)
+	}
+	started := time.Now()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		r.timedOut++
+		r.elapsed, r.cause = time.Since(started), context.Cause(ctx)
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, errors.New("slow deployment read exceeded the publication path budget")
 	}
 }
 
@@ -175,7 +281,7 @@ func (f *deliveryFixture) expectSiblingChildReads(t *testing.T,
 }
 
 func (f *deliveryFixture) expectHealthyChildTimeout(t *testing.T, root *model.Tournament, parent *model.Match,
-	event *itournament.ITournamentNewInnerTournament, rootGeneration common.Hash,
+	event *itournament.ITournamentNewInnerTournament, rootGeneration common.Hash, recheck bool,
 ) (*model.Match, repository.ChildOpening) {
 	t.Helper()
 	creation, err := childTournamentCreation(root, parent, event)
@@ -231,10 +337,14 @@ func (f *deliveryFixture) expectHealthyChildTimeout(t *testing.T, root *model.To
 			ClockRunning: true, ClockDeadline: deadline,
 		}, nil)
 	}
+	matchReads := 1
+	if recheck {
+		matchReads++
+	}
 	adapter.On("MatchSnapshot", opts, [32]byte(match.CommitmentOne), [32]byte(match.CommitmentTwo)).
 		Return(ObservedMatchSnapshot{Phase: model.MatchPhaseSealed, TimeoutOutcome: model.MatchTimeoutOneWins,
 			Sealed: &SealedMatch{AgreeState: seal.AgreeState, DivergencePosition: new(big.Int), DivergenceCycle: new(big.Int),
-				FinalStateOne: seal.FinalStateOne, FinalStateTwo: seal.FinalStateTwo}}, nil).Times(2)
+				FinalStateOne: seal.FinalStateOne, FinalStateTwo: seal.FinalStateTwo}}, nil).Times(matchReads)
 	return match, opening
 }
 

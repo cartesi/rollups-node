@@ -87,7 +87,7 @@ func newJoinSiblingDefenseFixture(t *testing.T) (*deliveryFixture, common.Addres
 		}
 		return nil
 	}
-	match, opening := f.expectHealthyChildTimeout(t, root, parent, child, rootGeneration)
+	match, opening := f.expectHealthyChildTimeout(t, root, parent, child, rootGeneration, true)
 	want, err := packDisputeMove("winMatchByTimeout", itournament.MatchId{
 		CommitmentOne: match.CommitmentOne, CommitmentTwo: match.CommitmentTwo,
 	}, opening.Left, opening.Right)
