@@ -47,8 +47,9 @@ func TestProtectionBacklogForListedEpoch(t *testing.T) {
 				status, proof = model.InputCompletionStatus_MachineHalted, repotest.DummyTerminalStateProof()
 			}
 			require.NoError(t, repo.StoreAdvanceResult(ctx, app.ID, &model.AdvanceResult{
-				EpochIndex: epoch.Index, InputIndex: input.Index, Status: status, StateProof: *proof, IsDaveConsensus: true,
-				PeriodicStateHashes: [][32]byte{repotest.UniqueHash()}, PaddingRepetitions: model.InputHashCollectionCapacity - 1,
+				EpochIndex: epoch.Index, InputIndex: input.Index, Status: status, StateProof: *proof,
+				IsDaveConsensus: true, PeriodicStateHashes: [][32]byte{repotest.UniqueHash()},
+				PaddingRepetitions: model.InputHashCollectionCapacity - 1,
 			}))
 			if scenario.stopped {
 				batch, err := repo.StoreStoppedInputs(ctx, app.ID, 1)

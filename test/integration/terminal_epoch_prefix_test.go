@@ -561,7 +561,11 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterInvalidOutputsRoot() {
 	s.Require().Nil(state.Application.Reason)
 	s.Require().Equal(uint64(2), state.Application.ProcessedInputs)
 	s.Require().Nil(state.Problem)
-	s.Require().Equal(model.EpochStatus_ClaimComputed, state.Epoch.Status)
+	// The PRT observer stored the node's commitment, so the observation policy
+	// shows the join. The status changes to CLAIM_SUBMITTED in a later PRT
+	// pass; until that pass runs, it is CLAIM_COMPUTED.
+	s.Require().Contains([]model.EpochStatus{model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimSubmitted},
+		state.Epoch.Status)
 	s.Require().Equal(next.MachineHash, state.Epoch.MachineHash)
 	s.Require().Equal("length", state.Epoch.InvalidOutputsRootCause())
 	s.Require().Equal(state.Epoch.CalculatedOutputsRoot, state.Epoch.TxBufferDataBlock)

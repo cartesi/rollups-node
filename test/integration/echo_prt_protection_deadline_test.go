@@ -61,7 +61,8 @@ func (s *EchoPrtSuite) TestEchoPrtJoinedProtectionDeadline() {
 	r.Equal(model.InputCompletionStatus_Accepted, input.Status)
 	const epochIndex = 0
 	epoch, err := waitForEpoch(ctx, t, s.appName, epochIndex, func(e *model.Epoch) bool {
-		return e.SubmittedAtBlock != nil && e.SubmittedTransactionHash != nil
+		return e.SubmittedAtBlock != nil && e.SubmittedTransactionHash != nil &&
+			e.Status == model.EpochStatus_ClaimSubmitted
 	})
 	r.NoError(err)
 	r.NotNil(epoch.TournamentAddress)

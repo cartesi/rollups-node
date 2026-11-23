@@ -73,6 +73,10 @@ func (s *EchoPrtSuite) TestEchoPrtReportsExternalStageAfterFailure() {
 
 	s.allowFailedStageProtectionStop(app, epoch.Index, root.Address)
 	r.NoError(repo.UpdateApplicationStatus(s.ctx, app.ID, model.ApplicationStatus_Failed, new(failedStageFixtureReason)))
+	// The node can promote the joined epoch to CLAIM_SUBMITTED before the
+	// FAILED write. After it, the projection stops for this application.
+	epoch, err = repo.GetEpoch(s.ctx, s.appName, epoch.Index)
+	r.NoError(err)
 
 	external := transactorForMnemonicIndex(s.ctx, s.T(), s.ethClient, 3)
 	r.NotEqual(join.SubmitterAddress, external.From)

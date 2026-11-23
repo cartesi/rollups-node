@@ -252,10 +252,16 @@ func (s *Service) logFailedRootTournament(app *Application, tournament *Tourname
 		!s.tournamentObservationComplete(tournament, tournament.Snapshot.AsOfBlock, head) {
 		return
 	}
+	key := protectionNoticeKey{kind: protectionFailedRoot, root: tournament.Address}
+	identity := protectionNoticeIdentity{epoch: tournament.EpochIndex, close: tournament.Snapshot.FinishedAtBlock}
+	if !s.protectionNoticeDue(app.ID, key, identity) {
+		return
+	}
 	s.Logger.Error("Root tournament finished without a winner; consensus cannot advance. "+
 		"If a guardian is configured, ask the guardian now to confirm the failure and call IApplication.foreclose(). "+
 		"New inputs and portal deposits can still be accepted until foreclosure. "+
 		"No protocol deadline applies to this call.",
+		"condition", "prt_root_no_winner", "finished_at_block", tournament.Snapshot.FinishedAtBlock, "observation_block", head,
 		"application", app.Name, "address", app.IApplicationAddress,
 		"epoch_index", tournament.EpochIndex, "tournament", tournament.Address)
 }
@@ -595,13 +601,17 @@ func (s *Service) observeEpochAcceptance(
 	ctx context.Context, app *Application, epoch *Epoch, consensus DaveConsensusAdapter,
 	admission *repository.DeploymentAssessment, head uint64, backfillRoot bool,
 ) error {
+	// A root verdict must survive a transient failure to read the successor.
 	if epoch.CalculatedOutputsRoot != nil {
-		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, admission, head, nil, backfillRoot); err != nil {
+		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, admission, head, nil, backfillRoot, nil); err != nil {
 			return err
 		}
 	}
 	var acceptanceLog *types.Log
-	if epoch.AcceptedAtBlock != nil && epoch.ChainOutputsRoot == nil {
+	// The stage can already provide both hashes. A nonterminal epoch still
+	// needs the successor seal to prove that this is the accepted pair.
+	if epoch.AcceptedAtBlock != nil && *epoch.AcceptedAtBlock <= head &&
+		(epoch.ChainOutputsRoot == nil || epoch.Status != EpochStatus_ClaimLost) {
 		event, err := s.readEpochAcceptance(ctx, app, epoch, consensus, head)
 		if err != nil {
 			return err
@@ -625,7 +635,7 @@ func (s *Service) observeEpochAcceptance(
 		if epoch.Status == EpochStatus_ClaimLost {
 			s.reportDivergentAcceptanceIOR(app, epoch, acceptanceLog)
 		}
-		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, admission, head, acceptanceLog, backfillRoot); err != nil {
+		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, admission, head, acceptanceLog, backfillRoot, nil); err != nil {
 			return err
 		}
 	}
@@ -634,11 +644,16 @@ func (s *Service) observeEpochAcceptance(
 
 func (s *Service) commitObservedPRTVerdict(ctx context.Context, app *Application, epoch *Epoch,
 	consensus DaveConsensusAdapter, admission *repository.DeploymentAssessment, head uint64, acceptanceLog *types.Log, backfillRoot bool,
+	stage *repository.PRTEpochStage,
 ) error {
-	result, err := s.repository.ReconcileEpochClaim(ctx, repository.EpochClaimRequest{
-		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: head, BackfillRoot: backfillRoot,
+	request := repository.EpochClaimRequest{
+		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: head, BackfillRoot: backfillRoot, PRTStage: stage,
 		Deployment: admission,
-	})
+	}
+	if acceptanceLog != nil {
+		request.PRTAcceptance = &repository.EpochEvent{Block: acceptanceLog.BlockNumber, TransactionHash: acceptanceLog.TxHash}
+	}
+	result, err := s.repository.ReconcileEpochClaim(ctx, request)
 	if err != nil || !result.Changed {
 		return epochWriteError(reconcileEpochClaimWriter, epoch.Index, err)
 	}
@@ -689,7 +704,7 @@ func (s *Service) commitObservedPRTVerdict(ctx context.Context, app *Application
 	case EpochStatus_ClaimLost:
 		s.reportDivergentAcceptanceIOR(app, epoch, acceptanceLog)
 	case EpochStatus_Open, EpochStatus_Closed, EpochStatus_InputsProcessed,
-		EpochStatus_ClaimComputed, EpochStatus_ClaimSubmitted, EpochStatus_ClaimStaged:
+		EpochStatus_ClaimComputed, EpochStatus_ClaimSubmitted, EpochStatus_ClaimWon, EpochStatus_ClaimStaged, EpochStatus_ClaimNoWinner:
 	}
 	return viewErr
 }

@@ -22,7 +22,7 @@ func protectionLocallyReady(epoch *model.Epoch) bool {
 	}
 	// ListEpochs omits the siblings. The epoch_state_proof_tuple_check and
 	// epoch_published_validity_proof_check constraints guarantee the full proof.
-	return epoch.Status == model.EpochStatus_ClaimComputed
+	return pendingTournamentResult(epoch)
 }
 
 func pendingExecutionInputs(lower, upper, processed uint64) (uint64, error) {

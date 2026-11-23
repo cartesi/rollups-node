@@ -45,7 +45,7 @@ func (s *Service) readEpochAcceptance(ctx context.Context, app *model.Applicatio
 		return nil, fmt.Errorf("%w: epoch %d accept receipt block %d is above observation block %d",
 			txsender.ErrInconclusive, epoch.Index, receiptBlock, observedBlock)
 	}
-	if err := s.validateAcceptanceReceipt(ctx, receipt); err != nil {
+	if err := s.validateCanonicalReceipt(ctx, receipt); err != nil {
 		return nil, fmt.Errorf("epoch %d: %w", epoch.Index, err)
 	}
 	if receipt.Status != types.ReceiptStatusSuccessful {

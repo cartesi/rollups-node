@@ -660,7 +660,7 @@ func storePRTAcceptedFixture(ctx context.Context, t *testing.T, repo repository.
 	admission := VerifyDeploymentFixture(ctx, t, repo, app, block)
 	require.NoError(t, repo.StorePRTChosenResult(ctx, *admission, epoch.Index, acceptance, *epoch.MachineHash, *epoch.TxBufferDataBlock))
 	result, err := repo.ReconcileEpochClaim(ctx, repository.EpochClaimRequest{
-		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: block, Deployment: admission,
+		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: block, Deployment: admission, PRTAcceptance: &acceptance,
 	})
 	require.NoError(t, err)
 	require.Equal(t, EpochStatus_ClaimAccepted, result.Status)

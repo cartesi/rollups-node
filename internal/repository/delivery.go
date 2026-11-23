@@ -31,6 +31,7 @@ type TournamentEventCounts struct {
 }
 
 type DeliveryRepository interface {
+	ListPRTDisputeLosses(ctx context.Context, appID int64, head uint64) ([]PRTDisputeLoss, error)
 	RegisterSubmitter(ctx context.Context, key string, requested config.PersistentSubmitterConfig) (
 		config.PersistentSubmitterConfig, error,
 	)

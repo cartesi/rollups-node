@@ -149,7 +149,7 @@ func runObservationWithIOError(
 		if operation == "acceptance header" {
 			header := &types.Header{Number: big.NewInt(50)}
 			f.client.On("HeaderByNumber", mock.Anything, header.Number).Return((*types.Header)(nil), cause).Run(onFailure).Once()
-			return f.s.validateAcceptanceReceipt(ctx, &types.Receipt{BlockHash: header.Hash(), BlockNumber: header.Number})
+			return f.s.validateCanonicalReceipt(ctx, &types.Receipt{BlockHash: header.Hash(), BlockNumber: header.Number})
 		}
 		epoch.AcceptedAtBlock = new(uint64(100))
 		epoch.AcceptedTransactionHash = new(common.HexToHash("0x900"))

@@ -6,11 +6,13 @@ package prt
 import (
 	"bytes"
 	"log/slog"
+	"math/big"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -42,6 +44,10 @@ func TestRetiredRootDoesNotHideLaterStaging(t *testing.T) {
 				root.CreationEvent = &model.TournamentCreationEvent{BlockNumber: 10}
 				root.Snapshot.BondRecovery.Disposition = model.BondDispositionRecovered
 				setCompletedRootTestMode(f.s, root, mode)
+				if f.s.submissionEnabled {
+					f.client.On("HeaderByNumber", mock.Anything, (*big.Int)(nil)).
+						Return(&types.Header{Number: big.NewInt(100)}, nil).Once()
+				}
 				require.True(t, f.s.tournamentObservationComplete(root, 90, 100))
 				f.repo.storedTournaments = []*model.Tournament{root}
 				f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), root.Address.Hex()).Return(root, nil)

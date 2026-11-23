@@ -26,13 +26,19 @@ func TestProtectionLocallyReadyRequiresCompactProof(t *testing.T) {
 	uncomputed := listed
 	uncomputed.Status = model.EpochStatus_InputsProcessed
 	require.False(t, protectionLocallyReady(&uncomputed))
-	for _, submission := range []*uint64{nil, new(uint64(25))} {
-		epoch := listed
-		epoch.SubmittedAtBlock = submission
-		require.True(t, protectionLocallyReady(&epoch))
-		epoch.IflagsYDataBlock = nil
-		require.False(t, protectionLocallyReady(&epoch), "missing iflags leaf with submission %v", submission)
-		epoch.IflagsYDataBlock, epoch.HtifTohostDataBlock = &hash, nil
-		require.False(t, protectionLocallyReady(&epoch), "missing tohost leaf with submission %v", submission)
+	for _, status := range []model.EpochStatus{
+		model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimSubmitted, model.EpochStatus_ClaimWon, model.EpochStatus_ClaimStaged,
+	} {
+		t.Run(status.String(), func(t *testing.T) {
+			for _, submission := range []*uint64{nil, new(uint64(25))} {
+				epoch := listed
+				epoch.Status, epoch.SubmittedAtBlock = status, submission
+				require.True(t, protectionLocallyReady(&epoch))
+				epoch.IflagsYDataBlock = nil
+				require.False(t, protectionLocallyReady(&epoch), "missing iflags leaf with submission %v", submission)
+				epoch.IflagsYDataBlock, epoch.HtifTohostDataBlock = &hash, nil
+				require.False(t, protectionLocallyReady(&epoch), "missing tohost leaf with submission %v", submission)
+			}
+		})
 	}
 }

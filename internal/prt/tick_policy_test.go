@@ -279,6 +279,67 @@ func TestPRTTickWaitsForEpochWriteAdmission(t *testing.T) {
 			client.AssertExpectations(t)
 		})
 	}
+	t.Run("derived stage", testPRTTickWaitsForDerivedStageAdmission)
+}
+
+func testPRTTickWaitsForDerivedStageAdmission(t *testing.T) {
+	f, client := tickFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	f.repo.storedTournaments = nil
+	f.epoch.Status = model.EpochStatus_ClaimWon
+	const head = uint64(100)
+	stage := repository.PRTEpochStage{Index: f.epoch.Index,
+		Event:   repository.EpochEvent{Block: 98, TransactionHash: common.HexToHash("0x98")},
+		Machine: *f.epoch.MachineHash, Outputs: *f.epoch.TxBufferDataBlock}
+	f.epoch.StagedAtBlock, f.epoch.StagedTransactionHash = &stage.Event.Block, &stage.Event.TransactionHash
+	view := resultTestSnapshot(f.epoch, true)
+	view.sealed.StagingBlockNumber = stage.Event.Block
+
+	abi, err := idaveconsensus.IDaveConsensusMetaData.GetAbi()
+	require.NoError(t, err)
+	event := abi.Events["EpochStaged"]
+	data, err := event.Inputs.NonIndexed().Pack(stage.Machine, stage.Outputs)
+	require.NoError(t, err)
+	raw := &types.Log{Address: f.app.IConsensusAddress, TxHash: stage.Event.TransactionHash,
+		BlockNumber: stage.Event.Block, BlockHash: observerFacts(stage.Event.Block).Hash, Data: data,
+		Topics: []common.Hash{event.ID, common.BigToHash(new(big.Int).SetUint64(stage.Index))}}
+	client.On("TransactionReceipt", mock.Anything, raw.TxHash).Return(&types.Receipt{
+		TxHash: raw.TxHash, BlockNumber: new(big.Int).SetUint64(raw.BlockNumber), BlockHash: raw.BlockHash,
+		Status: types.ReceiptStatusSuccessful, Logs: []*types.Log{raw},
+	}, nil).Twice()
+	f.consensus.On("GetCurrentSealedEpoch", protectionOpts(observerFacts(head))).Return(view.sealed, nil).Twice()
+	f.consensus.On("CanStageTournamentResult", protectionOpts(observerFacts(head))).Return(view.stage, nil).Twice()
+	f.consensus.On("CanAcceptStagedTournamentResult", protectionOpts(observerFacts(head))).Return(view.accept, nil).Twice()
+	f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
+		repository.Pagination{}, false).Return([]*model.Epoch{f.epoch}, uint64(1), nil).Twice()
+	f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), f.epoch.TournamentAddress.Hex()).
+		Return((*model.Tournament)(nil), nil).Twice()
+
+	for range 2 {
+		tickHead(client, head)
+		expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(head), f.epoch)
+		ordinary := expectPRTVerdict(f.repo.prtRepositoryMock, f.app, f.epoch, head, repository.EpochClaimResult{}, nil)
+		f.repo.On(reconcileEpochClaimWriter, mock.Anything, mock.MatchedBy(func(req repository.EpochClaimRequest) bool {
+			return req.ApplicationID == f.app.ID && req.Index == stage.Index && req.ObservedBlock == head &&
+				req.PRTStage != nil && *req.PRTStage == stage && req.PRTAcceptance == nil &&
+				req.Deployment != nil && req.Deployment.Identity == deploymentIdentity(f.app)
+		})).Return(repository.EpochClaimResult{}, repository.ErrNoUpdate).Once().NotBefore(ordinary)
+
+		_, err := f.d.Tick(t.Context())
+		require.NoError(t, err, "the supervisor must not log a tick ERROR for a stage admission wait")
+		require.False(t, f.d.deployments.capture(deploymentIdentity(f.app)).snapshot.Recheck,
+			"a refused write requests no new verification")
+		require.Equal(t, model.EpochStatus_ClaimWon, f.epoch.Status)
+		require.Equal(t, &stage.Event.TransactionHash, f.epoch.StagedTransactionHash)
+	}
+
+	require.NotContains(t, logs.String(), "level=ERROR")
+	require.Equal(t, 1, strings.Count(logs.String(), `level=WARN msg="PRT observation waits for deployment admission"`))
+	require.Contains(t, logs.String(), "writer="+reconcileEpochClaimWriter)
+	f.repo.AssertExpectations(t)
+	f.consensus.AssertExpectations(t)
+	client.AssertExpectations(t)
 }
 
 func TestPRTTickWaitsForDeploymentVerificationWrite(t *testing.T) {
