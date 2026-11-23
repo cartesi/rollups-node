@@ -80,7 +80,7 @@ DROP TABLE IF EXISTS "epoch";
 DROP FUNCTION IF EXISTS "enforce_prt_child_computation_immutability";
 
 DROP FUNCTION IF EXISTS "enforce_epoch_status_transition";
-DROP FUNCTION IF EXISTS "enforce_epoch_accept_submission";
+DROP FUNCTION IF EXISTS "enforce_epoch_consensus_requirements";
 DROP FUNCTION IF EXISTS "enforce_epoch_machine_stop";
 
 DROP TRIGGER IF EXISTS "execution_parameters_set_updated_at" ON "execution_parameters";
