@@ -2176,6 +2176,14 @@
 						"description": "Count of contiguous completed input results, including NOT_EXECUTED.",
 						"$ref": "#/components/schemas/UnsignedInteger"
 					},
+					"verification": {
+						"description": "The last committed dispute deployment check, and a registration mismatch until the EVM Reader reads the registered links again.",
+						"type": "object",
+						"properties": {
+							"registration": {"$ref": "#/components/schemas/ApplicationVerification"},
+							"dispute_deployment": {"$ref": "#/components/schemas/ApplicationVerification"}
+						}
+					},
 					"machine_stop": {
 						"description": "Original input execution stop. This cause remains after divergence or foreclosure.",
 						"oneOf": [
@@ -3046,6 +3054,14 @@
 					}
 				}
 			},
+			"ApplicationVerification": {
+				"type": ["object", "null"],
+				"properties": {
+					"result": {"type": "string", "enum": ["VERIFIED", "MISMATCH"]},
+					"cause": {"type": ["string", "null"]},
+					"block": {"$ref": "#/components/schemas/UnsignedInteger"}
+				}
+			},
 			"NodeInfo": {
 				"type": "object",
 				"properties": {
@@ -3056,6 +3072,20 @@
 						"type": "string",
 						"format": "semver",
 						"pattern": "^[a-zA-Z0-9_-\\.]+$"
+					},
+					"advancer_machine_identity": {
+						"description": "Identity measured by the Advancer before a PRT machine becomes available for work.",
+						"type": ["object", "null"],
+						"properties": {
+							"marchid": {"$ref": "#/components/schemas/UnsignedInteger"},
+							"uarch_pristine_state_hash": {"type": "string", "pattern": "^0x[0-9a-fA-F]{64}$"},
+							"emulator_version": {"type": "string", "format": "semver"}
+						}
+					},
+					"emulator_version": {
+						"description": "Emulator library version reported at Advancer startup.",
+						"type": ["string", "null"],
+						"format": "semver"
 					},
 					"default_block": {
 						"type": "string",

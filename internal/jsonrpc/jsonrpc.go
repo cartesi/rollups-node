@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 
 	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/evmreader"
@@ -1877,11 +1878,27 @@ func handleGetNodeInfo(s *Service, r *http.Request, _ RPCRequest) (any, error) {
 		return nil, s.repositoryError(r.Context(), "Unable to retrieve evmreader config from repository", err)
 	}
 
-	return api.SingleResponse[api.NodeInfo]{Data: api.NodeInfo{
+	data := api.NodeInfo{
 		ChainID:      fmt.Sprintf("0x%x", cfg.Value.ChainID),
 		Version:      version.BuildVersion,
-		DefaultBlock: string(cfg.Value.DefaultBlock), // FINALIZED | SAFE | LATEST | PENDING
-	}}, nil
+		DefaultBlock: string(cfg.Value.DefaultBlock),
+	}
+	identity, _, err := repository.LoadAdvancerMachineIdentity(r.Context(), s.repository)
+	switch {
+	case err == nil:
+		data.AdvancerMachineIdentity = &api.AdvancerMachineIdentity{MarchID: hexutil.Uint64(identity.MarchID),
+			PristineHash: identity.PristineHash, EmulatorVersion: identity.Version.String()}
+	case !errors.Is(err, repository.ErrNotFound):
+		return nil, s.repositoryError(r.Context(), "Unable to retrieve Advancer machine identity", err)
+	}
+	runtimeVersion, err := repository.LoadAdvancerEmulatorVersion(r.Context(), s.repository)
+	switch {
+	case err == nil:
+		data.EmulatorVersion = new(runtimeVersion.String())
+	case !errors.Is(err, repository.ErrNotFound):
+		return nil, s.repositoryError(r.Context(), "Unable to retrieve Advancer emulator version", err)
+	}
+	return api.SingleResponse[api.NodeInfo]{Data: data}, nil
 }
 
 func handleGetChainID(s *Service, r *http.Request, _ RPCRequest) (any, error) {
