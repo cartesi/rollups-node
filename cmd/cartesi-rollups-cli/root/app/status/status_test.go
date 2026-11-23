@@ -48,38 +48,13 @@ func TestExplicitEnableResetsAlreadyEnabledHealthyApplication(t *testing.T) {
 	for _, spelling := range []string{enabledStatus, "enable"} {
 		t.Run(spelling, func(t *testing.T) {
 			app := repotest.NewApplicationBuilder().WithEnabled(true).Create(t.Context(), t, r)
-			key := repository.DeploymentIdentity{ApplicationID: app.ID, ApplicationAddress: app.IApplicationAddress,
-				ConsensusAddress: app.IConsensusAddress}
-			_, err := r.AcknowledgeDeploymentAssessment(t.Context(), repository.DeploymentAssessment{Identity: key,
-				ConfirmedTier: new(model.DeploymentTierTable), Reason: "old confirmed table"})
-			require.NoError(t, err)
 			// Execute the actual Cobra dispatch. No replacement repository or command seam is used.
 			Cmd.SetArgs([]string{app.Name, spelling})
 			require.NoError(t, Cmd.ExecuteContext(t.Context()))
-			state, err := r.GetDeploymentAdmissionState(t.Context(), key)
-			require.NoError(t, err)
-			require.EqualValues(t, 1, state.ResetGeneration)
-			require.Nil(t, state.ConfirmedTier)
 			got, err := r.GetApplication(t.Context(), app.Name)
 			require.NoError(t, err)
 			require.True(t, got.Enabled)
 			require.Equal(t, model.ApplicationStatus_OK, got.Status)
-			Cmd.SetArgs([]string{app.Name, enabledStatus})
-			require.NoError(t, Cmd.ExecuteContext(t.Context()))
-			state, err = r.GetDeploymentAdmissionState(t.Context(), key)
-			require.NoError(t, err)
-			require.EqualValues(t, 2, state.ResetGeneration)
-			_, err = r.AcknowledgeDeploymentAssessment(t.Context(), repository.DeploymentAssessment{Identity: key,
-				ResetGeneration: state.ResetGeneration, ConfirmedTier: new(model.DeploymentTierGeneration),
-				Reason: "preserve across disable"})
-			require.NoError(t, err)
-			before, err := r.GetDeploymentAdmissionState(t.Context(), key)
-			require.NoError(t, err)
-			Cmd.SetArgs([]string{app.Name, "disabled"})
-			require.NoError(t, Cmd.ExecuteContext(t.Context()))
-			after, err := r.GetDeploymentAdmissionState(t.Context(), key)
-			require.NoError(t, err)
-			require.Equal(t, before, after)
 		})
 	}
 }
@@ -93,11 +68,6 @@ func TestExplicitEnablePreservesFailureNotObservedByCLI(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r, endpoint := statusRepository(t)
 			app := repotest.NewApplicationBuilder().WithEnabled(false).Create(t.Context(), t, r)
-			key := repository.DeploymentIdentity{ApplicationID: app.ID, ApplicationAddress: app.IApplicationAddress,
-				ConsensusAddress: app.IConsensusAddress}
-			_, err := r.AcknowledgeDeploymentAssessment(t.Context(), repository.DeploymentAssessment{Identity: key,
-				ConfirmedTier: new(model.DeploymentTierTable), Reason: "old table"})
-			require.NoError(t, err)
 			control, err := pgx.Connect(t.Context(), endpoint)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, control.Close(context.Background())) })
@@ -140,11 +110,6 @@ func TestExplicitEnablePreservesFailureNotObservedByCLI(t *testing.T) {
 			require.True(t, got.Enabled)
 			require.Equal(t, model.ApplicationStatus_Failed, got.Status)
 			require.Equal(t, new("new failure"), got.Reason)
-			state, err := r.GetDeploymentAdmissionState(t.Context(), key)
-			require.NoError(t, err)
-			require.EqualValues(t, 1, state.ResetGeneration)
-			require.Nil(t, state.ConfirmedTier)
-			require.Nil(t, state.DeploymentReason)
 		})
 	}
 }
@@ -161,9 +126,5 @@ func TestExplicitEnableClearsObservedFailureWithYes(t *testing.T) {
 		require.True(t, got.Enabled)
 		require.Equal(t, model.ApplicationStatus_OK, got.Status)
 		require.Nil(t, got.Reason)
-		state, err := r.GetDeploymentAdmissionState(t.Context(), repository.DeploymentIdentity{ApplicationID: app.ID,
-			ApplicationAddress: app.IApplicationAddress, ConsensusAddress: app.IConsensusAddress})
-		require.NoError(t, err)
-		require.EqualValues(t, 1, state.ResetGeneration)
 	}
 }

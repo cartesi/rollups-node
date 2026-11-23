@@ -114,7 +114,7 @@ func TestForeclosedInvalidOutputsRootObservesWhileInputDrainPending(t *testing.T
 				batches[0].Tournament.Snapshot.BondRecovery.Disposition == model.BondDispositionRecoverable
 		}), uint64(100)).Return(nil).Once()
 
-	expectMarkForeclosed(f.repo, f.app, 100, 1, repository.ForeclosureResult{Block: 90, InputCoverage: 89}, nil)
+	expectMarkForeclosed(f.repo, f.app, 100, repository.ForeclosureResult{Block: 90, InputCoverage: 89}, nil)
 	snapshot := resultTestSnapshot(epoch, false)
 	f.expectResultBoundarySnapshot(epoch, snapshot, 100)
 	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), epoch)

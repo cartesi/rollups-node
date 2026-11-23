@@ -6,49 +6,27 @@ package postgres
 import (
 	"testing"
 
+	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
 
-func TestDeploymentSchemaRejectsInvalidControlValues(t *testing.T) {
-	r := newEpochPublicationRepository(t).(*PostgresRepository)
-	app := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
-	_, err := r.db.Exec(t.Context(), `INSERT INTO deployment_admission_state(application_id) VALUES ($1)
-		ON CONFLICT (application_id) DO NOTHING`, app.ID)
-	require.NoError(t, err)
-	for _, test := range []struct {
-		name, constraint string
-		generation       int64
-		tier, reason     any
-	}{
-		{name: "negative generation", generation: -1, constraint: "deployment_admission_state_reset_generation_check"},
-		{name: "unknown tier", tier: "unknown", reason: "mismatch", constraint: "deployment_admission_state_confirmed_tier_check"},
-		{name: "tier without reason", tier: "table", constraint: "deployment_admission_state_restriction_pair_check"},
-		{name: "reason without tier", reason: "mismatch", constraint: "deployment_admission_state_restriction_pair_check"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			_, err := r.db.Exec(t.Context(), `UPDATE deployment_admission_state
-				SET reset_generation=$2,confirmed_tier=$3,deployment_reason=$4 WHERE application_id=$1`,
-				app.ID, test.generation, test.tier, test.reason)
-			var failure *pgconn.PgError
-			require.ErrorAs(t, err, &failure)
-			require.Equal(t, "23514", failure.Code)
-			require.Equal(t, test.constraint, failure.ConstraintName)
-		})
-	}
-}
-
-func TestDeploymentSchemaApplicationRemovalCascades(t *testing.T) {
+func TestSchemaSeparatesVerificationKindsAndRejectsDuplicates(t *testing.T) {
 	repo := newEpochPublicationRepository(t).(*PostgresRepository)
-	app := repotest.NewApplicationBuilder().Create(t.Context(), t, repo)
-	_, err := repo.db.Exec(t.Context(), `UPDATE deployment_admission_state
-		SET confirmed_tier='table',deployment_reason='table mismatch' WHERE application_id=$1`, app.ID)
-	require.NoError(t, err)
-	require.NoError(t, repo.UpdateApplicationEnabled(t.Context(), app.ID, false))
-	require.NoError(t, repo.DeleteApplication(t.Context(), app.ID))
-	var count uint64
-	require.NoError(t, repo.db.QueryRow(t.Context(), `SELECT count(*) FROM deployment_admission_state
-		WHERE application_id = $1`, app.ID).Scan(&count))
-	require.Zero(t, count)
+	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(t.Context(), t, repo)
+	const insert = `INSERT INTO application_verification
+		(application_id, kind, result, cause, block_number, node_version) VALUES ($1, $2, 'MISMATCH', 'link', 7, 'test')`
+	for _, kind := range []string{"REGISTRATION", "DISPUTE_DEPLOYMENT"} {
+		_, err := repo.db.Exec(t.Context(), insert, app.ID, kind)
+		require.NoError(t, err)
+		_, err = repo.db.Exec(t.Context(), insert, app.ID, kind)
+		var duplicate *pgconn.PgError
+		require.ErrorAs(t, err, &duplicate)
+		require.Equal(t, "application_verification_pkey", duplicate.ConstraintName)
+	}
+	_, err := repo.db.Exec(t.Context(), insert, app.ID, "UNKNOWN")
+	var invalid *pgconn.PgError
+	require.ErrorAs(t, err, &invalid)
+	require.Equal(t, "22P02", invalid.Code)
 }

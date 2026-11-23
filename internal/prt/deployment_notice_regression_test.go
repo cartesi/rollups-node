@@ -5,8 +5,10 @@ package prt
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"github.com/cartesi/rollups-node/internal/txsender"
 	"log/slog"
 	"strings"
 	"testing"
@@ -27,9 +29,9 @@ func TestProtectionRepeatedDeploymentFailureIsThrottled(t *testing.T) {
 		// deploymentReader.call uses this exact wrapper for every failed pinned call.
 		readErr := fmt.Errorf("deployment %s at %s, block %d hash %s: %w",
 			"CM_MARCHID", common.HexToAddress("0x456"), head.Number, head.Hash, providerErr)
-		f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, head, deploymentNone, 0, readErr)
+		f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, head, deploymentNone, readErr)
 	}
-	require.Equal(t, 1, strings.Count(output.String(), "PRT protection stopped"), output.String())
+	require.Equal(t, 1, strings.Count(output.String(), "PRT protection waits for evidence"), output.String())
 }
 
 func TestDeploymentMissingDependencyWarningIsThrottled(t *testing.T) {
@@ -40,12 +42,15 @@ func TestDeploymentMissingDependencyWarningIsThrottled(t *testing.T) {
 	service.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	app := prtRevertTestApp()
 	app.IConsensusAddress = backend.consensus
+	consensus := &daveConsensusAdapterMock{deploymentRead: func(ctx context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
+		return adapter.ReadDeployment(ctx, head)
+	}}
 	for range 2 {
-		snapshot, err := service.observeDeployment(t.Context(), app, adapter, backend.head)
+		snapshot, err := service.observeDeployment(t.Context(), app, consensus, backend.head)
 		require.NoError(t, err)
-		require.Equal(t, deploymentNone, snapshot.Assessment.State)
+		require.Equal(t, deploymentNone, snapshot.State)
 	}
-	require.Equal(t, 1, strings.Count(logs.String(), "PRT deployment evidence is unavailable"), logs.String())
+	require.Equal(t, 1, strings.Count(logs.String(), "PRT deployment verification waits for evidence"), logs.String())
 	require.Contains(t, logs.String(), "reason=empty_return")
 	require.Contains(t, logs.String(), backend.factory.Hex())
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -209,7 +210,7 @@ func TestPRTTickRetainsEarlierApplicationErrorDuringShutdown(t *testing.T) {
 }
 
 func TestPRTTickWaitsForEpochWriteAdmission(t *testing.T) {
-	for _, writer := range []string{storeEpochSubmissionWriter, storePRTChosenResultWriter} {
+	for _, writer := range []string{reconcileEpochClaimWriter, storeEpochSubmissionWriter, storePRTChosenResultWriter} {
 		t.Run(writer, func(t *testing.T) {
 			f, client := tickFixture(t)
 			var logs bytes.Buffer
@@ -227,11 +228,13 @@ func TestPRTTickWaitsForEpochWriteAdmission(t *testing.T) {
 				f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), f.epoch.TournamentAddress.Hex()).
 					Return((*model.Tournament)(nil), nil).Twice()
 			}
-			admission := &repository.DeploymentAssessment{Identity: deploymentIdentity(f.app), ResetGeneration: 1}
+			key := deploymentIdentity(f.app)
 			for range 2 {
 				tickHead(client, head)
 				expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(head), f.epoch)
 				switch writer {
+				case reconcileEpochClaimWriter:
+					expectPRTVerdict(f.repo.prtRepositoryMock, f.app, f.epoch, head, repository.EpochClaimResult{}, repository.ErrNoUpdate)
 				case storePRTChosenResultWriter:
 					raw := &types.Log{Address: f.app.IConsensusAddress, TxHash: *f.epoch.AcceptedTransactionHash,
 						BlockNumber: head, BlockHash: observerFacts(head).Hash}
@@ -244,7 +247,7 @@ func TestPRTTickWaitsForEpochWriteAdmission(t *testing.T) {
 						EpochNumber: new(big.Int).SetUint64(f.epoch.Index + 1), InitialMachineStateHash: machine,
 						OutputsMerkleRoot: outputs, Raw: *raw,
 					}, nil).Once()
-					f.repo.On(storePRTChosenResultWriter, mock.Anything, admission.Identity, admission.ResetGeneration, f.epoch.Index,
+					f.repo.On(storePRTChosenResultWriter, mock.Anything, *fixtureAdmission(f.app), f.epoch.Index,
 						repository.EpochEvent{Block: head, TransactionHash: raw.TxHash}, machine, outputs).
 						Return(repository.ErrNoUpdate).Once()
 				case storeEpochSubmissionWriter:
@@ -253,11 +256,12 @@ func TestPRTTickWaitsForEpochWriteAdmission(t *testing.T) {
 					find := f.repo.On("FindRootJoinByCommitment", mock.Anything, f.app.ID, f.epoch.Index,
 						*f.epoch.TournamentAddress, *f.epoch.Commitment, *f.epoch.MachineHash, head).
 						Return(&event, nil).Once().NotBefore(verdict)
-					f.repo.On(storeEpochSubmissionWriter, mock.Anything, f.app.ID, f.epoch.Index, event, admission).
+					f.repo.On(storeEpochSubmissionWriter, mock.Anything, f.app.ID, f.epoch.Index, event, fixtureAdmission(f.app)).
 						Return(repository.ErrNoUpdate).Once().NotBefore(find)
 				}
 				_, err := f.d.Tick(t.Context())
 				require.NoError(t, err, "the supervisor must not log a tick ERROR for an admission wait")
+				require.False(t, f.d.deployments.capture(key).snapshot.Recheck, "a refused write requests no new verification")
 			}
 
 			require.NotContains(t, logs.String(), "level=ERROR")
@@ -271,6 +275,179 @@ func TestPRTTickWaitsForEpochWriteAdmission(t *testing.T) {
 				require.Nil(t, f.epoch.ChainOutputsRoot)
 			}
 			f.repo.AssertExpectations(t)
+			f.consensus.AssertExpectations(t)
+			client.AssertExpectations(t)
+		})
+	}
+}
+
+func TestPRTTickWaitsForDeploymentVerificationWrite(t *testing.T) {
+	dbErr := errors.New("verification database unavailable")
+	for _, test := range []struct {
+		name     string
+		refresh  bool
+		writeErr error
+	}{
+		{name: "full check", writeErr: repository.ErrNoUpdate},
+		{name: "compatible refresh", refresh: true, writeErr: repository.ErrNoUpdate},
+		{name: "independent failure", writeErr: errors.Join(repository.ErrNoUpdate, dbErr)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, client := tickFixture(t)
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			key := deploymentIdentity(f.app)
+			previous := f.d.deployments.capture(key)
+			if test.refresh {
+				f.repo.measuredIdentity = encodeMeasuredIdentity(t, testedMachineIdentity.MarchID, 22007)
+				f.consensus.deploymentRead = func(context.Context, txsender.BlockRef) (DeploymentEvidence, error) {
+					t.Fatal("patch-only refresh must reuse the deployment check")
+					return DeploymentEvidence{}, nil
+				}
+			} else {
+				f.d.deployments = deploymentCache{}
+			}
+			const head = uint64(100)
+			f.epoch.Status = model.EpochStatus_ClaimAccepted
+			f.epoch.AcceptedAtBlock = new(head)
+			f.repo.storedTournaments = nil
+			f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
+				repository.Pagination{}, false).Return([]*model.Epoch{f.epoch}, uint64(1), nil).Twice()
+			writes := 0
+			f.repo.deploymentWrite = func(_ context.Context, req repository.DisputeDeploymentVerification) error {
+				writes++
+				require.Equal(t, key, req.Identity)
+				require.Equal(t, model.VerificationVerified, req.Result)
+				return test.writeErr
+			}
+			for range 2 {
+				tickHead(client, head)
+				expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(head), f.epoch)
+				_, err := f.d.Tick(t.Context())
+				if errors.Is(test.writeErr, dbErr) {
+					require.ErrorIs(t, err, dbErr)
+					require.ErrorIs(t, err, repository.ErrNoUpdate)
+					require.ErrorContains(t, err, deploymentVerificationWriter)
+				} else {
+					require.NoError(t, err, "the supervisor must not log a tick ERROR for a refused verification")
+				}
+			}
+			require.Equal(t, 2, writes)
+			if !errors.Is(test.writeErr, dbErr) {
+				require.NotContains(t, logs.String(), "level=ERROR")
+			}
+			require.Equal(t, 1, strings.Count(logs.String(), `level=WARN msg="PRT deployment verification waits for evidence"`))
+			require.Contains(t, logs.String(), "reason=verification_write_unconfirmed")
+			require.Contains(t, logs.String(), deploymentVerificationWriter)
+			current := f.d.deployments.capture(key)
+			if test.refresh {
+				require.Equal(t, previous, current)
+			} else {
+				require.Equal(t, deploymentNone, current.snapshot.State)
+				require.Nil(t, current.snapshot.Admission)
+			}
+			f.repo.AssertExpectations(t)
+			f.consensus.AssertExpectations(t)
+			client.AssertExpectations(t)
+		})
+	}
+}
+
+func TestPRTTickWaitsForApplicationLinks(t *testing.T) {
+	refused := &model.DeploymentRefusal{Cause: "foreign application addresses"}
+	readErr := errors.New("independent RPC failure")
+	for _, test := range []struct {
+		name    string
+		linkErr error
+		root    bool
+		joined  bool
+	}{
+		{name: "refusal without a known root", linkErr: refused},
+		{name: "refusal with an open root", linkErr: refused, root: true},
+		{name: "refusal with a live commitment", linkErr: refused, root: true, joined: true},
+		{name: "unconfirmed backwards link", linkErr: txsender.ErrInconclusive},
+		{name: "unconfirmed backwards link with an open root", linkErr: txsender.ErrInconclusive, root: true},
+		{name: "refusal with a failed read", linkErr: errors.Join(refused, readErr)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, client := tickFixture(t)
+			var out bytes.Buffer
+			f.d.Logger = slog.New(slog.NewTextHandler(&out, nil))
+			f.d.deployments = deploymentCache{}
+			f.repo.storedTournaments = nil
+			f.repo.publishedRoots = nil
+			f.consensus.daveApplication = func(context.Context, common.Address, txsender.BlockRef) error {
+				return test.linkErr
+			}
+			const head, deadline = uint64(100), uint64(110)
+			facts := observerFacts(head)
+			var epochs []*model.Epoch
+			if test.root || test.linkErr != refused {
+				epochs = []*model.Epoch{f.epoch}
+			}
+			f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
+				repository.Pagination{}, false).Return(epochs, uint64(len(epochs)), nil).Twice()
+			wantNotice := `level=WARN msg="PRT deployment verification waits for evidence"`
+			if test.root {
+				wantNotice = `level=WARN msg="PRT protection waits for evidence"`
+			}
+			if test.root && test.linkErr == refused {
+				if test.joined {
+					f.epoch.SubmittedAtBlock = new(head - 1)
+					f.repo.On("GetCommitment", mock.Anything, f.app.IApplicationAddress.Hex(), f.epoch.Index,
+						f.epoch.TournamentAddress.Hex(), f.epoch.Commitment.Hex()).Return(&model.Commitment{
+						Snapshot: model.CommitmentSnapshot{AsOfBlock: head, ClockRunning: true, ClockDeadline: deadline},
+					}, nil).Twice()
+				} else {
+					f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), f.epoch.TournamentAddress.Hex()).
+						Return((*model.Tournament)(nil), nil).Twice()
+					root := &tournamentAdapterMock{}
+					f.factory.On("CreateTournamentAdapter", *f.epoch.TournamentAddress).Return(root, nil).Twice()
+					root.On("Descriptor", protectionOpts(facts)).
+						Return(TournamentDescriptor{StartInstant: f.epoch.LastBlock, Allowance: deadline - f.epoch.LastBlock}, nil).Twice()
+				}
+			} else if !test.root && test.linkErr != refused {
+				// This case still has a bound forward link and may read its seal.
+				f.epoch.AcceptedAtBlock = new(head)
+			}
+
+			for range 2 {
+				tickHead(client, head)
+				if test.linkErr != refused {
+					// The protection fixture can read an open root with allowance 300.
+					// It does not use the deadline-110 fixtures for conclusive refusals.
+					expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, facts, f.epoch)
+				}
+				_, err := f.d.Tick(t.Context())
+				if errors.Is(test.linkErr, readErr) {
+					require.ErrorIs(t, err, readErr)
+				} else {
+					require.NoError(t, err)
+				}
+			}
+			if !errors.Is(test.linkErr, readErr) {
+				require.NotContains(t, out.String(), "level=ERROR")
+				require.Equal(t, 1, strings.Count(out.String(), wantNotice), out.String())
+				require.Contains(t, out.String(), "application="+f.app.Name)
+				require.NotContains(t, out.String(), refused.Cause)
+				reason := "application_link_unavailable"
+				if test.linkErr == refused {
+					reason = "application_link_mismatch"
+					require.Contains(t, out.String(), `operator_action="Re-register with the correct contract links"`)
+				} else {
+					require.NotContains(t, out.String(), "operator_action=")
+				}
+				require.Contains(t, out.String(), "reason="+reason)
+			}
+			if test.root && test.linkErr == refused {
+				clock := "join_close_block=110"
+				if test.joined {
+					clock = "commitment_close_block=110"
+				}
+				require.Contains(t, out.String(), clock)
+			}
+			f.repo.AssertExpectations(t)
+			f.factory.AssertExpectations(t)
 			f.consensus.AssertExpectations(t)
 			client.AssertExpectations(t)
 		})

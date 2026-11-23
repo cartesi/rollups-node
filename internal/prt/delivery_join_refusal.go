@@ -18,10 +18,16 @@ type joinRefusal struct {
 	tournament common.Address
 	deadline   uint64
 	reason     string
+	cause      error
 }
 
 func (e *joinRefusal) Error() string { return e.reason }
-func (e *joinRefusal) Unwrap() error { return txsender.ErrIneligible }
+func (e *joinRefusal) Unwrap() error {
+	if e.cause != nil {
+		return e.cause
+	}
+	return txsender.ErrIneligible
+}
 
 func (s *delivery) warnJoinPlanningRefusal(app *model.Application, snapshot txsender.BlockRef, err error) {
 	var refusal *joinRefusal

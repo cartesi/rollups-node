@@ -17,9 +17,10 @@ import (
 )
 
 func TestJoinPlanningRefusalsWarnWithApplicationAndTournamentContext(t *testing.T) {
+	const registrationLinkCase = "registration link"
 	for _, test := range []struct{ name, reason string }{
 		{"geometry", "unsupported root geometry"}, {"expired deadline", "join deadline leaves no block"},
-		{"closed window", "no longer accepts joins"}, {"registration link", "outputs validator differs"},
+		{"closed window", "no longer accepts joins"}, {registrationLinkCase, "differs from registered application"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			refusal := test.name
@@ -50,12 +51,12 @@ func TestJoinPlanningRefusalsWarnWithApplicationAndTournamentContext(t *testing.
 			adapter.On("Standing", mock.Anything).Return(TournamentStanding{AcceptsJoins: refusal != "closed window"}, nil)
 			adapter.On("BondValue", mock.Anything).Return(big.NewInt(50), nil)
 			f.factory.On("CreateTournamentAdapter", *f.epoch.TournamentAddress).Return(adapter, nil)
-			if refusal == "registration link" {
+			if refusal == registrationLinkCase {
 				backend.wrongConsensus = true
 			}
 			facts := txsender.BlockRef{Number: 100}
 			for range 3 {
-				candidates, err := f.d.candidates(t.Context(), snapshot, facts)
+				candidates, _, err := f.d.candidates(t.Context(), snapshot, facts)
 				require.NoError(t, err, "a refused join must not block other applications")
 				require.Empty(t, candidates)
 			}
@@ -64,6 +65,10 @@ func TestJoinPlanningRefusalsWarnWithApplicationAndTournamentContext(t *testing.
 			for _, context := range []string{f.app.Name, strings.ToLower(f.app.IApplicationAddress.Hex()),
 				strings.ToLower(f.epoch.TournamentAddress.Hex()), "epoch=3", "block=110", "deadline="} {
 				require.Contains(t, strings.ToLower(message), strings.ToLower(context))
+			}
+			if refusal == registrationLinkCase {
+				// The refusal precedes the authenticated descriptor read.
+				require.Equal(t, 3, strings.Count(message, "deadline=unknown "))
 			}
 			require.Contains(t, message, test.reason)
 			require.Empty(t, backend.published)

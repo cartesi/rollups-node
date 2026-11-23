@@ -71,7 +71,7 @@ func TestRootBondRecoveryRediscoversAcceptedEpochWithoutLocalCommitment(t *testi
 		require.NoError(t, err)
 		require.NotNil(t, call)
 		f.repo.AssertNotCalled(t, "GetCommitment", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-		f.factory.AssertNotCalled(t, "CreateDaveConsensusAdapter", mock.Anything)
+		f.factory.AssertCalled(t, "CreateDaveConsensusAdapter", f.app.IConsensusAddress)
 	}
 }
 

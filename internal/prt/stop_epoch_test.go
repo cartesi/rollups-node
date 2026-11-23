@@ -111,7 +111,7 @@ func TestEqualTerminalWinnerRepeatsUntilForeclosure(t *testing.T) {
 	notice.warnedAt = time.Now().Add(-time.Minute)
 	f.d.protectionNotices[f.app.ID][key] = notice
 	f.app.ForecloseBlock = facts.Number
-	expectMarkForeclosed(f.repo.prtRepositoryMock, f.app, facts.Number, 1,
+	expectMarkForeclosed(f.repo.prtRepositoryMock, f.app, facts.Number,
 		repository.ForeclosureResult{Ready: true, Block: facts.Number, Changed: 1}, nil)
 	require.NoError(t, f.d.observeApplication(t.Context(), f.app, facts))
 	require.Len(t, prtIORRecords(t, &logs, "stop_epoch_won"), 2)
@@ -138,7 +138,7 @@ func TestDivergedStopObserverReportsLaterStageAndAcceptance(t *testing.T) {
 	f.snapshot(view)
 	for range 2 {
 		require.NoError(t, f.d.observeCurrentStage(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, facts))
-		f.d.reportProtectionStops(t.Context(), f.app, nil, facts, deploymentCompatible, 0, nil)
+		f.d.reportProtectionStops(t.Context(), f.app, nil, facts, deploymentCompatible, nil)
 	}
 	stage := prtIORRecords(t, &logs, "stop_epoch_result_differs")
 	require.Len(t, stage, 1)
@@ -157,11 +157,11 @@ func TestDivergedStopObserverReportsLaterStageAndAcceptance(t *testing.T) {
 	}, nil).Once()
 	client := f.d.client.(*ethClientMock)
 	client.On("TransactionReceipt", mock.Anything, txHash).Return(receipt, nil).Once()
-	f.repo.On("StorePRTChosenResult", mock.Anything, deploymentIdentity(f.app), int64(0), f.epoch.Index,
+	f.repo.On("StorePRTChosenResult", mock.Anything, *fixtureAdmission(f.app), f.epoch.Index,
 		repository.EpochEvent{Block: 101, TransactionHash: txHash}, foreign, common.Hash{}).Return(nil).Once()
 	for range 2 {
-		require.NoError(t, f.d.compareObservedEpoch(t.Context(), f.app, f.epoch, f.consensus, 0, 102, true))
-		f.d.reportProtectionStops(t.Context(), f.app, nil, facts, deploymentCompatible, 0, nil)
+		require.NoError(t, f.d.compareObservedEpoch(t.Context(), f.app, f.epoch, f.consensus, fixtureAdmission(f.app), 102, true))
+		f.d.reportProtectionStops(t.Context(), f.app, nil, facts, deploymentCompatible, nil)
 	}
 	accept := prtIORRecords(t, &logs, "stop_epoch_false_result_accepted")
 	require.Len(t, accept, 1)
@@ -190,7 +190,7 @@ func TestDifferentRootJoinReportsOncePerProcess(t *testing.T) {
 
 	// An inconclusive deployment pass cannot compare results. An operator can
 	// also pause and resume the same app without creating a new process.
-	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 0, deploymentNone, nil)
+	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentNone)
 	unavailable := errors.New("temporary consensus adapter read failure")
 	f.factory.ExpectedCalls = nil
 	f.factory.On("CreateDaveConsensusAdapter", f.app.IConsensusAddress).Return(nil, unavailable).Once()

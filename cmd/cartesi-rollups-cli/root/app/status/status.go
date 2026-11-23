@@ -157,7 +157,7 @@ func run(cmd *cobra.Command, args []string) {
 	}
 
 	if targetEnabled {
-		err = repo.EnableApplicationAndResetDeployment(ctx, app.ID, clearFailed)
+		err = repo.EnableApplication(ctx, app.ID, clearFailed)
 	} else {
 		err = repo.UpdateApplicationEnabled(ctx, app.ID, targetEnabled)
 	}

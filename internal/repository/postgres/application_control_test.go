@@ -14,32 +14,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestApplicationCreationIncludesDeploymentControl(t *testing.T) {
+func TestApplicationCreationHasNoVerification(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum, model.Consensus_PRT} {
 		app := repotest.NewApplicationBuilder().WithConsensus(consensus).Create(t.Context(), t, r)
-		state, err := r.GetDeploymentAdmissionState(t.Context(), deploymentKey(app))
+		stored, err := r.GetApplication(t.Context(), app.Name)
 		require.NoError(t, err)
-		require.Equal(t, &model.DeploymentAdmissionState{ApplicationID: app.ID}, state)
+		require.Empty(t, stored.Verification)
 	}
 }
 
-func TestApplicationCreationRollsBackWhenControlFails(t *testing.T) {
+func TestApplicationCreationRollsBackWhenExecutionParametersFail(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
-	_, err := r.db.Exec(t.Context(), `ALTER TABLE deployment_admission_state
-		ADD CONSTRAINT control_creation_rejected CHECK (application_id < 0)`)
+	_, err := r.db.Exec(t.Context(), `ALTER TABLE execution_parameters
+		ADD CONSTRAINT params_creation_rejected CHECK (application_id < 0)`)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, err := r.db.Exec(context.Background(), `ALTER TABLE deployment_admission_state DROP CONSTRAINT control_creation_rejected`)
+		_, err := r.db.Exec(context.Background(), `ALTER TABLE execution_parameters DROP CONSTRAINT params_creation_rejected`)
 		require.NoError(t, err)
 	})
 	app := repotest.NewApplicationBuilder().Build()
 	_, err = r.CreateApplication(t.Context(), app, repository.ApplicationCreateOptions{})
 	var failure *pgconn.PgError
 	require.ErrorAs(t, err, &failure)
-	require.Equal(t, "control_creation_rejected", failure.ConstraintName)
+	require.Equal(t, "params_creation_rejected", failure.ConstraintName)
 	const applicationTableName = "application"
-	for _, table := range []string{applicationTableName, "execution_parameters", "deployment_admission_state"} {
+	for _, table := range []string{applicationTableName, "execution_parameters", "application_verification"} {
 		var count uint64
 		require.NoError(t, r.db.QueryRow(t.Context(), "SELECT count(*) FROM "+table).Scan(&count))
 		require.Zero(t, count, "control failure must roll back %s", table)

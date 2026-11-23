@@ -5,6 +5,7 @@ package prt
 
 import (
 	"context"
+	"errors"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
@@ -76,7 +77,7 @@ func newRecoveryPortFixture(t *testing.T) *recoveryPortFixture {
 	t.Helper()
 	f := newDeliveryFixture(t)
 	target := common.HexToAddress("0x900")
-	f.repo.recoveries = []repository.RootBondRecoveryCandidate{{EpochIndex: 3, Tournament: target}}
+	f.repo.recoveries = []repository.RootBondRecoveryCandidate{{EpochIndex: f.epoch.Index - 1, Tournament: target}}
 	f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, f.app.IApplicationAddress.Hex()).Return(new(uint64(3)), nil).Maybe()
 	adapter := &recoveryPortAdapter{recovery: canonicalBondRecovery(model.BondDispositionRecoverable, f.repo.signer, 1)}
 	f.backend.code[f.repo.signer] = nil
@@ -142,6 +143,8 @@ func TestRootBondRecoveryIsIsolatedPerApplication(t *testing.T) {
 	appTwo := *f.app
 	appTwo.ID++
 	appTwo.IApplicationAddress = common.HexToAddress("0x108")
+	f.repo.apps = append(f.repo.apps, &appTwo)
+	admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, &appTwo)
 	f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, appTwo.IApplicationAddress.Hex()).Return(new(uint64(3)), nil).Once()
 	second, err := f.d.planAction(t.Context(), &appTwo, recoverBond, f.block, txsender.BlockRef{Number: 100})
 	require.NoError(t, err)
@@ -153,4 +156,37 @@ func TestRootBondRecoveryIsIsolatedPerApplication(t *testing.T) {
 
 func canonicalBondRecovery(disposition model.BondDisposition, claimer common.Address, payment int64) BondRecovery {
 	return BondRecovery{Disposition: disposition, Claimer: claimer, Payment: big.NewInt(payment)}
+}
+
+func TestRootRecoveryNeedsTheDaveApplication(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		daveErr error
+	}{
+		{"matching Dave application", nil},
+		{missingLinkCodeCase, bind.ErrNoCode},
+		{linkReadErrorCase, errors.New("Dave link unavailable")},
+		{contraryDaveApplicationCase, &model.DeploymentRefusal{Cause: "Dave bound to a different application"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newRecoveryPortFixture(t)
+			var reads []txsender.BlockRef
+			f.consensus.daveApplication = func(_ context.Context, app common.Address, block txsender.BlockRef) error {
+				require.Equal(t, f.app.IApplicationAddress, app)
+				reads = append(reads, block)
+				return test.daveErr
+			}
+			call, err := f.plan(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, []txsender.BlockRef{f.block}, reads)
+			if test.daveErr != nil {
+				require.Nil(t, call)
+				return
+			}
+			require.NotNil(t, call)
+			submitPRTAction(t, f.deliveryFixture, *call)
+			require.Equal(t, []txsender.BlockRef{f.block, f.block}, reads)
+			require.Len(t, f.backend.published, 1)
+		})
+	}
 }

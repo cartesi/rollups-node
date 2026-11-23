@@ -3,20 +3,31 @@
 
 package model
 
-// DeploymentTier names a confirmed deployment restriction, independently of application health.
-type DeploymentTier string
+import "github.com/ethereum/go-ethereum/common/hexutil"
+
+type VerificationResult string
 
 const (
-	DeploymentTierGeneration DeploymentTier = "generation"
-	DeploymentTierTable      DeploymentTier = "table"
+	VerificationVerified VerificationResult = "VERIFIED"
+	VerificationMismatch VerificationResult = "MISMATCH"
 )
 
-// DeploymentAdmissionState retains a restriction independently of application health.
-// ResetGeneration fences explicit enable resets and process startup episodes.
-// A nil restriction is neutral storage, never proof of compatibility.
-type DeploymentAdmissionState struct {
-	ApplicationID    int64
-	ResetGeneration  int64
-	ConfirmedTier    *DeploymentTier
-	DeploymentReason *string
+// ApplicationVerification is the last committed observation for one kind.
+type ApplicationVerification struct {
+	Result VerificationResult `json:"result"`
+	Cause  *string            `json:"cause"`
+	Block  hexutil.Uint64     `json:"block"`
 }
+
+type ApplicationVerifications struct {
+	Registration      *ApplicationVerification `json:"registration"`
+	DisputeDeployment *ApplicationVerification `json:"dispute_deployment"`
+}
+
+// DeploymentRefusal describes why a useful PRT publication must wait.
+type DeploymentRefusal struct {
+	Conclusive bool
+	Cause      string
+}
+
+func (r *DeploymentRefusal) Error() string { return r.Cause }

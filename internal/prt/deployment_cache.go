@@ -4,8 +4,9 @@
 package prt
 
 import (
-	"github.com/cartesi/rollups-node/internal/repository"
 	"sync"
+
+	"github.com/cartesi/rollups-node/internal/repository"
 )
 
 // The observer publishes values. Readers fence their database reads with the
@@ -16,8 +17,9 @@ type deploymentCapture struct {
 }
 
 type deploymentCache struct {
-	mu      sync.RWMutex
-	entries map[repository.DeploymentIdentity]deploymentCapture
+	mu       sync.RWMutex
+	revision uint64
+	entries  map[repository.DeploymentIdentity]deploymentCapture
 }
 
 func (c *deploymentCache) capture(key repository.DeploymentIdentity) deploymentCapture {
@@ -25,7 +27,7 @@ func (c *deploymentCache) capture(key repository.DeploymentIdentity) deploymentC
 	defer c.mu.RUnlock()
 	entry, ok := c.entries[key]
 	if !ok {
-		entry.snapshot.Assessment.State = deploymentNone
+		entry.snapshot.State = deploymentNone
 	}
 	return entry
 }
@@ -42,5 +44,26 @@ func (c *deploymentCache) publish(key repository.DeploymentIdentity, snapshot de
 	if c.entries == nil {
 		c.entries = make(map[repository.DeploymentIdentity]deploymentCapture)
 	}
-	c.entries[key] = deploymentCapture{revision: c.entries[key].revision + 1, snapshot: snapshot}
+	c.revision++
+	c.entries[key] = deploymentCapture{revision: c.revision, snapshot: snapshot}
+}
+
+func (c *deploymentCache) requestRecheck(key repository.DeploymentIdentity, captured deploymentCapture) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if ok && entry.revision == captured.revision {
+		entry.snapshot.Recheck = true
+		c.entries[key] = entry
+	}
+}
+
+func (c *deploymentCache) removeInactive(active map[repository.DeploymentIdentity]struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.entries {
+		if _, ok := active[key]; !ok {
+			delete(c.entries, key)
+		}
+	}
 }

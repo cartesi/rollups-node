@@ -49,6 +49,7 @@ type actionID struct {
 	Kind          actionKind
 	Epoch         uint64
 	Identity      common.Hash
+	Commitment    common.Hash
 	Deadline      uint64
 }
 
@@ -167,17 +168,22 @@ func (s *delivery) planEpochAction(
 		if err := applicationEligible(app, snap); err != nil {
 			return nil, err
 		}
-		state := s.deployments.capture(deploymentIdentity(app)).snapshot
-		if !state.Acknowledged || state.Assessment.State == deploymentNone || state.Assessment.State == deploymentPending {
-			return nil, txsender.ErrInconclusive
-		}
-		if deploymentBlocksAction(state.Assessment.State, kind) {
-			return nil, txsender.ErrIneligible
+		snapshot := s.deployments.capture(deploymentIdentity(app)).snapshot
+		if refusal := snapshot.actionRefusal(kind); refusal != nil {
+			return nil, refusal
 		}
 	}
 	consensus, err := s.adapterFactory.CreateDaveConsensusAdapter(app.IConsensusAddress)
 	if err != nil {
 		return nil, err
+	}
+	if expected != nil && kind != joinTournament && expected.Target != app.IConsensusAddress {
+		return nil, &model.DeploymentRefusal{Cause: "retained action uses a different Dave consensus"}
+	}
+	if revalidating {
+		if err := s.validateApplicationLinks(ctx, app, snap); err != nil {
+			return nil, err
+		}
 	}
 	view, err := readDaveConsensusSnapshot(ctx, consensus, snap.Number)
 	if err != nil {
@@ -188,8 +194,14 @@ func (s *delivery) planEpochAction(
 		if state.Epoch != nil && state.Epoch.LastBlock > snap.Number {
 			return nil, txsender.ErrInconclusive
 		}
-		if view.sealed.EpochNumber != expected.Epoch {
+		if view.sealed.EpochNumber < expected.Epoch {
+			return nil, txsender.ErrInconclusive
+		}
+		if view.sealed.EpochNumber > expected.Epoch {
 			return nil, txsender.ErrIneligible
+		}
+		if kind == joinTournament && view.sealed.Tournament != expected.Target {
+			return nil, &model.DeploymentRefusal{Cause: "retained join uses a different root tournament"}
 		}
 	}
 	if state == nil {
@@ -236,7 +248,13 @@ func (s *delivery) planEpochAction(
 		}
 		return nil, txsender.ErrIneligible
 	}
+	if revalidating && kind == joinTournament && expected.Commitment != *epoch.Commitment {
+		return nil, &model.DeploymentRefusal{Cause: "current epoch commitment differs from the pending join"}
+	}
 	if err := checkEpochOutputsRoot(epoch, kind); err != nil {
+		if revalidating {
+			err = epochOutputsRefusal(err)
+		}
 		return nil, err
 	}
 	if revalidating && facts.Number > snap.Number {
@@ -244,7 +262,7 @@ func (s *delivery) planEpochAction(
 	}
 	if err = matchConsensusSnapshotToEpoch(epoch, view); err != nil {
 		if revalidating {
-			return nil, fmt.Errorf("%w: %w", txsender.ErrIneligible, err)
+			return nil, &model.DeploymentRefusal{Cause: err.Error()}
 		}
 		return nil, err
 	}
@@ -289,14 +307,18 @@ func (s *delivery) planEpochAction(
 	// Registration is the operator's trust boundary for deployed consensus,
 	// factory, clone implementation and economic parameters. Verify relationships
 	// and supported geometry here; code presence alone does not establish trust.
-	if err = s.validateApplicationLinks(ctx, app, snap); err != nil {
-		if err != txsender.ErrIneligible && errors.Is(err, txsender.ErrIneligible) {
-			if kind == joinTournament {
-				return nil, &joinRefusal{epoch: epoch.Index, tournament: *epoch.TournamentAddress, reason: err.Error()}
+	if !revalidating {
+		if err := s.validateApplicationLinks(ctx, app, snap); err != nil {
+			var refusal *model.DeploymentRefusal
+			if errors.As(err, &refusal) {
+				if kind == joinTournament {
+					return nil, &joinRefusal{epoch: epoch.Index, tournament: *epoch.TournamentAddress,
+						reason: err.Error(), cause: err}
+				}
+				return nil, &consensusRefusal{key: actionID{ApplicationID: app.ID, Kind: kind, Epoch: epoch.Index}, reason: err}
 			}
-			return nil, &consensusRefusal{key: actionID{ApplicationID: app.ID, Kind: kind, Epoch: epoch.Index}, reason: err}
+			return nil, err
 		}
-		return nil, err
 	}
 	var call plannedAction
 	if kind == joinTournament {
@@ -362,13 +384,22 @@ func (s *delivery) call(
 }
 
 func (s *delivery) validateApplicationLinks(ctx context.Context, app *model.Application, snap txsender.BlockRef) error {
+	factory := s.deployments.capture(deploymentIdentity(app)).snapshot.Evidence.Factory
+	err := s.readApplicationLinks(ctx, app, snap, factory)
+	if err == nil || errors.Is(err, txsender.ErrIneligible) || txsender.PassInvalid(err) || ctx.Err() != nil {
+		return err
+	}
+	return &model.DeploymentRefusal{Cause: err.Error()}
+}
+
+func (s *delivery) readApplicationLinks(ctx context.Context, app *model.Application, snap txsender.BlockRef, factory common.Address) error {
 	for _, addr := range []common.Address{app.IApplicationAddress, app.IConsensusAddress} {
 		code, e := s.deliveryBackend.Code(ctx, addr, snap)
 		if e != nil {
 			return e
 		}
 		if len(code) == 0 {
-			return fmt.Errorf("%w: registered contract %s has no code", txsender.ErrIneligible, addr)
+			return fmt.Errorf("registered contract %s has no code", addr)
 		}
 	}
 	abi, err := iapplication.IApplicationMetaData.GetAbi()
@@ -390,18 +421,6 @@ func (s *delivery) validateApplicationLinks(ctx context.Context, app *model.Appl
 	if !ok || foreclosed {
 		return txsender.ErrIneligible
 	}
-	data, err = abi.Pack("getOutputsMerkleRootValidator")
-	if err != nil {
-		return err
-	}
-	vals, err = s.readABI(ctx, snap, app.IApplicationAddress, data, abi.Methods["getOutputsMerkleRootValidator"].Outputs)
-	if err != nil {
-		return err
-	}
-	if len(vals) != 1 || vals[0] != app.IConsensusAddress {
-		return fmt.Errorf("%w: application's outputs validator differs from registered consensus %s",
-			txsender.ErrIneligible, app.IConsensusAddress)
-	}
 	dave, err := idaveconsensus.IDaveConsensusMetaData.GetAbi()
 	if err != nil {
 		return err
@@ -420,19 +439,21 @@ func (s *delivery) validateApplicationLinks(ctx context.Context, app *model.Appl
 		}
 		addr, ok := vals[0].(common.Address)
 		if !ok || addr == (common.Address{}) {
-			return fmt.Errorf("%w: DaveConsensus %s has no valid %s", txsender.ErrIneligible, app.IConsensusAddress, name)
+			return fmt.Errorf("DaveConsensus %s has no valid %s", app.IConsensusAddress, name)
 		}
 		if name == "getApplicationContract" && addr != app.IApplicationAddress {
-			return fmt.Errorf("%w: DaveConsensus application %s differs from registered application %s",
-				txsender.ErrIneligible, addr, app.IApplicationAddress)
+			return fmt.Errorf("DaveConsensus application %s differs from registered application %s", addr, app.IApplicationAddress)
 		}
 		if name == "getTournamentFactory" {
+			if factory != (common.Address{}) && addr != factory {
+				return fmt.Errorf("latest tournament factory %s differs from policy verification %s", addr, factory)
+			}
 			code, e := s.deliveryBackend.Code(ctx, addr, snap)
 			if e != nil {
 				return e
 			}
 			if len(code) == 0 {
-				return fmt.Errorf("%w: registered tournament factory %s has no code", txsender.ErrIneligible, addr)
+				return fmt.Errorf("registered tournament factory %s has no code", addr)
 			}
 		}
 	}
@@ -448,7 +469,8 @@ func (s *delivery) joinCall(
 		return plannedAction{}, err
 	}
 	if len(code) == 0 {
-		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target, reason: "tournament has no code"}
+		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target, reason: "tournament has no code",
+			cause: &model.DeploymentRefusal{Cause: "latest root tournament code is unavailable"}}
 	}
 	if !app.Enabled {
 		return plannedAction{}, txsender.ErrIneligible
@@ -475,6 +497,7 @@ func (s *delivery) joinCall(
 	// Ordinary joins require the deployment with the canonical two-level table.
 	if !hasCanonicalRootGeometry(descriptor.Level, descriptor.Height, descriptor.Log2Stride, descriptor.Kind, descriptor.BaseCycle) {
 		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target,
+			cause: &model.DeploymentRefusal{Cause: "latest root tournament geometry differs from the supported profile"},
 			reason: fmt.Sprintf("unsupported root geometry: level=%d height=%d stride=%d kind=%s base_cycle=%v "+
 				"(expected level=0 height=%d stride=%d with a non-leaf root and base cycle zero)",
 				descriptor.Level, descriptor.Height, descriptor.Log2Stride, descriptor.Kind, descriptor.BaseCycle,
@@ -509,7 +532,9 @@ func (s *delivery) joinCall(
 	if err != nil {
 		return plannedAction{}, err
 	}
-	return s.call(app, epoch.Index, joinTournament, target, data, bond, deadline), nil
+	call := s.call(app, epoch.Index, joinTournament, target, data, bond, deadline)
+	call.Key.Commitment = *epoch.Commitment
+	return call, nil
 }
 
 func joinData(epoch *model.Epoch) ([]byte, error) {
@@ -553,6 +578,10 @@ func (s *delivery) planRecovery(
 ) (*plannedAction, error) {
 	if !app.Enabled {
 		return nil, nil
+	}
+	snapshot := s.deployments.capture(deploymentIdentity(app)).snapshot
+	if refusal := snapshot.actionRefusal(recoverBond); refusal != nil {
+		return nil, refusal
 	}
 	scan := s.rootBondRecoveryScans[app.ID]
 	if scan == nil {
@@ -598,7 +627,7 @@ func (s *delivery) recoveryCall(
 	snap txsender.BlockRef,
 ) (*plannedAction, error) {
 	if !app.Enabled {
-		return nil, txsender.ErrIneligible
+		return nil, &model.DeploymentRefusal{Conclusive: true, Cause: "local application is disabled"}
 	}
 	adapter, err := s.adapterFactory.CreateTournamentAdapter(target)
 	if err != nil {
@@ -637,6 +666,24 @@ func (s *delivery) recoveryCall(
 		}
 		useful, ok := v[0].(bool)
 		return ok && useful
+	}
+	consensus, err := s.adapterFactory.CreateDaveConsensusAdapter(app.IConsensusAddress)
+	if err != nil {
+		return nil, err
+	}
+	if linkErr := consensus.CheckDaveApplication(ctx, app.IApplicationAddress, snap); linkErr != nil {
+		if txsender.PassInvalid(linkErr) || ctx.Err() != nil {
+			return nil, linkErr
+		}
+		return nil, &model.DeploymentRefusal{Cause: linkErr.Error()}
+	}
+	completion, err := s.deploymentCompletion(ctx, app, epoch, recoverBond)
+	if err != nil {
+		return nil, err
+	}
+	if !completion.Application.Enabled || completion.Epoch == nil || completion.Epoch.TournamentAddress == nil ||
+		*completion.Epoch.TournamentAddress != target {
+		return nil, &model.DeploymentRefusal{Cause: "current local recovery target is unavailable"}
 	}
 	return &call, nil
 }

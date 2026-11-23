@@ -5,6 +5,7 @@ package prt
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -14,6 +15,9 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/txsender"
+	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -56,6 +60,76 @@ func submitPRTAction(t *testing.T, f *deliveryFixture, call plannedAction) txsen
 	require.NotNil(t, report.Current)
 	require.Equal(t, call.Key, report.Current.Action)
 	return report
+}
+
+func TestPRTTransientLatestLinkReadIsLocal(t *testing.T) {
+	for _, kind := range []actionKind{joinTournament, recoverBond} {
+		t.Run(actionName(kind), func(t *testing.T) {
+			var f *deliveryFixture
+			var call *plannedAction
+			latestReads := 0
+			readLink := func(ref txsender.BlockRef) error {
+				require.Equal(t, f.block, ref)
+				latestReads++
+				if latestReads == 1 {
+					return errors.New("transient latest link read failure")
+				}
+				return nil
+			}
+			if kind == joinTournament {
+				fixture, plan, _ := preparePRTAction(t, kind)
+				f, call = fixture, &plan
+				abi, err := idaveconsensus.IDaveConsensusMetaData.GetAbi()
+				require.NoError(t, err)
+				selector := abi.Methods["getApplicationContract"].ID
+				f.backend.onCall = func(_ context.Context, msg ethereum.CallMsg, ref txsender.BlockRef) error {
+					if msg.To != nil && *msg.To == f.app.IConsensusAddress && bytes.Equal(msg.Data, selector) {
+						return readLink(ref)
+					}
+					return nil
+				}
+			} else {
+				fixture := newRecoveryPortFixture(t)
+				plan, err := fixture.plan(t.Context())
+				require.NoError(t, err)
+				require.NotNil(t, plan)
+				f, call = fixture.deliveryFixture, plan
+				f.consensus.daveApplication = func(_ context.Context, app common.Address, ref txsender.BlockRef) error {
+					require.Equal(t, f.app.IApplicationAddress, app)
+					if ref == f.block {
+						return readLink(ref)
+					}
+					return nil
+				}
+			}
+			admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
+			key := deploymentIdentity(f.app)
+			confirmed := f.d.deployments.capture(key)
+			ctx := t.Context()
+
+			eligibility, err := f.d.Recheck(ctx, f.block, call.Key)
+			require.NoError(t, err)
+			require.Equal(t, txsender.ProtocolWait, eligibility)
+			require.Equal(t, 1, latestReads)
+
+			f.consensus.deploymentRead = func(ctx context.Context, ref txsender.BlockRef) (DeploymentEvidence, error) {
+				_, gateErr := f.d.deploymentCompletion(ctx, f.app, f.epoch.Index, acceptTournament)
+				require.NoError(t, gateErr, "the observer must not close admission for another action after a transient latest read")
+				return compatibleDeploymentEvidence(ref), nil
+			}
+			observed, err := f.d.observeDeployment(ctx, f.app, f.consensus, observerFacts(100))
+			require.NoError(t, err)
+			require.NotNil(t, observed.Admission)
+			require.True(t, f.d.deployments.same(key, confirmed), "the observer must reuse the confirmed policy check")
+			_, err = f.d.deploymentCompletion(ctx, f.app, f.epoch.Index, acceptTournament)
+			require.NoError(t, err)
+
+			eligibility, err = f.d.Recheck(ctx, f.block, call.Key)
+			require.NoError(t, err)
+			require.Equal(t, txsender.Useful, eligibility)
+			require.Equal(t, 2, latestReads, "even at the same head the retry needs its own latest read")
+		})
+	}
 }
 
 func TestPRTPublicationUsesRealSenderAndDoesNotWriteProtocolFacts(t *testing.T) {
@@ -126,6 +200,12 @@ func TestPRTHeldActionEligibilityUsesCurrentContractState(t *testing.T) {
 				}
 				report, err := f.d.sender.PublishNext(t.Context(), f.d)
 				require.NoError(t, err)
+				if change != "epoch advanced" && change != "contract foreclosed" {
+					require.False(t, report.Attempted)
+					require.False(t, report.Current.Neutral)
+					require.Len(t, f.backend.published, 1)
+					return
+				}
 				require.True(t, report.Attempted)
 				require.True(t, report.Current.Neutral)
 				require.Len(t, f.backend.published, 2)
@@ -140,13 +220,14 @@ func TestPRTHeldActionEligibilityUsesCurrentContractState(t *testing.T) {
 }
 
 func TestPRTHeldReadFailureNeverAuthorizesCancellation(t *testing.T) {
-	for _, fault := range []string{"RPC failure", "future foreclosure", "future staging",
+	const rpcFailure = "RPC failure"
+	for _, fault := range []string{rpcFailure, "future foreclosure", "future staging",
 		"missing tournament", "missing commitment", "missing machine hash", "missing outputs"} {
 		t.Run(fault, func(t *testing.T) {
 			f, call, view := preparePRTAction(t, stageTournament)
 			submitPRTAction(t, f, call)
 			switch fault {
-			case "RPC failure":
+			case rpcFailure:
 				f.backend.callError = errors.New("application view unavailable")
 			case "future foreclosure":
 				f.app.ForecloseBlock = 120
@@ -164,7 +245,11 @@ func TestPRTHeldReadFailureNeverAuthorizesCancellation(t *testing.T) {
 				f.epoch.TxBufferDataBlock = nil
 			}
 			report, err := f.d.sender.PublishNext(t.Context(), f.d)
-			require.Error(t, err)
+			if fault == rpcFailure {
+				require.NoError(t, err) // Latest linkage returns typed protocol wait.
+			} else {
+				require.Error(t, err)
+			}
 			require.False(t, report.Attempted)
 			require.NotNil(t, report.Current)
 			require.False(t, report.Current.Neutral)
@@ -278,10 +363,12 @@ func TestPRTUrgentJoinReplacesOnlyLaterDeadlineCurrent(t *testing.T) {
 func TestPRTNeutralReplacementIsNotSticky(t *testing.T) {
 	f, call, _ := preparePRTAction(t, stageTournament)
 	submitPRTAction(t, f, call)
-	f.app.Enabled = false
+	f.backend.foreclosure = true
 	report, err := f.d.sender.PublishNext(t.Context(), f.d)
 	require.NoError(t, err)
 	require.True(t, report.Current.Neutral)
+	f.backend.foreclosure = false
+	f.app.Enabled = false
 	other := addDeliveryJoinCandidate(f, 8, 25)
 	other.Enabled = true
 	report, err = f.d.sender.PublishNext(t.Context(), f.d)

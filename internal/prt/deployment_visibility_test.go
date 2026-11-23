@@ -24,7 +24,8 @@ func newInitialVisibilityFixture(t *testing.T) (*observerCheckpointFixture, *byt
 	f := newObserverCheckpointFixture(t)
 	f.app.LastTournamentCheckBlock = 0
 	f.s.deployments = deploymentCache{}
-	f.repo.deploymentRows[f.app.ID] = model.DeploymentAdmissionState{ApplicationID: f.app.ID}
+	delete(f.repo.verificationRows, f.app.ID)
+	f.app.Verification.DisputeDeployment = nil
 	var logs bytes.Buffer
 	f.s.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	reads := 0
@@ -41,7 +42,7 @@ func TestObservationWaitsForInitialDeploymentAtSelectedHead(t *testing.T) {
 		t.Run(policy.String(), func(t *testing.T) {
 			f, logs, reads := newInitialVisibilityFixture(t)
 			f.s.defaultBlock = policy
-			before := f.repo.deploymentRows[f.app.ID]
+			before := f.repo.verificationRows[f.app.ID]
 			for head := uint64(100); head < 109; head++ {
 				facts := observerFacts(head)
 				f.epochs()
@@ -55,7 +56,7 @@ func TestObservationWaitsForInitialDeploymentAtSelectedHead(t *testing.T) {
 				require.NoError(t, f.s.observeApplication(t.Context(), f.app, facts))
 			}
 			require.Zero(t, *reads)
-			require.Equal(t, before, f.repo.deploymentRows[f.app.ID], "absence must not acknowledge or clear an episode")
+			require.Equal(t, before, f.repo.verificationRows[f.app.ID], "absence must not acknowledge or clear an episode")
 			require.Empty(t, f.s.deployments.entries)
 			require.Empty(t, f.s.protectionNotices)
 			require.NotContains(t, logs.String(), "level=ERROR")
@@ -76,8 +77,8 @@ func TestObservationWaitsForInitialDeploymentAtSelectedHead(t *testing.T) {
 			}
 			require.NoError(t, f.s.observeApplication(t.Context(), f.app, facts))
 			require.Equal(t, 1, *reads, "visibility must resume deployment assessment")
-			require.Equal(t, int64(1), f.repo.deploymentRows[f.app.ID].ResetGeneration)
-			require.Equal(t, deploymentCompatible, f.s.deployments.capture(deploymentIdentity(f.app)).snapshot.Assessment.State)
+			require.Equal(t, model.VerificationVerified, f.repo.verificationRows[f.app.ID].Result)
+			require.Equal(t, deploymentCompatible, f.s.deployments.capture(deploymentIdentity(f.app)).snapshot.State)
 			require.NotContains(t, logs.String(), "level=ERROR")
 			require.Zero(t, f.app.LastTournamentCheckBlock)
 			adapter.AssertExpectations(t)
@@ -137,7 +138,7 @@ func TestObservationMissingCodeKeepsKnownRootDiagnostics(t *testing.T) {
 	adapter.On("Descriptor", protectionOpts(facts)).Return(TournamentDescriptor{}, bind.ErrNoCode).Once()
 	require.NoError(t, f.s.observeApplication(t.Context(), f.app, facts))
 	require.Equal(t, 1, *reads)
-	require.Contains(t, logs.String(), "PRT protection stopped")
+	require.Contains(t, logs.String(), "PRT protection waits for evidence")
 	require.Contains(t, logs.String(), "epoch_index=0 root_tournament="+epoch.TournamentAddress.Hex())
 	require.Contains(t, logs.String(), "clock_available=false")
 	require.Contains(t, logs.String(), bind.ErrNoCode.Error())

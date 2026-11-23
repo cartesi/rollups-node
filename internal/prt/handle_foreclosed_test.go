@@ -25,12 +25,11 @@ func prtForeclosedApp(id int64, block uint64) *model.Application {
 	}
 }
 
-func expectMarkForeclosed(repo *prtRepositoryMock, app *model.Application, head uint64, generation int64,
+func expectMarkForeclosed(repo *prtRepositoryMock, app *model.Application, head uint64,
 	result repository.ForeclosureResult, err error,
 ) *mock.Call {
-	identity := deploymentIdentity(app)
 	return repo.On("MarkForeclosedEpochs", mock.Anything, repository.ForeclosureRequest{
-		ApplicationID: app.ID, ObservedBlock: head, Deployment: &identity, ResetGeneration: generation,
+		ApplicationID: app.ID, ObservedBlock: head, Deployment: fixtureAdmission(app),
 	}).Return(result, err).Once()
 }
 
@@ -82,10 +81,10 @@ func TestMarkForeclosedEpochsWaitsForObservationCoverage(t *testing.T) {
 			app.LastInputCheckBlock, app.LastEpochCheckBlock = tc.input, tc.seal
 			var logs bytes.Buffer
 			s.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-			expectMarkForeclosed(repo, app, tc.head, 1, repository.ForeclosureResult{
+			expectMarkForeclosed(repo, app, tc.head, repository.ForeclosureResult{
 				Block: 100, InputCoverage: tc.input, ConsensusCoverage: tc.seal,
 			}, nil)
-			require.NoError(t, s.markForeclosedEpochs(t.Context(), app, tc.head, 1))
+			require.NoError(t, s.markForeclosedEpochs(t.Context(), app, tc.head, fixtureAdmission(app)))
 			require.Contains(t, logs.String(), "Waiting to classify foreclosed epochs")
 			require.NotContains(t, logs.String(), "Marked unaccepted epochs foreclosed")
 			repo.AssertExpectations(t)
@@ -99,8 +98,8 @@ func TestMarkForeclosedEpochsPropagatesStorageErrors(t *testing.T) {
 			s, repo := newPRTServiceMock()
 			s.defaultBlock = model.DefaultBlock_Finalized
 			app := prtForeclosedApp(1, 100)
-			expectMarkForeclosed(repo, app, 120, 1, repository.ForeclosureResult{}, fault)
-			require.ErrorIs(t, s.markForeclosedEpochs(t.Context(), app, 120, 1), fault)
+			expectMarkForeclosed(repo, app, 120, repository.ForeclosureResult{}, fault)
+			require.ErrorIs(t, s.markForeclosedEpochs(t.Context(), app, 120, fixtureAdmission(app)), fault)
 			require.Equal(t, model.ApplicationStatus_OK, app.Status)
 			repo.AssertExpectations(t)
 		})

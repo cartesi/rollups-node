@@ -14,8 +14,8 @@ func TestDeploymentCacheRevisionChangesForEqualPublications(t *testing.T) {
 	var cache deploymentCache
 	key := deploymentIdentity(prtRevertTestApp())
 	original := cache.capture(key)
-	require.Equal(t, deploymentNone, original.snapshot.Assessment.State)
-	snapshot := deploymentSnapshot{Acknowledged: true, ResetGeneration: 1, Assessment: deploymentAssessment{State: deploymentCompatible}}
+	require.Equal(t, deploymentNone, original.snapshot.State)
+	snapshot := deploymentSnapshot{State: deploymentCompatible}
 	cache.publish(key, snapshot)
 	current := cache.capture(key)
 	require.False(t, cache.same(key, original))
@@ -28,14 +28,14 @@ func TestDeploymentCacheRevisionChangesForEqualPublications(t *testing.T) {
 func TestDeploymentCacheConcurrentPublicationAndConsumption(t *testing.T) {
 	var cache deploymentCache
 	key := deploymentIdentity(prtRevertTestApp())
-	snapshot := deploymentSnapshot{Acknowledged: true, ResetGeneration: 1, Assessment: deploymentAssessment{State: deploymentCompatible}}
+	snapshot := deploymentSnapshot{State: deploymentCompatible}
 	cache.publish(key, snapshot)
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
 			for range 200 {
 				captured := cache.capture(key)
-				if captured.snapshot.ResetGeneration != 1 {
+				if captured.snapshot.State != deploymentCompatible {
 					t.Error("mixed cache publication")
 					return
 				}

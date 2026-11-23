@@ -78,6 +78,9 @@ func prtRevertTestApp() *model.Application {
 		ConsensusType:       model.Consensus_PRT,
 		Status:              model.ApplicationStatus_OK,
 		Enabled:             true,
+		Verification: model.ApplicationVerifications{
+			DisputeDeployment: &model.ApplicationVerification{Result: model.VerificationVerified},
+		},
 	}
 }
 

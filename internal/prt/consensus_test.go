@@ -278,7 +278,7 @@ func TestCheckEpochsVerifiesExactEpochSealedEvent(t *testing.T) {
 			}
 
 			repo := &prtRepositoryMock{}
-			repo.On("StorePRTChosenResult", mock.Anything, deploymentIdentity(app), int64(1), epoch.Index,
+			repo.On("StorePRTChosenResult", mock.Anything, *fixtureAdmission(app), epoch.Index,
 				repository.EpochEvent{Block: 12, TransactionHash: acceptTx}, *epoch.MachineHash, *epoch.TxBufferDataBlock).
 				Return(nil).Once()
 

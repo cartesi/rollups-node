@@ -28,6 +28,7 @@ type Clock struct {
 	EpochIndex   uint64
 	Root         common.Address
 	ClosingBlock *uint64
+	Commitment   *common.Hash
 	Source       string
 	Err          error
 }
@@ -79,6 +80,10 @@ func StoredEpochClock(ctx context.Context, repo Repository, app *model.Applicati
 
 func storedRootClock(ctx context.Context, repo Repository, app *model.Application, epoch *model.Epoch) Clock {
 	clock := Clock{EpochIndex: epoch.Index, Root: *epoch.TournamentAddress, Source: "stored root descriptor"}
+	if epoch.SubmittedAtBlock != nil {
+		clock.Commitment = epoch.Commitment
+		return ReadStoredCommitmentClock(ctx, repo, app, clock, 0)
+	}
 	root, readErr := repo.GetTournament(ctx, app.IApplicationAddress.Hex(), clock.Root.Hex())
 	switch {
 	case readErr != nil:
@@ -98,17 +103,67 @@ func storedRootClock(ctx context.Context, repo Repository, app *model.Applicatio
 	return clock
 }
 
+type commitmentReader interface {
+	GetCommitment(context.Context, string, uint64, string, string) (*model.Commitment, error)
+}
+
+// ErrCommitmentClockUncovered means that the stored view does not cover the requested block.
+var ErrCommitmentClockUncovered = errors.New("joined commitment clock has no observation coverage")
+
+// ReadStoredCommitmentClock resolves the clock of an observed joined commitment.
+func ReadStoredCommitmentClock(
+	ctx context.Context, repo Repository, app *model.Application, clock Clock, through uint64,
+) Clock {
+	clock.ClosingBlock = nil
+	clock.Source = "stored commitment snapshot"
+	reader, ok := repo.(commitmentReader)
+	if !ok || clock.Commitment == nil {
+		clock.Err = errors.New("joined commitment clock is unavailable")
+		return clock
+	}
+	commitment, err := reader.GetCommitment(ctx, app.IApplicationAddress.Hex(), clock.EpochIndex, clock.Root.Hex(), clock.Commitment.Hex())
+	switch {
+	case err != nil:
+		clock.Err = err
+	case commitment == nil || commitment.Snapshot.AsOfBlock == 0 ||
+		through != 0 && commitment.Snapshot.AsOfBlock != through:
+		clock.Err = ErrCommitmentClockUncovered
+	case !commitment.Snapshot.ClockRunning || commitment.Snapshot.ClockDeadline == 0:
+		clock.Err = errors.New("joined commitment clock is stopped or paused")
+	default:
+		clock.Err = nil
+		clock.ClosingBlock = new(commitment.Snapshot.ClockDeadline)
+	}
+	return clock
+}
+
 // ReportClock reports an automatic stop for one identified sealed root.
-func ReportClock(logger *slog.Logger, app *model.Application, clock Clock, cause error) {
+func ReportClock(logger *slog.Logger, app *model.Application, clock Clock, cause error, fields ...any) {
+	logger.Error("PRT protection stopped", append(clockLogFields(app, clock, cause), fields...)...)
+}
+
+// ReportClockWait reports a protection wait for one identified sealed root.
+func ReportClockWait(logger *slog.Logger, app *model.Application, clock Clock, cause error, fields ...any) {
+	logger.Warn("PRT protection waits for evidence", append(clockLogFields(app, clock, cause), fields...)...)
+}
+
+func clockLogFields(app *model.Application, clock Clock, cause error) []any {
 	attrs := []any{"application", app.Name, "address", app.IApplicationAddress, "epoch_index", clock.EpochIndex,
 		"root_tournament", clock.Root, "cause", cause, "clock_source", clock.Source, "clock_available", clock.ClosingBlock != nil}
+	if clock.Commitment != nil {
+		attrs = append(attrs, "commitment", *clock.Commitment)
+	}
 	if clock.ClosingBlock != nil {
-		attrs = append(attrs, "join_close_block", *clock.ClosingBlock)
+		field := "join_close_block"
+		if clock.Commitment != nil {
+			field = "commitment_close_block"
+		}
+		attrs = append(attrs, field, *clock.ClosingBlock)
 	}
 	if clock.Err != nil {
 		attrs = append(attrs, "clock_error", clock.Err)
 	}
-	logger.Error("PRT protection stopped", attrs...)
+	return attrs
 }
 
 // ReportUnavailable reports unavailable discovery without inventing root identity.

@@ -18,8 +18,8 @@ func TestPRTForeclosureDoesNotWaitForRootEvidence(t *testing.T) {
 	s, repo := newPRTServiceMock()
 	s.defaultBlock = model.DefaultBlock_Finalized
 	app := prtForeclosedApp(1, 100)
-	expectMarkForeclosed(repo, app, 100, 1, repository.ForeclosureResult{Ready: true, Block: 100, Changed: 1}, nil)
-	require.NoError(t, s.markForeclosedEpochs(t.Context(), app, 100, 1))
+	expectMarkForeclosed(repo, app, 100, repository.ForeclosureResult{Ready: true, Block: 100, Changed: 1}, nil)
+	require.NoError(t, s.markForeclosedEpochs(t.Context(), app, 100, fixtureAdmission(app)))
 	repo.AssertNotCalled(t, "ListEpochs", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	repo.AssertNotCalled(t, "GetTournament", mock.Anything, mock.Anything, mock.Anything)
 	repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
