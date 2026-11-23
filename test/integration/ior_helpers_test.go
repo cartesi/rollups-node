@@ -120,7 +120,6 @@ func (s *TerminalMachineStatesSuite) settleHealthyFirstPrtEpoch(
 	staged, stageBlock, err := waitForPRTStage(ctx, name, 0, consensus)
 	s.Require().NoError(err)
 	s.Require().True(staged.HasMatchingOutputsRoot())
-	s.Require().Nil(staged.StagedAtBlock)
 	mineIORAcceptanceBoundary(ctx, s.T(), client, stageBlock)
 	accepted := waitForPrtEpochAcceptedAndBondRecovered(ctx, s.T(), s.Require(), client, name, 0, tournament)
 	s.Require().True(accepted.HasMatchingOutputsRoot())

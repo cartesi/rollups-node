@@ -379,7 +379,6 @@ func (s *SameBlockInputsSuite) TestInputsBeforeAndAfterEpochSealedSameBlock() {
 	stagedEpoch, stageBlock, err := waitForPRTStage(stagedCtx, s.appName, 0, consensus)
 	stagedCancel()
 	r.NoError(err, "wait for epoch 0 tournament result to be staged")
-	r.Nil(stagedEpoch.StagedAtBlock, "PRT stage is observed on chain in phase 1")
 
 	// Stop the node before entering the acceptance window. Otherwise, the PRT
 	// service can submit its own valid acceptance while this test assembles the
@@ -464,7 +463,8 @@ func (s *SameBlockInputsSuite) TestInputsBeforeAndAfterEpochSealedSameBlock() {
 	nodeNeedsRestart = false
 	acceptedEpoch := waitForPrtEpochAcceptedAndBondRecovered(
 		s.ctx, s.T(), r, s.client, s.appName, 0, tournament.Address)
-	r.Nil(acceptedEpoch.StagedAtBlock)
+	r.Equal(stagedEpoch.StagedAtBlock, acceptedEpoch.StagedAtBlock)
+	r.Equal(stagedEpoch.StagedTransactionHash, acceptedEpoch.StagedTransactionHash)
 
 	// The pre-seal input belongs to the just-sealed epoch 1; the post-seal input
 	// belongs to the new open epoch 2.

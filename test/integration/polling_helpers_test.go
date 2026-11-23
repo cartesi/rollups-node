@@ -7,7 +7,9 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math/big"
 	"testing"
 	"time"
 
@@ -214,6 +216,15 @@ func timed(t testing.TB, phase string) func() {
 
 func waitForPRTStage(ctx context.Context, appName string, epochIndex uint64, consensus *idaveconsensus.IDaveConsensus,
 ) (*model.Epoch, uint64, error) {
+	stage, err := waitForPRTStageBlock(ctx, epochIndex, consensus)
+	if err != nil {
+		return nil, 0, err
+	}
+	epoch, err := waitForObservedPRTStage(ctx, appName, epochIndex, stage, consensus)
+	return epoch, stage, err
+}
+
+func waitForPRTStageBlock(ctx context.Context, epochIndex uint64, consensus *idaveconsensus.IDaveConsensus) (uint64, error) {
 	var stage uint64
 	err := pollUntil(ctx, time.Second, func() (bool, error) {
 		sealed, err := consensus.GetCurrentSealedEpoch(&bind.CallOpts{Context: ctx})
@@ -237,8 +248,45 @@ func waitForPRTStage(ctx context.Context, appName string, epochIndex uint64, con
 		return true, nil
 	})
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
-	epoch, err := readEpoch(ctx, appName, epochIndex)
-	return epoch, stage, err
+	return stage, nil
+}
+
+func waitForObservedPRTStage(
+	ctx context.Context, appName string, epochIndex, stage uint64, consensus *idaveconsensus.IDaveConsensus,
+) (*model.Epoch, error) {
+	event, err := consensus.FilterEpochStaged(
+		&bind.FilterOpts{Context: ctx, Start: stage, End: &stage}, []*big.Int{new(big.Int).SetUint64(epochIndex)},
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer event.Close()
+	if !event.Next() {
+		return nil, errors.Join(event.Error(), fmt.Errorf("missing EpochStaged event for epoch %d at block %d", epochIndex, stage))
+	}
+	expected := event.Event.Raw
+	if event.Next() {
+		return nil, fmt.Errorf("multiple EpochStaged events for epoch %d at block %d", epochIndex, stage)
+	}
+	if err := event.Error(); err != nil {
+		return nil, err
+	}
+	var epoch *model.Epoch
+	err = pollUntil(ctx, time.Second, func() (bool, error) {
+		var err error
+		epoch, err = readEpoch(ctx, appName, epochIndex)
+		if err != nil {
+			return false, err
+		}
+		if epoch.StagedAtBlock == nil || epoch.StagedTransactionHash == nil {
+			return false, nil
+		}
+		if *epoch.StagedAtBlock != expected.BlockNumber || *epoch.StagedTransactionHash != expected.TxHash {
+			return false, fmt.Errorf("epoch %d stage locator differs from observed EpochStaged", epochIndex)
+		}
+		return true, nil
+	})
+	return epoch, err
 }

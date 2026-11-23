@@ -130,6 +130,15 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 				name, app.IApplicationAddress.Hex(), target.Index, target.TournamentAddress.Hex())
 			lossIdentity := fmt.Sprintf("condition=epoch_claim_lost application=%s epoch_index=%d root=%s",
 				name, target.Index, target.TournamentAddress.Hex())
+			identity := regexp.QuoteMeta(name)
+			if name == nameA {
+				expected = append(expected, ExpectedLog{
+					Pattern: regexp.MustCompile("(?i)condition=prt_lost_epoch_waiting_for_stage application=" + identity +
+						".*tournament=" + regexp.QuoteMeta(target.TournamentAddress.Hex()) +
+						".*winner_final_state=" + regexp.QuoteMeta(winner.Hex())),
+					Level: LevelError, Reason: "the observer sees a different root winner before a stage",
+				})
+			}
 			rivalInfo := ExpectedLog{
 				Pattern: regexp.MustCompile("(?i)" + regexp.QuoteMeta(joinIdentity) +
 					".*" + regexp.QuoteMeta("joined_final_state="+winner.Hex())),
@@ -191,7 +200,7 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 	r.LessOrEqual(standing.FinishedAt, head)
 	r.Equal(winner, common.Hash(standing.FinalState))
 
-	wantStatus := model.EpochStatus_ClaimComputed
+	wantStatus := model.EpochStatus_ClaimWon
 	if !matching {
 		wantStatus = model.EpochStatus_ClaimLost
 	}
