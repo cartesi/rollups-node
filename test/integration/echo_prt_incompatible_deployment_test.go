@@ -221,7 +221,6 @@ func (s *EchoPrtSuite) TestEchoPrtIncompatibleDeployment() {
 		epoch, readErr := repo.GetEpoch(s.ctx, name, index)
 		r.NoError(readErr)
 		r.NotNil(epoch)
-		r.Nil(epoch.StagedAtBlock)
 		r.Nil(epoch.ChainMachineHash)
 		r.Nil(epoch.ChainOutputsRoot)
 		r.False(epoch.Foreclosed)
@@ -397,6 +396,10 @@ func (s *EchoPrtSuite) settleIncompatiblePrtEpoch(repo repository.Repository, po
 		app, readErr := repo.GetApplication(s.ctx, s.appName)
 		return app != nil && app.LastEpochCheckBlock >= matureAt && app.LastTournamentCheckBlock >= matureAt, readErr
 	}), "both observers must cover a block at which acceptance is eligible")
+	// The EVM Reader stores the external stage locator even when the PRT
+	// observer is not admitted to compare the staged result. It writes the
+	// stage after the epoch cursor, so wait for the locator.
+	s.requireStageLocator(repo, epoch.Index, staged)
 	ready, err := dave.CanAcceptStagedTournamentResult(&bind.CallOpts{Context: s.ctx})
 	r.NoError(err)
 	r.True(ready.IsTournamentResultStaged)

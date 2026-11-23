@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/cartesi/rollups-node/internal/appstatus"
+	"github.com/cartesi/rollups-node/internal/evmreader"
 	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
@@ -466,6 +467,14 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		return false
 	})
 	head = anvilDisputeHead(ctx, t, client)
+	reader, err := evmreader.NewDaveConsensusAdapter(addresses.DaveConsensusAddress, client, ethutil.Filter{Logger: f.d.Logger})
+	require.NoError(t, err)
+	stage, err := reader.ReadCurrentStage(ctx, head.Number)
+	require.NoError(t, err)
+	require.NotNil(t, stage)
+	require.Equal(t, sealed.EpochNumber, stage.Index)
+	require.Equal(t, finalState, stage.Machine)
+	require.Equal(t, *f.epoch.TxBufferDataBlock, stage.Outputs)
 	anvilDisputeMineTo(ctx, t, client, head.Number+staging.Uint64())
 	if coldTimeout {
 		// A stage sent while healthy remains live. The now-mature stage
@@ -488,6 +497,13 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	accepted, err := chainConsensus.GetLastFinalizedMachineMerkleRoot(opts, addresses.AppContractAddress)
 	require.NoError(t, err)
 	require.Equal(t, finalState, common.Hash(accepted))
+	head = anvilDisputeHead(ctx, t, client)
+	historical, err := reader.ReadStageWindow(ctx, repository.PRTStageWindow{
+		Index: stage.Index, From: f.epoch.LastBlock, Through: head.Number,
+		AcceptanceTx: backend.publications[len(backend.publications)-1].Hash(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, stage, historical)
 	require.NoError(t, f.d.disputeWorker.stop())
 	require.NoError(t, f.d.storedDisputeWorker.stop())
 	for _, phase := range []string{"snapshot_load", "prefix_replay", "disputed_input"} {
