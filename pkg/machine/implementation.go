@@ -123,7 +123,8 @@ const (
 
 // machineImpl implements the Machine interface by wrapping an emulator.RemoteMachine
 type machineImpl struct {
-	backend Backend
+	backend  Backend
+	identity model.AdvancerMachineIdentity
 
 	address string // address of the JSON RPC remote cartesi machine server
 	pid     uint32 // process ID of the machine server
@@ -146,11 +147,12 @@ func (m *machineImpl) Fork(ctx context.Context) (Machine, error) {
 
 	// Create a new machine with the forked server
 	newMachine := &machineImpl{
-		backend: newServer,
-		address: address,
-		pid:     pid,
-		params:  m.params,
-		logger:  m.logger,
+		backend:  newServer,
+		identity: m.identity,
+		address:  address,
+		pid:      pid,
+		params:   m.params,
+		logger:   m.logger,
 	}
 
 	return newMachine, nil

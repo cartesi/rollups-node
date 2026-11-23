@@ -172,6 +172,7 @@ func run(cmd *cobra.Command, args []string) (runErr error) {
 		advLogger,
 		cfg.FeatureMachineHashCheckEnabled,
 		cfg.AdvancerInputBatchSize,
+		manager.WithAdvancerIdentityWriter(repo.StoreAdvancerMachineIdentity),
 		manager.WithBoundaryLoader(snapshot.NewLoader(repo, cfg.SnapshotsDir, advLogger)),
 	)
 	defer machineManager.Close()

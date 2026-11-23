@@ -15,6 +15,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/errutil"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/pkg/emulator"
 )
 
 const AddressSize = 20
@@ -363,6 +364,10 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 		if err != nil {
 			return nil, errors.Join(err, machine.Close())
 		}
+		machine.identity = model.AdvancerMachineIdentity{
+			MarchID: identity.MarchID, PristineHash: common.Hash(identity.UarchPristineStateHash),
+			Version: model.EmulatorVersion(emulator.GetVersion()),
+		}
 	}
 
 	// Compare the root before the yield: a yield error describes the expected
@@ -411,4 +416,13 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 			ErrMachineInternal,
 		)
 	}
+}
+
+// LoadedIdentity returns the identity measured by Load for a PRT machine.
+func LoadedIdentity(runtime Machine) (model.AdvancerMachineIdentity, error) {
+	loaded, ok := runtime.(*machineImpl)
+	if !ok {
+		return model.AdvancerMachineIdentity{}, errors.New("loaded machine has no measured PRT identity")
+	}
+	return loaded.identity, loaded.identity.Validate()
 }

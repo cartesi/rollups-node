@@ -454,7 +454,13 @@ type ClaimerRepository interface {
 	SelectQuorumSubmissionsPage(ctx context.Context, cursor ClaimCursor, limit uint64) (ClaimPage, error)
 }
 
+type AdvancerIdentityWriter interface {
+	StoreAdvancerMachineIdentity(context.Context, AdvancerMachineIdentity) (json.RawMessage, error)
+	StoreAdvancerEmulatorVersion(context.Context, EmulatorVersion) error
+}
+
 type Repository interface {
+	AdvancerIdentityWriter
 	DeploymentRepository
 	DeliveryRepository
 	ReplayRepository

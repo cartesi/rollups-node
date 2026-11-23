@@ -101,6 +101,7 @@ func run(cmd *cobra.Command, args []string) (runErr error) {
 		logger,
 		cfg.FeatureMachineHashCheckEnabled,
 		cfg.AdvancerInputBatchSize,
+		manager.WithAdvancerIdentityWriter(repo.StoreAdvancerMachineIdentity),
 		manager.WithBoundaryLoader(snapshot.NewLoader(repo, cfg.SnapshotsDir, logger)),
 	)
 	defer machineManager.Close()
