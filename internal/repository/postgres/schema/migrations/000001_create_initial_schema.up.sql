@@ -35,9 +35,11 @@ CREATE TYPE "EpochStatus" AS ENUM (
     'INPUTS_PROCESSED',
     'CLAIM_COMPUTED',
     'CLAIM_SUBMITTED',
+    'CLAIM_WON',
     'CLAIM_STAGED',
     'CLAIM_ACCEPTED',
-    'CLAIM_LOST');
+    'CLAIM_LOST',
+    'CLAIM_NO_WINNER');
 
 
 CREATE TYPE "Consensus" AS ENUM ('AUTHORITY', 'QUORUM', 'PRT');
@@ -412,7 +414,7 @@ CREATE TABLE "epoch"
     ),
     CONSTRAINT "epoch_foreclosed_accept_check" CHECK (NOT "foreclosed" OR "accepted_at_block" IS NULL),
     CONSTRAINT "epoch_matching_submission_check" CHECK (
-        "status" NOT IN ('CLAIM_SUBMITTED', 'CLAIM_STAGED') OR "submitted_at_block" IS NOT NULL
+        "status" <> 'CLAIM_SUBMITTED' OR "submitted_at_block" IS NOT NULL
     ),
     CONSTRAINT "epoch_staged_requires_block" CHECK ("status" <> 'CLAIM_STAGED' OR "staged_at_block" IS NOT NULL),
     CONSTRAINT "epoch_accepted_requires_block" CHECK ("status" <> 'CLAIM_ACCEPTED' OR "accepted_at_block" IS NOT NULL),
@@ -421,6 +423,15 @@ CREATE TABLE "epoch"
         OR ("chain_machine_hash" IS NOT NULL AND "machine_hash" IS NOT NULL AND "chain_machine_hash" = "machine_hash"
             AND "chain_outputs_root" IS NOT NULL AND "tx_buffer_data_block" IS NOT NULL
             AND "chain_outputs_root" = "tx_buffer_data_block")
+    ),
+    CONSTRAINT "epoch_won_result_check" CHECK (
+        "status" <> 'CLAIM_WON'
+        OR ("chain_machine_hash" IS NOT NULL AND "machine_hash" IS NOT NULL AND "chain_machine_hash" = "machine_hash")
+    ),
+    CONSTRAINT "epoch_no_winner_evidence_check" CHECK (
+        "status" <> 'CLAIM_NO_WINNER'
+        OR ("calculated_outputs_root" IS NOT NULL AND "chain_machine_hash" IS NULL AND "chain_outputs_root" IS NULL
+            AND "staged_at_block" IS NULL AND "accepted_at_block" IS NULL)
     ),
     CONSTRAINT "epoch_lost_result_check" CHECK (
         "status" <> 'CLAIM_LOST'
@@ -484,11 +495,16 @@ BEGIN
     IF OLD.staged_at_block IS NOT NULL
        AND ROW(NEW.staged_at_block, NEW.staged_transaction_hash)
            IS DISTINCT FROM ROW(OLD.staged_at_block, OLD.staged_transaction_hash) THEN
-        SELECT value->>'DefaultBlock' INTO observation_policy FROM node_config WHERE key = 'claimer';
+        SELECT value->>'DefaultBlock' INTO observation_policy FROM node_config
+        WHERE key = CASE
+            WHEN EXISTS (SELECT FROM application WHERE id = NEW.application_id AND consensus_type = 'PRT') THEN 'evm-reader'
+            ELSE 'claimer'
+        END;
         IF (observation_policy IN ('SAFE', 'LATEST')
             AND NEW.staged_at_block IS NOT NULL
             AND OLD.accepted_at_block IS NULL AND NEW.accepted_at_block IS NULL
-            AND OLD.chain_machine_hash IS NOT NULL AND OLD.chain_outputs_root IS NOT NULL
+            AND (EXISTS (SELECT FROM application WHERE id = NEW.application_id AND consensus_type = 'PRT')
+                OR (OLD.chain_machine_hash IS NOT NULL AND OLD.chain_outputs_root IS NOT NULL))
             AND NEW.chain_machine_hash IS NOT DISTINCT FROM OLD.chain_machine_hash
             AND NEW.chain_outputs_root IS NOT DISTINCT FROM OLD.chain_outputs_root) IS NOT TRUE THEN
             RAISE EXCEPTION 'cannot replace observed epoch stage'
@@ -502,21 +518,22 @@ BEGIN
         WHEN 'OPEN' THEN NEW.status = 'CLOSED'
         WHEN 'CLOSED' THEN NEW.status = 'INPUTS_PROCESSED'
         WHEN 'INPUTS_PROCESSED' THEN NEW.status = 'CLAIM_COMPUTED'
-        WHEN 'CLAIM_COMPUTED' THEN NEW.status IN ('CLAIM_SUBMITTED', 'CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST')
-        WHEN 'CLAIM_SUBMITTED' THEN NEW.status IN ('CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST')
+        WHEN 'CLAIM_COMPUTED' THEN NEW.status IN (
+            'CLAIM_SUBMITTED', 'CLAIM_WON', 'CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST', 'CLAIM_NO_WINNER')
+        WHEN 'CLAIM_SUBMITTED' THEN NEW.status IN ('CLAIM_WON', 'CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST', 'CLAIM_NO_WINNER')
+        WHEN 'CLAIM_WON' THEN NEW.status IN ('CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST')
         WHEN 'CLAIM_STAGED' THEN NEW.status IN ('CLAIM_ACCEPTED', 'CLAIM_LOST')
         ELSE false
     END) THEN
         RAISE EXCEPTION 'invalid epoch status transition: % -> %', OLD.status, NEW.status;
     END IF;
-    IF NEW.status IN ('CLAIM_COMPUTED', 'CLAIM_SUBMITTED', 'CLAIM_STAGED') THEN
+    IF NEW.status IN ('CLAIM_COMPUTED', 'CLAIM_SUBMITTED') THEN
         SELECT a.consensus_type INTO app_consensus FROM application a WHERE a.id = NEW.application_id;
         IF NEW.status = 'CLAIM_COMPUTED' AND app_consensus = 'PRT'
            AND (NEW.commitment IS NULL OR NEW.commitment_proof IS NULL) THEN
             RAISE EXCEPTION 'CLAIM_COMPUTED for PRT requires commitment and commitment proof';
         END IF;
-        IF (NEW.status = 'CLAIM_SUBMITTED' AND app_consensus <> 'QUORUM')
-           OR (NEW.status = 'CLAIM_STAGED' AND app_consensus = 'PRT') THEN
+        IF NEW.status = 'CLAIM_SUBMITTED' AND app_consensus NOT IN ('PRT', 'QUORUM') THEN
             RAISE EXCEPTION 'epoch status % is unavailable for consensus %', NEW.status, app_consensus;
         END IF;
     END IF;
@@ -531,22 +548,30 @@ CREATE TRIGGER "epoch_status_transition_check"
     FOR EACH ROW
     EXECUTE FUNCTION enforce_epoch_status_transition();
 
-CREATE FUNCTION enforce_epoch_accept_submission() RETURNS trigger AS $$
+CREATE FUNCTION enforce_epoch_consensus_requirements() RETURNS trigger AS $$
+DECLARE
+    app_consensus "Consensus";
 BEGIN
-    IF NOT EXISTS (SELECT FROM "application" a
-                   WHERE a."id" = NEW."application_id" AND a."consensus_type" = 'PRT') THEN
-        RAISE EXCEPTION 'CLAIM_ACCEPTED requires the submission for consensus other than PRT'
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'epoch_matching_submission_check';
+    SELECT a."consensus_type" INTO app_consensus FROM "application" a WHERE a."id" = NEW."application_id";
+    IF app_consensus IS DISTINCT FROM 'PRT' THEN
+        IF NEW."status" IN ('CLAIM_WON', 'CLAIM_NO_WINNER') THEN
+            RAISE EXCEPTION 'epoch status % is available only for PRT', NEW."status";
+        END IF;
+        IF NEW."submitted_at_block" IS NULL THEN
+            RAISE EXCEPTION 'epoch status % requires the submission for consensus other than PRT', NEW."status"
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'epoch_matching_submission_check';
+        END IF;
     END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
--- The trigger follows epoch_status_transition_check so evidence errors retain their cause.
+-- This trigger follows epoch_status_transition_check to preserve the error cause.
 CREATE TRIGGER "epoch_submission_requirement_check"
     BEFORE INSERT OR UPDATE OF "status", "submitted_at_block", "submitted_transaction_hash", "application_id" ON "epoch"
-    FOR EACH ROW WHEN (NEW."status" = 'CLAIM_ACCEPTED' AND NEW."submitted_at_block" IS NULL)
-    EXECUTE FUNCTION enforce_epoch_accept_submission();
+    FOR EACH ROW WHEN (NEW."status" IN ('CLAIM_WON', 'CLAIM_NO_WINNER')
+        OR (NEW."status" IN ('CLAIM_STAGED', 'CLAIM_ACCEPTED') AND NEW."submitted_at_block" IS NULL))
+    EXECUTE FUNCTION enforce_epoch_consensus_requirements();
 
 -- The advancer records the absorbing machine state for the stop and its suffix.
 ALTER TABLE "epoch" ADD COLUMN "machine_stopped" BOOLEAN NOT NULL DEFAULT false;
