@@ -1,0 +1,30 @@
+# (c) Cartesi and individual authors (see AUTHORS)
+# SPDX-License-Identifier: Apache-2.0 (see LICENSE)
+
+services:
+  prt_delivery_provider:
+    image: cartesi/rollups-node-devnet:devel
+    command: ["anvil", "--silent", "--host", "0.0.0.0", "--chain-id", "31337",
+              "--slots-in-an-epoch", "1", "--prune-history", "4096", "--accounts", "20",
+              "--load-state", "/usr/share/devnet/anvil_state.json"]
+    networks: [devnet]
+
+  integration-test:
+    depends_on:
+      prt_delivery_provider:
+        condition: service_healthy
+    environment:
+      CARTESI_PRT_ANVIL_ENDPOINT: http://prt_delivery_provider:8545
+      CARTESI_TEST_SNAPSHOT_WRITER_DIR: /dapps
+      CARTESI_TEST_SNAPSHOT_READER_DIR: /mnt/prt-snapshots
+    volumes:
+      - prt_snapshots:/dapps
+      - type: volume
+        source: prt_snapshots
+        target: /mnt/prt-snapshots
+        read_only: true
+        volume:
+          nocopy: true
+
+volumes:
+  prt_snapshots:
