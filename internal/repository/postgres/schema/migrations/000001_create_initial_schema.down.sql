@@ -83,7 +83,9 @@ DROP TRIGGER IF EXISTS "execution_parameters_set_updated_at" ON "execution_param
 DROP TABLE IF EXISTS "execution_parameters";
 DROP FUNCTION IF EXISTS "check_snapshot_gap_inputs";
 
-DROP TABLE IF EXISTS "deployment_admission_state";
+DROP TABLE IF EXISTS "application_verification";
+DROP TYPE IF EXISTS "VerificationResult";
+DROP TYPE IF EXISTS "VerificationKind";
 
 DROP TRIGGER IF EXISTS "application_validate_status_transition" ON "application";
 DROP TRIGGER IF EXISTS "application_set_updated_at" ON "application";
