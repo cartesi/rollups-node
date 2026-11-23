@@ -78,6 +78,13 @@ func runExactSubmission(t *testing.T, joinLocal, joinOther, joinRival bool) {
 	f.r.Greater(f.epoch.InputIndexUpperBound, f.epoch.InputIndexLowerBound)
 	f.r.NotNil(f.epoch.Commitment)
 	f.r.NotNil(f.epoch.TournamentAddress)
+	if joinLocal && joinOther {
+		logs.SetExpectedLogs(t, prtBlockOutOfRangeAllowlist, ExpectedLog{
+			Pattern: regexp.MustCompile("(?i)condition=prt_commitment_lost application=" + regexp.QuoteMeta(f.appName) +
+				".*root_tournament=" + regexp.QuoteMeta(f.epoch.TournamentAddress.Hex()) + ".*equal_final_state_still_competes=true"),
+			Level: LevelError, Required: true, Reason: "the exact local commitment loses to a rival with the same final state",
+		})
+	}
 	root, err := itournament.NewITournament(*f.epoch.TournamentAddress, client)
 	f.r.NoError(err)
 	opts := &bind.CallOpts{Context: ctx}

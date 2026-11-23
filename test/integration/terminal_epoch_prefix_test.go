@@ -219,10 +219,15 @@ func (f *terminalPrefixFixture) acceptClaim(name string, index uint64) *model.Ep
 	if app.IsDaveConsensus() {
 		consensus, bindErr := idaveconsensus.NewIDaveConsensus(app.IConsensusAddress, f.client)
 		require.NoError(f.t, bindErr)
-		_, stageBlock, waitErr := waitForPRTStage(f.ctx, name, index, consensus)
+		stageBlock, waitErr := waitForPRTStageBlock(f.ctx, index, consensus)
 		require.NoError(f.t, waitErr)
 		f.minePast(stageBlock + app.ClaimStagingPeriod)
-		return f.waitEpoch(name, index, func(epoch *model.Epoch) bool { return epoch.Status == model.EpochStatus_ClaimAccepted })
+		accepted := f.waitEpoch(name, index, func(epoch *model.Epoch) bool { return epoch.Status == model.EpochStatus_ClaimAccepted })
+		// Mining is paused in this fixture. Confirm the observed stage after
+		// the acceptance wait advances the observation frontier.
+		_, stageErr := waitForObservedPRTStage(f.ctx, name, index, stageBlock, consensus)
+		require.NoError(f.t, stageErr)
+		return accepted
 	}
 	staged := f.waitEpoch(name, index, func(epoch *model.Epoch) bool {
 		return epoch.StagedAtBlock != nil || epoch.Status == model.EpochStatus_ClaimAccepted
