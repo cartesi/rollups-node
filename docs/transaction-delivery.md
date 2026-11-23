@@ -833,7 +833,7 @@ It is ignored; there is no cumulative application revert breaker.
 | Gas estimate refused | Check the returned cause: contract state, gas allowance, signer balance or provider support. This is not necessarily an estimator outage |
 | Join near its deadline | Check observation lag, backlog, signing and inclusion time |
 | `prt_different_final_state_joined` | This INFO identifies a different commitment and its join event. See [Machine stop and foreclosure](stop-epoch.md) for the separate defense warning and guardian procedure. |
-| `prt_rival_without_node_join` | When a joined commitment has another final state and the commitment of the node is not joined, the PRT service also logs one WARN for that root, one time while the service runs, for an application that is not foreclosed. The WARN gives the block at which the join window closes and tells that the guardian must foreclose before the accept if the node does not join. When the node sends transactions, the WARN comes only when a root observation at or after the block A + G has no commitment of the node. A is the latest block at the first observation, in this run of the service, that has the root and the local result of the epoch without the commitment of the node. G is the response budget of the root tournament, which the WARN gives in `response_budget`. It is the margin that the node allows for its root join to land. The WARN is not final: a join later than its margin can land after it. In reader mode, and while the application is `FAILED`, the WARN comes at the first observation of the rival. Under `FAILED` the node sends no root join, and the WARN compares the rival with the stored local result. The WARN does not come for a root whose winner has the local final state. The order holds when the root observation of the node covers the join. If that observation fails and the chosen result comes from the accept or from a stored winner, `DIVERGED` can come first, and the INFO and the WARN do not come for that root. See [Epoch settlement monitoring](epoch-settlement.md#monitoring). |
+| `prt_rival_without_node_join` | When a joined commitment has another final state and the commitment of the node is not joined, the PRT service also logs one WARN for that root, one time while the service runs, for an application that is not foreclosed. The WARN gives the block at which the join window closes and tells that the guardian must foreclose before the accept if the node does not join. When the node sends transactions, the WARN comes only when a root observation at or after the block A + G has no commitment of the node. A is the latest block at the first observation, in this run of the service, that has the root and the local result of the epoch without the commitment of the node. G is the response budget of the root tournament, which the WARN gives in `response_budget`. It is the margin that the node allows for its root join to land. The WARN is not final: a join later than its margin can land after it. In reader mode, and while the application is `FAILED`, the WARN comes at the first observation of the rival. Under `FAILED` the node sends no root join, and the WARN compares the rival with the stored local result. The WARN does not come for a root whose winner has the local final state. The order holds when the root observation of the node covers the join. There is one more case when the node sends transactions: if the first observation is closer than G to the end of the root tournament, a rival can win before the block A + G. `DIVERGED` then comes first, and the WARN does not come for that root. If that observation fails and the chosen result comes from the accept or from a stored winner, `DIVERGED` can come first, and the INFO and the WARN do not come for that root. Check the join and transaction before the close as described in [Epoch settlement monitoring](epoch-settlement.md#monitoring). |
 | Claim candidate refused; retrying after cooldown | Check the named signer against the Authority owner or Quorum validator membership |
 | Claim or PRT publication deferred | Check the named cause; recoverable failures produce rate-limited warnings and retry |
 | PRT transaction could not publish; planning will retry | Check the named action and cause. For a join, compare the remaining deadline with signing and inclusion time |
@@ -855,6 +855,8 @@ It is ignored; there is no cumulative application revert breaker.
 
 Alert on sustained publication-deferred, could-not-publish, waiting-for-funding,
 stalled-nonce or frozen-head warnings, and on join-deadline or cannot-join warnings.
+Monitor `prt_rival_without_node_join` and read timeouts
+as described in [Epoch settlement monitoring](epoch-settlement.md#monitoring).
 A single recovered read failure or normal shutdown cancellation does not need an
 operator alert. Readiness alone does not detect every persistent publication
 refusal.
@@ -865,6 +867,8 @@ memory; a restart clears it. First verify the provider and saved evidence, becau
 restarting does not repair a real contradiction.
 
 With `latest` or `safe`, a reorg can remove a saved claim or tournament fact.
+If the new branch is shorter, the sender waits for the head to reach the pending transaction's preparation height.
+
 Saved cursors can then be ahead of the canonical chain. A provider disagreement
 can cause similar symptoms, so check the canonical chain first. If stored facts
 came from an orphaned branch, stop the node and rebuild its database before
@@ -879,4 +883,5 @@ A near-deadline join warning requires an identified current join. Monitor epoch
 and tournament observation progress separately.
 The sender reads no receipts: it cannot report each included revert or its gas
 cost. A repeated-action warning is only a symptom that the protocol still needs
-that action after nonce advancement.
+that action after nonce advancement. The PRT observer reads chain receipts
+to verify observed stage and successor-seal evidence independently of the sender.

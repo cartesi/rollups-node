@@ -49,7 +49,7 @@ SELECT true AS locked_epoch FROM public.epoch e
 JOIN public.application app ON app.id = e.application_id
 WHERE e.application_id = :'app_id'::int4 AND e.index = :'epoch_index'::public.uint64
   AND '0x' || pg_catalog.encode(app.iapplication_address, 'hex') = pg_catalog.lower(:'app_address')
-  AND e.status::text NOT IN ('CLAIM_ACCEPTED','CLAIM_LOST','CLAIM_NO_WINNER')
+  AND e.status NOT IN ('CLAIM_ACCEPTED','CLAIM_LOST','CLAIM_NO_WINNER')
 FOR SHARE OF e
 \gset
 SELECT true AS locked_payload FROM public.prt_root_entry_samples d

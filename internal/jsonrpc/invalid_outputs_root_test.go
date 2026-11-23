@@ -112,3 +112,30 @@ func TestDiscoveryDeclaresInvalidOutputsRoot(t *testing.T) {
 	require.Empty(t, branches["null"])
 	require.ElementsMatch(t, []string{"length", "value"}, branches["string"])
 }
+
+func TestGetPRTEpochReturnsStageEvidenceAfterLoss(t *testing.T) {
+	transaction := common.HexToHash("0xcafe")
+	repo := &invalidOutputsRootAPIRepository{
+		epoch: &model.Epoch{Index: 3, Status: model.EpochStatus_ClaimLost,
+			StagedAtBlock: new(uint64(42)), StagedTransactionHash: &transaction},
+	}
+	s := &Service{repository: repo}
+	s.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	result, err := handleGetEpoch(s, httptest.NewRequest(http.MethodPost, "/", nil), RPCRequest{
+		Params: json.RawMessage(`{"application":"dave","epoch_index":"0x3"}`),
+	})
+	require.NoError(t, err)
+	encoded, err := json.Marshal(result)
+	require.NoError(t, err)
+	var response struct {
+		Data struct {
+			Status      string      `json:"status"`
+			Block       string      `json:"staged_at_block"`
+			Transaction common.Hash `json:"staged_transaction_hash"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(encoded, &response))
+	require.Equal(t, "CLAIM_LOST", response.Data.Status)
+	require.Equal(t, "0x2a", response.Data.Block)
+	require.Equal(t, transaction, response.Data.Transaction)
+}

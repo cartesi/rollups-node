@@ -2260,7 +2260,7 @@
 				}
 			},
 			"EpochStatus": {
-				"description": "Progress starts at OPEN, CLOSED, INPUTS_PROCESSED and CLAIM_COMPUTED. Authority then uses CLAIM_STAGED and CLAIM_ACCEPTED. Quorum also uses CLAIM_SUBMITTED for the first observed equal vote from any validator. Dave uses CLAIM_ACCEPTED after the successor seal and local verification. CLAIM_LOST means the chain chose a different result. CLAIM_ACCEPTED and CLAIM_LOST are final status values. Later releases can add values.",
+				"description": "Progress starts at OPEN, CLOSED, INPUTS_PROCESSED and CLAIM_COMPUTED. Authority then uses CLAIM_STAGED and CLAIM_ACCEPTED. Quorum also uses CLAIM_SUBMITTED for the first observed equal vote from any validator. For Dave, CLAIM_SUBMITTED means a party joined the exact local commitment root. CLAIM_WON means the root chose the local final machine state. CLAIM_STAGED means a matching result was staged. CLAIM_ACCEPTED follows the successor seal and local verification. Dave can report CLAIM_WON, CLAIM_STAGED or CLAIM_ACCEPTED while the submission fields are empty. CLAIM_LOST means the chain chose a different result. CLAIM_NO_WINNER means the Dave root finished without a winner and the node computed the epoch. Status only moves forward and can skip steps. CLAIM_ACCEPTED, CLAIM_LOST and CLAIM_NO_WINNER are final. The node can add evidence without changing a final status. Later releases can add values. Clients can display an unknown status and read the evidence fields.",
 				"type": "string",
 				"enum": [
 					"OPEN",
@@ -2268,9 +2268,11 @@
 					"INPUTS_PROCESSED",
 					"CLAIM_COMPUTED",
 					"CLAIM_SUBMITTED",
+					"CLAIM_WON",
 					"CLAIM_STAGED",
 					"CLAIM_ACCEPTED",
-					"CLAIM_LOST"
+					"CLAIM_LOST",
+					"CLAIM_NO_WINNER"
 				]
 			},
 			"Epoch": {
@@ -2447,7 +2449,7 @@
 						]
 					},
 					"chain_outputs_root": {
-						"description": "Outputs root chosen by the chain. It can differ from the calculated root.",
+						"description": "Outputs root chosen by the chain. The node compares it to tx_buffer_data_block for the epoch verdict and to calculated_outputs_root for its proof eligibility.",
 						"oneOf": [
 							{
 								"$ref": "#/components/schemas/Hash"
@@ -2458,7 +2460,7 @@
 						]
 					},
 					"staged_transaction_hash": {
-						"description": "Transaction that staged the observed Authority or Quorum claim. The stage block and transaction can be corrected together as described for staged_at_block. Null for PRT in this release.",
+						"description": "Transaction that staged the observed result, which can differ from the local result. For PRT this is from a verified EpochStaged event. The stage block and transaction can be corrected together as described for staged_at_block.",
 						"oneOf": [
 							{
 								"$ref": "#/components/schemas/Hash"
@@ -2495,7 +2497,7 @@
 						"type": "boolean"
 					},
 					"outputs_executable": {
-						"description": "True when the local claim is accepted and its calculated outputs root equals the accepted root. This field describes the proofs that this node serves for this epoch. The contract checks each execution.",
+						"description": "True when the local claim is accepted and its calculated outputs root equals the accepted root. This field describes the proofs that this node serves for this epoch. If acceptance is observed while this is false, check status and invalid_outputs_root before using a local proof. Read execution_transaction_hash on the output for observed execution. The contract checks each execution.",
 						"type": "boolean"
 					},
 					"tournament_address": {
@@ -2512,7 +2514,7 @@
 						"$ref": "#/components/schemas/EpochStatus"
 					},
 					"staged_at_block": {
-						"description": "Block of the observed Authority or Quorum stage. With SAFE or LATEST the node can correct the block and transaction of the same chosen result after a reorganization and before an acceptance. Null for PRT in this release.",
+						"description": "Block of the observed stage of any result. For PRT this is from a verified EpochStaged event. The locator describes the local result at CLAIM_STAGED or CLAIM_ACCEPTED. With SAFE or LATEST the node can correct the block and transaction before acceptance after a reorganization.",
 						"oneOf": [
 							{
 								"$ref": "#/components/schemas/UnsignedInteger"
