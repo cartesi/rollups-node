@@ -7,8 +7,10 @@ package prt
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -67,12 +69,114 @@ func TestAnvilPRTDefendsSecondCommitmentWithInteriorProof(t *testing.T) {
 	anvilDefendTrueRoot(t, anvilAgreedPrefix)
 }
 
+func TestAnvilPRTDefendsCommitmentsJoinedByAnotherAddress(t *testing.T) {
+	anvilDefendTrueRoot(t, anvilCopiedJoins)
+}
+
 func TestAnvilPRTDefendsExistingCommitmentAfterForeclosure(t *testing.T) {
 	anvilDefendTrueRoot(t, anvilForeclosed)
 }
 
 func TestAnvilPRTDefendsExceptionAndUnexecutedSuffix(t *testing.T) {
 	anvilDefendTrueRoot(t, anvilStoppedEpoch)
+}
+
+func TestAnvilPRTDefendsAfterProcessRestart(t *testing.T) {
+	anvilDefendTrueRoot(t, anvilProcessRestart)
+}
+
+func TestAnvilPRTDefendsFromReadOnlySnapshot(t *testing.T) {
+	anvilDefendTrueRoot(t, anvilReadOnlySnapshot)
+}
+
+func TestAnvilPRTUrgentJoinResumesPendingStage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	chain := newAnvilDefenseChain(ctx, t, false)
+	client := chain.client
+	f := newDeliveryFixture(t)
+	deployed := prepareAnvilDefenseApp(t, "urgent join", emulator.ManualYieldReasonAccepted)
+	maintenance, stageEpoch := prepareAnvilMaintenance(ctx, t, client, chain.factory, chain.signer, f,
+		deployed.path, deployed.initial)
+	deployed = deployAnvilDefenseApp(ctx, t, chain, deployed, false)
+
+	consensus, err := NewDaveConsensusAdapter(deployed.consensus, client)
+	require.NoError(t, err)
+	sealed, err := consensus.GetCurrentSealedEpoch(&bind.CallOpts{Context: ctx})
+	require.NoError(t, err)
+	require.Equal(t, sealed.InputIndexLowerBound, sealed.InputIndexUpperBound)
+	urgent, joinEpoch := *maintenance, *stageEpoch
+	urgent.ID, urgent.Name = maintenance.ID+1, deployed.name
+	urgent.IApplicationAddress, urgent.IConsensusAddress = deployed.address, deployed.consensus
+	joinEpoch.ApplicationID, joinEpoch.Index, joinEpoch.LastBlock = urgent.ID, sealed.EpochNumber, deployed.seal.BlockNumber.Uint64()
+	joinEpoch.InputIndexLowerBound, joinEpoch.InputIndexUpperBound = sealed.InputIndexLowerBound, sealed.InputIndexUpperBound
+	joinEpoch.TournamentAddress = &sealed.Tournament
+
+	f.repo.apps, f.repo.signer = nil, chain.signer.From
+	f.d.client, f.d.adapterFactory, f.d.defaultBlock = client, NewDefaultAdapterFactory(client), model.DefaultBlock_Latest
+	f.d.txOptsFactory = ethutil.NewStaticTransactOptsFactory(chain.signer)
+	backend := &joinRevertBackend{joinGasBackend: &joinGasBackend{ProtectedClient: txsender.ProtectedClient{Client: client}}}
+	f.d.deliveryBackend = backend
+	f.d.sender, err = txsender.New[actionID](backend, f.d.txOptsFactory, chain.chainID.Uint64(), txsender.Policy{},
+		f.d.guardPublication, f.d.Logger)
+	require.NoError(t, err)
+	f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, mock.Anything).Return((*uint64)(nil), nil).Maybe()
+	admit := func(app *model.Application, epoch *model.Epoch) {
+		f.repo.apps = append(f.repo.apps, app)
+		f.repo.On("GetEpoch", mock.Anything, app.IApplicationAddress.Hex(), epoch.Index).Return(epoch, nil)
+		head := anvilDisputeHead(ctx, t, client)
+		admitAnvilDeployment(ctx, t, f, app, head)
+		f.repo.publishRoot(app, epoch, head.Number)
+	}
+	admit(maintenance, stageEpoch)
+
+	require.NoError(t, client.Client().CallContext(ctx, nil, "evm_setAutomine", false))
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		require.NoError(t, client.Client().CallContext(cleanup, nil, "evm_setAutomine", true))
+	})
+	require.NoError(t, f.d.tick(ctx))
+	require.Len(t, backend.publications, 1)
+	stage := backend.publications[0]
+	require.Equal(t, &maintenance.IConsensusAddress, stage.To())
+	daveABI, err := idaveconsensus.IDaveConsensusMetaData.GetAbi()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(stage.Data()), 4)
+	require.Equal(t, daveABI.Methods["stageTournamentResult"].ID, stage.Data()[:4])
+	_, pending, err := client.TransactionByHash(ctx, stage.Hash())
+	require.NoError(t, err)
+	require.True(t, pending)
+
+	admit(&urgent, &joinEpoch)
+	require.NoError(t, f.d.tick(ctx))
+	require.Len(t, backend.publications, 2)
+	join := backend.publications[1]
+	require.Equal(t, joinEpoch.TournamentAddress, join.To())
+	require.Equal(t, stage.Nonce(), join.Nonce())
+	require.NoError(t, client.Client().CallContext(ctx, nil, "evm_mine"))
+	anvilDisputeMined(ctx, t, client, join)
+	_, err = client.TransactionReceipt(ctx, stage.Hash())
+	require.ErrorIs(t, err, ethereum.NotFound)
+	nonce, err := client.NonceAt(ctx, chain.signer.From, nil)
+	require.NoError(t, err)
+	require.Equal(t, stage.Nonce()+1, nonce)
+	root, err := NewITournamentAdapter(sealed.Tournament, client)
+	require.NoError(t, err)
+	standing, err := root.CommitmentStanding(&bind.CallOpts{Context: ctx}, *joinEpoch.Commitment)
+	require.NoError(t, err)
+	require.True(t, standing.Joined)
+	require.Equal(t, *joinEpoch.MachineHash, standing.FinalState)
+
+	require.NoError(t, f.d.tick(ctx))
+	require.Len(t, backend.publications, 3)
+	retried := backend.publications[2]
+	require.Equal(t, nonce, retried.Nonce())
+	require.Equal(t, stage.To(), retried.To())
+	require.Equal(t, stage.Data(), retried.Data())
+	require.Equal(t, stage.Value(), retried.Value())
+	require.NoError(t, client.Client().CallContext(ctx, nil, "evm_mine"))
+	anvilDisputeMined(ctx, t, client, retried)
 }
 
 type anvilDisputeCase int
@@ -84,72 +188,164 @@ const (
 	anvilAgreedPrefix
 	anvilForeclosed
 	anvilStoppedEpoch
+	anvilProcessRestart
+	anvilPairedLeaf
+	anvilCopiedJoins
+	anvilReadOnlySnapshot
+	anvilWrongSnapshotRestart
 )
 
-func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
+type anvilDefenseChain struct {
+	client  *ethclient.Client
+	signer  *bind.TransactOpts
+	chainID *big.Int
+	key     string
+	factory *idaveappfactory.IDaveAppFactory
+
+	checkRootDefense func(*delivery, *itournament.ITournament, common.Address, *bind.TransactOpts, itournament.MatchId, common.Hash)
+	// checkLeafProof receives the mined winLeafMatch of the node and the disputed input.
+	checkLeafProof func(*types.Transaction, *model.Input)
+}
+
+type anvilDefenseApp struct {
+	name, path         string
+	initial            common.Hash
+	address, consensus common.Address
+	seal               *types.Receipt
+	payload            string // The disputed input. Empty selects a short text.
+}
+
+func newAnvilDefenseChain(ctx context.Context, t *testing.T, subprocess bool) *anvilDefenseChain {
 	t.Helper()
 	if os.Getenv("CARTESI_PRT_ANVIL_TEST") != "1" {
 		t.Skip("set CARTESI_PRT_ANVIL_TEST=1 for the alpha.6 dispute fixture")
 	}
-	withInput := scenario != anvilEmptyEpoch
+	client, signer, chainID := prtCapacityChain(ctx, t)
+	var key string
+	if subprocess {
+		privateKey, err := crypto.GenerateKey()
+		require.NoError(t, err)
+		signer, err = bind.NewKeyedTransactorWithChainID(privateKey, chainID)
+		require.NoError(t, err)
+		signer.Context = ctx
+		key = hex.EncodeToString(crypto.FromECDSA(privateKey))
+		require.NoError(t, client.Client().CallContext(ctx, nil, "anvil_setBalance", signer.From, "0x56bc75e2d63100000"))
+	}
+	var snapshotID string
+	require.NoError(t, client.Client().CallContext(ctx, &snapshotID, "evm_snapshot"))
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		var reverted bool
+		require.NoError(t, client.Client().CallContext(cleanup, &reverted, "evm_revert", snapshotID))
+		require.True(t, reverted)
+	})
+	factoryAddress := common.HexToAddress(os.Getenv("CARTESI_CONTRACTS_DAVE_APP_FACTORY_ADDRESS"))
+	require.NotEqual(t, common.Address{}, factoryAddress)
+	factory, err := idaveappfactory.NewIDaveAppFactory(factoryAddress, client)
+	require.NoError(t, err)
+	return &anvilDefenseChain{client: client, signer: signer, chainID: chainID, key: key, factory: factory}
+}
+
+func prepareAnvilDefenseApp(t *testing.T, name string, reason emulator.CmioYieldReason) anvilDefenseApp {
+	t.Helper()
+	path, initial := storeDisputeAnvilMachine(t, reason, 0)
+	return anvilDefenseApp{name: name, path: path, initial: initial}
+}
+
+func deployAnvilDefenseApp(ctx context.Context, t *testing.T, chain *anvilDefenseChain, app anvilDefenseApp,
+	foreclosed bool,
+) anvilDefenseApp {
+	t.Helper()
+	salt := crypto.Keccak256Hash(chain.signer.From.Bytes(), []byte(app.name))
+	staging := big.NewInt(1)
+	withdrawal := idaveappfactory.WithdrawalConfig{}
+	if foreclosed {
+		withdrawal.Guardian = chain.signer.From
+	}
+	opts := &bind.CallOpts{Context: ctx}
+	addresses, err := chain.factory.CalculateDaveAppAddress(opts, app.initial, staging, chain.signer.From, nil, withdrawal, salt)
+	require.NoError(t, err)
+	tx, err := chain.factory.NewDaveApp(chain.signer, app.initial, staging, chain.signer.From, nil, withdrawal, salt)
+	require.NoError(t, err)
+	app.address, app.consensus = addresses.AppContractAddress, addresses.DaveConsensusAddress
+	app.seal = anvilDisputeMined(ctx, t, chain.client, tx)
+	return app
+}
+
+func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	process := scenario == anvilProcessRestart || scenario == anvilReadOnlySnapshot || scenario == anvilWrongSnapshotRestart
+	chain := newAnvilDefenseChain(ctx, t, process)
+	reason := emulator.ManualYieldReasonAccepted
+	if scenario == anvilStoppedEpoch {
+		reason = emulator.ManualYieldReasonException
+	}
+	app := prepareAnvilDefenseApp(t, "prt-app", reason)
+	if scenario != anvilColdTimeout {
+		app = deployAnvilDefenseApp(ctx, t, chain, app, scenario == anvilForeclosed)
+	}
+	var repo repository.Repository
+	var dsn string
+	if process {
+		repo, dsn = newAnvilPRTRepository(ctx, t)
+	}
+	playAnvilDefense(ctx, t, chain, app, scenario, repo, dsn)
+}
+
+func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChain, deployed anvilDefenseApp,
+	scenario anvilDisputeCase, processRepo repository.Repository, processDSN string,
+) anvilSealedLeaf {
+	t.Helper()
+	restart := scenario == anvilProcessRestart
+	wrongSnapshotRestart := scenario == anvilWrongSnapshotRestart
+	withSnapshot := scenario == anvilReadOnlySnapshot || wrongSnapshotRestart
+	paired := scenario == anvilPairedLeaf
+	copied := scenario == anvilCopiedJoins
+	withInput := scenario != anvilEmptyEpoch && !restart && !paired
 	coldTimeout := scenario == anvilColdTimeout
 	agreedPrefix := scenario == anvilAgreedPrefix
 	foreclosed := scenario == anvilForeclosed
 	stopped := scenario == anvilStoppedEpoch
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-	client, ours, chainID := prtCapacityChain(ctx, t)
-	var fixture string
-	require.NoError(t, client.Client().CallContext(ctx, &fixture, "evm_snapshot"))
-	defer func() {
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer stop()
-		var reverted bool
-		require.NoError(t, client.Client().CallContext(cleanup, &reverted, "evm_revert", fixture))
-		require.True(t, reverted)
-	}()
+	client, ours, chainID := chain.client, chain.signer, chain.chainID
+	path, initial := deployed.path, deployed.initial
 	peer := joinGasSigner(ctx, t, client)
-	factoryAddress := common.HexToAddress(os.Getenv("CARTESI_CONTRACTS_DAVE_APP_FACTORY_ADDRESS"))
-	require.NotEqual(t, common.Address{}, factoryAddress)
-	reason := emulator.ManualYieldReasonAccepted
-	if stopped {
-		reason = emulator.ManualYieldReasonException
+	var copier *bind.TransactOpts
+	if copied {
+		copier = joinGasSigner(ctx, t, client)
+		require.NotEqual(t, ours.From, copier.From)
+		require.NotEqual(t, peer.From, copier.From)
 	}
-	path, initial := storeDisputeAnvilMachine(t, reason, 0)
-	factory, err := idaveappfactory.NewIDaveAppFactory(factoryAddress, client)
-	require.NoError(t, err)
 	f := newDeliveryFixture(t)
+	f.app.Name = deployed.name
+	f.d.pollInterval = 5 * time.Second
 	var maintenanceApp *model.Application
 	var maintenanceEpoch *model.Epoch
 	if coldTimeout {
 		f.app.ID, f.epoch.ApplicationID = 20, 20
-		maintenanceApp, maintenanceEpoch = prepareAnvilMaintenance(ctx, t, client, factory, ours, f, path, initial)
+		maintenanceApp, maintenanceEpoch = prepareAnvilMaintenance(ctx, t, client, chain.factory, ours, f, path, initial)
+		// Maintenance advances the chain past its root join deadline. Deploy
+		// the contested application after that so its initial join can fit.
+		deployed = deployAnvilDefenseApp(ctx, t, chain, deployed, false)
 	}
-	salt := crypto.Keccak256Hash(ours.From.Bytes())
 	opts := &bind.CallOpts{Context: ctx}
-	staging := big.NewInt(1)
-	withdrawal := idaveappfactory.WithdrawalConfig{}
-	if foreclosed {
-		withdrawal.Guardian = ours.From
-	}
-	addresses, err := factory.CalculateDaveAppAddress(opts, initial, staging, ours.From, nil, withdrawal, salt)
-	require.NoError(t, err)
-	tx, err := factory.NewDaveApp(ours, initial, staging, ours.From, nil, withdrawal, salt)
-	require.NoError(t, err)
-	sealReceipt := anvilDisputeMined(ctx, t, client, tx)
-	consensus, err := NewDaveConsensusAdapter(addresses.DaveConsensusAddress, client)
+	consensus, err := NewDaveConsensusAdapter(deployed.consensus, client)
 	require.NoError(t, err)
 	sealed, err := consensus.GetCurrentSealedEpoch(opts)
 	require.NoError(t, err)
+	sealReceipt := deployed.seal
 	inputCount := uint64(0)
 	var input, suffix *model.Input
 	finalState := initial
 	var stateRows disputeHashRows
 	if withInput {
-		input, stateRows, finalState = prepareAnvilDisputeInput(ctx, t, client, ours, addresses.AppContractAddress, path, initial, stopped)
+		input, stateRows, finalState = prepareAnvilDisputeInput(ctx, t, client, ours, deployed.address, path, initial,
+			cmp.Or(deployed.payload, "anvil dispute input"), stopped)
 		inputCount = 1
 		if stopped {
-			suffix = addAnvilDisputeInput(ctx, t, client, ours, addresses.AppContractAddress, "not executed after exception")
+			suffix = addAnvilDisputeInput(ctx, t, client, ours, deployed.address, "not executed after exception")
 			suffix.Status, suffix.MachineHash = model.InputCompletionStatus_NotExecuted, &finalState
 			stateRows = append(stateRows, model.EpochStateHash{
 				Index: stateRows[0].Index + 1, InputIndex: suffix.Index,
@@ -157,12 +353,12 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 			})
 			inputCount++
 		}
-		sealReceipt = advanceAnvilDisputeEpoch(ctx, t, client, ours, addresses.DaveConsensusAddress, sealed.Tournament, path, initial)
+		sealReceipt = advanceAnvilDisputeEpoch(ctx, t, client, ours, deployed.consensus, sealed.Tournament, path, initial)
 		sealed, err = consensus.GetCurrentSealedEpoch(opts)
 		require.NoError(t, err)
 	}
 	require.Equal(t, inputCount, sealed.InputIndexUpperBound-sealed.InputIndexLowerBound)
-	f.app.IApplicationAddress, f.app.IConsensusAddress = addresses.AppContractAddress, addresses.DaveConsensusAddress
+	f.app.IApplicationAddress, f.app.IConsensusAddress = deployed.address, deployed.consensus
 	f.app.TemplateURI, f.app.TemplateHash = path, initial
 	f.app.ExecutionParameters = machine.DefaultConfig(path).ExecutionParameters
 	f.epoch.Index, f.epoch.LastBlock = sealed.EpochNumber, sealReceipt.BlockNumber.Uint64()
@@ -185,6 +381,15 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	proof, err := tree.ProveLast()
 	require.NoError(t, err)
 	f.epoch.Commitment, f.epoch.CommitmentProof = &tree.RootHash, proof.Siblings
+	var snapshotPath string
+	if processRepo != nil {
+		registerAnvilProcessApp(ctx, t, processRepo, f, chainID.Uint64(), ours.From)
+		if withSnapshot {
+			snapshotPath = storeAnvilReadOnlySnapshot(ctx, t, processRepo, f, input, validity)
+		} else {
+			storeAnvilProcessEpoch(ctx, t, processRepo, f, nil, validity, "")
+		}
+	}
 	f.repo.signer, f.repo.publishedRoots = ours.From, nil
 	appAddress := f.app.IApplicationAddress.Hex()
 	f.repo.On("GetEpoch", mock.Anything, appAddress, f.epoch.Index).Return(f.epoch, nil)
@@ -237,6 +442,12 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 
 	wrong := common.HexToHash("0xdead")
 	wrong = crypto.Keccak256Hash(wrong[:], initial[:])
+	if copied {
+		anvilJoinDisputeTree(ctx, t, client, root, copier, tree)
+		local, err := root.CommitmentStanding(opts, tree.RootHash)
+		require.NoError(t, err)
+		require.Equal(t, copier.From, local.Claimer)
+	}
 	var rootPair itournament.MatchId
 	if coldTimeout {
 		// The root is ready to join. Keep the fixture FAILED for one pass to
@@ -249,8 +460,13 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		observed.health.set(ctx, t, f.app, true, model.ApplicationStatus_OK)
 	}
 	failedPublications := 0
-	if agreedPrefix {
+	if agreedPrefix || withSnapshot {
 		peerTree := anvilDisputePrefixTree(finalState, wrong, model.Log2EpochComputationHashLeafCount)
+		if withSnapshot {
+			// The disagreement is in epoch padding, after the registered input boundary.
+			half := uint64(model.Log2EpochComputationHashLeafCount - 1)
+			peerTree = merkle.TreeLeaf(finalState).Iterated(half).Join(merkle.TreeLeaf(wrong).Iterated(half))
+		}
 		anvilJoinDisputeTree(ctx, t, client, root, peer, peerTree)
 		rootPair = itournament.MatchId{CommitmentOne: peerTree.RootHash, CommitmentTwo: tree.RootHash}
 		anvilDriveSecondCommitment(ctx, t, client, f.d, root, sealed.Tournament, peer, rootPair, peerTree, nil)
@@ -263,7 +479,7 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		wrongRoot := anvilJoinDisputeCommitment(ctx, t, client, root, peer, wrong, model.Log2EpochComputationHashLeafCount)
 		rootPair = itournament.MatchId{CommitmentOne: tree.RootHash, CommitmentTwo: wrongRoot}
 		if foreclosed {
-			app, err := iapplication.NewIApplication(addresses.AppContractAddress, client)
+			app, err := iapplication.NewIApplication(deployed.address, client)
 			require.NoError(t, err)
 			tx, err := app.Foreclose(ours)
 			require.NoError(t, err)
@@ -274,6 +490,9 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		}
 		if coldTimeout {
 			failedPublications = requireAnvilStoredAdvance(ctx, t, client, f.d, f.app, sealed.Tournament, backend, log, observed.health)
+		}
+		if chain.checkRootDefense != nil {
+			chain.checkRootDefense(f.d, root, sealed.Tournament, peer, rootPair, wrong)
 		}
 		anvilDriveDispute(ctx, t, client, f.d, root, sealed.Tournament, peer, rootPair, wrong, initial, true, nil)
 	}
@@ -287,9 +506,13 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	require.NoError(t, iter.Error())
 	child, err := itournament.NewITournament(childAddress, client)
 	require.NoError(t, err)
+	if scenario == anvilReadOnlySnapshot {
+		requireAnvilSnapshotJoin(ctx, t, chain, processDSN, snapshotPath, child, childAddress, finalState)
+		return anvilSealedLeaf{}
+	}
 	var policy *anvilPolicyBlock
 	var childTree *childDisputeTree
-	if coldTimeout || agreedPrefix {
+	if coldTimeout || agreedPrefix || copied {
 		policy = &anvilPolicyBlock{Client: client, number: iter.Event.Raw.BlockNumber - 1}
 		f.d.client = policy
 		f.d.defaultBlock = model.DefaultBlock_Finalized
@@ -308,6 +531,22 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		// The fresh action head and the policy view are different hashes.
 		policy.number = iter.Event.Raw.BlockNumber
 		anvilDisputeMineTo(ctx, t, client, policy.number+1)
+	}
+	if copied {
+		last, err := childTree.proof(ctx, (1<<childDisputeHeight)-1)
+		require.NoError(t, err)
+		left, right, err := last.BuildRootChildren()
+		require.NoError(t, err)
+		bond, err := child.BondValue(opts)
+		require.NoError(t, err)
+		join := *copier
+		join.Value = bond
+		tx, err := child.JoinTournament(&join, last.Node, hashSliceToByteSlice(last.Siblings), left, right)
+		require.NoError(t, err)
+		anvilDisputeMined(ctx, t, client, tx)
+		local, err := child.CommitmentStanding(opts, last.BuildRoot())
+		require.NoError(t, err)
+		require.Equal(t, copier.From, local.Claimer)
 	}
 	var childPair itournament.MatchId
 	if agreedPrefix {
@@ -363,18 +602,49 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		}
 		wrongChild := anvilJoinDisputeCommitment(ctx, t, client, child, peer, wrong, childDisputeHeight)
 		childPair = itournament.MatchId{CommitmentOne: localChild, CommitmentTwo: wrongChild}
-		var duringSeal func(func())
-		if coldTimeout {
-			duringSeal = func(seal func()) {
+		var duringSeal func(uint64, func())
+		agreeState := initial
+		if wrongSnapshotRestart {
+			agreeState = finalState
+			// Leave both clocks running when the fresh process tries the leaf proof.
+			duringSeal = func(_ uint64, seal func()) { seal() }
+		}
+		if coldTimeout || restart || paired {
+			duringSeal = func(deadline uint64, seal func()) {
+				end := deadline - 2
+				if paired {
+					head := anvilDisputeHead(ctx, t, client)
+					end = min(end, head.Number+64)
+				}
+				anvilDisputeMineTo(ctx, t, client, end)
+				if restart || paired {
+					seal()
+					return
+				}
 				defer func() { maintenanceApp.Enabled = false }()
 				requireAnvilMaintenanceWithheld(ctx, t, client, f, observed, backend, ours, chainID, maintenanceApp, maintenanceEpoch, seal)
 			}
 		}
-		anvilDriveDispute(ctx, t, client, f.d, child, childAddress, peer, childPair, wrong, initial, false, duringSeal)
+		anvilDriveDispute(ctx, t, client, f.d, child, childAddress, peer, childPair, wrong, agreeState, false, duringSeal)
+	}
+	if wrongSnapshotRestart {
+		key, opening := storeAnvilLeafOpening(ctx, t, observed, processRepo, childAddress, childPair.CommitmentOne)
+		requireAnvilRestartRejectsForeignSnapshot(ctx, t, chain, processRepo, processDSN, snapshotPath, f.app, key, opening, childPair)
+		return anvilSealedLeaf{}
+	}
+	if paired {
+		_, opening := storeAnvilLeafOpening(ctx, t, observed, processRepo, childAddress, childPair.CommitmentOne)
+		return readAnvilSealedLeaf(ctx, t, client, f.app.ID, childAddress, childPair, opening)
 	}
 	abi, err := itournament.ITournamentMetaData.GetAbi()
 	require.NoError(t, err)
 	method := "winLeafMatch"
+	if restart {
+		result := restartAtAnvilLeaf(ctx, t, client, observed, processRepo, processDSN, chain.key, ours.From, childAddress, childPair)
+		require.Equal(t, &childAddress, result.To())
+		require.Equal(t, abi.Methods["winMatchByTimeout"].ID, result.Data()[:4])
+		return anvilSealedLeaf{}
+	}
 	if coldTimeout {
 		method = "winMatchByTimeout"
 		for id := int64(1); id <= int64(deliveryApplicationPageSize); id++ {
@@ -384,6 +654,25 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	}
 	require.Equal(t, &childAddress, backend.publications[len(backend.publications)-1].To())
 	require.Equal(t, abi.Methods[method].ID, backend.publications[len(backend.publications)-1].Data()[:4])
+	if chain.checkLeafProof != nil {
+		chain.checkLeafProof(backend.publications[len(backend.publications)-1], input)
+	}
+	if copied {
+		for _, tournament := range []common.Address{sealed.Tournament, childAddress} {
+			var advanced bool
+			for _, tx := range backend.publications {
+				if tx.To() == nil || *tx.To() != tournament {
+					continue
+				}
+				id := tx.Data()[:4]
+				require.NotEqual(t, abi.Methods["joinTournament"].ID, id, "the exact commitment is already joined")
+				if bytes.Equal(abi.Methods["advanceMatch"].ID, id) {
+					advanced = true
+				}
+			}
+			require.True(t, advanced, "the node must publish a bisection move for the commitment copied into %s", tournament)
+		}
+	}
 
 	childAdapter, err := NewITournamentAdapter(childAddress, client)
 	require.NoError(t, err)
@@ -426,8 +715,8 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	if stopped {
 		sel := abi.Methods[method].ID
 		t.Logf("deployed STEP resolved method=%x child=%s with local final state=%s", sel, childAddress, finalState)
-		verifyAnvilWitnessBoundaries(ctx, t, client, addresses.DaveConsensusAddress, path, initial, input, suffix)
-		verifyAnvilLeafWitnesses(ctx, t, client, addresses.DaveConsensusAddress)
+		verifyAnvilWitnessBoundaries(ctx, t, client, deployed.consensus, path, initial, input, suffix)
+		verifyAnvilLeafWitnesses(ctx, t, client, deployed.consensus)
 	}
 	if foreclosed || stopped {
 		before := len(backend.publications)
@@ -440,7 +729,7 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		require.False(t, active.IsTournamentResultStaged)
 		require.Len(t, backend.publications, before, "the node must withhold stage and accept")
 		t.Logf("PRT returned the winning child and left epoch %d unstaged", active.EpochNumber)
-		return
+		return anvilSealedLeaf{}
 	}
 	if coldTimeout {
 		stored, err := observed.GetApplication(ctx, f.app.IApplicationAddress.Hex())
@@ -467,7 +756,7 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		return false
 	})
 	head = anvilDisputeHead(ctx, t, client)
-	reader, err := evmreader.NewDaveConsensusAdapter(addresses.DaveConsensusAddress, client, ethutil.Filter{Logger: f.d.Logger})
+	reader, err := evmreader.NewDaveConsensusAdapter(deployed.consensus, client, ethutil.Filter{Logger: f.d.Logger})
 	require.NoError(t, err)
 	stage, err := reader.ReadCurrentStage(ctx, head.Number)
 	require.NoError(t, err)
@@ -475,7 +764,7 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	require.Equal(t, sealed.EpochNumber, stage.Index)
 	require.Equal(t, finalState, stage.Machine)
 	require.Equal(t, *f.epoch.TxBufferDataBlock, stage.Outputs)
-	anvilDisputeMineTo(ctx, t, client, head.Number+staging.Uint64())
+	anvilDisputeMineTo(ctx, t, client, head.Number+1)
 	if coldTimeout {
 		// A stage sent while healthy remains live. The now-mature stage
 		// cannot produce a new accept during the persisted failure.
@@ -492,9 +781,9 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		require.NoError(t, err)
 		return next.EpochNumber == sealed.EpochNumber+1
 	})
-	chainConsensus, err := idaveconsensus.NewIDaveConsensus(addresses.DaveConsensusAddress, client)
+	chainConsensus, err := idaveconsensus.NewIDaveConsensus(deployed.consensus, client)
 	require.NoError(t, err)
-	accepted, err := chainConsensus.GetLastFinalizedMachineMerkleRoot(opts, addresses.AppContractAddress)
+	accepted, err := chainConsensus.GetLastFinalizedMachineMerkleRoot(opts, deployed.address)
 	require.NoError(t, err)
 	require.Equal(t, finalState, common.Hash(accepted))
 	head = anvilDisputeHead(ctx, t, client)
@@ -518,6 +807,7 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		require.True(t, printed, "PRT logs the duration of %s", phase)
 	}
 	t.Logf("PRT published the defense and accepted the true result in %d signed transactions", len(backend.publications))
+	return anvilSealedLeaf{}
 }
 
 type anvilDisputeRepository struct {
@@ -769,10 +1059,10 @@ func anvilDisputeStateProof(
 
 func prepareAnvilDisputeInput(
 	ctx context.Context, t *testing.T, client *ethclient.Client, signer *bind.TransactOpts,
-	address common.Address, template string, initial common.Hash, stopped bool,
+	address common.Address, template string, initial common.Hash, payload string, stopped bool,
 ) (*model.Input, disputeHashRows, common.Hash) {
 	t.Helper()
-	input := addAnvilDisputeInput(ctx, t, client, signer, address, "anvil dispute input")
+	input := addAnvilDisputeInput(ctx, t, client, signer, address, payload)
 	require.Zero(t, input.Index)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	runtime, err := machine.Load(ctx, log, machine.DefaultConfig(template))
@@ -815,7 +1105,8 @@ func addAnvilDisputeInput(ctx context.Context, t *testing.T, client *ethclient.C
 	event, err := box.ParseInputAdded(*receipt.Logs[0])
 	require.NoError(t, err)
 	require.Equal(t, address, event.AppContract)
-	return &model.Input{Index: event.Index.Uint64(), RawData: event.Input, BlockNumber: receipt.BlockNumber.Uint64()}
+	return &model.Input{Index: event.Index.Uint64(), RawData: event.Input, BlockNumber: receipt.BlockNumber.Uint64(),
+		TransactionHash: receipt.TxHash, LogIndex: uint64(event.Raw.Index)}
 }
 
 func storeDisputeAnvilMachine(t *testing.T, reason emulator.CmioYieldReason, start uint64) (string, common.Hash) {
@@ -996,7 +1287,7 @@ func anvilDriveSecondCommitment(ctx context.Context, t *testing.T, client *ethcl
 
 func anvilDriveDispute(ctx context.Context, t *testing.T, client *ethclient.Client, d *delivery,
 	tournament *itournament.ITournament, address common.Address, peer *bind.TransactOpts, id itournament.MatchId,
-	state, initial common.Hash, inner bool, duringSeal func(func()),
+	state, initial common.Hash, inner bool, duringSeal func(uint64, func()),
 ) {
 	t.Helper()
 	adapter, err := NewITournamentAdapter(address, client)
@@ -1025,8 +1316,7 @@ func anvilDriveDispute(ctx context.Context, t *testing.T, client *ethclient.Clie
 						standing, err := adapter.CommitmentStanding(&bind.CallOpts{Context: ctx, BlockHash: head.Hash}, id.CommitmentTwo)
 						require.NoError(t, err)
 						require.Greater(t, standing.ClockDeadline, head.Number+2)
-						anvilDisputeMineTo(ctx, t, client, standing.ClockDeadline-2)
-						duringSeal(func() {
+						duringSeal(standing.ClockDeadline, func() {
 							tx, err := tournament.SealLeafMatch(peer, id, state, state, initial, nil)
 							require.NoError(t, err)
 							anvilDisputeMined(ctx, t, client, tx)

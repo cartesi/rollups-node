@@ -307,6 +307,12 @@ func newPRTCapacityService(
 
 func newPRTCapacityRepository(ctx context.Context, t *testing.T) repository.Repository {
 	t.Helper()
+	repo, _ := newAnvilPRTRepository(ctx, t)
+	return repo
+}
+
+func newAnvilPRTRepository(ctx context.Context, t *testing.T) (repository.Repository, string) {
+	t.Helper()
 	endpoint := os.Getenv("CARTESI_PRT_CAPACITY_ADMIN_CONNECTION")
 	require.NotEmpty(t, endpoint, "CARTESI_PRT_CAPACITY_ADMIN_CONNECTION explicitly authorizes a fresh isolated database")
 	admin, err := pgx.Connect(ctx, endpoint)
@@ -320,9 +326,10 @@ func newPRTCapacityRepository(ctx context.Context, t *testing.T) repository.Repo
 	_, err = admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize())
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		dropCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// PostgreSQL can wait for a cluster-wide checkpoint after the connections close.
+		dropCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, err := admin.Exec(dropCtx, "DROP DATABASE "+pgx.Identifier{name}.Sanitize())
+		_, err := admin.Exec(dropCtx, "DROP DATABASE "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
 		require.NoError(t, err)
 	})
 	isolated, err := url.Parse(endpoint)
@@ -336,5 +343,5 @@ func newPRTCapacityRepository(ctx context.Context, t *testing.T) repository.Repo
 	repo, err := postgres.NewPostgresRepository(ctx, isolated.String(), 1, 0)
 	require.NoError(t, err)
 	t.Cleanup(repo.Close)
-	return repo
+	return repo, isolated.String()
 }

@@ -381,12 +381,19 @@ integration-test: ## Execute e2e tests
 delivery-test: ## Run delivery fixtures with private PostgreSQL and Anvil --slots-in-an-epoch 1
 	@test -n "$$CARTESI_CLAIMER_CAPACITY_ADMIN_CONNECTION" || \
 		(echo 'Set CARTESI_CLAIMER_CAPACITY_ADMIN_CONNECTION to the isolated test database admin URL.' >&2; exit 1)
+	@test -n "$$CARTESI_PRT_ANVIL_ENDPOINT" || \
+		(echo 'Set CARTESI_PRT_ANVIL_ENDPOINT to a separate automining devnet with --prune-history 4096.' >&2; exit 1)
+	@test -x "$${CARTESI_PRT_RESTART_BINARY:-$(CURDIR)/cartesi-rollups-prt}" || \
+		(echo 'Build cartesi-rollups-prt or set CARTESI_PRT_RESTART_BINARY to its executable.' >&2; exit 1)
 	@CARTESI_TXSENDER_ANVIL_TEST=1 go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/txsender \
 		-run '^TestProviderAnvilProtectedPublicationAndLatestConsumption$$' -count=1 -v
 	@CARTESI_CLAIMER_ANVIL_TEST=1 go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/claimer \
 		-run '^TestAnvil(QuorumDecidingVoteGas|AuthorityAcceptanceRecoversFromOperationalFaults)$$' -count=1 -v
-	@CARTESI_PRT_ANVIL_TEST=1 go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/prt \
-		-run '^TestAnvil(JoinGasAfterPeerJoin|IncludedJoinReplansFromChain|PRT(Defends.*|TimeoutSurvivesColdReplayRestart))$$' -count=1 -v
+	@CARTESI_PRT_ANVIL_TEST=1 CARTESI_BLOCKCHAIN_HTTP_ENDPOINT="$$CARTESI_PRT_ANVIL_ENDPOINT" \
+		CARTESI_PRT_RESTART_BINARY="$${CARTESI_PRT_RESTART_BINARY:-$(CURDIR)/cartesi-rollups-prt}" \
+		CARTESI_PRT_CAPACITY_ADMIN_CONNECTION="$${CARTESI_PRT_CAPACITY_ADMIN_CONNECTION:-$$CARTESI_CLAIMER_CAPACITY_ADMIN_CONNECTION}" \
+		go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/prt \
+		-run '^TestAnvil(JoinGasAfterPeerJoin|IncludedJoinReplansFromChain|PRT(Defends.*|TimeoutSurvivesColdReplayRestart|UrgentJoinResumesPendingStage))$$' -count=1 -v
 
 echo-dapp: applications/echo-dapp ## Echo dapp
 

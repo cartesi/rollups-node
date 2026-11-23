@@ -6,6 +6,7 @@
 package prt
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"io"
@@ -20,14 +21,175 @@ import (
 	"github.com/cartesi/rollups-node/internal/snapshot"
 	"github.com/cartesi/rollups-node/pkg/contracts/cartesistatetransition"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/cartesi/rollups-node/pkg/contracts/iinputbox"
 	"github.com/cartesi/rollups-node/pkg/contracts/imultileveltournamentfactory"
+	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/cartesi/rollups-node/pkg/emulator"
 	"github.com/cartesi/rollups-node/pkg/machine"
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 )
+
+// The release InputBox (rollups-contracts 3.0.0-beta.1) reverts InputTooLarge
+// when the EvmAdvance encoding is larger than CanonicalMachine.INPUT_MAX_SIZE.
+// The encoding is a 4-byte selector, 8 head words, a length word and the
+// payload padded to 32 bytes: 4 + 9*32 + 65,216 = 65,508 bytes. One more
+// payload byte pads the encoding to 65,540 bytes.
+const (
+	anvilInputMaxSize     = 1 << 16
+	anvilLargestPayload   = 65_216
+	anvilLargestEncoding  = 65_508
+	anvilTooLargeEncoding = 65_540
+	// The node's sender refuses more call data (defaultCallBytes in
+	// internal/txsender/policy.go), and the geth transaction pool refuses a
+	// larger signed transaction (txMaxSize). Anvil 1.5.1 accepts about 1 MiB.
+	publicTransactionBytes = 128 << 10
+	// The sender's gas ceiling (supportedTransactionGasCeiling), which is also
+	// the EIP-7825 transaction gas cap of Osaka.
+	senderGasCeiling = 1 << 24
+	// Dave 3.0.0-beta.1 refunds at most this gas for winLeafMatch (Gas.WIN_LEAF_MATCH).
+	daveLeafRefundGas = 5_536_000
+)
+
+// TestAnvilPRTDefendsLargestInputWithLeafProof disputes the opening step of the
+// largest input that the release InputBox accepts. The deployed release
+// contracts are the oracle: InputBox refuses one more payload byte, and
+// winLeafMatch checks the node's witness against the input hash in InputBox
+// and deletes the match by STEP in favor of the node. The fixture then lets
+// the node win the root and accept the epoch. The test also compares the
+// witness, the signed transaction and its gas with the sender, block and pool
+// limits.
+func TestAnvilPRTDefendsLargestInputWithLeafProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	chain := newAnvilDefenseChain(ctx, t, false)
+	app := prepareAnvilDefenseApp(t, "prt-largest-input", emulator.ManualYieldReasonAccepted)
+	app = deployAnvilDefenseApp(ctx, t, chain, app, false)
+	requireAnvilInputTooLarge(ctx, t, chain, app)
+	payload := make([]byte, anvilLargestPayload)
+	for i := range payload {
+		payload[i] = byte(i%255) + 1 // Nonzero call data has the highest gas price.
+	}
+	app.payload = string(payload)
+	proved := false
+	chain.checkLeafProof = func(tx *types.Transaction, input *model.Input) {
+		proved = true
+		requireAnvilLargestLeafProof(ctx, t, chain.client, tx, input)
+	}
+	playAnvilDefense(ctx, t, chain, app, anvilInputEpoch, nil, "")
+	require.True(t, proved, "the node must win the leaf match with winLeafMatch")
+}
+
+// requireAnvilInputTooLarge asks the InputBox that the consensus reads to add
+// one payload byte more than the largest input.
+func requireAnvilInputTooLarge(ctx context.Context, t *testing.T, chain *anvilDefenseChain, app anvilDefenseApp) {
+	t.Helper()
+	consensus, err := idaveconsensus.NewIDaveConsensus(app.consensus, chain.client)
+	require.NoError(t, err)
+	box, err := consensus.GetInputBox(&bind.CallOpts{Context: ctx})
+	require.NoError(t, err)
+	boxABI, err := iinputbox.IInputBoxMetaData.GetAbi()
+	require.NoError(t, err)
+	call, err := boxABI.Pack("addInput", app.address, make([]byte, anvilLargestPayload+1))
+	require.NoError(t, err)
+	_, err = chain.client.CallContract(ctx, ethereum.CallMsg{From: chain.signer.From, To: &box, Data: call}, nil)
+	var refusal rpc.DataError
+	require.ErrorAs(t, err, &refusal)
+	encoded, ok := refusal.ErrorData().(string)
+	require.True(t, ok, "revert data %v", refusal.ErrorData())
+	reason, err := hexutil.Decode(encoded)
+	require.NoError(t, err)
+	tooLarge := boxABI.Errors["InputTooLarge"]
+	values, err := tooLarge.Unpack(reason)
+	require.NoError(t, err)
+	fields, ok := values.([]any)
+	require.True(t, ok)
+	require.Len(t, fields, 3)
+	require.Equal(t, app.address, fields[0])
+	require.Equal(t, big.NewInt(anvilTooLargeEncoding).String(), fields[1].(*big.Int).String())
+	require.Equal(t, big.NewInt(anvilInputMaxSize).String(), fields[2].(*big.Int).String())
+}
+
+// requireAnvilLargestLeafProof checks that the mined winLeafMatch of the node
+// opens the largest input and wins the match, and compares it with the limits.
+func requireAnvilLargestLeafProof(
+	ctx context.Context, t *testing.T, client *ethclient.Client, tx *types.Transaction, input *model.Input,
+) {
+	t.Helper()
+	require.Len(t, input.RawData, anvilLargestEncoding, "InputAdded carries the EvmAdvance encoding")
+	tournamentABI, err := itournament.ITournamentMetaData.GetAbi()
+	require.NoError(t, err)
+	args, err := tournamentABI.Methods["winLeafMatch"].Inputs.Unpack(tx.Data()[4:])
+	require.NoError(t, err)
+	require.Len(t, args, 4)
+	id, ok := abi.ConvertType(args[0], new(itournament.MatchId)).(*itournament.MatchId)
+	require.True(t, ok)
+	left, right, witness := args[1].([32]byte), args[2].([32]byte), args[3].([]byte)
+	// CartesiStateTransition opens an input window with an 8-byte big-endian
+	// length and the input bytes, and DaveConsensus hashes them against InputBox.
+	require.Greater(t, len(witness), 8+anvilLargestEncoding)
+	require.Equal(t, uint64(anvilLargestEncoding), binary.BigEndian.Uint64(witness[:8]))
+	require.True(t, bytes.Equal(input.RawData, witness[8:8+anvilLargestEncoding]), "the disputed step must open the largest input")
+
+	receipt, err := client.TransactionReceipt(ctx, tx.Hash())
+	require.NoError(t, err)
+	require.Equal(t, types.ReceiptStatusSuccessful, receipt.Status)
+	// The proof names the winner by the children of its commitment.
+	winner, side := crypto.Keccak256Hash(left[:], right[:]), uint8(1) // ITournament.WinnerCommitment.ONE
+	if winner != id.CommitmentOne {
+		require.Equal(t, common.Hash(id.CommitmentTwo), winner)
+		side = 2
+	}
+	view, err := itournament.NewITournament(*tx.To(), client)
+	require.NoError(t, err)
+	var deleted []*itournament.ITournamentMatchDeleted
+	for _, log := range receipt.Logs {
+		if log.Address == *tx.To() && len(log.Topics) > 0 && log.Topics[0] == tournamentABI.Events["MatchDeleted"].ID {
+			event, err := view.ParseMatchDeleted(*log)
+			require.NoError(t, err)
+			deleted = append(deleted, event)
+		}
+	}
+	require.Len(t, deleted, 1)
+	require.Equal(t, id.CommitmentOne, deleted[0].One)
+	require.Equal(t, id.CommitmentTwo, deleted[0].Two)
+	require.Equal(t, uint8(0), deleted[0].Reason, "ITournament.MatchDeletionReason.STEP")
+	require.Equal(t, side, deleted[0].WinnerCommitment)
+
+	block, err := client.HeaderByNumber(ctx, receipt.BlockNumber)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(tx.Data()), publicTransactionBytes, "call data")
+	require.LessOrEqual(t, tx.Size(), uint64(publicTransactionBytes), "signed transaction")
+	require.LessOrEqual(t, tx.Gas(), block.GasLimit, "block gas limit")
+	require.LessOrEqual(t, tx.Gas(), uint64(senderGasCeiling), "sender gas ceiling")
+	require.LessOrEqual(t, receipt.GasUsed, tx.Gas())
+	// EIP-2028 counts one call-data token for a zero byte and four for another
+	// byte, at 4 gas each. The EIP-7623 floor of Prague is 10 gas per token.
+	var tokens uint64
+	for _, b := range tx.Data() {
+		tokens += 4
+		if b == 0 {
+			tokens -= 3
+		}
+	}
+	standard, floor := 21_000+4*tokens, 21_000+10*tokens
+	t.Logf("largest input: encoding=%d witness=%d (prefix %d, access logs %d) call_data=%d signed=%d limit=%d",
+		len(input.RawData), len(witness), 8+anvilLargestEncoding, len(witness)-8-anvilLargestEncoding,
+		len(tx.Data()), tx.Size(), publicTransactionBytes)
+	t.Logf("gas used=%d tx_limit=%d block_limit=%d sender_ceiling=%d dave_refund_allocation=%d",
+		receipt.GasUsed, tx.Gas(), block.GasLimit, senderGasCeiling, daveLeafRefundGas)
+	t.Logf("call data zero_bytes=%d tokens=%d intrinsic=%d eip7623_floor=%d floor_binds=%t execution_after_refund=%d",
+		bytes.Count(tx.Data(), []byte{0}), tokens, standard, floor, receipt.GasUsed <= floor,
+		receipt.GasUsed-min(receipt.GasUsed, standard))
+}
 
 // verifyAnvilLeafWitnesses lets the production buildLeafWitness prove one
 // step in the middle of an input window. The state-transition contract of the
