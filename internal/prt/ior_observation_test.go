@@ -30,6 +30,8 @@ const (
 	iorMatchingRootsCase    = "matching roots"
 	iorMismatchingRootsCase = "mismatching roots"
 	iorWrongLengthCase      = "wrong length with equal roots"
+	finalityStopCase        = "finality contradiction"
+	ordinaryErrorCase       = "ordinary error"
 )
 
 func prtIORRecords(t *testing.T, logs *bytes.Buffer, condition string) []map[string]any {
@@ -353,6 +355,77 @@ func TestFailedPRTObserverKeepsCurrentDeadlineOnEarlierEpochError(t *testing.T) 
 	staged := prtIORRecords(t, &logs, stagedIORCondition)
 	require.Len(t, staged, 1)
 	require.Equal(t, float64(f.epoch.Index), staged[0]["epoch_index"])
+}
+
+func TestFailedPRTObserverFinalityStopsVisitingEpochs(t *testing.T) {
+	ordinaryErr := errors.New("observation block temporarily unavailable")
+	header := &types.Header{Number: big.NewInt(100)}
+	conflict := types.CopyHeader(header)
+	conflict.Extra = []byte("different finalized hash")
+	for _, test := range []struct {
+		name       string
+		recheck    *types.Header
+		recheckErr error
+		wantErr    error
+	}{
+		{name: finalityStopCase, recheck: conflict, wantErr: txsender.ErrFinality},
+		{name: ordinaryErrorCase, recheckErr: ordinaryErr, wantErr: ordinaryErr},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newDeliveryFixture(t)
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			require.Equal(t, model.DefaultBlock_Finalized, f.d.defaultBlock)
+			f.app.Status = model.ApplicationStatus_Failed
+			f.app.ForecloseBlock = 99
+			facts := txsender.BlockRef{Number: 100, Hash: header.Hash()}
+
+			// The result of the current epoch is staged. The stored foreclosure marker makes its
+			// unit read the application state and then check the observation block again.
+			expectFailedStageView(f, facts, resultTestSnapshot(f.epoch, true), 1)
+			f.consensus.On("IsApplicationForeclosed", mock.Anything, f.app.IApplicationAddress, facts).Return(false, nil).Once()
+			client := &ethClientMock{}
+			f.d.client = client
+			client.On("HeaderByNumber", mock.Anything, header.Number).Return(header, nil).Once()
+			client.On("HeaderByNumber", mock.Anything, header.Number).Return(test.recheck, test.recheckErr).Once()
+
+			// The sealed epoch covers the inputs of the earlier epoch, so a visit ends its reported
+			// stage. Only the unit of the sealed epoch can find the contradiction, and only an
+			// earlier epoch has work under that view, so the earlier epoch comes second. The
+			// service lists epochs in ascending order, so there the sealed epoch is last: the stop
+			// keeps the pass correct for any order of the list.
+			earlier := *f.epoch
+			earlier.Index--
+			earlier.Status = model.EpochStatus_Closed
+			earlier.InputIndexLowerBound, earlier.InputIndexUpperBound = 0, f.epoch.InputIndexLowerBound
+			earlier.TournamentAddress = new(common.HexToAddress("0x1ff"))
+			earlierKey := stagedResultKey{f.app.ID, earlier.Index}
+			reported := stagedResultNotice{identity: stagedResultIdentity{*earlier.TournamentAddress, 5},
+				comparison: failedStageNoLocalResult, reportedAt: time.Now()}
+			f.d.stagedResults = map[stagedResultKey]stagedResultNotice{earlierKey: reported}
+
+			err := f.d.observeFailedStage(t.Context(), f.app, []*model.Epoch{f.epoch, &earlier}, f.consensus, facts)
+			require.ErrorIs(t, err, test.wantErr)
+			require.ErrorContains(t, err, fmt.Sprintf("reporting withheld epoch %d", f.epoch.Index))
+			client.AssertExpectations(t)
+			f.consensus.AssertExpectations(t)
+			require.Empty(t, prtIORRecords(t, &logs, failedStageCondition))
+			ends := prtIORRecords(t, &logs, failedStageEndCondition)
+			if errors.Is(test.wantErr, txsender.ErrFinality) {
+				require.True(t, f.d.publicationStopped())
+				require.Empty(t, ends, "the pass visited an epoch after the finality contradiction")
+				require.Equal(t, reported, f.d.stagedResults[earlierKey])
+				return
+			}
+			require.NotErrorIs(t, err, txsender.ErrFinality)
+			require.False(t, f.d.publicationStopped())
+			require.Len(t, ends, 1)
+			require.EqualValues(t, earlier.Index, ends[0]["epoch_index"])
+			require.Equal(t, "accepted", ends[0]["outcome"])
+			require.EqualValues(t, facts.Number, ends[0]["observation_block"])
+			require.Equal(t, stagedResultNotice{closedAt: facts}, f.d.stagedResults[earlierKey])
+		})
+	}
 }
 
 func TestFailedPRTObserverResumesIORNoticeAfterProvisionalReorg(t *testing.T) {

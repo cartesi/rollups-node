@@ -53,6 +53,9 @@ func (s *Service) observeFailedStage(ctx context.Context, app *model.Application
 	for _, epoch := range withheld {
 		if err := s.reportFailedStage(ctx, app, epoch, consensus, view, facts); err != nil {
 			reportErr = errors.Join(reportErr, fmt.Errorf("reporting withheld epoch %d: %w", epoch.Index, err))
+			if errors.Is(err, txsender.ErrFinality) {
+				break
+			}
 		}
 	}
 	return reportErr
