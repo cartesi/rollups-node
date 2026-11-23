@@ -88,6 +88,8 @@ func run(cmd *cobra.Command, args []string) {
 		if app.Reason != nil && *app.Reason != "" {
 			fmt.Printf("Reason: %s\n", *app.Reason)
 		}
+		printVerification("Registration", app.Verification.Registration)
+		printVerification("Dispute deployment", app.Verification.DisputeDeployment)
 		if app.ForecloseBlock != 0 {
 			fmt.Printf("Foreclose block: 0x%x\n", app.ForecloseBlock)
 			if app.Status == model.ApplicationStatus_Failed {
@@ -164,4 +166,16 @@ func run(cmd *cobra.Command, args []string) {
 	cobra.CheckErr(err)
 
 	fmt.Printf("Application %s enabled flag updated to %t\n", app.Name, targetEnabled)
+}
+
+func printVerification(kind string, record *model.ApplicationVerification) {
+	if record == nil {
+		fmt.Printf("%s verification: unavailable\n", kind)
+		return
+	}
+	fmt.Printf("%s verification: %s at block 0x%x", kind, record.Result, uint64(record.Block))
+	if record.Cause != nil {
+		fmt.Printf(" (%s)", *record.Cause)
+	}
+	fmt.Println()
 }

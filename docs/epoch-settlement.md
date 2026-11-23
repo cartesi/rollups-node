@@ -48,6 +48,42 @@ siblings. The node serves the proof that it calculated for the voucher's own
 epoch. A `CLAIM_LOST` status makes `outputs_executable` false, including
 when the chosen outputs root equals the local root.
 
+## Runtime verification for Dave
+
+Use the same node build in all services that share a database. Use a
+database with the schema for that build and a supported emulator library.
+Keep template hash verification enabled. Plan a node or emulator update
+for a time when no dispute is active. Keep the data for each active
+commitment and its verified opening until the obligation ends.
+
+The PRT service checks the Advancer's measured machine identity and the
+dispute contracts before it uses a deployment. A missing or unreadable
+identity pauses PRT publication and local settlement. A confirmed
+incompatibility also pauses bond recovery. Install a compatible node and
+emulator when the policy check reports a mismatch. Check the open
+commitments and their deadlines before changing the installation.
+
+Read `verification` in application responses or run
+`cartesi-rollups-cli app status <application>`. The `dispute_deployment`
+field contains the last committed check. The `registration` field contains
+only a mismatch. A null value means that no record exists. A record can
+remain visible while the next check waits for evidence.
+A `REGISTRATION` mismatch identifies an incorrect Dave link or InputBox,
+or an application whose outputs validator is another consensus
+(`consensus_address`). The EVM Reader pauses both Dave input scans for that
+application in each pass that reads a different link. When it reads the
+registered links again, it continues the scans. It deletes the record when
+that read is at the block of the record or at a later block. For
+`consensus_address`, keep the application registered and enabled until each
+obligation in the `obligations` field of the ERROR closes and each bond is
+recovered. For the other causes, register the application with the correct
+links and verify the input history before you reuse any retained data.
+
+Use `cartesi_getNodeInfo` to read `emulator_version` and
+`advancer_machine_identity`. The first value comes from the Advancer
+startup. The second comes from a loaded PRT machine after the Advancer
+verifies its state and replays the stored inputs.
+
 ## Monitoring
 
 Dave records a submission only when a party joins the root tournament with
