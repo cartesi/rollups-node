@@ -261,6 +261,12 @@ func (r *disputeReplay) openChildSpanPosition(
 	if input.EpochIndex != epoch.Index {
 		return nil, common.Hash{}, nil, fmt.Errorf("child input %d is outside epoch %d", index, epoch.Index)
 	}
+	if input.Status == model.InputCompletionStatus_NotExecuted {
+		if err := checkDisputeFixedInput(app, input, root); err != nil {
+			return nil, common.Hash{}, nil, err
+		}
+		return runtime, root, nil, nil
+	}
 	tail, err := machine.ReadDisputeRevertTail(ctx, runtime, machine.Hash(root))
 	if err != nil {
 		return nil, common.Hash{}, nil, err

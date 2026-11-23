@@ -161,22 +161,35 @@ func (r *disputeReplay) replayDisputePrefix(
 		if index >= epoch.InputIndexLowerBound && input.EpochIndex != epoch.Index {
 			return common.Hash{}, fmt.Errorf("input %d belongs to epoch %d instead of %d", index, input.EpochIndex, epoch.Index)
 		}
-		switch input.Status { //nolint:exhaustive // Only accepted and rejected inputs can precede this replay.
+		switch input.Status { //nolint:exhaustive // Only canonical completed results may appear in the prefix.
 		case model.InputCompletionStatus_Rejected:
-			// The canonical boundary after rejection is exactly the preceding
-			// boundary. The verified root is sufficient to replay this prefix
-			// position without creating a second machine to undo the run.
+			// Rejection leaves the canonical machine at its prior boundary.
 			if *input.MachineHash != root {
 				return common.Hash{}, fmt.Errorf("rejected input %d changes the canonical root from %s to %s",
 					index, root, input.MachineHash)
 			}
-		case model.InputCompletionStatus_Accepted:
+		case model.InputCompletionStatus_NotExecuted:
+			if err := checkDisputeFixedInput(app, input, root); err != nil {
+				return common.Hash{}, err
+			}
+		case model.InputCompletionStatus_Accepted, model.InputCompletionStatus_Exception, model.InputCompletionStatus_MachineHalted,
+			model.InputCompletionStatus_Overflow, model.InputCompletionStatus_UnexpectedYield:
+			want := machine.CompletionStatusAccepted
+			if input.Status.IsTerminal() {
+				stop := app.MachineStop
+				kind, _ := input.Status.TerminalApplicationStatus()
+				if stop == nil || stop.InputIndex == nil || *stop.InputIndex != index || stop.EpochIndex != input.EpochIndex ||
+					stop.Kind != kind {
+					return common.Hash{}, fmt.Errorf("terminal input %d has no matching machine stop", index)
+				}
+				want = disputeStopCompletion(input.Status)
+			}
 			result, err := runtime.Advance(ctx, input.RawData, machine.Hash(root), false)
 			if err != nil {
 				return common.Hash{}, fmt.Errorf("replay dispute prefix input %d: %w", index, err)
 			}
-			if result == nil || result.Status != machine.CompletionStatusAccepted {
-				return common.Hash{}, fmt.Errorf("replay input %d did not reach its stored accepted yield", index)
+			if result == nil || result.Status != want {
+				return common.Hash{}, fmt.Errorf("replay input %d did not reproduce its stored %s result", index, input.Status)
 			}
 			root, err = verifyReplayRoot(ctx, runtime, index+1, *input.MachineHash)
 			if err != nil {
@@ -189,6 +202,21 @@ func (r *disputeReplay) replayDisputePrefix(
 	return root, nil
 }
 
+func disputeStopCompletion(status model.InputCompletionStatus) machine.CompletionStatus {
+	switch status { //nolint:exhaustive // The replay has already checked for a terminal result.
+	case model.InputCompletionStatus_Exception:
+		return machine.CompletionStatusException
+	case model.InputCompletionStatus_MachineHalted:
+		return machine.CompletionStatusHalted
+	case model.InputCompletionStatus_Overflow:
+		return machine.CompletionStatusOverflow
+	case model.InputCompletionStatus_UnexpectedYield:
+		return machine.CompletionStatusUnexpectedYield
+	default:
+		return machine.CompletionStatusUnknown
+	}
+}
+
 func (r *disputeReplay) openSampleEntry(
 	ctx context.Context, app *model.Application, epoch *model.Epoch, index, bundle uint64,
 ) (_ *merkle.Tree, err error) {
@@ -198,6 +226,19 @@ func (r *disputeReplay) openSampleEntry(
 	}
 	if input.EpochIndex != epoch.Index || index >= epoch.InputIndexUpperBound || bundle >= model.InputHashCollectionCapacity {
 		return nil, fmt.Errorf("dispute sample entry is outside epoch %d", epoch.Index)
+	}
+	if input.Status == model.InputCompletionStatus_NotExecuted {
+		if index == 0 {
+			return nil, fmt.Errorf("not executed input %d has no preceding boundary", index)
+		}
+		prior, err := r.input(ctx, app, index-1)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkDisputeFixedInput(app, input, *prior.MachineHash); err != nil {
+			return nil, err
+		}
+		return merkle.TreeLeaf(*input.MachineHash).Iterated(model.Log2StateHashesPerEntry), nil
 	}
 	runtime, root, err := r.openDisputeBoundary(ctx, app, epoch, index)
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -26,10 +27,12 @@ import (
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/snapshot"
 	"github.com/cartesi/rollups-node/internal/txsender"
+	"github.com/cartesi/rollups-node/pkg/contracts/cartesistatetransition"
 	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveappfactory"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/contracts/iinputbox"
+	"github.com/cartesi/rollups-node/pkg/contracts/imultileveltournamentfactory"
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/cartesi/rollups-node/pkg/emulator"
 	"github.com/cartesi/rollups-node/pkg/ethutil"
@@ -67,6 +70,10 @@ func TestAnvilPRTDefendsExistingCommitmentAfterForeclosure(t *testing.T) {
 	anvilDefendTrueRoot(t, anvilForeclosed)
 }
 
+func TestAnvilPRTDefendsExceptionAndUnexecutedSuffix(t *testing.T) {
+	anvilDefendTrueRoot(t, anvilStoppedEpoch)
+}
+
 type anvilDisputeCase int
 
 const (
@@ -75,6 +82,7 @@ const (
 	anvilColdTimeout
 	anvilAgreedPrefix
 	anvilForeclosed
+	anvilStoppedEpoch
 )
 
 func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
@@ -86,6 +94,7 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	coldTimeout := scenario == anvilColdTimeout
 	agreedPrefix := scenario == anvilAgreedPrefix
 	foreclosed := scenario == anvilForeclosed
+	stopped := scenario == anvilStoppedEpoch
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	client, ours, chainID := prtCapacityChain(ctx, t)
@@ -101,7 +110,11 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	peer := joinGasSigner(ctx, t, client)
 	factoryAddress := common.HexToAddress(os.Getenv("CARTESI_CONTRACTS_DAVE_APP_FACTORY_ADDRESS"))
 	require.NotEqual(t, common.Address{}, factoryAddress)
-	path, initial := storeDisputeAnvilMachine(t)
+	reason := emulator.ManualYieldReasonAccepted
+	if stopped {
+		reason = emulator.ManualYieldReasonException
+	}
+	path, initial := storeDisputeAnvilMachine(t, reason, 0)
 	factory, err := idaveappfactory.NewIDaveAppFactory(factoryAddress, client)
 	require.NoError(t, err)
 	f := newDeliveryFixture(t)
@@ -128,15 +141,24 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	sealed, err := consensus.GetCurrentSealedEpoch(opts)
 	require.NoError(t, err)
 	inputCount := uint64(0)
-	var input *model.Input
+	var input, suffix *model.Input
 	finalState := initial
 	var stateRows disputeHashRows
 	if withInput {
-		input, stateRows, finalState = prepareAnvilDisputeInput(ctx, t, client, ours, addresses.AppContractAddress, path, initial)
+		input, stateRows, finalState = prepareAnvilDisputeInput(ctx, t, client, ours, addresses.AppContractAddress, path, initial, stopped)
+		inputCount = 1
+		if stopped {
+			suffix = addAnvilDisputeInput(ctx, t, client, ours, addresses.AppContractAddress, "not executed after exception")
+			suffix.Status, suffix.MachineHash = model.InputCompletionStatus_NotExecuted, &finalState
+			stateRows = append(stateRows, model.EpochStateHash{
+				Index: stateRows[0].Index + 1, InputIndex: suffix.Index,
+				MachineHash: model.FinalStateEntry(finalState), Repetitions: model.InputHashCollectionCapacity,
+			})
+			inputCount++
+		}
 		sealReceipt = advanceAnvilDisputeEpoch(ctx, t, client, ours, addresses.DaveConsensusAddress, sealed.Tournament, path, initial)
 		sealed, err = consensus.GetCurrentSealedEpoch(opts)
 		require.NoError(t, err)
-		inputCount = 1
 	}
 	require.Equal(t, inputCount, sealed.InputIndexUpperBound-sealed.InputIndexLowerBound)
 	f.app.IApplicationAddress, f.app.IConsensusAddress = addresses.AppContractAddress, addresses.DaveConsensusAddress
@@ -145,6 +167,16 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	f.epoch.Index, f.epoch.LastBlock = sealed.EpochNumber, sealReceipt.BlockNumber.Uint64()
 	f.epoch.InputIndexLowerBound, f.epoch.InputIndexUpperBound = sealed.InputIndexLowerBound, sealed.InputIndexUpperBound
 	f.epoch.TournamentAddress = &sealed.Tournament
+	if stopped {
+		require.Equal(t, uint64(1), suffix.Index)
+		kind, terminal := input.Status.TerminalApplicationStatus()
+		require.True(t, terminal)
+		f.app.Status = kind
+		f.app.MachineStop = &model.ApplicationProblem{EpochIndex: f.epoch.Index, InputIndex: &input.Index, Kind: kind}
+		f.epoch.MachineStopped = true
+		f.repo.problems = map[int64]*model.ApplicationProblem{f.app.ID: f.app.MachineStop}
+		suffix.EpochApplicationID, suffix.EpochIndex = f.app.ID, f.epoch.Index
+	}
 	validity := anvilDisputeStateProof(ctx, t, path, initial, input)
 	require.Equal(t, finalState, validity.MachineHash)
 	applyPRTStateProof(f.epoch, validity)
@@ -159,6 +191,9 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		input.EpochApplicationID, input.EpochIndex = f.app.ID, f.epoch.Index
 		f.repo.On("GetInput", mock.Anything, appAddress, input.Index).Return(input, nil)
 	}
+	if suffix != nil {
+		f.repo.On("GetInput", mock.Anything, appAddress, suffix.Index).Return(suffix, nil)
+	}
 	f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, mock.Anything).Return((*uint64)(nil), nil)
 	observed := &anvilDisputeRepository{deliveryRepoFake: f.repo, batches: make(map[common.Address]*repository.TournamentEventBatch)}
 	if coldTimeout {
@@ -168,6 +203,11 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	f.d.childOpenings = observed
 	observed.openings = make(map[repository.ChildOpeningKey]repository.ChildOpening)
 	var logs bytes.Buffer
+	defer func() {
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	}()
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	f.d.Logger = log
 	f.d.client, f.d.adapterFactory, f.d.defaultBlock = client, NewDefaultAdapterFactory(client), model.DefaultBlock_Latest
@@ -382,7 +422,14 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 	rootBatch, err = f.d.readRecentRoot(ctx, f.app, f.epoch, consensus, head)
 	require.NoError(t, err)
 	observed.publish(ctx, t, f.d, head, rootBatch.batch)
-	if foreclosed {
+	if stopped {
+		sel := abi.Methods[method].ID
+		t.Logf("deployed STEP resolved method=%x child=%s with local final state=%s", sel, childAddress, finalState)
+		verifyAnvilWitnessBoundaries(ctx, t, client, addresses.DaveConsensusAddress, path, initial, input, suffix)
+		verifyAnvilLeafWitnesses(ctx, t, client, addresses.DaveConsensusAddress)
+	}
+	if foreclosed || stopped {
+		before := len(backend.publications)
 		if err := f.d.tick(ctx); !deliveryWaitOnly(err) {
 			require.NoError(t, err)
 		}
@@ -390,7 +437,8 @@ func anvilDefendTrueRoot(t *testing.T, scenario anvilDisputeCase) {
 		require.NoError(t, err)
 		require.Equal(t, sealed.EpochNumber, active.EpochNumber)
 		require.False(t, active.IsTournamentResultStaged)
-		t.Logf("PRT returned the winning child and preserved the true root after foreclosure")
+		require.Len(t, backend.publications, before, "the node must withhold stage and accept")
+		t.Logf("PRT returned the winning child and left epoch %d unstaged", active.EpochNumber)
 		return
 	}
 	if coldTimeout {
@@ -688,7 +736,11 @@ func anvilDisputeStateProof(
 	if input != nil {
 		result, err := runtime.Advance(ctx, input.RawData, machine.Hash(initial), false)
 		require.NoError(t, err)
-		require.Equal(t, machine.CompletionStatusAccepted, result.Status)
+		want := machine.CompletionStatusAccepted
+		if input.Status.IsTerminal() {
+			want = disputeStopCompletion(input.Status)
+		}
+		require.Equal(t, want, result.Status)
 	}
 	proof, err := runtime.StateProof(ctx)
 	require.NoError(t, err)
@@ -701,8 +753,38 @@ func anvilDisputeStateProof(
 
 func prepareAnvilDisputeInput(
 	ctx context.Context, t *testing.T, client *ethclient.Client, signer *bind.TransactOpts,
-	address common.Address, template string, initial common.Hash,
+	address common.Address, template string, initial common.Hash, stopped bool,
 ) (*model.Input, disputeHashRows, common.Hash) {
+	t.Helper()
+	input := addAnvilDisputeInput(ctx, t, client, signer, address, "anvil dispute input")
+	require.Zero(t, input.Index)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	runtime, err := machine.Load(ctx, log, machine.DefaultConfig(template))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, runtime.Close()) }()
+	result, err := runtime.Advance(ctx, input.RawData, machine.Hash(initial), true)
+	require.NoError(t, err)
+	want := machine.CompletionStatusAccepted
+	input.Status = model.InputCompletionStatus_Accepted
+	if stopped {
+		want = machine.CompletionStatusException
+		input.Status = model.InputCompletionStatus_Exception
+	}
+	require.Equal(t, want, result.Status)
+	require.Empty(t, result.PeriodicStateHashes, "the guest yields before the first periodic sample")
+	require.Equal(t, model.InputHashCollectionCapacity, result.PaddingRepetitions)
+	hash, err := runtime.Hash(ctx)
+	require.NoError(t, err)
+	final := common.Hash(hash)
+	require.NotEqual(t, initial, final)
+	input.MachineHash = &final
+	require.Equal(t, model.FinalStateEntry(final), common.Hash(result.FinalStateEntry))
+	return input, disputeHashRows{{MachineHash: model.FinalStateEntry(final), Repetitions: result.PaddingRepetitions}}, final
+}
+
+func addAnvilDisputeInput(ctx context.Context, t *testing.T, client *ethclient.Client, signer *bind.TransactOpts,
+	address common.Address, payload string,
+) *model.Input {
 	t.Helper()
 	boxAddress := os.Getenv("CARTESI_CONTRACTS_INPUT_BOX_ADDRESS")
 	if boxAddress == "" {
@@ -710,34 +792,17 @@ func prepareAnvilDisputeInput(
 	}
 	box, err := iinputbox.NewIInputBox(common.HexToAddress(boxAddress), client)
 	require.NoError(t, err)
-	tx, err := box.AddInput(signer, address, []byte("anvil dispute input"))
+	tx, err := box.AddInput(signer, address, []byte(payload))
 	require.NoError(t, err)
 	receipt := anvilDisputeMined(ctx, t, client, tx)
 	require.Len(t, receipt.Logs, 1)
 	event, err := box.ParseInputAdded(*receipt.Logs[0])
 	require.NoError(t, err)
 	require.Equal(t, address, event.AppContract)
-	require.Zero(t, event.Index.Uint64())
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	runtime, err := machine.Load(ctx, log, machine.DefaultConfig(template))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, runtime.Close()) })
-	result, err := runtime.Advance(ctx, event.Input, machine.Hash(initial), true)
-	require.NoError(t, err)
-	require.Equal(t, machine.CompletionStatusAccepted, result.Status)
-	require.Empty(t, result.PeriodicStateHashes, "the guest yields before the first periodic sample")
-	require.Equal(t, model.InputHashCollectionCapacity, result.PaddingRepetitions)
-	hash, err := runtime.Hash(ctx)
-	require.NoError(t, err)
-	final := common.Hash(hash)
-	require.NotEqual(t, initial, final)
-	require.NoError(t, runtime.Close())
-	input := &model.Input{Index: event.Index.Uint64(), RawData: event.Input, BlockNumber: receipt.BlockNumber.Uint64(),
-		Status: model.InputCompletionStatus_Accepted, MachineHash: &final}
-	return input, disputeHashRows{{MachineHash: common.Hash(result.FinalStateEntry), Repetitions: result.PaddingRepetitions}}, final
+	return &model.Input{Index: event.Index.Uint64(), RawData: event.Input, BlockNumber: receipt.BlockNumber.Uint64()}
 }
 
-func storeDisputeAnvilMachine(t *testing.T) (string, common.Hash) {
+func storeDisputeAnvilMachine(t *testing.T, reason emulator.CmioYieldReason, start uint64) (string, common.Hash) {
 	t.Helper()
 	config := `{"processor":{"registers":{"pc":2147483648,"htif":{"iyield":3}}},"ram":{"length":4096},` +
 		`"cmio":{"rx_buffer":{},"tx_buffer":{}}}`
@@ -747,16 +812,21 @@ func storeDisputeAnvilMachine(t *testing.T) (string, common.Hash) {
 	accepted := uint64(emulator.HtifDeviceYield)<<56 | uint64(emulator.YieldManual)<<48 |
 		uint64(emulator.ManualYieldReasonAccepted)<<32 | 32
 	// Delivering an input resumes these instructions and publishes an
-	// accepted manual yield through the HTIF register.
+	// manual yield through the HTIF register.
 	program := make([]byte, 32)
 	words := []uint32{0x400082b7, 0x00000317, 0x01433383, 0x0072b023, 0x0000006f}
 	for i, word := range words {
 		binary.LittleEndian.PutUint32(program[4*i:], word)
 	}
-	binary.LittleEndian.PutUint64(program[24:], accepted)
+	yield := uint64(emulator.HtifDeviceYield)<<56 | uint64(emulator.YieldManual)<<48 | uint64(reason)<<32
+	if reason == emulator.ManualYieldReasonAccepted {
+		yield |= 32
+	}
+	binary.LittleEndian.PutUint64(program[24:], yield)
 	require.NoError(t, vm.WriteMemory(0x80000000, program))
 	require.NoError(t, vm.WriteReg(emulator.REG_IFLAGS_Y, 1))
 	require.NoError(t, vm.WriteReg(emulator.REG_HTIF_TOHOST, accepted))
+	require.NoError(t, vm.WriteReg(emulator.REG_MCYCLE, start))
 	initial, err := vm.GetRootHash()
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "boundary")
@@ -1224,5 +1294,94 @@ func anvilDisputeMined(ctx context.Context, t *testing.T, client *ethclient.Clie
 			t.Fatal(ctx.Err())
 		case <-ticker.C:
 		}
+	}
+}
+
+func verifyAnvilWitnessBoundaries(
+	ctx context.Context, t *testing.T, client *ethclient.Client, consensusAddress common.Address,
+	stoppedTemplate string, start common.Hash, stopped, suffix *model.Input,
+) {
+	t.Helper()
+	consensus, err := idaveconsensus.NewIDaveConsensus(consensusAddress, client)
+	require.NoError(t, err)
+	opts := &bind.CallOpts{Context: ctx}
+	factoryAddress, err := consensus.GetTournamentFactory(opts)
+	require.NoError(t, err)
+	factory, err := imultileveltournamentfactory.NewIMultiLevelTournamentFactory(factoryAddress, client)
+	require.NoError(t, err)
+	verifier, err := factory.StateTransition(opts)
+	require.NoError(t, err)
+	require.NotEqual(t, common.Address{}, verifier)
+
+	step, err := cartesistatetransition.NewCartesiStateTransition(verifier, client)
+	require.NoError(t, err)
+	inputSpanBits := model.Log2MaxExecutionCycles + model.Log2MaxUarchCyclesPerMCycle
+	closeCycle := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), uint(inputSpanBits)), big.NewInt(1))
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, tc := range []struct {
+		name   string
+		reason emulator.CmioYieldReason
+		start  uint64
+	}{
+		{"rejected closing", emulator.ManualYieldReasonRejected, 0},
+		{"saturated closing", emulator.ManualYieldReasonAccepted, math.MaxUint64 - 2},
+		{"opening after exception", emulator.ManualYieldReasonException, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, boundary, payload := stoppedTemplate, start, stopped.RawData
+			if tc.reason != emulator.ManualYieldReasonException {
+				path, boundary = storeDisputeAnvilMachine(t, tc.reason, tc.start)
+			}
+			runtime, err := machine.Load(ctx, log, machine.DefaultConfig(path))
+			require.NoError(t, err)
+			defer func() { require.NoError(t, runtime.Close()) }()
+			oracle, _, _, err := emulator.SpawnServer("127.0.0.1:0", 2*time.Second)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, oracle.ShutdownServer()); oracle.Delete() }()
+			require.NoError(t, oracle.Load(path, ""))
+			nativeStart := emulator.Hash(boundary)
+			require.NoError(t, oracle.SendCmioResponse(uint16(machine.AdvanceStateRequest), payload, &nativeStart))
+			_, err = oracle.Run(math.MaxUint64)
+			require.NoError(t, err)
+			before, err := oracle.GetRootHash()
+			require.NoError(t, err)
+			provider, counter := common.Address{}, closeCycle
+			var transition machine.DisputeTransition
+			if tc.reason == emulator.ManualYieldReasonException {
+				result, err := runtime.Advance(ctx, payload, machine.Hash(boundary), false)
+				require.NoError(t, err)
+				require.Equal(t, machine.CompletionStatusException, result.Status)
+				require.Equal(t, *stopped.MachineHash, common.Hash(before))
+				require.NoError(t, oracle.SendCmioResponse(uint16(machine.AdvanceStateRequest), suffix.RawData, &before))
+				unexecuted, err := oracle.GetRootHash()
+				require.NoError(t, err)
+				require.Equal(t, *suffix.MachineHash, common.Hash(unexecuted))
+				// CMIO leaves the native state fixed. STEP still runs the
+				// first microarchitecture step of the input window.
+				require.NoError(t, oracle.RunUarch(1))
+				after, err := oracle.GetRootHash()
+				require.NoError(t, err)
+				transition = machine.DisputeTransition{Before: machine.Hash(before),
+					After: machine.Hash(after), Opening: true, Input: suffix.RawData}
+				provider = consensusAddress
+				counter = new(big.Int).Lsh(big.NewInt(1), uint(inputSpanBits))
+			} else {
+				rejected, err := machine.PositionDisputeMachine(ctx, runtime, machine.Hash(boundary), payload, 1<<18, 0)
+				require.NoError(t, err)
+				require.Equal(t, tc.reason == emulator.ManualYieldReasonRejected, rejected)
+				want := before
+				if rejected {
+					want = nativeStart
+					require.NotEqual(t, before, want, "rejected input must change the root before the closing rollback")
+				}
+				transition = machine.DisputeTransition{Before: machine.Hash(before), After: machine.Hash(want), Closing: true}
+			}
+			proof, err := machine.BuildDisputeWitness(ctx, runtime, transition)
+			require.NoError(t, err)
+			got, err := step.TransitionState(opts, transition.Before, counter, proof, provider)
+			require.NoError(t, err)
+			require.Equal(t, transition.After, machine.Hash(got))
+			t.Logf("verified deployed transition=%s counter=%s expected=%x", verifier, counter, transition.After)
+		})
 	}
 }

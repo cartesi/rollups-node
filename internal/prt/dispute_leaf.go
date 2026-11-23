@@ -64,6 +64,7 @@ func (r *disputeReplay) buildLeafWitness(
 	inputCount := epoch.InputIndexUpperBound - epoch.InputIndexLowerBound
 	index := epoch.InputIndexLowerBound + min(position.inputOffset, inputCount)
 	var payload []byte
+	var fixedInput *model.Input
 	if position.inputOffset < inputCount {
 		input, err := r.input(ctx, app, index)
 		if err != nil {
@@ -75,6 +76,9 @@ func (r *disputeReplay) buildLeafWitness(
 		// nil denotes absent data in the witness. An assigned empty input
 		// still goes through the machine's CMIO transition.
 		payload = append([]byte{}, input.RawData...)
+		if input.Status == model.InputCompletionStatus_NotExecuted {
+			fixedInput = input
+		}
 	}
 	runtime, root, err := r.openDisputeBoundary(ctx, app, epoch, index)
 	if err != nil {
@@ -91,8 +95,16 @@ func (r *disputeReplay) buildLeafWitness(
 			"application", app.IApplicationAddress, "epoch", epoch.Index, "tournament", tournament.Address,
 			"match", match.IDHash, "input", index, "error", err)
 	}()
+	if fixedInput != nil {
+		if err := checkDisputeFixedInput(app, fixedInput, root); err != nil {
+			return nil, err
+		}
+	}
 	opening := position.mcycle == 0 && position.ucycle == 0
 	if !opening {
+		if fixedInput != nil {
+			payload = nil
+		}
 		rejected, err := machine.PositionDisputeMachine(ctx, runtime, machine.Hash(root), payload, position.mcycle, position.ucycle)
 		if err != nil {
 			return nil, err
