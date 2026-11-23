@@ -93,7 +93,7 @@ func (s *Service) observe(ctx context.Context) error {
 			if err = s.observeApplication(ctx, app, facts); err != nil {
 				errs = append(errs, fmt.Errorf("observing PRT application %s: %w", app.Name, err))
 			}
-			if ctx.Err() != nil {
+			if errors.Is(err, txsender.ErrFinality) || ctx.Err() != nil {
 				return errors.Join(append(errs, ctx.Err())...)
 			}
 		}
@@ -185,6 +185,9 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	var observeErr error
 	if deployment.Alpha6Shape && storedErr == nil {
 		observeErr = s.observeStoredTournaments(ctx, app, epochs, consensus, facts, stored, admission)
+		if errors.Is(observeErr, txsender.ErrFinality) {
+			return errors.Join(observeErr, sealErr)
+		}
 		// The rival report reads stored rows and writes nothing. It also runs
 		// while the application is FAILED (STAT-6 has no exception for FAILED).
 		if canCompare || app.Status == model.ApplicationStatus_Failed && deploymentAllowsVerdict(state) {
@@ -331,7 +334,7 @@ func (s *Service) observeStoredTournaments(
 		} else if len(batches) > 0 {
 			completed = true
 		}
-		if ctx.Err() != nil {
+		if errors.Is(readErr, txsender.ErrFinality) || ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
 			break
 		}
