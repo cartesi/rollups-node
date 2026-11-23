@@ -166,7 +166,8 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	}
 	canCompare := completionStatusAllowed(app.Status) && deploymentAllowsVerdict(state)
 	for key := range s.protectionNotices[app.ID] {
-		if key.kind == protectionStopWinner && (app.IsForeclosed() || !canCompare) {
+		if key.kind == protectionStopWinner && (app.IsForeclosed() || !canCompare) ||
+			key.kind == protectionFailedRoot && app.IsForeclosed() {
 			delete(s.protectionNotices[app.ID], key)
 		}
 	}
@@ -214,6 +215,9 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 		if canCompare || app.Status == model.ApplicationStatus_Failed && deploymentAllowsVerdict(state) {
 			observeErr = errors.Join(observeErr, s.reportDifferentRootJoins(ctx, app, epochs, facts))
 		}
+		if deploymentAllowsVerdict(state) && app.Status != model.ApplicationStatus_Corrupted && !identityMismatch {
+			observeErr = errors.Join(observeErr, s.reportObservedDisputeLosses(ctx, app, facts))
+		}
 	}
 	if ctx.Err() != nil {
 		return errors.Join(observeErr, ctx.Err())
@@ -235,18 +239,23 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 		observeErr = errors.Join(observeErr, s.markForeclosedEpochs(ctx, app, facts.Number, deployment.Admission))
 	}
 	reconcileErr := s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, facts.Number, admission != nil)
-	wait, waiting := errors.AsType[*epochAdmissionWait](reconcileErr)
+	if s.reportEpochAdmissionWait(ctx, app, facts, reconcileErr) || admission == nil || invalidObservation(reconcileErr) {
+		return errors.Join(observeErr, sealErr, reconcileErr)
+	}
+	stageErr := s.observeCurrentStage(ctx, app, epochs, consensus, facts, admission)
+	s.reportEpochAdmissionWait(ctx, app, facts, stageErr)
+	return errors.Join(observeErr, reconcileErr, stageErr)
+}
+
+func (s *Service) reportEpochAdmissionWait(ctx context.Context, app *model.Application, facts txsender.BlockRef, err error) bool {
+	wait, waiting := errors.AsType[*epochAdmissionWait](err)
 	if waiting && ctx.Err() == nil {
 		if s.protectionNoticeDue(app.ID, protectionNoticeKey{kind: protectionEpochAdmission}, protectionNoticeIdentity{}) {
 			s.Logger.Warn("PRT observation waits for deployment admission", "writer", wait.writer,
 				stageApplicationField, app.Name, "epoch_index", wait.epoch, observationBlockField, facts.Number)
 		}
 	}
-	if admission == nil || waiting || invalidObservation(reconcileErr) {
-		return errors.Join(observeErr, sealErr, reconcileErr)
-	}
-	return errors.Join(observeErr, reconcileErr, s.observeCurrentStage(ctx, app, epochs, consensus, facts))
-
+	return waiting
 }
 
 // loadObservedTournaments reports durable failures independently of live

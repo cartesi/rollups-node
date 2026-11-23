@@ -19,6 +19,20 @@ type EpochEvent struct {
 	TransactionHash common.Hash
 }
 
+// PRTStageWindow bounds the stage search of a Dave epoch that was accepted.
+type PRTStageWindow struct {
+	Index, From, Through uint64
+	AcceptanceTx         common.Hash
+}
+
+// PRTEpochStage pairs the locator with the result in the verified stage event.
+type PRTEpochStage struct {
+	Index   uint64
+	Event   EpochEvent
+	Machine common.Hash
+	Outputs common.Hash
+}
+
 // EpochSubmission identifies a missing locator that can be filled from a stored root join.
 type EpochSubmission struct {
 	Index uint64
@@ -40,11 +54,17 @@ type CoveringClaimAcceptance struct {
 	EpochEvent
 }
 
-// SealedEpoch carries the inputs and acceptance locator from the same Dave seal.
+type PRTAcceptedResult struct {
+	Machine common.Hash
+	Outputs common.Hash
+}
+
+// SealedEpoch carries the inputs and acceptance evidence from the same Dave seal.
 type SealedEpoch struct {
-	Epoch      *model.Epoch
-	Inputs     []*model.Input
-	Acceptance *EpochEvent
+	Epoch          *model.Epoch
+	Inputs         []*model.Input
+	Acceptance     *EpochEvent
+	AcceptedResult *PRTAcceptedResult
 }
 
 // SealAcceptanceConflict identifies the acceptance rejected by a Dave seal
@@ -100,6 +120,8 @@ type EpochClaimRequest struct {
 	ObservedBlock uint64
 	Deployment    *DeploymentAssessment
 	BackfillRoot  bool
+	PRTStage      *PRTEpochStage
+	PRTAcceptance *EpochEvent
 }
 
 type EpochClaimResult struct {
@@ -110,6 +132,8 @@ type EpochClaimResult struct {
 }
 
 type EpochProgressRepository interface {
+	ListAcceptedPRTStageWindows(ctx context.Context, appID int64, head, fromIndex uint64) ([]PRTStageWindow, error)
+	StorePRTEpochStage(ctx context.Context, appID int64, stage PRTEpochStage) error
 	RefreshEpochStage(ctx context.Context, appID int64, index uint64, fact ClaimFact) error
 	ReadCoveringClaimAcceptance(ctx context.Context, appID int64, from, head uint64) (*CoveringClaimAcceptance, error)
 	StoreClaimFacts(ctx context.Context, applicationID int64, from, through uint64, facts []ClaimFact) error

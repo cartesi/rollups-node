@@ -7,11 +7,26 @@ import (
 	"context"
 	"errors"
 
+	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
 var ErrChildOpeningConflict = errors.New("verified child opening conflicts with prior computation")
+
+// PRTDisputeLoss is a loss in a covered tournament interval.
+type PRTDisputeLoss struct {
+	Epoch, Level, Block      uint64
+	Root, Tournament         common.Address
+	Match, Commitment        common.Hash
+	Transaction              common.Hash
+	LogIndex                 uint64
+	Reason                   model.MatchDeletionReason
+	RootStanding             model.TournamentStandingState
+	Accepted                 bool
+	RootStart, RootAllowance uint64
+	EqualRootCompetes        bool
+}
 
 // ChildOpeningKey binds local computation to the creation of one child on
 // one verified parent path. It does not identify a transaction attempt.

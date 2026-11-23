@@ -175,6 +175,13 @@ func TestProtectionReadinessRequiresCalculatedSourceButAllowsIOR(t *testing.T) {
 	epoch.CalculatedOutputsRoot = new(common.HexToHash("0xbad"))
 	require.True(t, epoch.HasInvalidOutputsRoot())
 	require.True(t, protectionLocallyReady(epoch), "true execution is ready to join despite its invalid declaration")
+	for _, status := range []model.EpochStatus{model.EpochStatus_ClaimWon, model.EpochStatus_ClaimStaged} {
+		epoch = resultTestEpoch(status)
+		epoch.SubmittedAtBlock = nil
+		require.True(t, protectionLocallyReady(epoch))
+		epoch.CalculatedOutputsRoot = nil
+		require.False(t, protectionLocallyReady(epoch))
+	}
 }
 
 func TestMissingAndMalformedAdvancerIdentityHaveDifferentProtectionSignals(t *testing.T) {

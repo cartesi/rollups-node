@@ -670,3 +670,12 @@ func (m *daveConsensusAdapterMock) CheckDaveApplication(ctx context.Context, app
 	}
 	return nil
 }
+
+func (m *prtRepositoryMock) ListPRTDisputeLosses(ctx context.Context, appID int64, head uint64) ([]repository.PRTDisputeLoss, error) {
+	if !m.hasExpectation("ListPRTDisputeLosses") {
+		return nil, nil
+	}
+	args := m.Called(ctx, appID, head)
+	losses, _ := args.Get(0).([]repository.PRTDisputeLoss)
+	return losses, args.Error(1)
+}

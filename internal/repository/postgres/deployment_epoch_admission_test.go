@@ -96,7 +96,7 @@ func TestDaveSettlementWritesRequireCurrentDeployment(t *testing.T) {
 	require.Equal(t, &chainOutputs, chosen.ChainOutputsRoot)
 
 	reconcile := repository.EpochClaimRequest{
-		ApplicationID: id, Index: 0, ObservedBlock: sealForeclosureBlock, Deployment: &admission,
+		ApplicationID: id, Index: 0, ObservedBlock: sealForeclosureBlock, Deployment: &admission, PRTAcceptance: &acceptance,
 	}
 	t.Run("reconciliation", func(t *testing.T) {
 		checkPRTEpochAdmissionRefusals(t, r, admission, func(t *testing.T) {
@@ -254,7 +254,7 @@ func TestDaveReconciliationChecksDeploymentAfterTheEpochLock(t *testing.T) {
 			require.NoError(t, r.StorePRTChosenResult(ctx, admission, 0,
 				*seal.Acceptance, *computed.MachineHash, *computed.TxBufferDataBlock))
 			reconcile := repository.EpochClaimRequest{
-				ApplicationID: id, Index: 0, ObservedBlock: sealForeclosureBlock, Deployment: &admission,
+				ApplicationID: id, Index: 0, ObservedBlock: sealForeclosureBlock, Deployment: &admission, PRTAcceptance: seal.Acceptance,
 			}
 
 			control, err := r.db.Begin(ctx)

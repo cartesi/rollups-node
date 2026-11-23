@@ -144,6 +144,9 @@ func TestLeafWitnessInventoryPrunesOnlyConfirmedLoss(t *testing.T) {
 		{name: "enabled application with an unresolved epoch", change: func(*deliveryFixture) {}, keep: true},
 		{name: "accepted epoch", change: func(f *deliveryFixture) { f.epoch.AcceptedAtBlock = new(uint64(109)) }},
 		{name: "lost terminal epoch without accept", change: func(f *deliveryFixture) { f.epoch.Status = model.EpochStatus_ClaimLost }},
+		{name: "no-winner terminal epoch without accept", change: func(f *deliveryFixture) {
+			f.epoch.Status = model.EpochStatus_ClaimNoWinner
+		}},
 		{name: "unreadable epoch preserves witness", change: func(*deliveryFixture) {}, epochErr: epochFailure, keep: true},
 		{name: "disabled application", change: func(f *deliveryFixture) { f.app.Enabled = false }},
 		{name: "removed application", change: func(f *deliveryFixture) { f.repo.apps = nil }},

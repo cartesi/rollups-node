@@ -277,11 +277,6 @@ func (s *delivery) planEpochAction(
 	if epoch.Index != view.sealed.EpochNumber {
 		return nil, txsender.ErrInconclusive
 	}
-	// Stored progress selects fresh work. A retained call instead follows the
-	// current protocol state, even if a provisional terminal observation remains.
-	if !retained && !pendingTournamentResult(epoch) {
-		return nil, txsender.ErrIneligible
-	}
 	if epoch.TournamentAddress == nil || epoch.Commitment == nil || epoch.MachineHash == nil || epoch.TxBufferDataBlock == nil {
 		if revalidating {
 			return nil, txsender.ErrInconclusive
@@ -312,8 +307,7 @@ func (s *delivery) planEpochAction(
 	}
 	switch kind {
 	case joinTournament:
-		if view.stage.IsFinished || view.stage.IsTournamentFailed || view.sealed.IsTournamentResultStaged ||
-			!retained && epoch.Status != model.EpochStatus_ClaimComputed {
+		if view.stage.IsFinished || view.stage.IsTournamentFailed || view.sealed.IsTournamentResultStaged {
 			return nil, nil
 		}
 	case stageTournament:
@@ -389,9 +383,6 @@ func (s *delivery) planEpochAction(
 	}
 	if err = matchConsensusSnapshotToEpoch(currentEpoch, view); err != nil {
 		return nil, txsender.ErrInconclusive
-	}
-	if !retained && !pendingTournamentResult(currentEpoch) {
-		return nil, txsender.ErrIneligible
 	}
 	var exactData []byte
 	if kind == joinTournament {

@@ -20,7 +20,7 @@ func protectionLocallyReady(epoch *model.Epoch) bool {
 	if epoch.SubmittedAtBlock != nil {
 		return true
 	}
-	if epoch.Status != model.EpochStatus_ClaimComputed {
+	if !pendingTournamentResult(epoch) {
 		return false
 	}
 	return epoch.HasCompleteStateProof()

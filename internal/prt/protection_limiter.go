@@ -19,7 +19,12 @@ const (
 	protectionClockDiscovery
 	protectionBoundaryDiscovery
 	protectionStopWinner
+	protectionEqualResultRivalJoin
+	protectionFailedRoot
+	protectionCommitmentLoss
 	protectionDifferentStopStage
+	protectionLostEpochStage
+	protectionSettlementWait
 	protectionDifferentStopAccept
 	protectionForeclosureWait
 	protectionBondBlocked

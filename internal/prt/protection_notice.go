@@ -13,8 +13,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/txsender"
 )
 
-// The observer owns these notices. This pass prunes only the stopped-root
-// and backlog notices. Stage notices follow acceptance and foreclosure.
+// Prune only stop and backlog notices. Other observers own their notice lifetimes.
 func (s *Service) reportProtectionStops(ctx context.Context, app *model.Application, clocks []prtprotection.Clock,
 	facts txsender.BlockRef, state deploymentState, deploymentErr error,
 ) {

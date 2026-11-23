@@ -39,11 +39,11 @@ func preparePRTAction(t *testing.T, kind actionKind) (*deliveryFixture, plannedA
 	view.accept.IsClaimStagingPeriodOver = true
 	f.snapshot(view)
 	f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, mock.Anything).Return((*uint64)(nil), nil).Maybe()
+	f.d.observedFacts = f.chainRef(100)
 	if kind == joinTournament {
 		deliveryJoinAdapter(f, f.epoch, 50)
-		f.d.observedFacts = f.chainRef(100)
 	}
-	call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
+	call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.d.observedFacts)
 	require.NoError(t, err)
 	require.NotNil(t, call)
 	return f, *call, view
@@ -63,6 +63,9 @@ func submitPRTAction(t *testing.T, f *deliveryFixture, call plannedAction) txsen
 	require.True(t, report.Attempted)
 	require.NotNil(t, report.Current)
 	require.Equal(t, call.Key, report.Current.Action)
+	if usesPublicationPolicy(call.Key) {
+		f.d.heldAction, f.d.heldPolicy = call.Key, f.d.observedFacts
+	}
 	f.d.recordLiveProgress(report, &call, nil, nil)
 	return report
 }
@@ -163,7 +166,9 @@ func TestPRTCurrentBytesSurviveLostReplyAndRebroadcastWithoutNewDomainWrites(t *
 	f, call, _ := preparePRTAction(t, stageTournament)
 	lost := errors.New("connection reset after accepted POST")
 	f.backend.publishError = lost
-	report, err := f.d.sender.PublishNext(t.Context(), singleAction{f.d, call})
+	pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block,
+		planningPolicy: f.d.observedFacts, candidates: []plannedAction{call}}
+	report, err := pass.publishNext(t.Context())
 	require.ErrorIs(t, err, lost)
 	require.True(t, report.Attempted)
 	require.NotNil(t, report.Current)
@@ -286,15 +291,16 @@ func TestPRTHeldAcceptanceDistinguishesMissingStageFromTimedWait(t *testing.T) {
 	}
 }
 
-func TestPRTFreshDiscoveryExcludesAcceptedButFixedSelectionRechecksLiveState(t *testing.T) {
+func TestPRTFreshAndFixedSelectionUseTheLiveState(t *testing.T) {
 	for _, kind := range []actionKind{joinTournament, stageTournament, acceptTournament} {
 		t.Run(actionName(kind), func(t *testing.T) {
 			f, call, view := preparePRTAction(t, kind)
 			f.epoch.Status = model.EpochStatus_ClaimAccepted
 			fresh, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.chainRef(100))
-			require.ErrorIs(t, err, txsender.ErrIneligible)
-			require.Nil(t, fresh)
-			// Fixed selection is allowed to finish if the live contract still needs it.
+			require.NoError(t, err)
+			require.NotNil(t, fresh)
+			require.Equal(t, call.Key, fresh.Key)
+			// Both discovery and fixed selection use the current seal and contract predicates.
 			eligibility, err := f.d.Recheck(t.Context(), f.block, call.Key)
 			require.NoError(t, err)
 			require.Equal(t, txsender.Useful, eligibility)
@@ -311,7 +317,7 @@ func TestPRTFreshDiscoveryExcludesAcceptedButFixedSelectionRechecksLiveState(t *
 	}
 }
 
-func TestPRTHeldTerminalProjectionDoesNotCreateFreshWorkAfterReorg(t *testing.T) {
+func TestPRTHeldTerminalProjectionDoesNotVetoFreshWorkAfterReorg(t *testing.T) {
 	for _, policy := range []model.DefaultBlock{model.DefaultBlock_Latest, model.DefaultBlock_Safe, model.DefaultBlock_Finalized} {
 		t.Run(policy.String(), func(t *testing.T) {
 			f, call, view := preparePRTAction(t, acceptTournament)
@@ -326,8 +332,10 @@ func TestPRTHeldTerminalProjectionDoesNotCreateFreshWorkAfterReorg(t *testing.T)
 			f.backend.nonce = 8
 			report, err = f.d.sender.PublishNext(t.Context(), f.d)
 			require.NoError(t, err)
-			require.False(t, report.Attempted)
-			require.Nil(t, report.Current, "consumed current is not restored from an inventory")
+			require.True(t, report.Attempted)
+			require.NotNil(t, report.Current)
+			require.Equal(t, uint64(8), report.Nonce)
+			require.Equal(t, call.Key, report.Current.Action)
 			require.Equal(t, model.EpochStatus_ClaimAccepted, f.epoch.Status)
 		})
 	}
@@ -538,7 +546,7 @@ func TestRecheckRetainsFreshPriorityAndSkipsARefusedDefense(t *testing.T) {
 	}
 	require.Empty(t, f.backend.published)
 	pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{*second},
-		refused: map[actionID]struct{}{urgent.Key: {}}}
+		planningPolicy: f.d.observedFacts, refused: map[actionID]struct{}{urgent.Key: {}}}
 	report, err := f.d.sender.PublishNext(ctx, pass)
 	require.NoError(t, err)
 	require.True(t, report.Attempted)
@@ -628,7 +636,8 @@ func TestPendingDisputeRetainsPriorityUntilItsDeadline(t *testing.T) {
 
 			publish := func(block txsender.BlockRef, candidates ...plannedAction) txsender.Report[actionID] {
 				f.d.defensesScannedAt = block
-				pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: block, candidates: candidates}
+				pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: block, candidates: candidates,
+					planningPolicy: f.d.observedFacts}
 				report, err := f.d.sender.PublishNext(t.Context(), pass)
 				if (state == "inconclusive" || state == pathReadFailure) && (block.Number < held.Deadline || len(candidates) == 0) {
 					require.ErrorIs(t, err, cause)

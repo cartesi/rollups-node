@@ -81,10 +81,13 @@ func (s *EchoPrtSuite) TestEchoPrtIncompatibleDeployment() {
 	dave, err := idaveconsensus.NewIDaveConsensus(daveAddress, s.ethClient)
 	r.NoError(err)
 	originalRoot := s.waitForRecoveryFixtureCommitment(repo, prtConfig.DefaultBlock, 0)
+	// The status projection shows the submission one tick after the node stores
+	// its locator. Capture the epoch after both, so that the later comparison
+	// sees only what the incompatible window changes.
 	var first *model.Epoch
 	r.NoError(pollUntil(s.ctx, time.Second, func() (bool, error) {
 		first, err = repo.GetEpoch(s.ctx, name, 0)
-		return first != nil && first.SubmittedAtBlock != nil, err
+		return first != nil && first.SubmittedAtBlock != nil && first.Status == model.EpochStatus_ClaimSubmitted, err
 	}))
 	r.NotNil(first.Commitment)
 	own, err := repo.GetCommitment(s.ctx, name, 0, originalRoot.Address.Hex(), first.Commitment.Hex())
