@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/appstatus"
 	. "github.com/cartesi/rollups-node/internal/model"
@@ -176,6 +177,13 @@ func (r *Service) scanDaveConsensusEpochsAndInputs(
 		if source == nil {
 			continue // A confirmed registration mismatch was recorded and reported.
 		}
+		// The plan keeps a foreclosed application whose cursors cover its
+		// foreclose block only for the link check above, which handles its
+		// stored registration mismatch. Like an application with no record,
+		// it gets no other read.
+		if daveScansCoverForecloseBlock(app.application) {
+			continue
+		}
 		app.checkedInputSource = source
 		err = r.processApplicationSealedEpochs(ctx, app, observationEndBlock)
 		if err != nil {
@@ -224,6 +232,38 @@ func (r *Service) scanDaveConsensusEpochsAndInputs(
 				"consensus_address", app.application.IConsensusAddress,
 				"error", err)
 			continue
+		}
+
+		if stageErr := r.observeDaveStages(ctx, app, observationEndBlock); stageErr != nil {
+			if ctx.Err() != nil {
+				return false
+			}
+			if errors.Is(stageErr, repository.ErrEpochEvidenceConflict) {
+				err := r.setApplicationCorrupted(ctx, app.application, "Dave stage projection conflicts through block %d: %v",
+					observationEndBlock, stageErr)
+				if app.application.Status != ApplicationStatus_Corrupted {
+					success = false
+					r.Logger.Error("Cannot record Dave stage conflict", "application", app.application.Name, "error", err)
+				}
+				continue
+			}
+			// A stage locator can be retried independently of input and seal coverage.
+			const stageWarningInterval = 30 * time.Second
+			id := app.application.ID
+			if time.Since(r.stageWarnings[id]) >= stageWarningInterval {
+				if r.stageWarnings == nil {
+					r.stageWarnings = make(map[int64]time.Time)
+				}
+				r.stageWarnings[id] = time.Now()
+				message, condition := "Cannot verify Dave stage evidence", "dave_stage_evidence_incomplete"
+				if errors.Is(stageErr, repository.ErrLockTimeout) && txsender.WaitOnly(stageErr, repository.ErrLockTimeout) {
+					message, condition = "Dave stage projection waits for a database lock", "dave_stage_lock_timeout"
+				}
+				r.Logger.Warn(message, "condition", condition,
+					"application", app.application.Name, "observation_block", observationEndBlock, "error", stageErr)
+			}
+		} else {
+			delete(r.stageWarnings, app.application.ID)
 		}
 
 		delete(r.sealConflicts, app.application.ID)
@@ -487,6 +527,7 @@ func (r *Service) prepareEpochTransition(
 		seal := repository.SealedEpoch{Epoch: epoch}
 		if epoch.Index != 0 {
 			seal.Acceptance = &repository.EpochEvent{Block: block, TransactionHash: event.Raw.TxHash}
+			seal.AcceptedResult = &repository.PRTAcceptedResult{Machine: event.InitialMachineStateHash, Outputs: event.OutputsMerkleRoot}
 		}
 		if upper > lower {
 			seal.Inputs, _, err = r.fetchInputsAt(ctx, app, firstBlock, block, new(big.Int).SetUint64(lower), lower, upper, references)

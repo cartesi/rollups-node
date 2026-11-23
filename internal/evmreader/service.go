@@ -43,6 +43,8 @@ type Service struct {
 	readyMaxStaleness       time.Duration
 	sealConflicts           map[int64]sealConflictNotice
 	registrationNotices     map[int64]registrationNotice
+	stageSearchFrom         map[int64]uint64
+	stageWarnings           map[int64]time.Time
 }
 
 const EvmReaderConfigKey = "evm-reader"

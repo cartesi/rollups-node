@@ -29,6 +29,8 @@ type EvmReaderRepository interface {
 	repository.DaveInputRepository
 	RecordRegistrationMismatch(context.Context, repository.DaveInputSource, uint64, string) error
 	DeleteRegistrationMismatch(context.Context, repository.DaveInputSource) error
+	ListAcceptedPRTStageWindows(ctx context.Context, appID int64, head, fromIndex uint64) ([]repository.PRTStageWindow, error)
+	StorePRTEpochStage(ctx context.Context, appID int64, stage repository.PRTEpochStage) error
 	GetApplication(ctx context.Context, nameOrAddress string) (*Application, error)
 	UpdateApplicationForeclosure(
 		ctx context.Context,
