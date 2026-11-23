@@ -24,7 +24,7 @@ func TestOpenEpochSkipsAlreadyScannedFreshCursor(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			repo := newMockRepository()
 			inputBox := newMockInputBox()
-			r := &Service{repository: repo}
+			r := &Service{repository: repo, client: canonicalTestClient{}}
 			r.Logger = testLogger(t)
 			app := appContracts{
 				application: &model.Application{
@@ -59,7 +59,7 @@ func TestForeclosureInputDrainRunsBelowSealedCursor(t *testing.T) {
 	repo := newMockRepository()
 	inputBox := newMockInputBox()
 	dave := newMockDaveConsensus()
-	r := &Service{repository: repo}
+	r := &Service{repository: repo, client: canonicalTestClient{}}
 	r.Logger = testLogger(t)
 	app := newDaveAppContracts(inputBox, dave)
 	app.application.Status = model.ApplicationStatus_MachineHalted
@@ -82,7 +82,7 @@ func TestForeclosureInputDrainRunsBelowSealedCursor(t *testing.T) {
 		return false
 	}), foreclosure).Return(nil).Once()
 
-	require.True(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{app}, sealedCursor+10))
+	require.True(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{withDaveSourceFixture(app)}, sealedCursor+10))
 	require.Equal(t, model.ApplicationStatus_MachineHalted, app.application.Status)
 	require.Empty(t, dave.Calls, "the sealed cursor already covers foreclosure")
 	repo.AssertNotCalled(t, "UpdateEventLastCheckBlock", mock.Anything, mock.Anything, mock.Anything, mock.Anything)

@@ -228,6 +228,11 @@ type EpochRepository interface {
 	// listed. It writes only when one application row has both app.ID and
 	// app.IApplicationAddress. Otherwise it returns ErrNotFound and writes
 	// nothing.
+	// It is the writer of the IConsensus input scan. The node must never pass
+	// it a PRT (Dave) application, because it does not check the Dave input
+	// source that the EVM Reader confirmed. Only the scan plan of the EVM Reader
+	// (buildBlockScanPlan) keeps PRT applications away from it. PRT inputs and
+	// epochs use CreateDaveOpenEpochInputs and StoreDaveSealedEpochs.
 	CreateEpochsAndInputs(ctx context.Context, app *Application, epochInputMap map[*Epoch][]*Input, blockNumber uint64) error
 
 	GetEpoch(ctx context.Context, nameOrAddress string, index uint64) (*Epoch, error)
@@ -459,7 +464,13 @@ type AdvancerIdentityWriter interface {
 	StoreAdvancerEmulatorVersion(context.Context, EmulatorVersion) error
 }
 
+type DaveInputRepository interface {
+	CreateDaveOpenEpochInputs(context.Context, DaveInputSource, map[*Epoch][]*Input, uint64) error
+	StoreDaveSealedEpochs(context.Context, DaveInputSource, uint64, uint64, []SealedEpoch) error
+}
+
 type Repository interface {
+	DaveInputRepository
 	AdvancerIdentityWriter
 	DeploymentRepository
 	DeliveryRepository

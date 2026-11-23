@@ -33,13 +33,13 @@ func TestDaveCorruptionReasonIsNotLoggedAgainOnEveryScan(t *testing.T) {
 	repo.On("UpdateApplicationStatus", t.Context(), app.application.ID, model.ApplicationStatus_Corrupted, mock.Anything).
 		Return(nil).Once()
 
-	require.True(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{app}, head))
+	require.True(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{withDaveSourceFixture(app)}, head))
 	require.Equal(t, model.ApplicationStatus_Corrupted, app.application.Status)
 	require.Equal(t, 1, strings.Count(output.String(), "level=ERROR"), "the status helper logs the first corruption once")
 	require.Contains(t, output.String(), "no non open epochs found")
 	output.Reset()
 
-	require.True(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{app}, head))
+	require.True(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{withDaveSourceFixture(app)}, head))
 	require.NotContains(t, output.String(), "level=ERROR", "the same terminal reason needs no repeated Error log")
 	repo.AssertNotCalled(t, "GetEpoch", mock.Anything, mock.Anything, mock.Anything)
 	repo.AssertExpectations(t)
@@ -65,7 +65,7 @@ func TestDaveStatusWriteFailureRemainsVisibleAndRetryable(t *testing.T) {
 	require.Equal(t, model.ApplicationStatus_OK, app.application.Status)
 	output.Reset()
 
-	require.False(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{app}, head))
+	require.False(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{withDaveSourceFixture(app)}, head))
 	require.Equal(t, model.ApplicationStatus_OK, app.application.Status)
 	require.Equal(t, 2, strings.Count(output.String(), "level=ERROR"), "retain the reason and the failed-write log")
 	require.Contains(t, output.String(), "failed to update application status")
@@ -98,7 +98,7 @@ func TestDaveTerminalApplicationStillLogsObservationFailure(t *testing.T) {
 				repo.On("GetLastNonOpenEpoch", t.Context(), app1Addr.Hex()).Return(nil, readErr).Once()
 			}
 
-			require.False(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{app}, head))
+			require.False(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{withDaveSourceFixture(app)}, head))
 			require.Equal(t, 1, strings.Count(output.String(), "level=ERROR"))
 			require.Contains(t, output.String(), readErr.Error())
 			repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
@@ -116,6 +116,7 @@ func TestDaveSealWriteRejectionKeepsSavedCursor(t *testing.T) {
 		logText string
 	}{
 		{name: "lock timeout", cause: repository.ErrLockTimeout, logText: "level=WARN"},
+		{name: "source changed", cause: repository.ErrDaveInputSourceChanged, logText: "Dave input source changed"},
 		{name: "disabled", cause: repository.ErrApplicationDisabled, scanOK: true},
 		{name: "unexpected refusal", cause: repository.ErrNoUpdate, logText: "level=ERROR"},
 	} {
@@ -129,7 +130,7 @@ func checkDaveSealWriteRetry(t *testing.T, writeErr error, scanOK bool, logText 
 	t.Helper()
 	const block uint64 = 100
 	ctx := t.Context()
-	repo := newMockRepository()
+	repo := mockDaveInputRepository{newMockRepository()}
 	dave := newMockDaveConsensus()
 	inputBox := newMockInputBox()
 	var output bytes.Buffer
@@ -145,9 +146,12 @@ func checkDaveSealWriteRetry(t *testing.T, writeErr error, scanOK bool, logText 
 		Return(makeSealedEpochResult(0, 0, 0, tournament), nil).Times(4)
 	dave.On("RetrieveSealedEpochs", inputLogBlock(block)).
 		Return([]*idaveconsensus.IDaveConsensusEpochSealed{makeSealedEpochEvent(0, 0, 0, block, tournament)}, nil).Twice()
-	repo.On("StoreSealedEpochs", ctx, app.application.ID, uint64(0), block, mock.Anything).
+	source := repository.DaveInputSource{DeploymentIdentity: repository.DeploymentIdentity{
+		ApplicationID: 1, ApplicationAddress: app1Addr, ConsensusAddress: consensusAddr,
+	}, InputBox: inputBoxAddr, ScanFloor: 10}
+	repo.On("StoreDaveSealedEpochs", ctx, source, uint64(0), block, mock.Anything).
 		Return(fmt.Errorf("storing seal: %w", writeErr)).Once()
-	repo.On("StoreSealedEpochs", ctx, app.application.ID, uint64(0), block, mock.Anything).Return(nil).Once()
+	repo.On("StoreDaveSealedEpochs", ctx, source, uint64(0), block, mock.Anything).Return(nil).Once()
 	repo.On("GetLastNonOpenEpoch", ctx, app1Addr.Hex()).Return(&model.Epoch{
 		Index: 0, FirstBlock: 10, LastBlock: block, Status: model.EpochStatus_Closed,
 	}, nil).Once()
@@ -156,22 +160,22 @@ func checkDaveSealWriteRetry(t *testing.T, writeErr error, scanOK bool, logText 
 		Return(block-1, nil).Once()
 	repo.On("GetNumberOfInputs", ctx, app1Addr.Hex()).Return(uint64(0), nil).Once()
 	inputBox.On("GetNumberOfInputs", blockRange(block, block+1), app1Addr).Return(new(big.Int), nil).Once()
-	repo.On("CreateEpochsAndInputs", ctx, app1Addr.Hex(), mock.Anything, block).Return(nil).Once()
+	repo.On("CreateDaveOpenEpochInputs", ctx, source, mock.Anything, block).Return(nil).Once()
 
-	require.Equal(t, scanOK, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{app}, block))
+	require.Equal(t, scanOK, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{withDaveSourceFixture(app)}, block))
 	require.Zero(t, app.application.LastEpochCheckBlock)
 	if logText == "" {
 		require.Empty(t, output.String())
 	} else {
 		require.Contains(t, output.String(), logText)
 	}
-	if writeErr == repository.ErrLockTimeout {
+	if writeErr == repository.ErrLockTimeout || writeErr == repository.ErrDaveInputSourceChanged {
 		require.Contains(t, output.String(), "retrying from the saved cursor")
 		require.NotContains(t, output.String(), "level=ERROR")
 	}
 	repo.AssertNotCalled(t, "GetLastNonOpenEpoch", mock.Anything, mock.Anything)
 
-	require.True(t, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{app}, block))
+	require.True(t, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{withDaveSourceFixture(app)}, block))
 	require.Equal(t, block, app.application.LastEpochCheckBlock)
 	require.Equal(t, model.ApplicationStatus_OK, app.application.Status)
 	repo.AssertExpectations(t)
@@ -232,7 +236,7 @@ func TestDaveSealEvidenceConflictWhileDivergedReportsOnce(t *testing.T) {
 	repo.On("GetApplication", ctx, app.application.IApplicationAddress.Hex()).Return(app.application, nil).Twice()
 
 	for range 2 {
-		require.True(t, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{app}, block))
+		require.True(t, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{withDaveSourceFixture(app)}, block))
 		require.Zero(t, app.application.LastEpochCheckBlock)
 	}
 	require.Equal(t, 1, strings.Count(output.String(), "condition=dave_seal_evidence_conflict"))

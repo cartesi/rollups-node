@@ -930,7 +930,7 @@ func (s *ApplicationSuite) TestEventLastCheckBlock() {
 		prt := NewApplicationBuilder().WithConsensus(Consensus_PRT).Create(s.Ctx, s.T(), s.Repo)
 		err := s.Repo.UpdateEventLastCheckBlock(s.Ctx, []int64{prt.ID}, MonitoredEvent_EpochSealed, sealBlock)
 		s.Require().ErrorContains(err, "requires atomic epoch projection")
-		s.Require().NoError(s.Repo.StoreSealedEpochs(s.Ctx, prt.ID, 0, sealBlock, nil))
+		s.Require().NoError(s.Repo.StoreDaveSealedEpochs(s.Ctx, repository.NewDaveInputSource(prt), 0, sealBlock, nil))
 		block, err := s.Repo.GetEventLastCheckBlock(s.Ctx, prt.ID, MonitoredEvent_EpochSealed)
 		s.Require().NoError(err)
 		s.Equal(sealBlock, block)

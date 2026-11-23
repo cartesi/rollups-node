@@ -23,8 +23,12 @@ func buildBlockScanPlan(apps []appContracts) blockScanPlan {
 			plan.postForeclosureTargets = append(plan.postForeclosureTargets, app)
 
 			if application.IsDaveConsensus() {
+				// After both cursors reach the foreclose block, a stored
+				// registration mismatch keeps the link check: the delete of
+				// that record can fail in the pass that moves the cursors.
 				if application.LastEpochCheckBlock < application.ForecloseBlock ||
-					application.LastInputCheckBlock < application.ForecloseBlock {
+					application.LastInputCheckBlock < application.ForecloseBlock ||
+					registrationMismatchRecorded(application) {
 					plan.daveEpochTargets = append(plan.daveEpochTargets, app)
 				}
 				continue

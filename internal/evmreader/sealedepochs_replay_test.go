@@ -86,7 +86,7 @@ func TestSealedEpochTransitionValidatesCompletePageBeforeWrites(t *testing.T) {
 
 			require.ErrorIs(t, r.processApplicationSealedEpochs(t.Context(), app, block), errInconclusiveEpochView)
 			output.Reset()
-			require.False(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{app}, block))
+			require.False(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{withDaveSourceFixture(app)}, block))
 			require.Contains(t, output.String(), "level=WARN")
 			require.Contains(t, output.String(), "Sealed epoch reads disagree; retrying from the saved cursor")
 			require.NotContains(t, output.String(), "level=ERROR")
@@ -116,8 +116,8 @@ func (r *sealedEpochReplayRepository) GetEpoch(_ context.Context, _ string, inde
 	return nil, nil
 }
 
-func (r *sealedEpochReplayRepository) StoreSealedEpochs(
-	_ context.Context, _ int64, from, through uint64, seals []repository.SealedEpoch,
+func (r *sealedEpochReplayRepository) StoreDaveSealedEpochs(
+	_ context.Context, _ repository.DaveInputSource, from, through uint64, seals []repository.SealedEpoch,
 ) error {
 	if from != r.cursor {
 		return errors.New("unexpected seal cursor")
@@ -199,7 +199,7 @@ func TestSealedEpochScanReplaysCommittedPrefix(t *testing.T) {
 			dave.On("RetrieveSealedEpochs", secondPage).Return([]*idaveconsensus.IDaveConsensusEpochSealed{
 				makeSealedEpochEvent(3, 0, 0, secondBlock, tournament),
 			}, nil).Once()
-			require.Error(t, r.processApplicationSealedEpochs(t.Context(), app, head))
+			require.Error(t, r.processApplicationSealedEpochs(t.Context(), withCheckedDaveSource(app), head))
 			expectedCursor := firstBlock
 			if sameBlockFailure {
 				expectedCursor = cursor
@@ -225,7 +225,7 @@ func TestSealedEpochScanReplaysCommittedPrefix(t *testing.T) {
 			restarted := &Service{client: canonicalTestClient{}, repository: repo}
 			restarted.Logger = testLogger(t)
 			app.application.LastEpochCheckBlock = repo.cursor
-			require.NoError(t, restarted.processApplicationSealedEpochs(t.Context(), app, head))
+			require.NoError(t, restarted.processApplicationSealedEpochs(t.Context(), withCheckedDaveSource(app), head))
 			require.Equal(t, head, repo.cursor)
 			if before != nil {
 				require.Equal(t, *before, *repo.epochs[1], "retry must preserve claim and proof progress on the committed prefix")
@@ -292,7 +292,7 @@ func TestSealedEpochReplayRejectsConflictingStoredFields(t *testing.T) {
 			repo.On("UpdateApplicationStatus", t.Context(), app.application.ID, model.ApplicationStatus_Corrupted, mock.Anything).
 				Return(nil).Once()
 
-			err := reader.processApplicationSealedEpochs(t.Context(), app, block)
+			err := reader.processApplicationSealedEpochs(t.Context(), withCheckedDaveSource(app), block)
 			require.ErrorContains(t, err, "Dave seal projection conflicts")
 			require.Equal(t, before, *stored)
 			require.Zero(t, app.application.LastEpochCheckBlock)
@@ -328,7 +328,7 @@ func TestSealedEpochDisappearingTransitionRetriesWithoutProgress(t *testing.T) {
 		Return(makeSealedEpochResult(0, 0, 0, tournament), nil).Once()
 	dave.On("RetrieveSealedEpochs", page).Return([]*idaveconsensus.IDaveConsensusEpochSealed{}, nil).Once()
 
-	err := r.processApplicationSealedEpochs(t.Context(), app, block)
+	err := r.processApplicationSealedEpochs(t.Context(), withCheckedDaveSource(app), block)
 	require.ErrorIs(t, err, errInconclusiveEpochView)
 	require.ErrorContains(t, err, "incomplete or inconsistent seal events")
 	require.Empty(t, repo.Calls, "a disappearing transition cannot store epochs or advance a cursor")
@@ -344,7 +344,7 @@ func TestSealedEpochDisappearingTransitionRetriesWithoutProgress(t *testing.T) {
 	previous := &model.Epoch{Index: 0, LastBlock: 100, Status: model.EpochStatus_Closed}
 	repo.On("GetEpoch", t.Context(), app1Addr.Hex(), uint64(0)).Return(previous, nil).Once()
 	repo.On("StoreSealedEpochs", t.Context(), app.application.ID, block-1, block, mock.Anything).Return(nil).Once()
-	require.NoError(t, r.processApplicationSealedEpochs(t.Context(), app, block))
+	require.NoError(t, r.processApplicationSealedEpochs(t.Context(), withCheckedDaveSource(app), block))
 	repo.AssertExpectations(t)
 	dave.AssertExpectations(t)
 }

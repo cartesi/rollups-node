@@ -14,11 +14,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// StoreSealedEpochs publishes complete Dave seal coverage and the rows it
+// StoreDaveSealedEpochs publishes complete Dave seal coverage and the rows it
 // certifies. The input cursor covers only complete blocks before the last seal.
-func (r *PostgresRepository) StoreSealedEpochs(
-	ctx context.Context, appID int64, from, through uint64, seals []repository.SealedEpoch,
+// The application row must still have the input source that the reader
+// checked: a different source gives ErrDaveInputSourceChanged.
+func (r *PostgresRepository) StoreDaveSealedEpochs(
+	ctx context.Context, source repository.DaveInputSource, from, through uint64, seals []repository.SealedEpoch,
 ) (err error) {
+	appID := source.ApplicationID
 	defer classifyLockTimeout(&err)
 	ctx, cancel := beginDatabaseOperation(ctx)
 	defer cancel()
@@ -32,9 +35,12 @@ func (r *PostgresRepository) StoreSealedEpochs(
 	}
 	var enabled bool
 	var consensus model.Consensus
-	var cursor uint64
-	err = tx.QueryRow(ctx, `SELECT enabled,consensus_type,last_epoch_check_block
-        FROM application WHERE id=$1 FOR NO KEY UPDATE`, appID).Scan(&enabled, &consensus, &cursor)
+	var address, consensusAddress, inputBox common.Address
+	var cursor, floor uint64
+	err = tx.QueryRow(ctx, `SELECT enabled,consensus_type,iapplication_address,iconsensus_address,
+            iinputbox_address,iinputbox_block,last_epoch_check_block
+        FROM application WHERE id=$1 FOR NO KEY UPDATE`, appID).
+		Scan(&enabled, &consensus, &address, &consensusAddress, &inputBox, &floor, &cursor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return repository.ErrNotFound
 	}
@@ -46,6 +52,10 @@ func (r *PostgresRepository) StoreSealedEpochs(
 	}
 	if consensus != model.Consensus_PRT || from > cursor || (from < cursor && through > cursor) || from > through {
 		return repository.ErrNoUpdate
+	}
+	if source.ApplicationAddress != address || source.ConsensusAddress != consensusAddress ||
+		source.InputBox != inputBox || source.ScanFloor != floor {
+		return repository.ErrDaveInputSourceChanged
 	}
 	var lastSeal, lastIndex uint64
 	for i, seal := range seals {
