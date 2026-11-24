@@ -47,7 +47,6 @@ var (
 	enableInspect          bool
 	enableJsonrpc          bool
 	enableSubmission       bool
-	enableMachineHashCheck bool
 	jsonrpcAPIAddress      string
 	inspectAddress         string
 	telemetryAddress       string
@@ -116,8 +115,6 @@ func init() {
 		"Enable or disable the inspect service")
 	cli.AddFlagBoolVar(flags, &enableJsonrpc, "jsonrpc-enabled", config.FEATURE_JSONRPC_API_ENABLED,
 		"Enable or disable the jsonrpc api service")
-	cli.AddFlagBoolVar(flags, &enableMachineHashCheck, "machine-hash-check", config.FEATURE_MACHINE_HASH_CHECK_ENABLED,
-		"Enable or disable machine hash check (DO NOT USE IN PRODUCTION)")
 	cli.AddFlagBoolVar(flags, &enableSubmission, "claim-submission", config.FEATURE_CLAIM_SUBMISSION_ENABLED,
 		"Enable or disable claim submission (reader mode)")
 	cli.AddFlagStrVar(flags, &machinelogLevel, "machine-log-level", config.JSONRPC_MACHINE_LOG_LEVEL,
@@ -170,7 +167,6 @@ func run(cmd *cobra.Command, args []string) (runErr error) {
 	machineManager := manager.NewMachineManager(
 		repo,
 		advLogger,
-		cfg.FeatureMachineHashCheckEnabled,
 		cfg.AdvancerInputBatchSize,
 		manager.WithAdvancerIdentityWriter(repo.StoreAdvancerMachineIdentity),
 		manager.WithBoundaryLoader(snapshot.NewLoader(repo, cfg.SnapshotsDir, advLogger)),

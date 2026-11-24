@@ -61,7 +61,6 @@ type MachineInstanceFactory interface {
 		ctx context.Context,
 		app *model.Application,
 		logger *slog.Logger,
-		checkTemplateHash bool,
 	) (MachineInstance, error)
 }
 
@@ -69,9 +68,9 @@ type MachineInstanceFactory interface {
 type DefaultMachineInstanceFactory struct{}
 
 func (f *DefaultMachineInstanceFactory) NewFromTemplate(
-	ctx context.Context, app *model.Application, logger *slog.Logger, checkTemplateHash bool,
+	ctx context.Context, app *model.Application, logger *slog.Logger,
 ) (MachineInstance, error) {
-	return NewMachineInstance(ctx, app, logger, checkTemplateHash)
+	return NewMachineInstance(ctx, app, logger)
 }
 
 // MachineManager manages the lifecycle of machine instances for applications
@@ -81,7 +80,6 @@ type MachineManager struct {
 	pendingApplicationFailures map[int64]*pendingApplicationFailure
 	closed                     bool
 	repository                 MachineRepository
-	checkTemplateHash          bool
 	inputBatchSize             uint64
 	logger                     *slog.Logger
 	instanceFactory            MachineInstanceFactory
@@ -163,7 +161,7 @@ func (m *MachineManager) tryLoadTemplateInstance(
 	app *model.Application,
 	logger *slog.Logger,
 ) (MachineInstance, error) {
-	candidate, err := m.instanceFactory.NewFromTemplate(ctx, app, m.logger, m.checkTemplateHash)
+	candidate, err := m.instanceFactory.NewFromTemplate(ctx, app, m.logger)
 	if err != nil {
 		closeMachineCandidate(logger, candidate, "Failed to close partial template machine")
 		if ctx.Err() == context.Canceled && errutil.IsOnlyCancellation(err) {
@@ -172,16 +170,10 @@ func (m *MachineManager) tryLoadTemplateInstance(
 		}
 		if errors.Is(err, machine.ErrNotAtManualYield) || errors.Is(err, machine.ErrRejected) ||
 			errors.Is(err, machine.ErrException) || errors.Is(err, machine.ErrUnexpectedYield) {
-			if m.checkTemplateHash {
-				// The load compared the image root with the registered template
-				// hash before it read this yield: the registered template is invalid.
-				err = fmt.Errorf("template must wait at a manual RX_ACCEPTED yield. No true epoch result can be accepted. "+
-					"The guardian must foreclose before a false result is accepted: %w", err)
-			} else {
-				// Without that comparison, a wrong local image gives the same error.
-				err = fmt.Errorf("local template image must wait at a manual RX_ACCEPTED yield. "+
-					"The machine hash check is disabled, so compare this image with the registered template hash: %w", err)
-			}
+			// The load compared the image root with the registered template
+			// hash before it read this yield: the registered template is invalid.
+			err = fmt.Errorf("template must wait at a manual RX_ACCEPTED yield. No true epoch result can be accepted. "+
+				"The guardian must foreclose before a false result is accepted: %w", err)
 		}
 		logger.Error("Failed to create machine instance", "error", err)
 		return nil, err
@@ -234,7 +226,6 @@ func classifyReplayFailure(err error) (reason, logMessage string, shouldFence bo
 func NewMachineManager(
 	repo MachineRepository,
 	logger *slog.Logger,
-	checkTemplateHash bool,
 	inputBatchSize uint64,
 	opts ...Option,
 ) *MachineManager {
@@ -242,7 +233,6 @@ func NewMachineManager(
 		machines:                   map[int64]MachineInstance{},
 		pendingApplicationFailures: map[int64]*pendingApplicationFailure{},
 		repository:                 repo,
-		checkTemplateHash:          checkTemplateHash,
 		inputBatchSize:             inputBatchSize,
 		logger:                     logger,
 		instanceFactory:            &DefaultMachineInstanceFactory{},
