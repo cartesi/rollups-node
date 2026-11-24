@@ -33,7 +33,9 @@ func TestPendingDefenseCompetesWithRootJoin(t *testing.T) {
 		{name: "earlier join", heldDeadline: 151, replaces: true},
 		{name: "equal join", heldDeadline: 150},
 		{name: "later join", heldDeadline: 149, nearWarning: true},
+		{name: "disabled yields to later join", heldDeadline: 149, disabled: true, replaces: true},
 		{name: "old epoch yields to later join", heldDeadline: 149, stale: true, replaces: true},
+		{name: "fresh held read blocks replacement", heldDeadline: 149, disabled: true, reenableBeforeSend: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, join, _ := preparePRTAction(t, joinTournament)
@@ -110,6 +112,21 @@ func TestPendingDefenseCompetesWithRootJoin(t *testing.T) {
 			require.Equal(t, report.Hash.Hex(), records[0]["transaction"])
 		})
 	}
+}
+
+func TestPendingPriorityAdmitsTimedDefenseAfterLocalStop(t *testing.T) {
+	f := newDeliveryFixture(t)
+	f.app.Status = model.ApplicationStatus_Corrupted
+	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
+	f.d.defensesScannedAt = f.block
+	held := actionID{ApplicationID: f.app.ID, Application: f.app.IApplicationAddress, Kind: defendDispute}
+	f.d.diagnostics.deadlineAction, f.d.diagnostics.deadline = held, f.block.Number+2
+	later := plannedAction{Key: actionID{ApplicationID: 9, Kind: defendDispute, Move: winDisputeByTimeout},
+		Deadline: f.block.Number + 10}
+	pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{later}}
+	decision, err := pass.nextForTest(t.Context(), f.block, &txsender.Current[actionID]{Action: held})
+	require.NoError(t, err)
+	require.Equal(t, txsender.Publish(later.Key, later.Request), decision)
 }
 
 func TestPendingPriorityUsesFreshHeldDeadlineBeforeSend(t *testing.T) {
