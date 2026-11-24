@@ -86,7 +86,7 @@ func (s *delivery) disputeCalls(
 		err = errors.Join(fmt.Errorf("%w: %v", txsender.ErrInconclusive, err), headErr)
 	}()
 	if !applicationAllowsDisputeWork(app) {
-		return nil, errProtocolWait
+		return nil, errDisputeInactive
 	}
 	ctx = withLiveBlock(ctx, head.Number, head.Hash)
 	rootCtx, cancel := s.disputeReadContext(ctx)
@@ -120,7 +120,7 @@ func (s *delivery) disputeCalls(
 		return nil, errProtocolWait
 	}
 	if !applicationAllowsDisputeWork(current) {
-		return nil, errProtocolWait
+		return nil, errDisputeInactive
 	}
 	if current.Status != model.ApplicationStatus_Failed {
 		allowed, err := completion.AllowsEpochCompletion()
