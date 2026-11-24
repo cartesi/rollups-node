@@ -52,9 +52,10 @@ when the chosen outputs root equals the local root.
 
 Use the same node build in all services that share a database. Use a
 database with the schema for that build and a supported emulator library.
-Keep template hash verification enabled. Plan a node or emulator update
-for a time when no dispute is active. Keep the data for each active
-commitment and its verified opening until the obligation ends.
+The Advancer checks the loaded template root against the registered hash.
+Plan a node or emulator update for a time when no dispute is active. Keep
+the data for each active commitment and its verified opening until the
+obligation ends.
 
 The PRT service checks the Advancer's measured machine identity and the
 dispute contracts before it uses a deployment. A missing or unreadable

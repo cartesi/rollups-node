@@ -33,7 +33,7 @@ func TestManagerWaitsForCatalogBeforeLoadingNewerBoundary(t *testing.T) {
 		Return([]*model.Application{app}, uint64(1), nil).Times(4)
 	prepare := false
 	factory := &MockMachineInstanceFactory{}
-	m := NewMachineManager(r, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 2, WithInstanceFactory(factory),
+	m := NewMachineManager(r, slog.New(slog.NewTextHandler(io.Discard, nil)), 2, WithInstanceFactory(factory),
 		WithBoundaryLoader(testBoundaryLoader(func() (machine.Machine, uint64, error) {
 			require.True(t, prepare)
 			return &MockRollupsMachine{}, 2, nil
@@ -83,7 +83,7 @@ func TestManagerDistinguishesSnapshotLoadFailures(t *testing.T) {
 					Return(nil).Once()
 			}
 			factory := &MockMachineInstanceFactory{Instance: &DummyMachineInstanceMock{application: app}}
-			m := newTestMachineManager(r, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 2,
+			m := newTestMachineManager(r, slog.New(slog.NewTextHandler(io.Discard, nil)), 2,
 				WithInstanceFactory(factory), WithBoundaryLoader(testBoundaryLoader(func() (machine.Machine, uint64, error) {
 					return nil, 0, scenario.err
 				})))

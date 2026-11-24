@@ -43,7 +43,6 @@ const (
 func newTestMachineManager(
 	repo MachineRepository,
 	logger *slog.Logger,
-	checkTemplateHash bool,
 	inputBatchSize uint64,
 	opts ...Option,
 ) *MachineManager {
@@ -60,7 +59,7 @@ func newTestMachineManager(
 		return replay.Result{}, nil
 	})
 	return NewMachineManager(
-		repo, logger, checkTemplateHash, inputBatchSize, append(opts, testRun)...,
+		repo, logger, inputBatchSize, append(opts, testRun)...,
 	)
 }
 
@@ -84,7 +83,7 @@ func (s *MachineManagerSuite) TestNewMachineManager() {
 	require := s.Require()
 	repo := &MockMachineRepository{}
 	testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	manager := newTestMachineManager(repo, testLogger, false, 500)
+	manager := newTestMachineManager(repo, testLogger, 500)
 	require.NotNil(manager)
 	require.Empty(manager.machines)
 	require.Equal(repo, manager.repository)
@@ -126,7 +125,6 @@ func (s *MachineManagerSuite) TestUpdateMachinesUsesCanonicalReplayPolicy() {
 	manager := NewMachineManager(
 		repo,
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		false,
 		23,
 		WithInstanceFactory(factory),
 		withReplayRun(run),
@@ -260,7 +258,6 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		manager := newTestMachineManager(
 			repo,
 			slog.New(slog.NewTextHandler(io.Discard, nil)),
-			false,
 			10,
 			WithInstanceFactory(factory),
 		)
@@ -283,7 +280,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			Return([]*model.Application{}, uint64(0), nil).Twice()
 		restartFactory := &MockMachineInstanceFactory{}
 		restarted := newTestMachineManager(
-			restartRepo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			restartRepo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 			WithInstanceFactory(restartFactory),
 		)
 		require.NoError(restarted.UpdateMachines(context.Background(), nil))
@@ -330,7 +327,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		}
 		factory := &MockMachineInstanceFactory{Instance: instance}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(&output, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(&output, nil)), 10,
 			WithInstanceFactory(factory),
 		)
 
@@ -392,7 +389,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		}
 		factory := &MockMachineInstanceFactory{Instance: instance}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 			WithInstanceFactory(factory),
 		)
 
@@ -413,7 +410,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			Status: model.ApplicationStatus_OK,
 		}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 		)
 		manager.FenceApplicationFailure(app, replayContradictionReason(&replay.ContradictionError{
 			Application: app.Name, Field: replayMachineHashField,
@@ -444,7 +441,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			Status: model.ApplicationStatus_OK,
 		}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 		)
 		manager.FenceApplicationFailure(app, replayContradictionReason(&replay.ContradictionError{
 			Application: app.Name, Field: replayMachineHashField,
@@ -474,7 +471,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			Status: model.ApplicationStatus_OK,
 		}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 		)
 		detail := &replay.ContradictionError{
 			Application: app.Name,
@@ -515,7 +512,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			Status: model.ApplicationStatus_OK,
 		}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 		)
 		manager.FenceApplicationFailure(app, replayContradictionReason(&replay.ContradictionError{
 			Application: app.Name, Field: replayMachineHashField,
@@ -540,7 +537,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			Status: model.ApplicationStatus_OK,
 		}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 		)
 		manager.FenceApplicationFailure(app, "machine execution failed")
 		repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).
@@ -561,7 +558,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			Status: model.ApplicationStatus_OK,
 		}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 		)
 		manager.FenceApplicationFailure(oldApp, replayContradictionReason(&replay.ContradictionError{
 			Application: oldApp.Name, Field: replayMachineHashField,
@@ -603,7 +600,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			Status: model.ApplicationStatus_OK,
 		}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 		)
 		manager.FenceApplicationFailure(app, replayContradictionReason(&replay.ContradictionError{
 			Application: app.Name, Field: replayMachineHashField,
@@ -636,7 +633,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			Enabled: true, Status: model.ApplicationStatus_OK,
 		}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 			WithInstanceFactory(&MockMachineInstanceFactory{TemplateFn: func(app *model.Application) (MachineInstance, error) {
 				return &DummyMachineInstanceMock{application: app}, nil
 			}}),
@@ -667,7 +664,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 	s.Run("PendingApplicationFailureCancellationPreservesErrorChainAndStops", func() {
 		require := s.Require()
 		repo := &MockMachineRepository{}
-		manager := newTestMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10)
+		manager := newTestMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10)
 		apps := []*model.Application{
 			{ID: 101, Name: "First", IApplicationAddress: common.HexToAddress("0x101")},
 			{ID: 102, Name: "Canceled", IApplicationAddress: common.HexToAddress("0x102")},
@@ -727,7 +724,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			ID: 112, Name: "Healthy", IApplicationAddress: common.HexToAddress("0x112"),
 			Enabled: true, Status: model.ApplicationStatus_OK,
 		}
-		manager := newTestMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10)
+		manager := newTestMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10)
 		failedMachine := &DummyMachineInstanceMock{application: failed}
 		healthyMachine := &DummyMachineInstanceMock{application: healthy}
 		require.True(manager.addMachine(failed.ID, failedMachine))
@@ -777,7 +774,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			return instance, nil
 		}}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 			WithInstanceFactory(factory),
 		)
 
@@ -830,7 +827,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			return instance, nil
 		}}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 			WithInstanceFactory(factory),
 		)
 
@@ -884,7 +881,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			return instance, nil
 		}}
 		manager := newTestMachineManager(
-			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+			repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 			WithInstanceFactory(factory),
 		)
 
@@ -954,7 +951,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 				return instance, nil
 			}}
 			manager := newTestMachineManager(
-				repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+				repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 				WithInstanceFactory(factory),
 			)
 
@@ -994,7 +991,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		mockInstance := &DummyMachineInstanceMock{application: app1}
 		factory := &MockMachineInstanceFactory{Instance: mockInstance}
-		manager := newTestMachineManager(repo, testLogger, false, 500, WithInstanceFactory(factory))
+		manager := newTestMachineManager(repo, testLogger, 500, WithInstanceFactory(factory))
 
 		err := manager.UpdateMachines(context.Background(), nil)
 		require.NoError(err)
@@ -1041,7 +1038,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		mockInstance := &DummyMachineInstanceMock{application: app}
 		factory := &MockMachineInstanceFactory{Instance: mockInstance}
-		manager := newTestMachineManager(repo, testLogger, false, 500, WithInstanceFactory(factory))
+		manager := newTestMachineManager(repo, testLogger, 500, WithInstanceFactory(factory))
 
 		err := manager.UpdateMachines(context.Background(), nil)
 		require.NoError(err)
@@ -1085,7 +1082,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		mockInstance := &DummyMachineInstanceMock{application: app}
 		factory := &MockMachineInstanceFactory{Instance: mockInstance}
-		manager := newTestMachineManager(repo, testLogger, false, 500, WithInstanceFactory(factory))
+		manager := newTestMachineManager(repo, testLogger, 500, WithInstanceFactory(factory))
 
 		err := manager.UpdateMachines(context.Background(), nil)
 		require.NoError(err)
@@ -1102,7 +1099,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 
 		// Create a test logger
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		manager := newTestMachineManager(repo, testLogger, false, 500)
+		manager := newTestMachineManager(repo, testLogger, 500)
 
 		// Add mock machines
 		app1 := &model.Application{ID: 1, Name: testApplicationName}
@@ -1172,7 +1169,7 @@ func (s *MachineManagerSuite) TestTemplateFactoryResultHandling() {
 					})).Return(nil).Once()
 			}
 			manager := newTestMachineManager(
-				repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 10,
+				repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 10,
 				WithInstanceFactory(factory),
 			)
 
@@ -1197,7 +1194,7 @@ func (s *MachineManagerSuite) TestGetMachine() {
 
 	repo := &MockMachineRepository{}
 
-	manager := newTestMachineManager(repo, nil, false, 500)
+	manager := newTestMachineManager(repo, nil, 500)
 	machine := &DummyMachineInstanceMock{application: &model.Application{ID: 1}}
 
 	// Add a machine
@@ -1218,7 +1215,7 @@ func (s *MachineManagerSuite) TestHasMachine() {
 
 	repo := &MockMachineRepository{}
 
-	manager := newTestMachineManager(repo, nil, false, 500)
+	manager := newTestMachineManager(repo, nil, 500)
 	machine := &DummyMachineInstanceMock{application: &model.Application{ID: 1}}
 
 	// Add a machine
@@ -1236,7 +1233,7 @@ func (s *MachineManagerSuite) TestAddMachine() {
 
 	repo := &MockMachineRepository{}
 
-	manager := newTestMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 500)
+	manager := newTestMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 500)
 	machine1 := &DummyMachineInstanceMock{application: &model.Application{ID: 1}}
 	machine2 := &DummyMachineInstanceMock{application: &model.Application{ID: 2}}
 
@@ -1266,7 +1263,7 @@ func (s *MachineManagerSuite) TestAddMachine() {
 func (s *MachineManagerSuite) TestRemoveDisabledMachines() {
 	require := s.Require()
 
-	manager := newTestMachineManager(nil, nil, false, 500)
+	manager := newTestMachineManager(nil, nil, 500)
 
 	// Add machines
 	app1 := &model.Application{ID: 1}
@@ -1300,7 +1297,7 @@ func (s *MachineManagerSuite) TestUpdateMachinesErrors() {
 			Return(([]*model.Application)(nil), uint64(0), errors.New("db error"))
 
 		testLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		manager := newTestMachineManager(repo, testLogger, false, 500)
+		manager := newTestMachineManager(repo, testLogger, 500)
 
 		err := manager.UpdateMachines(context.Background(), nil)
 		require.Error(err)
@@ -1332,7 +1329,7 @@ func (s *MachineManagerSuite) TestUpdateMachinesErrors() {
 			mock.MatchedBy(func(reason *string) bool {
 				return reason != nil && strings.Contains(*reason, "machine creation failed")
 			})).Return(nil).Once()
-		manager := newTestMachineManager(repo, testLogger, false, 500, WithInstanceFactory(factory))
+		manager := newTestMachineManager(repo, testLogger, 500, WithInstanceFactory(factory))
 
 		err := manager.UpdateMachines(context.Background(), nil)
 		require.NoError(err)
@@ -1373,7 +1370,7 @@ func (s *MachineManagerSuite) TestUpdateMachinesErrors() {
 			ErrorToReturn:   nil,
 		}
 		realFactory := &realMachineInstanceFactory{runtimeFactory: runtimeFactory}
-		manager := NewMachineManager(repo, testLogger, false, 500, WithInstanceFactory(realFactory))
+		manager := NewMachineManager(repo, testLogger, 500, WithInstanceFactory(realFactory))
 
 		err := manager.UpdateMachines(context.Background(), nil)
 		require.NoError(err)
@@ -1392,7 +1389,7 @@ func (s *MachineManagerSuite) TestCloseAggregatesErrors() {
 	require := s.Require()
 
 	var buf bytes.Buffer
-	manager := newTestMachineManager(nil, captureLogger(&buf), false, 500)
+	manager := newTestMachineManager(nil, captureLogger(&buf), 500)
 
 	machine1 := &DummyMachineInstanceMock{application: &model.Application{ID: 1}}
 	machine2 := &DummyMachineInstanceMock{
@@ -1421,7 +1418,7 @@ func (s *MachineManagerSuite) TestApplications() {
 
 	repo := &MockMachineRepository{}
 
-	manager := newTestMachineManager(repo, nil, false, 500)
+	manager := newTestMachineManager(repo, nil, 500)
 
 	// Add machines
 	app1 := &model.Application{ID: 1, Name: testApplicationName}
@@ -1551,15 +1548,12 @@ type MockMachineInstanceFactory struct {
 	TemplateFn func(*model.Application) (MachineInstance, error)
 
 	TemplateCalls int
-
-	TemplateChecks []bool
 }
 
 func (f *MockMachineInstanceFactory) NewFromTemplate(
-	_ context.Context, app *model.Application, _ *slog.Logger, checkTemplateHash bool,
+	_ context.Context, app *model.Application, _ *slog.Logger,
 ) (MachineInstance, error) {
 	f.TemplateCalls++
-	f.TemplateChecks = append(f.TemplateChecks, checkTemplateHash)
 	if f.TemplateFn != nil {
 		return f.TemplateFn(app)
 	}
@@ -1574,7 +1568,7 @@ type realMachineInstanceFactory struct {
 }
 
 func (f *realMachineInstanceFactory) NewFromTemplate(
-	ctx context.Context, app *model.Application, logger *slog.Logger, _ bool,
+	ctx context.Context, app *model.Application, logger *slog.Logger,
 ) (MachineInstance, error) {
 	return NewMachineInstanceWithFactory(ctx, app, 0, logger, f.runtimeFactory)
 }

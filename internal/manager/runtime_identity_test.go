@@ -58,7 +58,7 @@ func TestManagerIdentityWritePrecedesExposureAndRetriesThroughLoad(t *testing.T)
 	var m *MachineManager
 	var writes, replays int
 	var logs bytes.Buffer
-	m = NewMachineManager(repo, slog.New(slog.NewTextHandler(&logs, nil)), true, 1, WithInstanceFactory(factory),
+	m = NewMachineManager(repo, slog.New(slog.NewTextHandler(&logs, nil)), 1, WithInstanceFactory(factory),
 		withReplayRun(func(
 			_ context.Context, _ repository.ReplayRepository, _ replay.Executor, opts replay.Options,
 		) (replay.Result, error) {
@@ -178,7 +178,7 @@ func TestManagerRecordsIdentityAfterReplayFromSnapshot(t *testing.T) {
 	var manager *MachineManager
 	replayed := false
 	writes := 0
-	manager = NewMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), true, 1,
+	manager = NewMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 1,
 		WithInstanceFactory(factory),
 		WithBoundaryLoader(testBoundaryLoader(func() (machine.Machine, uint64, error) {
 			return runtime, 3, nil

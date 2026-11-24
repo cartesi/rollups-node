@@ -40,44 +40,29 @@ func storeTemplateAtYield(t *testing.T, reason emulator.CmioYieldReason, mark by
 // Two local images stop at a rejected yield, and the registered template hash is
 // the root of one of them. The template load of each image decides the stored
 // reason of FAILED: only the registered template gets the guardian instruction.
-// Without the hash check, the node cannot tell the two images apart: an invalid
-// yield gives a local cause, and a different image at an accepted yield loads.
 func TestTemplateRootDecidesBoundaryGuidance(t *testing.T) {
 	registeredPath, registered := storeTemplateAtYield(t, emulator.ManualYieldReasonRejected, 1)
 	otherPath, other := storeTemplateAtYield(t, emulator.ManualYieldReasonRejected, 2)
-	acceptedPath, accepted := storeTemplateAtYield(t, emulator.ManualYieldReasonAccepted, 3)
 	require.NotEqual(t, registered, other)
-	require.NotEqual(t, registered, accepted)
 
-	const failedLoad = `level=ERROR msg="Failed to create machine instance"`
 	guardian := []string{"No true epoch result can be accepted", "guardian", "foreclose"}
 	for _, tc := range []struct {
 		name    string
 		path    string
-		check   bool
-		reason  []string // nil when the template loads
+		reason  []string
 		absent  []string
 		logLine string
 	}{
 		{
-			name: "registered template", path: registeredPath, check: true,
+			name: "registered template", path: registeredPath,
 			reason: append([]string{"template must wait at a manual RX_ACCEPTED yield", machine.ErrRejected.Error()}, guardian...),
 		},
 		{
-			name: "different image", path: otherPath, check: true,
+			name: "different image", path: otherPath,
 			reason:  []string{"machine hash mismatch: expected " + registered.Hex() + ", got " + other.Hex()},
 			absent:  append([]string{"RX_ACCEPTED", machine.ErrRejected.Error()}, guardian...),
 			logLine: `level=ERROR msg="Machine hash mismatch"`,
 		},
-		{
-			name: "unchecked image", path: registeredPath, check: false,
-			reason: []string{
-				"local template image must wait at a manual RX_ACCEPTED yield",
-				"The machine hash check is disabled", machine.ErrRejected.Error(),
-			},
-			absent: guardian,
-		},
-		{name: "unchecked different image at an accepted yield", path: acceptedPath, check: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			params := machine.DefaultConfig(tc.path).ExecutionParameters
@@ -93,26 +78,18 @@ func TestTemplateRootDecidesBoundaryGuidance(t *testing.T) {
 			repo.On("ListApplications", mock.Anything, foreclosedMachineDrainFilter(), repository.Pagination{}, false).
 				Return([]*model.Application{}, uint64(0), nil).Once()
 			var reason *string
-			if tc.reason != nil {
-				repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).
-					Run(func(args mock.Arguments) { reason = args.Get(3).(*string) }).Return(nil).Once()
-			}
+			repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).
+				Run(func(args mock.Arguments) { reason = args.Get(3).(*string) }).Return(nil).Once()
 			var output bytes.Buffer
-			manager := newTestMachineManager(repo, captureLogger(&output), tc.check, 10)
+			manager := newTestMachineManager(repo, captureLogger(&output), 10)
 			t.Cleanup(manager.Close)
 
 			require.NoError(t, manager.UpdateMachines(t.Context(), nil))
 			repo.AssertExpectations(t)
-			if tc.reason == nil {
-				require.True(t, manager.HasMachine(app.ID))
-				require.Equal(t, model.ApplicationStatus_OK, app.Status)
-				require.NotContains(t, output.String(), "level=ERROR")
-				return
-			}
 			require.False(t, manager.HasMachine(app.ID))
 			require.Equal(t, model.ApplicationStatus_Failed, app.Status)
 			require.NotNil(t, reason)
-			require.Contains(t, output.String(), failedLoad)
+			require.Contains(t, output.String(), `level=ERROR msg="Failed to create machine instance"`)
 			if tc.logLine != "" {
 				require.Contains(t, output.String(), tc.logLine)
 			}

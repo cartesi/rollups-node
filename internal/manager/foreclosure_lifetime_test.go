@@ -58,7 +58,7 @@ func newForeclosureLifetimeManager(
 		observed.created = append(observed.created, instance)
 		return instance, nil
 	}}
-	m := NewMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 1,
+	m := NewMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 1,
 		WithInstanceFactory(factory), withReplayRun(func(
 			_ context.Context, _ repository.ReplayRepository, executor replay.Executor, options replay.Options,
 		) (replay.Result, error) {

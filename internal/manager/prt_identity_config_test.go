@@ -42,7 +42,7 @@ func TestTemplateFactorySelectsPrtMachineIdentity(t *testing.T) {
 				require.Equal(t, new(machine.Hash(expectedHash)), cfg.ExpectedTemplateRoot)
 				return runtime, nil
 			}
-			factory := &DefaultMachineRuntimeFactory{CheckTemplateHash: true, loader: loader}
+			factory := &DefaultMachineRuntimeFactory{loader: loader}
 			loaded, err := factory.CreateMachineRuntime(t.Context(), app, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			require.NoError(t, err)
 			require.Same(t, runtime, loaded)

@@ -39,7 +39,7 @@ func TestSnapshotStartupCancellationLogging(t *testing.T) {
 
 				var logs bytes.Buffer
 				factory := &MockMachineInstanceFactory{}
-				m := NewMachineManager(repo, captureLogger(&logs), true, 1, WithInstanceFactory(factory),
+				m := NewMachineManager(repo, captureLogger(&logs), 1, WithInstanceFactory(factory),
 					WithBoundaryLoader(testBoundaryLoader(func() (machine.Machine, uint64, error) {
 						switch name {
 						case shutdown:
