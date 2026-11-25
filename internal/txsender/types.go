@@ -48,6 +48,10 @@ type Request struct {
 	// the value, the sender returns the signer balance limit, not the refusal.
 	// It has no effect with EstimateWithZeroFees, whose first estimate has zero fees.
 	CheckFundsAfterRefusedEstimate bool
+
+	// ReserveFeeIncrease leaves one replacement step below the ordinary fee ceiling.
+	// It also disables the price retry and applies to a neutral for this request.
+	ReserveFeeIncrease bool
 }
 
 type Eligibility uint8
