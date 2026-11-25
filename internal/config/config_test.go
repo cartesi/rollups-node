@@ -195,3 +195,37 @@ func TestEvmReaderReadyMaxStaleness(t *testing.T) {
 	_, err = GetEvmReaderReadyMaxStaleness()
 	require.Error(t, err)
 }
+
+func TestSentryEnabledIsOptInForNodeAndPRT(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	SetDefaults()
+	viper.AutomaticEnv()
+	t.Setenv(BLOCKCHAIN_HTTP_ENDPOINT, "http://127.0.0.1:8545")
+	t.Setenv(BLOCKCHAIN_ID, "31337")
+	t.Setenv(DATABASE_CONNECTION, "postgresql://user:pass@localhost:5432/rollups")
+
+	for _, tc := range []struct {
+		name, value string
+		enabled     bool
+	}{
+		{name: "default off"},
+		{name: "explicit on", value: "true", enabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(FEATURE_SENTRY_ENABLED, tc.value)
+			node, err := LoadNodeConfig()
+			require.NoError(t, err)
+			require.Equal(t, tc.enabled, node.ToPrtConfig().FeatureSentryEnabled)
+			prt, err := LoadPrtConfig()
+			require.NoError(t, err)
+			require.Equal(t, tc.enabled, prt.FeatureSentryEnabled)
+		})
+	}
+
+	t.Setenv(FEATURE_SENTRY_ENABLED, "invalid")
+	_, err := LoadNodeConfig()
+	require.ErrorContains(t, err, FEATURE_SENTRY_ENABLED)
+	_, err = LoadPrtConfig()
+	require.ErrorContains(t, err, FEATURE_SENTRY_ENABLED)
+}
