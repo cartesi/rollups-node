@@ -59,6 +59,50 @@ func TestPrtDisputeReplayIgnoresReducedAdvanceLimits(t *testing.T) {
 	})
 }
 
+// TestPrtDisputeWaitsForHeldBundleReply holds each reply of the root sample
+// bundle collection for longer than the increments of one bundle take at the
+// configured advance_inc_deadline, ceil(2^24 / advance_inc_cycles) x
+// advance_inc_deadline. A collection limit taken from the advance parameters
+// would expire. The node must wait for the reply and win.
+func TestPrtDisputeWaitsForHeldBundleReply(t *testing.T) {
+	if !isNodeSelfManaged() {
+		t.Skip("the proxy needs a test-managed node")
+	}
+	const hold = 10 * time.Second
+	const incDeadline = 500 * time.Millisecond
+	proxy := buildCollectionProxy(t)
+	proxy.configureBundleHold(t, hold)
+	startNodeWithProxy(t, proxy)
+	playReplayedPrefixDispute(t, func(p *replayedPrefixDispute) (string, string) {
+		// The increments of one bundle take increments x incDeadline. That is
+		// shorter than the hold when increments is less than hold / incDeadline.
+		const bundleCycles = uint64(1) << (model.Log2MCycleComputationHashPeriod + model.Log2StateHashesPerEntry)
+		step := p.app.ExecutionParameters.AdvanceIncCycles
+		increments := (bundleCycles + step - 1) / step
+		p.r.Less(increments, uint64(hold/incDeadline), "the hold must outlast the increments of one bundle")
+		t.Logf("one bundle: %d increments of %s; hold: %s", increments, incDeadline, hold)
+		return "advance_inc_deadline", incDeadline.String()
+	})
+	var held, finished, failed int
+	for _, e := range proxy.events(t) {
+		if e.Method != "machine.collect_mcycle_bundle" {
+			continue
+		}
+		switch e.Kind {
+		case "bundle_reply_held":
+			held++
+		case "finished":
+			finished++
+			require.GreaterOrEqual(t, time.Duration(e.Nanos), hold, "the proxy must release each reply after the hold")
+		case "failed":
+			failed++
+		}
+	}
+	t.Logf("bundle replies: %d held, %d delivered, %d abandoned by the client", held, finished, failed)
+	require.Positive(t, finished, "the node must receive at least one held bundle reply")
+	require.Zero(t, failed, "the node must not give up a held bundle reply")
+}
+
 // replayedPrefixDispute is a root dispute in epoch 1, which holds two accepted
 // inputs. The rival shares the node's leaves up to the middle leaf of the first
 // sample bundle of input 1 and claims one other state from there to the end of

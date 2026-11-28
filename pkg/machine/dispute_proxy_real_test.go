@@ -48,6 +48,8 @@ type gateEnding struct {
 // TestDisputeProxyMatchesRealEmulator checks the proxy against the real SDK
 // with the replay and witness calls that the node uses.
 func TestDisputeProxyMatchesRealEmulator(t *testing.T) {
+	// Only the private launcher marks its child.
+	t.Setenv("CARTESI_PRIVATE_REPLAY", "")
 	server := os.Getenv("CARTESI_JSONRPC_MACHINE")
 	if server == "" {
 		server = "cartesi-jsonrpc-machine"
@@ -248,6 +250,7 @@ func checkGateTrace(t *testing.T, path string, want gateTrace) {
 			Kind    string `json:"kind"`
 			PID     int    `json:"pid"`
 			Server  int    `json:"server"`
+			Arg     string `json:"arg"`
 			Method  string `json:"method"`
 			Height  *int32 `json:"height"`
 			Altered bool   `json:"altered"`
@@ -255,6 +258,7 @@ func checkGateTrace(t *testing.T, path string, want gateTrace) {
 		require.NoError(t, json.Unmarshal(scan.Bytes(), &e))
 		switch e.Kind {
 		case "proxy_started":
+			require.Equal(t, "--server-fd=3", e.Arg)
 			pids[e.PID], pids[e.Server] = true, true
 		case "upstream_started":
 			pids[e.PID], pids[e.Server] = true, true
@@ -262,6 +266,8 @@ func checkGateTrace(t *testing.T, path string, want gateTrace) {
 		case "upstream_exited":
 			exited[e.Server] = true
 		case "exec_direct":
+			// Emulator 0.23 passes FD 3 for SDK launches too.
+			require.Equal(t, "[--server-fd=3]", e.Arg)
 			pids[e.PID] = true
 			got.sdkExecutions++
 		case "finished":

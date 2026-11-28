@@ -76,6 +76,19 @@ func buildCollectionProxy(t *testing.T) collectionProxy {
 
 func (p collectionProxy) configure(t *testing.T, alterInterior, alterEnd bool) {
 	t.Helper()
+	p.write(t, map[string]any{"alter_interior": alterInterior, "alter_end": alterEnd})
+}
+
+// configureBundleHold makes the proxy hold each reply of the root sample
+// bundle collection for hold and then release it.
+func (p collectionProxy) configureBundleHold(t *testing.T, hold time.Duration) {
+	t.Helper()
+	p.write(t, map[string]any{"hold_bundle_ms": hold.Milliseconds()})
+}
+
+// write stores the proxy settings with the real emulator server and the trace file.
+func (p collectionProxy) write(t *testing.T, settings map[string]any) {
+	t.Helper()
 	server := os.Getenv("CARTESI_JSONRPC_MACHINE")
 	if server == "" {
 		server = "cartesi-jsonrpc-machine"
@@ -84,11 +97,27 @@ func (p collectionProxy) configure(t *testing.T, alterInterior, alterEnd bool) {
 	require.NoError(t, err)
 	absolute, err := filepath.Abs(resolved)
 	require.NoError(t, err)
-	raw, err := json.Marshal(map[string]any{
-		"server": absolute, "trace": p.trace, "alter_interior": alterInterior, "alter_end": alterEnd,
-	})
+	settings["server"], settings["trace"] = absolute, p.trace
+	raw, err := json.Marshal(settings)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(p.path+".json", raw, 0600))
+}
+
+// startNodeWithProxy restarts the managed node with the proxy as its machine
+// server. When the test ends, it stops that node, requires that every emulator
+// process of the proxy exited, and starts the plain node again.
+func startNodeWithProxy(t *testing.T, proxy collectionProxy) {
+	t.Helper()
+	terminateCollectionNodeAtSuiteEnd = true
+	t.Cleanup(func() {
+		if sharedNode != nil {
+			stopCollectionNode(t)
+		}
+		proxy.requireProcessesExited(t)
+		startSharedNode(t)
+	})
+	stopCollectionNode(t)
+	startSharedNodeWithEnv(t, "CARTESI_JSONRPC_MACHINE="+proxy.path)
 }
 
 func (p collectionProxy) events(t *testing.T) []collectionTraceEvent {
@@ -200,16 +229,7 @@ func newCollectionFixture(t *testing.T, deadline time.Duration, finalFault bool)
 	}
 	f.proxy = buildCollectionProxy(t)
 	f.proxy.configure(t, false, finalFault)
-	terminateCollectionNodeAtSuiteEnd = true
-	t.Cleanup(func() {
-		if sharedNode != nil {
-			stopCollectionNode(t)
-		}
-		f.proxy.requireProcessesExited(t)
-		startSharedNode(t)
-	})
-	stopCollectionNode(t)
-	startSharedNodeWithEnv(t, "CARTESI_JSONRPC_MACHINE="+f.proxy.path)
+	startNodeWithProxy(t, f.proxy)
 	f.logs.StartLogCapture()
 	f.logs.SetExpectedLogs(t, anvilBlockOutOfRangeAllowlist)
 	t.Cleanup(func() { f.logs.CheckLogs(t) })
