@@ -119,7 +119,9 @@ func (p *PrivateReplay) start(ctx context.Context, timeout time.Duration) (Backe
 	address := listener.Addr().String()
 	//nolint:gosec // The executable is the configured emulator, as in SDK spawn.
 	cmd := exec.Command(binary, "--server-fd=3")
-	cmd.Env = []string{}
+	// Both the SDK and this launcher pass descriptor 3. Mark the
+	// private child so test wrappers can distinguish the launches.
+	cmd.Env = []string{"CARTESI_PRIVATE_REPLAY=1"}
 	for _, key := range []string{"PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "TMPDIR", "CARTESI_JSONRPC_MACHINE_LOG_LEVEL"} {
 		if value, set := os.LookupEnv(key); set {
 			cmd.Env = append(cmd.Env, key+"="+value)

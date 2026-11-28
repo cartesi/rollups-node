@@ -28,6 +28,7 @@ func TestIntegrationLogScanner(t *testing.T) {
 	t.Run("PRT protection stop identity", testPrtProtectionStopLogs)
 	t.Run("PRT protection stop reporter", testPrtProtectionStopReporter)
 	t.Run("exactly one occurrence", testExactNodeLogMatch)
+	t.Run("root match snapshot race", testRootMatchSnapshotRaceLog)
 	const anvilError = "BlockOutOfRangeError: block height is 3051 but requested was 3040"
 	for _, tc := range []struct {
 		name    string
@@ -63,6 +64,52 @@ func TestIntegrationLogScanner(t *testing.T) {
 				require.Equal(t, []int{0}, unmatched)
 			} else {
 				require.Empty(t, unmatched)
+			}
+		})
+	}
+}
+
+// testRootMatchSnapshotRaceLog checks the expected line of one refused root
+// interval against a line that a CI run logged, and against the same pass when
+// the observer also joins another failure into the error value, before or after
+// the Anvil cause. Only the line with the Anvil cause alone may match.
+func testRootMatchSnapshotRaceLog(t *testing.T) {
+	const ciError = "observing PRT application prt-child-collection-5ea2cba7: " +
+		"tournament 0x745e3ea6D765feD4751aAF323D0ec287BE1CbD6b interval: " +
+		"projecting tournament 0x745e3ea6D765feD4751aAF323D0ec287BE1CbD6b events: " +
+		"reading match 0xa593d3b5e8773a1979c15a417fce9c6d6b359187970b8f9ddc98ab3b27a8adde " +
+		"snapshot: execution reverted: panic: arithmetic underflow or overflow (0x11)"
+	const other = "observing PRT application prt-child-collection-5ea2cba7: " +
+		"tournament 0x00000000000000000000000000000000000000C1 interval: connection refused"
+	expected := rootMatchSnapshotRaceLog("prt-child-collection-5ea2cba7",
+		common.HexToAddress("0x745e3ea6D765feD4751aAF323D0ec287BE1CbD6b"))
+	for _, tc := range []struct {
+		name    string
+		value   string
+		matched bool
+	}{
+		{name: "the CI line", value: ciError, matched: true},
+		// The logger writes the newline of a joined error as the two characters \n.
+		{name: "another failure before", value: other + `\n` + ciError},
+		{name: "another failure after", value: ciError + `\n` + other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().Truncate(time.Millisecond)
+			line := now.Format(nodeLogTimeFmt) +
+				` ERR Tick service=prt duration=26.435581ms reschedule=false error="` + tc.value + `"`
+			path := filepath.Join(t.TempDir(), "node.log")
+			require.NoError(t, os.WriteFile(path, []byte(line+"\n"), 0600))
+			t.Setenv("CARTESI_TEST_NODE_LOG_FILE", path)
+
+			var checker LogChecker
+			checker.SetExpectedLogs(t, expected)
+			unexpected, unmatched := scanNodeLogsBetween(t, now, now, checker.expectedLogs)
+			if tc.matched {
+				require.Empty(t, unexpected)
+				require.Empty(t, unmatched)
+			} else {
+				require.Equal(t, []string{line}, unexpected)
+				require.Equal(t, []int{0}, unmatched)
 			}
 		})
 	}
