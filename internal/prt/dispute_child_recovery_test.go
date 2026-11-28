@@ -112,47 +112,57 @@ func TestChildPlannerProvesSealedStepDuringChunkOutage(t *testing.T) {
 }
 
 func TestChildPlannerRetriesTheSameVerifiedCollection(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newChildPlannerFixture()
-		f.batch.Tournament.Snapshot.AcceptsJoins = true
-		opening, expectedProof := f.repeatedOpening(t)
-		f.replay.next = plannerReplayTree(f.end, f.end)
-		f.store.writeErr = errors.New("temporary write failure")
+	for _, failure := range []struct {
+		name  string
+		cause error
+	}{
+		{"database error", errors.New("database unavailable")},
+		{"lock timeout", repository.ErrLockTimeout},
+	} {
+		t.Run(failure.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newChildPlannerFixture()
+				f.batch.Tournament.Snapshot.AcceptsJoins = true
+				opening, expectedProof := f.repeatedOpening(t)
+				f.replay.next = plannerReplayTree(f.end, f.end)
+				f.store.writeErr = failure.cause
 
-		require.Empty(t, f.pass(t, nil), "calculate the candidate")
-		state := f.d.childCollections[f.key]
-		require.Equal(t, &opening, state.pending)
-		require.Equal(t, expectedProof, state.proof)
-		require.Zero(t, f.store.writes)
-		require.Empty(t, f.pass(t, nil), "try to store the candidate")
-		require.Equal(t, 1, f.store.writes)
-		require.NotNil(t, f.store.lastWrite)
-		firstWrite := *f.store.lastWrite
-		require.NotEmpty(t, firstWrite.Chunks)
-		require.Nil(t, f.store.saved)
-		require.Contains(t, f.logs.String(), "condition=prt_child_collection_store_failed")
-		require.Equal(t, &opening, state.pending)
-		require.Equal(t, expectedProof, state.proof)
+				require.Empty(t, f.pass(t, nil), "calculate the candidate")
+				state := f.d.childCollections[f.key]
+				require.Equal(t, &opening, state.pending)
+				require.Equal(t, expectedProof, state.proof)
+				require.Zero(t, f.store.writes)
+				require.Empty(t, f.pass(t, nil), "try to store the candidate")
+				require.Equal(t, 1, f.store.writes)
+				require.NotNil(t, f.store.lastWrite)
+				firstWrite := *f.store.lastWrite
+				require.NotEmpty(t, firstWrite.Chunks)
+				require.Nil(t, f.store.saved)
+				require.Contains(t, f.logs.String(), "condition=prt_child_collection_store_failed")
+				require.Equal(t, &opening, state.pending)
+				require.Equal(t, expectedProof, state.proof)
 
-		f.store.writeErr = nil
-		require.Empty(t, f.pass(t, nil), "wait for the retry delay")
-		require.Equal(t, 1, f.store.writes)
-		time.Sleep(time.Second)
-		require.Empty(t, f.pass(t, nil), "the retry must finish before preparing a join")
-		require.Equal(t, 2, f.store.writes)
-		require.Equal(t, &firstWrite, f.store.saved)
-		require.Nil(t, state.pending)
-		require.Equal(t, expectedProof, state.proof)
-		require.Equal(t, 1, f.replay.attempts)
+				f.store.writeErr = nil
+				require.Empty(t, f.pass(t, nil), "wait for the retry delay")
+				require.Equal(t, 1, f.store.writes)
+				time.Sleep(time.Second)
+				require.Empty(t, f.pass(t, nil), "the retry must finish before preparing a join")
+				require.Equal(t, 2, f.store.writes)
+				require.Equal(t, &firstWrite, f.store.saved)
+				require.Nil(t, state.pending)
+				require.Equal(t, expectedProof, state.proof)
+				require.Equal(t, 1, f.replay.attempts)
 
-		calls := f.pass(t, nil)
-		require.Len(t, calls, 1)
-		require.Equal(t, joinDisputeChild, calls[0].Key.Move)
-		expected, err := packDisputeMove("joinTournament",
-			f.end, hashSliceToByteSlice(expectedProof.Siblings), opening.Left, opening.Right)
-		require.NoError(t, err)
-		require.Equal(t, expected, calls[0].Data)
-	})
+				calls := f.pass(t, nil)
+				require.Len(t, calls, 1)
+				require.Equal(t, joinDisputeChild, calls[0].Key.Move)
+				expected, err := packDisputeMove("joinTournament",
+					f.end, hashSliceToByteSlice(expectedProof.Siblings), opening.Left, opening.Right)
+				require.NoError(t, err)
+				require.Equal(t, expected, calls[0].Data)
+			})
+		})
+	}
 }
 
 func TestChildPlannerReusesLiveCollectionForAnotherChildAtSamePosition(t *testing.T) {

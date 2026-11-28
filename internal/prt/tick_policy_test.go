@@ -12,6 +12,8 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
@@ -38,6 +40,7 @@ func tickFixture(t *testing.T) (*deliveryFixture, *ethClientMock) {
 	f := newDeliveryFixture(t)
 	f.d.delivery = f.d
 	f.d.defaultBlock = model.DefaultBlock_Finalized
+	f.d.pollInterval = time.Second
 	client := &ethClientMock{}
 	f.d.client = client
 	expectNumericWindowHeaders(client)
@@ -90,6 +93,261 @@ func TestPRTTickOnlyObservesAndDoesNotCreateEmptyCoverage(t *testing.T) {
 	require.Equal(t, "WARN", warnings[0]["level"])
 	client.AssertNotCalled(t, "BlockNumber", mock.Anything)
 	client.AssertExpectations(t)
+}
+
+func TestPRTSweepRetriesEvenWhenObservationFails(t *testing.T) {
+	f, _ := tickFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	observationErr := errors.New("cannot list applications for observation")
+	sweepErr := errors.New("database unavailable")
+	f.repo.boundaryError = observationErr
+	const appID int64 = 11
+	var sweeps int
+	f.repo.sweepChildChunks = func(ctx context.Context) (map[int64]int64, error) {
+		require.NoError(t, ctx.Err())
+		sweeps++
+		switch sweeps {
+		case 1:
+			return nil, sweepErr
+		case 2:
+			return map[int64]int64{appID: 1}, nil
+		default:
+			return nil, nil
+		}
+	}
+
+	_, err := f.d.Tick(t.Context())
+	require.ErrorIs(t, err, observationErr)
+	failures := prtIORRecords(t, &logs, "prt_child_chunk_sweep_failed")
+	require.Len(t, failures, 1)
+	require.Equal(t, "ERROR", failures[0]["level"])
+	require.Contains(t, failures[0]["error"], sweepErr.Error())
+	require.Equal(t, 1, sweeps, "retry must wait for the next tick")
+
+	_, err = f.d.Tick(t.Context())
+	require.ErrorIs(t, err, observationErr)
+	removed := prtIORRecords(t, &logs, "prt_child_chunks_swept")
+	require.Len(t, removed, 1)
+	require.EqualValues(t, appID, removed[0]["application_id"])
+	require.EqualValues(t, 1, removed[0]["chunks"])
+	require.Equal(t, 3, sweeps, "the successful retry continues until the repository is empty")
+}
+
+func TestPRTSweepReportsCommittedBatchBeforeDatabaseError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, _ := tickFixture(t)
+		var logs bytes.Buffer
+		f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		f.repo.apps = nil
+		var observed bool
+		f.repo.onBoundary = func() { observed = true }
+		const appID, removed int64 = 11, 17
+		dbErr := errors.New("database unavailable during the second batch")
+		var sweeps int
+		f.repo.sweepChildChunks = func(ctx context.Context) (map[int64]int64, error) {
+			require.NoError(t, ctx.Err())
+			sweeps++
+			require.LessOrEqual(t, sweeps, 2, "a database error must end the sweep for this tick")
+			if sweeps == 1 {
+				return map[int64]int64{appID: removed}, nil
+			}
+			return nil, dbErr
+		}
+
+		_, err := f.d.Tick(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 2, sweeps)
+		require.True(t, observed, "the observation must still run")
+
+		failures := prtIORRecords(t, &logs, "prt_child_chunk_sweep_failed")
+		require.Len(t, failures, 1)
+		require.Equal(t, "ERROR", failures[0]["level"])
+		require.Contains(t, failures[0]["error"], dbErr.Error())
+		require.Empty(t, prtIORRecords(t, &logs, "prt_child_chunk_sweep_budget_exhausted"))
+
+		progress := prtIORRecords(t, &logs, "prt_child_chunks_swept")
+		require.Len(t, progress, 1, "report the committed first batch after the second batch fails")
+		require.Equal(t, "INFO", progress[0]["level"])
+		require.Equal(t, float64(appID), progress[0]["application_id"])
+		require.Equal(t, float64(removed), progress[0]["chunks"])
+	})
+}
+
+func TestPRTSweepMakesProgressAcrossTickBudgets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, _ := tickFixture(t)
+		const budget, batchDuration = 5 * time.Second, 2 * time.Second
+		const firstApp, secondApp int64 = 11, 12
+		f.d.pollInterval = budget
+		var logs bytes.Buffer
+		f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		f.repo.apps = nil
+		var observed int
+		f.repo.onBoundary = func() { observed++ }
+
+		batches := []map[int64]int64{
+			{firstApp: 4, secondApp: 3},
+			{firstApp: 6},
+			{secondApp: 9},
+			{firstApp: 12},
+			{secondApp: 1},
+		}
+		var committed, calls int
+		var started time.Time
+		f.repo.sweepChildChunks = func(ctx context.Context) (map[int64]int64, error) {
+			calls++
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.Equal(t, started.Add(budget), deadline, "all batches in a tick share one deadline")
+			if committed == len(batches) {
+				return nil, nil
+			}
+			select {
+			case <-ctx.Done():
+				return nil, fmt.Errorf("cancel in-flight batch: %w", ctx.Err())
+			case <-time.After(batchDuration):
+				batch := batches[committed]
+				committed++
+				return batch, nil
+			}
+		}
+
+		for i, pass := range []struct {
+			committed int
+			calls     int
+			elapsed   time.Duration
+			removed   map[int64]int64
+		}{
+			{2, 3, budget, map[int64]int64{firstApp: 10, secondApp: 3}},
+			{4, 6, budget, map[int64]int64{firstApp: 12, secondApp: 9}},
+			{5, 8, batchDuration, map[int64]int64{secondApp: 1}},
+		} {
+			logs.Reset()
+			started = time.Now()
+			_, err := f.d.Tick(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, pass.elapsed, time.Since(started))
+			require.Equal(t, pass.committed, committed)
+			require.Equal(t, pass.calls, calls)
+			require.Equal(t, i+1, observed, "observation must continue after maintenance")
+			require.Empty(t, prtIORRecords(t, &logs, "prt_child_chunk_sweep_failed"))
+
+			removed := make(map[int64]int64)
+			for _, record := range prtIORRecords(t, &logs, "prt_child_chunks_swept") {
+				require.Equal(t, "INFO", record["level"])
+				appID, ok := record["application_id"].(float64)
+				require.True(t, ok)
+				chunks, ok := record["chunks"].(float64)
+				require.True(t, ok)
+				require.NotContains(t, removed, int64(appID), "one log per application in the tick")
+				removed[int64(appID)] = int64(chunks)
+			}
+			require.Equal(t, pass.removed, removed, "report every committed batch, including before expiration")
+		}
+	})
+}
+
+func TestPRTSweepRateLimitsBudgetWarnings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, _ := tickFixture(t)
+		var logs bytes.Buffer
+		f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		f.repo.apps = nil
+		committed := []map[int64]int64{{11: 4, 12: 3}, {11: 6}}
+		f.repo.sweepChildChunks = func(ctx context.Context) (map[int64]int64, error) {
+			if len(committed) > 0 {
+				batch := committed[0]
+				committed = committed[1:]
+				return batch, nil
+			}
+			<-ctx.Done()
+			return nil, fmt.Errorf("cancel sweep batch: %w", ctx.Err())
+		}
+		tick := func(warnings, removed int) {
+			started := time.Now()
+			_, err := f.d.Tick(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, f.d.pollInterval, time.Since(started))
+			records := prtIORRecords(t, &logs, "prt_child_chunk_sweep_budget_exhausted")
+			require.Len(t, records, warnings)
+			require.Equal(t, "WARN", records[warnings-1]["level"])
+			require.Equal(t, float64(removed), records[warnings-1]["removed_chunks"])
+			require.Empty(t, prtIORRecords(t, &logs, "prt_child_chunk_sweep_failed"))
+		}
+
+		tick(1, 13)
+		tick(1, 13) // The repeated timeout has no progress and cannot emit another warning yet.
+		time.Sleep(publicationWarningInterval - 2*f.d.pollInterval)
+		tick(2, 0)
+	})
+}
+
+func TestPRTSweepReportsDatabaseErrorAtBudgetDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, _ := tickFixture(t)
+		var logs bytes.Buffer
+		f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		f.repo.apps = nil
+		dbErr := errors.New("database failure at the sweep deadline")
+		f.repo.sweepChildChunks = func(ctx context.Context) (map[int64]int64, error) {
+			<-ctx.Done()
+			return nil, dbErr
+		}
+
+		_, err := f.d.Tick(t.Context())
+		require.NoError(t, err)
+		failures := prtIORRecords(t, &logs, "prt_child_chunk_sweep_failed")
+		require.Len(t, failures, 1)
+		require.Equal(t, "ERROR", failures[0]["level"])
+		require.Contains(t, failures[0]["error"], dbErr.Error())
+		require.Empty(t, prtIORRecords(t, &logs, "prt_child_chunk_sweep_budget_exhausted"))
+	})
+}
+
+func TestPRTSweepHandlesShutdownCancellation(t *testing.T) {
+	dbErr := errors.New("database unavailable")
+	for _, tc := range []struct {
+		name      string
+		shutdown  bool
+		sweepErr  error
+		wantError bool
+	}{
+		{"parent cancellation", true, context.Canceled, false},
+		{"dependency cancellation", false, context.Canceled, true},
+		{"database error during shutdown", true, errors.Join(context.Canceled, dbErr), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := tickFixture(t)
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			f.repo.apps = nil
+			var observed bool
+			f.repo.onBoundary = func() { observed = true }
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f.repo.sweepChildChunks = func(sweepCtx context.Context) (map[int64]int64, error) {
+				if tc.shutdown {
+					cancel()
+					require.ErrorIs(t, sweepCtx.Err(), context.Canceled)
+				}
+				return nil, fmt.Errorf("child chunk sweep: %w", tc.sweepErr)
+			}
+
+			_, err := f.d.Tick(ctx)
+			require.NoError(t, err)
+			failures := prtIORRecords(t, &logs, "prt_child_chunk_sweep_failed")
+			if tc.wantError {
+				require.Len(t, failures, 1)
+				require.Equal(t, "ERROR", failures[0]["level"])
+				require.Contains(t, failures[0]["error"], tc.sweepErr.Error())
+			} else {
+				require.Empty(t, failures)
+			}
+			require.Empty(t, prtIORRecords(t, &logs, "prt_child_chunk_sweep_budget_exhausted"))
+			require.Equal(t, !tc.shutdown, observed)
+		})
+	}
 }
 
 func TestPRTTickWithoutApplicationsDoesNotReadHead(t *testing.T) {

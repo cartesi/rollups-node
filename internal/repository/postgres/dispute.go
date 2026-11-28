@@ -14,6 +14,35 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var terminalChildEpochStatuses = []string{
+	model.EpochStatus_ClaimAccepted.String(),
+	model.EpochStatus_ClaimLost.String(),
+	model.EpochStatus_ClaimNoWinner.String(),
+}
+
+const selectChildEpochTerminal = `
+        SELECT status = ANY($3::text[]::"EpochStatus"[])
+        FROM epoch WHERE application_id=$1 AND index=$2::text::uint64`
+
+func requireLiveChildEpoch(ctx context.Context, tx pgx.Tx, key repository.ChildOpeningKey, lockEpoch bool) error {
+	query := selectChildEpochTerminal
+	if lockEpoch {
+		query += " FOR SHARE"
+	}
+	var terminal bool
+	err := tx.QueryRow(ctx, query, key.ApplicationID, unsignedText(key.EpochIndex), terminalChildEpochStatuses).Scan(&terminal)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("child epoch %d for application %d: %w", key.EpochIndex, key.ApplicationID, repository.ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("read child epoch status: %w", err)
+	}
+	if terminal {
+		return repository.ErrChildEpochTerminal
+	}
+	return nil
+}
+
 func (r *PostgresRepository) GetChildOpening(ctx context.Context, key repository.ChildOpeningKey) (*repository.ChildOpening, error) {
 	ctx, cancel := beginDatabaseOperation(ctx)
 	defer cancel()
@@ -51,17 +80,8 @@ func (r *PostgresRepository) GetChildCollection(
 	}
 	defer rollbackDeliveryTx(tx)
 
-	var status model.EpochStatus
-	err = tx.QueryRow(ctx, `SELECT status FROM epoch WHERE application_id=$1 AND index=$2::text::uint64`,
-		key.ApplicationID, unsignedText(key.EpochIndex)).Scan(&status)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, repository.ErrNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read child epoch status: %w", err)
-	}
-	if status == model.EpochStatus_ClaimAccepted || status == model.EpochStatus_ClaimLost || status == model.EpochStatus_ClaimNoWinner {
-		return nil, repository.ErrChildEpochTerminal
+	if err := requireLiveChildEpoch(ctx, tx, key, false); err != nil {
+		return nil, err
 	}
 
 	opening, err := getChildOpening(ctx, tx, key)
@@ -92,7 +112,8 @@ func (r *PostgresRepository) GetChildCollection(
 
 func (r *PostgresRepository) StoreChildCollection(
 	ctx context.Context, key repository.ChildOpeningKey, collection repository.ChildCollection,
-) error {
+) (err error) {
+	defer classifyLockTimeout(&err)
 	opening := collection.Opening
 	if !opening.Valid() {
 		return errors.New("child opening does not match its root")
@@ -120,6 +141,16 @@ func (r *PostgresRepository) StoreChildCollection(
 		return fmt.Errorf("begin child collection write: %w", err)
 	}
 	defer rollbackDeliveryTx(tx)
+	if err := setLocalLockTimeout(ctx, tx); err != nil {
+		return fmt.Errorf("set child collection lock timeout: %w", err)
+	}
+	// Take the epoch lock before the INSERT. A missing epoch or a terminal
+	// retry must return its epoch error before any write or duplicate check.
+	// This lock blocks epoch updates through commit. Do not lock application
+	// here because the epoch writers lock application first.
+	if err := requireLiveChildEpoch(ctx, tx, key, true); err != nil {
+		return err
+	}
 
 	var inserted int
 	err = tx.QueryRow(ctx, `
@@ -157,4 +188,58 @@ func (r *PostgresRepository) StoreChildCollection(
 		return fmt.Errorf("commit child collection at cycle %s: %w", cycle, err)
 	}
 	return nil
+}
+
+const sweepChildPeriodChunkLimit = 128
+
+const sweepChildPeriodChunksSQL = `
+        WITH eligible AS MATERIALIZED (
+            SELECT c.application_id,c.epoch_index,c.base_cycle,c.chunk_index
+            FROM prt_child_period_chunk c
+            JOIN epoch e ON e.application_id=c.application_id AND e.index=c.epoch_index
+            JOIN application a ON a.id=e.application_id AND a.enabled
+            WHERE e.status = ANY($1::text[]::"EpochStatus"[])
+            ORDER BY c.application_id,c.epoch_index,c.base_cycle,c.chunk_index
+            LIMIT $2
+        ), removed AS (
+            DELETE FROM prt_child_period_chunk c USING eligible e
+            WHERE (c.application_id,c.epoch_index,c.base_cycle,c.chunk_index)=
+                  (e.application_id,e.epoch_index,e.base_cycle,e.chunk_index)
+            RETURNING c.application_id
+        )
+        SELECT application_id,count(*) FROM removed GROUP BY application_id`
+
+func (r *PostgresRepository) SweepChildPeriodChunks(ctx context.Context) (map[int64]int64, error) {
+	ctx, cancel := beginDatabaseOperation(ctx)
+	defer cancel()
+	removed, err := r.sweepChildArtifactBatch(ctx, sweepChildPeriodChunksSQL, "child period chunks")
+	if err != nil {
+		return nil, err
+	}
+	counts, err := r.sweepChildArtifactBatch(ctx, sweepRootSamplesSQL, "root entry samples")
+	if err != nil {
+		return removed, err
+	}
+	for appID, count := range counts {
+		removed[appID] += count
+	}
+	return removed, nil
+}
+
+func (r *PostgresRepository) sweepChildArtifactBatch(ctx context.Context, query, artifact string) (map[int64]int64, error) {
+	// One statement commits one bounded batch against its own enabled snapshot.
+	rows, err := r.db.Query(ctx, query, terminalChildEpochStatuses, sweepChildPeriodChunkLimit)
+	if err != nil {
+		return nil, fmt.Errorf("delete terminal %s: %w", artifact, err)
+	}
+	removed := make(map[int64]int64)
+	var applicationID, count int64
+	_, err = pgx.ForEachRow(rows, []any{&applicationID, &count}, func() error {
+		removed[applicationID] = count
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("delete terminal %s: %w", artifact, err)
+	}
+	return removed, nil
 }

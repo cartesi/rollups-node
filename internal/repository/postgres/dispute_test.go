@@ -4,6 +4,7 @@
 package postgres
 
 import (
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -97,27 +98,35 @@ func TestChildCollectionStoresAndRetainsFirstResult(t *testing.T) {
 }
 
 func TestChildCollectionRollsBackHeaderAndChunksOnWriteFailure(t *testing.T) {
-	r, _, _, key := childCollectionFixture(t)
-	ctx := t.Context()
-	_, err := r.db.Exec(ctx, "ALTER TABLE prt_child_period_chunk ADD CONSTRAINT reject_second_test_chunk CHECK (chunk_index <> 1)")
-	require.NoError(t, err)
-	want := newChildCollection(repotest.UniqueHash(), repotest.UniqueHash())
-	err = r.StoreChildCollection(ctx, key, want)
-	requireDisputeSchemaError(t, err, "23514", "reject_second_test_chunk")
+	for _, fault := range []struct {
+		name  string
+		index int
+	}{{"middle chunk", 1}, {"last chunk", 2}} {
+		t.Run(fault.name, func(t *testing.T) {
+			r, _, _, key := childCollectionFixture(t)
+			ctx := t.Context()
+			_, err := r.db.Exec(ctx, fmt.Sprintf(`ALTER TABLE prt_child_period_chunk
+				ADD CONSTRAINT reject_test_chunk CHECK (chunk_index <> %d)`, fault.index))
+			require.NoError(t, err)
+			want := newChildCollection(repotest.UniqueHash(), repotest.UniqueHash())
+			last := want.Chunks[1]
+			last.Index = 2
+			want.Chunks = append(want.Chunks, last)
+			err = r.StoreChildCollection(ctx, key, want)
+			requireDisputeSchemaError(t, err, "23514", "reject_test_chunk")
 
-	opening, err := r.GetChildOpening(ctx, key)
-	require.NoError(t, err)
-	require.Nil(t, opening)
-	var chunks int
-	require.NoError(t, r.db.QueryRow(ctx, "SELECT count(*) FROM prt_child_period_chunk WHERE application_id=$1",
-		key.ApplicationID).Scan(&chunks))
-	require.Zero(t, chunks)
-	_, err = r.db.Exec(ctx, "ALTER TABLE prt_child_period_chunk DROP CONSTRAINT reject_second_test_chunk")
-	require.NoError(t, err)
-	require.NoError(t, r.StoreChildCollection(ctx, key, want))
-	got, err := r.GetChildCollection(ctx, key)
-	require.NoError(t, err)
-	require.Equal(t, &want, got)
+			opening, err := r.GetChildOpening(ctx, key)
+			require.NoError(t, err)
+			require.Nil(t, opening)
+			require.Zero(t, childChunkCount(ctx, t, r, key))
+			_, err = r.db.Exec(ctx, "ALTER TABLE prt_child_period_chunk DROP CONSTRAINT reject_test_chunk")
+			require.NoError(t, err)
+			require.NoError(t, r.StoreChildCollection(ctx, key, want))
+			got, err := r.GetChildCollection(ctx, key)
+			require.NoError(t, err)
+			require.Equal(t, &want, got)
+		})
+	}
 }
 
 func TestChildCollectionTerminalEpochKeepsOpeningReadable(t *testing.T) {

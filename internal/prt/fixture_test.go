@@ -36,6 +36,7 @@ type prtRepositoryMock struct {
 	measuredIdentity     []byte
 	deploymentWrite      func(context.Context, repository.DisputeDeploymentVerification) error
 	deploymentCompletion func(context.Context, repository.DeploymentIdentity, uint64) (*repository.DeploymentCompletionState, error)
+	sweepChildChunks     func(context.Context) (map[int64]int64, error)
 }
 
 func (m *prtRepositoryMock) GetMatch(ctx context.Context, app string, epoch uint64, tournament, id string) (*model.Match, error) {
@@ -114,6 +115,13 @@ func (m *prtRepositoryMock) StoreTournamentInterval(ctx context.Context, id int6
 }
 
 var _ prtRepository = (*prtRepositoryMock)(nil)
+
+func (m *prtRepositoryMock) SweepChildPeriodChunks(ctx context.Context) (map[int64]int64, error) {
+	if m.sweepChildChunks != nil {
+		return m.sweepChildChunks(ctx)
+	}
+	return nil, nil
+}
 
 func (m *prtRepositoryMock) ListApplications(
 	ctx context.Context,

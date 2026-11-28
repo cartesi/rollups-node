@@ -41,6 +41,7 @@ type Service struct {
 	rootSeals               map[int64]rootSeal                                 // Owned by the observer.
 	deployments             deploymentCache
 	observationHardWarnedAt time.Time
+	childSweepWarnedAt      time.Time // Owned by the observer.
 	service.TickServiceTemplate
 	delivery            *delivery
 	pollInterval        time.Duration
@@ -236,6 +237,11 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 	if s.delivery == nil {
 		return false, errors.New("PRT delivery is not initialized")
 	}
+	s.sweepChildPeriodChunks(ctx)
+	// Shutdown can start while maintenance is in progress.
+	if ctx.Err() == context.Canceled {
+		return false, nil
+	}
 	err := s.observe(ctx)
 	if txsender.ShutdownOnly(ctx, err, repository.ErrTournamentIntervalStale, txsender.ErrLimit, repository.ErrLockTimeout) {
 		return false, nil
@@ -256,6 +262,55 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+// A poll interval bounds the time maintenance can delay observation. Report
+// a sweep failure here so the same tick can still observe the chain.
+func (s *Service) sweepChildPeriodChunks(ctx context.Context) {
+	sweepCtx, cancel := context.WithTimeout(ctx, s.pollInterval)
+	defer cancel()
+	removed := make(map[int64]int64)
+	var sweepErr error
+	for {
+		if sweepErr = sweepCtx.Err(); sweepErr != nil {
+			break
+		}
+		batch, err := s.repository.SweepChildPeriodChunks(sweepCtx)
+		if err != nil || len(batch) == 0 {
+			sweepErr = err
+			break
+		}
+		// Each statement commits separately. Keep its progress if a later batch fails.
+		for appID, count := range batch {
+			removed[appID] += count
+		}
+	}
+	// The default pgx DeadlineContextWatcherHandler sets a socket deadline.
+	// For a read that the deadline interrupts, pgx wraps the context error so errors.Is can match it.
+	// Warn only when the sweep's own budget expires. With a polling interval above two minutes, the
+	// repository's operation limit can expire first. An expired parent deadline or a shutdown that
+	// starts after the sweep deadline keeps the error classification.
+	budgetExhausted := errors.Is(sweepErr, context.DeadlineExceeded) &&
+		errors.Is(sweepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	var removedChunks int64
+	for appID, count := range removed {
+		removedChunks += count
+		s.Logger.Info("PRT swept terminal child period chunks", "condition", "prt_child_chunks_swept",
+			"application_id", appID, "chunks", count)
+	}
+	switch {
+	case sweepErr == nil:
+		return
+	case budgetExhausted:
+		if warningDue(s.childSweepWarnedAt) {
+			s.childSweepWarnedAt = time.Now()
+			s.Logger.Warn("PRT child chunk sweep will continue at the next tick",
+				"condition", "prt_child_chunk_sweep_budget_exhausted", "budget", s.pollInterval, "removed_chunks", removedChunks)
+		}
+	default:
+		s.logErrorUnlessShutdown(ctx, "PRT could not sweep terminal child period chunks",
+			sweepErr, "condition", "prt_child_chunk_sweep_failed")
+	}
 }
 
 // serveLoops waits for both workers before returning from service shutdown.

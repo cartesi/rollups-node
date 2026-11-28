@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -34,6 +35,7 @@ func TestPRTObserverShutdownKeepsJoinedRealFailuresVisible(t *testing.T) {
 	failure := errors.New("database unavailable")
 	for _, mixed := range []bool{false, true} {
 		s, repo := newPRTServiceMock()
+		s.pollInterval = time.Second
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		causes := []error{repository.ErrTournamentIntervalStale, txsender.ErrInconclusive, context.Canceled}
@@ -58,6 +60,7 @@ func TestPRTObserverTickRetriesLockTimeoutsWithoutHidingOtherFailures(t *testing
 	rpcFailure := errors.New("RPC connection failed")
 	for _, mixed := range []bool{false, true} {
 		s, repo := newPRTServiceMock()
+		s.pollInterval = time.Second
 		var output bytes.Buffer
 		s.Logger = slog.New(slog.NewTextHandler(&output, nil))
 		causes := []error{lockWait, txsender.ErrInconclusive}

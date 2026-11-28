@@ -492,6 +492,9 @@ type Repository interface {
 	AdvancerIdentityWriter
 	DeploymentRepository
 	DisputeComputationRepository
+	// SweepChildPeriodChunks commits one bounded batch of terminal chunks for enabled applications.
+	// An empty result means no rows were removed. Counts are keyed by application ID.
+	SweepChildPeriodChunks(ctx context.Context) (map[int64]int64, error)
 	DeliveryRepository
 	ReplayRepository
 	SnapshotRepository

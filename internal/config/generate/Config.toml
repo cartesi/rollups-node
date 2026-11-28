@@ -147,7 +147,7 @@ used-by = ["claimer", "node"]
 default = "3"
 go-type = "Duration"
 description = """
-Seconds between PRT passes. A refused candidate comes back at the next pass, which a finished dispute preparation can start earlier. The interval also sets the cadence for replay retries and receipt polling."""
+Seconds between PRT passes. A refused candidate comes back at the next pass, which a finished dispute preparation can start earlier. The interval also limits the child chunk cleanup and sets the cadence for replay retries and receipt polling."""
 used-by = ["prt", "node"]
 
 [rollups.CARTESI_PRT_DISPUTE_READ_TIMEOUT]
