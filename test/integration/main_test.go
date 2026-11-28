@@ -146,7 +146,14 @@ func TestMain(m *testing.M) {
 			}
 		}
 		fmt.Fprintln(os.Stderr, "Stopping node...")
-		sharedNode.stop(nil)
+		if terminateCollectionNodeAtSuiteEnd {
+			if err := terminateCollectionNode(sharedNode); err != nil {
+				fmt.Fprintf(os.Stderr, "stop node: %v\n", err)
+				code = 1
+			}
+		} else {
+			sharedNode.stop(nil)
+		}
 	}
 
 	os.Exit(code)
