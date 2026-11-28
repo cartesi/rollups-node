@@ -13,6 +13,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/pkg/emulator"
 	"github.com/cartesi/rollups-node/pkg/machine"
 	"github.com/ethereum/go-ethereum/common"
@@ -33,12 +34,7 @@ func newDisputeHashRuns(runs []machine.DisputePeriodRun, want uint64) (disputeHa
 			return nil, fmt.Errorf("dispute hash run exceeds the expected span of %d", want)
 		}
 		pos += run.Count
-		hash := common.Hash(run.Root)
-		if last := len(result) - 1; last >= 0 && result[last].hash == hash {
-			result[last].end = pos
-		} else {
-			result = append(result, disputeHashRun{hash: hash, end: pos})
-		}
+		result = result.appendRoot(common.Hash(run.Root), pos)
 	}
 	if pos != want {
 		return nil, fmt.Errorf("dispute hashes cover %d positions, expected %d", pos, want)
@@ -76,6 +72,7 @@ const disputePeriodHeight = model.Log2MaxUarchCyclesPerMCycle
 const disputePeriodsPerChild = 1 << (childDisputeHeight - disputePeriodHeight)
 
 type childDisputeTree struct {
+	runtime    repository.ChildRuntimeEvidence
 	periods    disputeHashRuns
 	open       func(context.Context, uint64) (disputeHashRuns, error)
 	cached     disputeHashRuns
@@ -143,21 +140,33 @@ func (t *childDisputeTree) proof(ctx context.Context, position uint64) (*merkle.
 func (r *disputeReplay) buildChildTree(
 	ctx context.Context, app *model.Application, epoch *model.Epoch, child *model.Tournament, expectedEnd common.Hash,
 ) (*childDisputeTree, error) {
+	position, err := childDisputePosition(child)
+	if err != nil {
+		return nil, err
+	}
+	runs, evidence, err := r.collectChildSpan(ctx, app, epoch, child, position, expectedEnd)
+	if err != nil {
+		return nil, err
+	}
+	tree := r.restoreChildTree(app, epoch, position, runs)
+	tree.runtime = evidence
+	return tree, nil
+}
+
+func childDisputePosition(child *model.Tournament) (disputePosition, error) {
 	baseCycle := child.BaseCycle.ToBig()
 	misaligned := baseCycle.Sign() != 0 && baseCycle.TrailingZeroBits() < uint(childDisputeHeight)
 	if child.Level != 1 || child.Kind != model.TournamentKindLeaf || child.Height != childDisputeHeight || child.Log2Step != 0 ||
 		baseCycle.BitLen() > int(deploymentRulerBits) || misaligned {
-		return nil, fmt.Errorf("unsupported child tournament coordinates")
+		return disputePosition{}, fmt.Errorf("unsupported child tournament coordinates")
 	}
-	position, err := decodeDisputeCycle(child.BaseCycle.ToBig())
-	if err != nil {
-		return nil, err
-	}
-	runs, err := r.collectChildSpan(ctx, app, epoch, child, position, expectedEnd)
-	if err != nil {
-		return nil, err
-	}
-	tree := &childDisputeTree{periods: runs, open: func(ctx context.Context, period uint64) (disputeHashRuns, error) {
+	return decodeDisputeCycle(baseCycle)
+}
+
+func (r *disputeReplay) restoreChildTree(
+	app *model.Application, epoch *model.Epoch, position disputePosition, runs disputeHashRuns,
+) *childDisputeTree {
+	return &childDisputeTree{periods: runs, open: func(ctx context.Context, period uint64) (disputeHashRuns, error) {
 		point := position
 		point.mcycle += period
 		runtime, _, tail, err := r.openChildSpanPosition(ctx, app, epoch, point)
@@ -170,64 +179,65 @@ func (r *disputeReplay) buildChildTree(
 		}
 		return newDisputeHashRuns(raw, 1<<disputePeriodHeight)
 	}}
-	return tree, nil
 }
 
-func (r *disputeReplay) checkChildInterior(
-	ctx context.Context, app *model.Application, epoch *model.Epoch, child *model.Tournament, tree *childDisputeTree,
-) error {
-	position, err := decodeDisputeCycle(child.BaseCycle.ToBig())
-	if err != nil {
-		return err
-	}
-	// Compare the middle native boundary against a separate native replay.
-	// The opening also checks the microarchitecture period's complete root.
-	const middle = disputePeriodsPerChild / 2
-	expectedMiddle, err := tree.subtree(ctx, (middle<<disputePeriodHeight)-1, 0)
-	if err != nil {
-		return err
-	}
-	checkpoint := position
-	checkpoint.mcycle += middle
-	runtime, _, _, err := r.openChildSpanPosition(ctx, app, epoch, checkpoint)
-	if err != nil {
-		return err
-	}
-	_, checkErr := verifyReplayRoot(ctx, runtime, checkpoint.mcycle, expectedMiddle)
-	if err := errors.Join(checkErr, runtime.Close()); err != nil {
-		return fmt.Errorf("child interior boundary is inconsistent: %w", err)
-	}
-	return nil
+var errChildCollectionRPCTimeout = errors.New("child collection RPC deadline exceeded")
+
+type childChainCheckError struct {
+	phase            string
+	expected, actual common.Hash
+	runtime          repository.ChildRuntimeEvidence
+}
+
+func (e *childChainCheckError) Error() string {
+	return fmt.Sprintf("child %s is %s, expected %s", e.phase, e.actual, e.expected)
 }
 
 func (r *disputeReplay) collectChildSpan(
 	ctx context.Context, app *model.Application, epoch *model.Epoch, child *model.Tournament,
 	position disputePosition, expectedEnd common.Hash,
-) (_ disputeHashRuns, err error) {
+) (_ disputeHashRuns, evidence repository.ChildRuntimeEvidence, err error) {
 	runtime, before, tail, err := r.openChildSpanPosition(ctx, app, epoch, position)
 	if err != nil {
-		return nil, err
+		return nil, evidence, err
 	}
 	defer func() { err = errors.Join(err, runtime.Close()) }()
+	evidence.ServerSHA256 = machine.ReplayExecutableSHA256(runtime)
+	// Preserve partial identity evidence even if the complete identity is unavailable.
+	identity, _ := machine.LoadedIdentity(runtime)
+	if identity.PristineHash != (common.Hash{}) {
+		evidence.PristineHash = &identity.PristineHash
+	}
+	if identity.Version != 0 {
+		evidence.LibraryVersion = new(uint64(identity.Version))
+	}
+	initial := before
 	if position.mcycle != 0 {
-		if _, err := verifyReplayRoot(ctx, runtime, position.mcycle, child.InitialHash); err != nil {
-			return nil, fmt.Errorf("child start is inconsistent: %w", err)
+		root, err := runtime.Hash(ctx)
+		if err != nil {
+			return nil, evidence, fmt.Errorf("read child start at cycle %d: %w", position.mcycle, err)
 		}
-	} else if before != child.InitialHash {
-		return nil, fmt.Errorf("child start %s differs from replay boundary %s", child.InitialHash, before)
+		initial = common.Hash(root)
+	}
+	if initial != child.InitialHash {
+		return nil, evidence, &childChainCheckError{"initial", child.InitialHash, initial, evidence}
 	}
 	started := time.Now()
 	raw, end, err := machine.CollectDisputePeriodRoots(ctx, runtime, disputePeriodsPerChild, int32(disputePeriodHeight),
 		machine.Hash(before), tail)
 	r.logger.Info("Dispute preparation", "phase", "disputed_input", "elapsed", time.Since(started),
 		"application", app.IApplicationAddress, "epoch", epoch.Index, "tournament", child.Address, "error", err)
+	if errors.Is(err, machine.ErrDeadlineExceeded) {
+		return nil, evidence, fmt.Errorf("%w: %w", errChildCollectionRPCTimeout, err)
+	}
 	if err != nil {
-		return nil, err
+		return nil, evidence, err
 	}
 	if common.Hash(end) != expectedEnd {
-		return nil, fmt.Errorf("child ends at %x, expected %s", end, expectedEnd)
+		return nil, evidence, &childChainCheckError{"final", expectedEnd, common.Hash(end), evidence}
 	}
-	return newDisputeHashRuns(raw, disputePeriodsPerChild)
+	runs, err := newDisputeHashRuns(raw, disputePeriodsPerChild)
+	return runs, evidence, err
 }
 
 // Start from a checked boundary so a localized rejected replay can reopen it

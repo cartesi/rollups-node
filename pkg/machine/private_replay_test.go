@@ -5,16 +5,19 @@ package machine
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/cartesi/rollups-node/pkg/emulator"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
 
@@ -110,6 +113,18 @@ func TestPrivateReplayCancellationReapsBusyServer(t *testing.T) {
 			require.True(t, loaded.dispute)
 			require.False(t, loaded.hashDebt, "a loaded machine is a clean boundary")
 			require.Equal(t, noTimeLimit, loaded.params.AdvanceIncDeadline)
+			binary := os.Getenv("CARTESI_JSONRPC_MACHINE")
+			if binary == "" {
+				binary = "cartesi-jsonrpc-machine"
+			}
+			executablePath, err := exec.LookPath(binary)
+			require.NoError(t, err)
+			//nolint:gosec // The resolved emulator binary is the input to this test.
+			executable, err := os.ReadFile(executablePath)
+			require.NoError(t, err)
+			wantDigest := common.Hash(sha256.Sum256(executable))
+			require.Equal(t, &wantDigest, ReplayExecutableSHA256(old))
+
 			child := owner.child
 			_, err = owner.Load(t.Context(), log, &cfg)
 			require.ErrorIs(t, err, ErrOrphanServer)

@@ -407,7 +407,7 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 	}
 	f.d.repository = observed
 	f.d.childOpenings = observed
-	observed.openings = make(map[repository.ChildOpeningKey]repository.ChildOpening)
+	observed.collections = make(map[repository.ChildOpeningKey]repository.ChildCollection)
 	var logs bytes.Buffer
 	defer func() {
 		if t.Failed() {
@@ -517,16 +517,18 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 		f.d.client = policy
 		f.d.defaultBlock = model.DefaultBlock_Finalized
 		f.d.observedFacts = txsender.BlockRef{}
+		baseCycle, err := model.Uint256FromBig(iter.Event.Descriptor.BaseCycle)
+		require.NoError(t, err)
+		key := repository.ChildOpeningKey{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, BaseCycle: baseCycle}
 		before := len(backend.publications)
 		anvilDisputeUntil(ctx, t, f.d, func() bool {
 			require.Len(t, backend.publications, before, "latest alone must not authorize a child join")
-			for key, work := range f.d.disputeWorker.ready {
-				if key.tournament == childAddress && work.data.tree != nil {
-					childTree = work.data.tree
-					return true
-				}
+			state := f.d.childCollections[key]
+			if state == nil || state.opening == nil {
+				return false
 			}
-			return false
+			childTree = state.tree
+			return childTree != nil
 		})
 		// The fresh action head and the policy view are different hashes.
 		policy.number = iter.Event.Raw.BlockNumber
@@ -628,12 +630,13 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 		anvilDriveDispute(ctx, t, client, f.d, child, childAddress, peer, childPair, wrong, agreeState, false, duringSeal)
 	}
 	if wrongSnapshotRestart {
-		key, opening := storeAnvilLeafOpening(ctx, t, observed, processRepo, childAddress, childPair.CommitmentOne)
-		requireAnvilRestartRejectsForeignSnapshot(ctx, t, chain, processRepo, processDSN, snapshotPath, f.app, key, opening, childPair)
+		key, opening := storeAnvilLeafOpening(ctx, t, observed, processRepo, childPair.CommitmentOne)
+		requireAnvilRestartRejectsForeignSnapshot(ctx, t, chain, processRepo, processDSN, snapshotPath,
+			f.app, childAddress, key, opening, childPair)
 		return anvilSealedLeaf{}
 	}
 	if paired {
-		_, opening := storeAnvilLeafOpening(ctx, t, observed, processRepo, childAddress, childPair.CommitmentOne)
+		_, opening := storeAnvilLeafOpening(ctx, t, observed, processRepo, childPair.CommitmentOne)
 		return readAnvilSealedLeaf(ctx, t, client, f.app.ID, childAddress, childPair, opening)
 	}
 	abi, err := itournament.ITournamentMetaData.GetAbi()
@@ -812,11 +815,10 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 
 type anvilDisputeRepository struct {
 	*deliveryRepoFake
-	health    *anvilDisputeHealth
-	batches   map[common.Address]*repository.TournamentEventBatch
-	openingMu sync.Mutex
-	openings  map[repository.ChildOpeningKey]repository.ChildOpening
-	conflicts map[repository.ChildOpeningKey]bool
+	health      *anvilDisputeHealth
+	batches     map[common.Address]*repository.TournamentEventBatch
+	openingMu   sync.Mutex
+	collections map[repository.ChildOpeningKey]repository.ChildCollection
 }
 
 // Only the tested application's health comes from PostgreSQL. The fixture
@@ -888,32 +890,38 @@ func (r *anvilDisputeRepository) GetDeploymentCompletionState(
 	return view, err
 }
 
-func (r *anvilDisputeRepository) GetChildOpening(_ context.Context, key repository.ChildOpeningKey) (*repository.ChildOpening, error) {
+func (r *anvilDisputeRepository) GetChildOpening(ctx context.Context, key repository.ChildOpeningKey) (*repository.ChildOpening, error) {
+	collection, err := r.GetChildCollection(ctx, key)
+	if err != nil || collection == nil {
+		return nil, err
+	}
+	return &collection.Opening, nil
+}
+
+func (r *anvilDisputeRepository) GetChildCollection(
+	_ context.Context, key repository.ChildOpeningKey,
+) (*repository.ChildCollection, error) {
 	r.openingMu.Lock()
 	defer r.openingMu.Unlock()
-	opening, ok := r.openings[key]
+	collection, ok := r.collections[key]
 	if !ok {
 		return nil, nil
 	}
-	if r.conflicts[key] {
-		return &opening, repository.ErrChildOpeningConflict
-	}
-	return &opening, nil
+	return &collection, nil
 }
 
-func (r *anvilDisputeRepository) StoreChildOpening(
-	_ context.Context, key repository.ChildOpeningKey, opening repository.ChildOpening,
+func (r *anvilDisputeRepository) StoreChildCollection(
+	_ context.Context, key repository.ChildOpeningKey, value repository.ChildCollection,
 ) error {
 	r.openingMu.Lock()
 	defer r.openingMu.Unlock()
-	if known, ok := r.openings[key]; ok && (known != opening || r.conflicts[key]) {
-		if r.conflicts == nil {
-			r.conflicts = make(map[repository.ChildOpeningKey]bool)
+	if known, ok := r.collections[key]; ok {
+		if !sameChildOpening(known.Opening, value.Opening) {
+			return repository.ErrChildOpeningConflict
 		}
-		r.conflicts[key] = true
-		return repository.ErrChildOpeningConflict
+		return nil
 	}
-	r.openings[key] = opening
+	r.collections[key] = value
 	return nil
 }
 
@@ -1502,9 +1510,9 @@ func anvilResumeLeafTimeout(
 	observed.openingMu.Lock()
 	var opening repository.ChildOpening
 	var openingKey repository.ChildOpeningKey
-	for key, value := range observed.openings {
-		if key.Tournament == child && value.Root == pair.CommitmentOne {
-			openingKey, opening = key, value
+	for key, value := range observed.collections {
+		if value.Opening.Root == pair.CommitmentOne {
+			openingKey, opening = key, value.Opening
 		}
 	}
 	observed.openingMu.Unlock()
@@ -1523,10 +1531,10 @@ func anvilResumeLeafTimeout(
 	require.Equal(t, nonce, pending.Nonce())
 
 	require.NoError(t, d.disputeWorker.stop())
-	other := opening
-	other.Left = crypto.Keccak256Hash(opening.Left[:])
-	other.Root = crypto.Keccak256Hash(other.Left[:], other.Right[:])
-	require.ErrorIs(t, observed.StoreChildOpening(ctx, openingKey, other), repository.ErrChildOpeningConflict)
+	observed.openingMu.Lock()
+	observed.collections[openingKey] = repository.ChildCollection{Opening: opening}
+	observed.openingMu.Unlock()
+	d.childCollections = nil
 	d.disputeWorker = &disputeWorker{logger: log, ready: make(map[disputeWorkKey]preparedDisputeWork), orphaned: true}
 	d.disputeReservations = nil
 	d.deliverySweeps = make(map[actionKind]*applicationSweep)
@@ -1568,7 +1576,9 @@ func anvilResumeLeafTimeout(
 	require.Equal(t, model.MatchPhaseUninitialized, match.Phase)
 	require.GreaterOrEqual(t, receipt.BlockNumber.Uint64(), peer.ClockDeadline)
 	require.Less(t, receipt.BlockNumber.Uint64(), ours.ClockDeadline)
-	require.Empty(t, d.disputeWorker.ready, "the restarted publisher has no reconstructed child tree")
+	if state := d.childCollections[openingKey]; state != nil {
+		require.Nil(t, state.tree, "the restarted publisher has no reconstructed child tree")
+	}
 	// The rest of the test continues with the same restarted sender.
 	d.disputeWorker.orphaned = false
 }

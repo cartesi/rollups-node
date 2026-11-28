@@ -10,8 +10,11 @@ A reader reports the same observed progress without starting a defense.
 Use `cartesi_getEpoch` to get the root tournament address and the local
 commitment. Check the commitment with `cartesi_getCommitment`. A different
 commitment can have the same final machine state. The node can defend an
-exact local commitment that any account joined. A join alone gives no reason
-for the guardian to foreclose.
+exact local commitment that any account joined. If its signer already joined
+the child with a different root, the node refuses a new opening for that child,
+even when another account joined the local root. A valid stored opening still
+allows defense of the local root. A join alone gives no reason for the guardian
+to foreclose.
 
 | Log condition | Evidence and action |
 | --- | --- |
@@ -23,7 +26,6 @@ for the guardian to foreclose.
 | `prt_replay_failed` | The private preparation failed. Read the error and the remaining time before the deadline. The planner can retry. |
 | `prt_replay_slot_blocked` | PRT waits for confirmation that the previous emulator exited. Check the machine process and the affected deadline. |
 | `prt_replay_queued` | Another preparation uses the replay slot. Check both tournament addresses and the latest block for useful preparation. |
-| `prt_machine_interior_check_failed` | The optional interior check failed. Inspect the machine and the reported tournament. |
 | `prt_defense_stopped` or `prt_disabled_open_bond` | The application no longer permits new defense moves. A pending transaction can still land, and the bond remains on chain. |
 | `dave_stage_evidence_incomplete` | The EVM Reader could not verify the stage locator. It tries the stage read again in a later pass. It does not try again for a `CORRUPTED` application, or for a foreclosed application whose input and seal coverage reached the foreclosure block. In these cases, the WARN does not come again. While the EVM Reader reads a `REGISTRATION` mismatch for the application, it does not try the stage read and the WARN does not come. The mismatch ERROR has `kind` `REGISTRATION` and `result` `MISMATCH`. Check the application and the evidence error. |
 | `dave_stage_lock_timeout` | A database lock delayed a stage write. The EVM Reader tries the stage again in a later pass, except in the cases of `dave_stage_evidence_incomplete`. Input and seal reads can continue. |
@@ -32,7 +34,15 @@ for the guardian to foreclose.
 | `prt_pending_priority_replaced` | The sender tried a timed replacement on the same nonce. Check the two deadlines and the sender reply. |
 | `prt_defense_pending` or `prt_defense_waiting_for_nonce` | Check the pending transaction and its clock. If a different timed action is waiting, check both deadlines and the provider's reply. |
 | `prt_dispute_inactive` | Planning stopped for an application. The line gives the last checked match clock. Read the current application status and chain state. |
-| `prt_child_opening_conflict` | The local opening differs from a new calculation. Restore the previous node binary and emulator. Check the two roots, withheld moves and deadline. `prt_child_opening_replay_pending` reports the wait. `prt_child_opening_confirmed` reports that a replay confirmed the retained opening. |
+| `prt_child_opening_conflict` | The stored period chunks are unavailable or invalid, and replay gives a different root. Check the retained and calculated roots and the deadline. Restore the runtime that can reproduce the retained root. |
+| `prt_child_chunk_invalid` | PRT could not verify the stored chunk sequence or its roots. Read the error for the affected data. |
+| `prt_child_opening_replay_pending` or `prt_child_opening_confirmed` | Invalid or missing chunks require a replay. PRT uses the recovered tree only when its root matches the stored opening. Confirmation means the tree is available in memory. |
+| `prt_child_chain_check_failed` | Replay gives a different initial state, final state or last leaf. Compare the two hashes and check the runtime evidence. PRT retries while there is time. Read `join_close_block` for the end of the join window. |
+| `prt_child_collection_rpc_timeout` | During child collection, a register read exceeded `fast_deadline`. The collection has no time limit of its own. PRT closes the machine and retries while there is time. Check the join window. |
+| `prt_child_computation_key_conflict` | The child has a different initial or final state at a position with a stored opening. PRT retains that opening and withholds moves that need its data on the new path. |
+| `prt_child_opening_invalid` | The stored opening halves do not reproduce their root. PRT cannot use those halves for moves, including the step and a timeout win. |
+| `prt_child_second_join_refused` | The signer already joined this child with a different root. PRT refuses a new opening even if another account joined the local root. Check both roots, the parent match and the clocks. |
+| `prt_child_collection_store_failed` or `prt_child_period_chunks_read_failed` | The database operation failed. Check the reported deadline and error. PRT keeps a verified candidate across write failures and retries the transaction. |
 | `prt_dispute_publication_refused` | Check the fee and other publication limits in the error, the nonce and the match deadline. When a zero-fee estimate shows that the balance cannot pay a move, the node logs `prt_dispute_insufficient_funds` instead. |
 | `prt_dispute_insufficient_funds` | Check the signer, balance and required amount before the reported deadline. It also follows a refused real-fee gas estimate of a move; the error then names `funding after a refused real-fee gas estimate`. |
 | `prt_commitment_lost` | Read the tournament, `tournament_level`, match, loss cause and event. The error repeats every 30 seconds while the root is undecided and the observer has confirmed neither acceptance nor foreclosure. A confirmed acceptance or foreclosure produces one INFO record with `historical=true`. Check whether a commitment with the same final state still competes. The join close gives a lower bound for acceptance. Read the current chain view before guardian action. |
@@ -65,7 +75,8 @@ node, one preparation at a time. While it runs one, another preparation logs
 with the tournament that has the replay slot. The WARN does not give the
 deadline of the running preparation. Read it in the alerts of that tournament.
 The worker without a machine, which reads stored trees, logs the same WARN for
-its own work. A preparation that failed two times in sequence does not take the
+its own work. The final database write of a prepared child collection runs on
+that worker, not in the replay slot. A preparation that failed two times in sequence does not take the
 slot from a running one. It waits until the slot is free. If
 `prt_replay_queued` repeats for a tournament near its deadline, look for
 database errors and for `prt_replay_failed` of that tournament. Then compare
@@ -99,9 +110,23 @@ warnings. Contracts enforce the clocks.
 A defense read that reaches its limit gives the WARN
 `prt_tournament_evidence_incomplete` with `cause=path_timeout`.
 
-Keep the same database, node binary and emulator while a dispute is active.
-PRT retains the verified child opening after a conflict. It retries the
-replay with increasing delays up to eight polling intervals.
+A database without the `prt_child_period_chunk` table uses the previous
+PRT dispute schema. Both schemas report version 1. When all active
+disputes end, create a fresh database and ingest the chain history again.
+
+Keep the same database while a dispute is active. PRT stores the verified
+child opening and its period chunks together. After a restart, it checks
+the chunks before it uses them for a move. Bisection above the period level
+can use the checked data without starting an emulator.
+
+If PRT cannot use the chunks, it can recompute the tree in memory. It
+retains the stored opening and chunks. A replay that gives a different
+root delays a join, bisection or seal that needs the tree. A step can
+use its separate verified witness, and a timeout win can use the opening
+halves. A valid opening is necessary for both actions. Replay retries
+use increasing delays up to eight polling intervals. A restart or a more
+urgent replay can require a new full calculation. Runtime evidence helps
+diagnose a mismatch after a patch change.
 
 When a read cannot confirm whether a pending defense or root join is still
 eligible, a freshly eligible defense or join can take its nonce only if its

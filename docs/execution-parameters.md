@@ -137,7 +137,8 @@ about 77% to 235% of the mainnet root allowance of 7.1 days. They
 exceed the mainnet match clock of 120 min. A dispute at a deep position
 can expire before this node can prepare the move.
 
-A dispute preparation is the work for one match, not for a whole tournament.
+A dispute preparation is the work for one match or for one step of a child
+collection, not for a whole tournament.
 It has no time limit of its own. These machine requests have no time limit: a
 request that runs the guest or the microarchitecture, and a root read that
 hashes the pages that changed after the last root read. Register reads and
@@ -161,7 +162,7 @@ the replay slot:
   block. A preparation that failed two times in sequence does not take the
   slot.
 - The latest block no longer permits a move before the deadline of the
-  preparation.
+  preparation. A child collection does not end at its deadline.
 - The application no longer permits dispute work, or the operator removes it.
 - The move of the preparation is no longer necessary.
 - Publication stops after a sender failure, or the PRT service stops. After a

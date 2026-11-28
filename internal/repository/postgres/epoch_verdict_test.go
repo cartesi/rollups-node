@@ -12,7 +12,6 @@ import (
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
@@ -687,6 +686,23 @@ func TestDaveTerminalEvidenceConstraints(t *testing.T) {
 }
 
 func TestDaveLossEvidenceUsesTheCheckedChildSide(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		side             model.CommitmentSide
+		differentInitial bool
+	}{
+		{"local side two", model.CommitmentSideTwo, false},
+		{"local side one", model.CommitmentSideOne, false},
+		{"same position with a different initial state", model.CommitmentSideTwo, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkDaveChildLossEvidence(t, test.side, test.differentInitial)
+		})
+	}
+}
+
+func checkDaveChildLossEvidence(t *testing.T, side model.CommitmentSide, differentInitial bool) {
+	t.Helper()
 	r := openEpochProgressRepository(t)
 	ctx := t.Context()
 	id := seedDaveForeclosure(t, r).ApplicationID
@@ -694,40 +710,84 @@ func TestDaveLossEvidenceUsesTheCheckedChildSide(t *testing.T) {
 	local := requireProgressEpoch(t, r, 0)
 	root := repotest.NewTournamentBuilder(id).WithAddress(*local.TournamentAddress).Build()
 	root.StartInstant = local.LastBlock
+	root.MaxLevel, root.Log2Step, root.Height =
+		model.TournamentLevelCount, model.Log2RootTournamentStride, model.Log2EpochComputationHashLeafCount
 	root.Snapshot.Standing, root.Snapshot.AcceptsJoins = model.TournamentStandingMatchesActive, false
 
 	rootLocal := repotest.NewCommitmentBuilder(id).WithTournamentAddress(root.Address).WithCommitmentHash(*local.Commitment).Build()
 	rootLocal.FinalStateHash, rootLocal.BlockNumber = *local.MachineHash, 12
 	rootRival := repotest.NewCommitmentBuilder(id).WithTournamentAddress(root.Address).Build()
 	rootRival.BlockNumber = 13
-	parent := repotest.NewMatchBuilder(id).WithTournamentAddress(root.Address).WithCommitmentOne(rootRival.Commitment).
-		WithCommitmentTwo(rootLocal.Commitment).Build()
+	parentOne, parentTwo := rootRival.Commitment, rootLocal.Commitment
+	if side == model.CommitmentSideOne {
+		parentOne, parentTwo = parentTwo, parentOne
+	}
+	parent := repotest.NewMatchBuilder(id).WithTournamentAddress(root.Address).WithCommitmentOne(parentOne).
+		WithCommitmentTwo(parentTwo).Build()
 	parent.BlockNumber = 14
 	child := repotest.NewTournamentBuilder(id).WithLevel(1).WithParent(root.Address, parent.IDHash).Build()
 	child.StartInstant, child.CreationEvent.BlockNumber = 20, 20
+	child.MaxLevel, child.Log2Step, child.Height, child.Kind =
+		model.TournamentLevelCount, 0, model.Log2RootTournamentStride, model.TournamentKindLeaf
+	child.BaseCycle = model.Uint256{1 << model.Log2RootTournamentStride}
 	child.Snapshot.Standing, child.Snapshot.AcceptsJoins = model.TournamentStandingMatchesActive, false
-	left, right := repotest.UniqueHash(), repotest.UniqueHash()
-	opening := repository.ChildOpening{Root: crypto.Keccak256Hash(left[:], right[:]), Left: left, Right: right}
+	localEnd, rivalEnd := *child.ContestedFinalStateTwo, *child.ContestedFinalStateOne
+	if side == model.CommitmentSideOne {
+		localEnd, rivalEnd = rivalEnd, localEnd
+	}
+	collection := newChildCollection(child.InitialHash, localEnd)
+	if differentInitial {
+		child.InitialHash = repotest.UniqueHash()
+	}
 	competing := repotest.NewCommitmentBuilder(id).WithTournamentAddress(child.Address).Build()
-	ours := repotest.NewCommitmentBuilder(id).WithTournamentAddress(child.Address).WithCommitmentHash(opening.Root).Build()
-	competing.FinalStateHash, competing.BlockNumber = *child.ContestedFinalStateOne, 22
-	ours.FinalStateHash, ours.BlockNumber = *child.ContestedFinalStateTwo, 23
+	ours := repotest.NewCommitmentBuilder(id).WithTournamentAddress(child.Address).WithCommitmentHash(collection.Opening.Root).Build()
+	competing.FinalStateHash, competing.BlockNumber = rivalEnd, 22
+	ours.FinalStateHash, ours.BlockNumber = localEnd, 23
 	lost := repotest.NewMatchBuilder(id).WithTournamentAddress(child.Address).WithCommitmentOne(competing.Commitment).
 		WithCommitmentTwo(ours.Commitment).WithWinner(model.WinnerCommitment_ONE).
 		WithDeletion(model.MatchDeletionReason_STEP, 27, repotest.UniqueHash()).Build()
 	lost.BlockNumber = 24
+	third := repotest.NewCommitmentBuilder(id).WithTournamentAddress(root.Address).Build()
+	fourth := repotest.NewCommitmentBuilder(id).WithTournamentAddress(root.Address).Build()
+	third.BlockNumber, fourth.BlockNumber = 15, 16
+	unrelatedParent := repotest.NewMatchBuilder(id).WithTournamentAddress(root.Address).
+		WithCommitmentOne(third.Commitment).WithCommitmentTwo(fourth.Commitment).Build()
+	unrelatedParent.BlockNumber = 17
+	unrelated := repotest.NewTournamentBuilder(id).WithLevel(1).WithParent(root.Address, unrelatedParent.IDHash).Build()
+	unrelated.StartInstant, unrelated.CreationEvent.BlockNumber = 30, 30
+	unrelated.MaxLevel, unrelated.Log2Step, unrelated.Height, unrelated.Kind =
+		child.MaxLevel, child.Log2Step, child.Height, child.Kind
+	unrelated.BaseCycle, unrelated.InitialHash, unrelated.ContestedFinalStateTwo =
+		child.BaseCycle, collection.Opening.InitialHash, &localEnd
+	unrelated.Snapshot.Standing, unrelated.Snapshot.AcceptsJoins = model.TournamentStandingMatchesActive, false
+	copied := repotest.NewCommitmentBuilder(id).WithTournamentAddress(unrelated.Address).
+		WithCommitmentHash(collection.Opening.Root).Build()
+	copied.FinalStateHash, copied.BlockNumber = collection.Opening.FinalStateHash, 31
+	opponent := repotest.NewCommitmentBuilder(id).WithTournamentAddress(unrelated.Address).Build()
+	opponent.FinalStateHash, opponent.BlockNumber = *unrelated.ContestedFinalStateOne, 32
+	unrelatedLoss := repotest.NewMatchBuilder(id).WithTournamentAddress(unrelated.Address).
+		WithCommitmentOne(opponent.Commitment).WithCommitmentTwo(copied.Commitment).WithWinner(model.WinnerCommitment_ONE).
+		WithDeletion(model.MatchDeletionReason_STEP, 37, repotest.UniqueHash()).Build()
+	unrelatedLoss.BlockNumber = 34
+
 	require.NoError(t, r.StoreTournamentEvents(ctx, id, []*repository.TournamentEventBatch{
-		{Tournament: root, Commitments: []*model.Commitment{rootLocal, rootRival}, Matches: []*model.Match{parent}},
+		{Tournament: root, Commitments: []*model.Commitment{rootLocal, rootRival, third, fourth},
+			Matches: []*model.Match{parent, unrelatedParent}},
 		{Tournament: child, Commitments: []*model.Commitment{competing, ours}, Matches: []*model.Match{lost}},
+		{Tournament: unrelated, Commitments: []*model.Commitment{copied, opponent}, Matches: []*model.Match{unrelatedLoss}},
 	}, 100))
 	losses, err := r.ListPRTDisputeLosses(ctx, id, 100)
 	require.NoError(t, err)
 	require.Empty(t, losses, "a child join alone does not identify which tree the node defended")
-	key := repository.ChildOpeningKey{ApplicationID: id, EpochIndex: 0, Tournament: child.Address, Generation: repotest.UniqueHash()}
-	require.NoError(t, r.StoreChildOpening(ctx, key, opening))
+	key := repository.ChildOpeningKey{ApplicationID: id, EpochIndex: 0, BaseCycle: child.BaseCycle}
+	require.NoError(t, r.StoreChildCollection(ctx, key, collection))
 	losses, err = r.ListPRTDisputeLosses(ctx, id, 100)
 	require.NoError(t, err)
-	require.Len(t, losses, 1)
+	if differentInitial {
+		require.Empty(t, losses, "the opening belongs to a different initial state")
+		return
+	}
+	require.Len(t, losses, 1, "the copied commitment under an unrelated parent is not the node's loss")
 	require.Equal(t, root.Address, losses[0].Root)
 	require.Equal(t, child.Address, losses[0].Tournament)
 	require.EqualValues(t, 1, losses[0].Level)

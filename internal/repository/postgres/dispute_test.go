@@ -4,56 +4,154 @@
 package postgres
 
 import (
+	"math/big"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/repository/repotest"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 )
 
-func TestChildOpeningSurvivesAnotherReadAndRejectsConflict(t *testing.T) {
-	r := newEpochPublicationRepository(t)
-	ctx := t.Context()
-	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(ctx, t, r)
+func childCollectionFixture(t *testing.T) (*PostgresRepository, *model.Application, *model.Epoch, repository.ChildOpeningKey) {
+	t.Helper()
+	repo := newEpochPublicationRepository(t).(*PostgresRepository)
+	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(t.Context(), t, repo)
 	epoch := repotest.NewEpochBuilder(app.ID).WithIndex(0).WithStatus(model.EpochStatus_Closed).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: {}}, 100))
-	key := repository.ChildOpeningKey{ApplicationID: app.ID, EpochIndex: epoch.Index,
-		Tournament: repotest.UniqueAddress(), Generation: repotest.UniqueHash()}
-	opening := func() repository.ChildOpening {
-		left, right := repotest.UniqueHash(), repotest.UniqueHash()
-		return repository.ChildOpening{Root: crypto.Keccak256Hash(left[:], right[:]), Left: left, Right: right}
-	}
-	got, err := r.GetChildOpening(ctx, key)
+	require.NoError(t, repo.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{epoch: {}}, 100))
+	baseCycle, err := model.Uint256FromBig(new(big.Int).Lsh(big.NewInt(1), 70))
 	require.NoError(t, err)
-	require.Nil(t, got)
-	want := opening()
-	require.NoError(t, r.StoreChildOpening(ctx, key, want))
-	require.NoError(t, r.StoreChildOpening(ctx, key, want))
-	got, err = r.GetChildOpening(ctx, key)
-	require.NoError(t, err)
-	require.Equal(t, &want, got)
-	require.ErrorIs(t, r.StoreChildOpening(ctx, key, opening()), repository.ErrChildOpeningConflict)
-	got, err = r.GetChildOpening(ctx, key)
-	require.ErrorIs(t, err, repository.ErrChildOpeningConflict)
-	require.Equal(t, &want, got)
-	require.ErrorIs(t, r.StoreChildOpening(ctx, key, want), repository.ErrChildOpeningConflict)
+	return repo, app, epoch, repository.ChildOpeningKey{ApplicationID: app.ID, EpochIndex: epoch.Index, BaseCycle: baseCycle}
+}
 
-	other := key
-	other.Generation = repotest.UniqueHash()
-	got, err = r.GetChildOpening(ctx, other)
+func newChildCollection(initial, final common.Hash) repository.ChildCollection {
+	left, right := repotest.UniqueHash(), repotest.UniqueHash()
+	return repository.ChildCollection{
+		Opening: repository.ChildOpening{
+			Root: crypto.Keccak256Hash(left[:], right[:]), Left: left, Right: right, InitialHash: initial, FinalStateHash: final,
+		},
+		Chunks: []repository.ChildPeriodChunk{
+			{Index: 0, Periods: left.Bytes(), SpanRoot: left},
+			{Index: 1, Periods: right.Bytes(), SpanRoot: right},
+		},
+	}
+}
+
+func TestChildCollectionStoresAndRetainsFirstResult(t *testing.T) {
+	r, app, _, key := childCollectionFixture(t)
+	ctx := t.Context()
+	got, err := r.GetChildCollection(ctx, key)
 	require.NoError(t, err)
 	require.Nil(t, got)
-	invalid := want
-	invalid.Left = repotest.UniqueHash()
-	require.ErrorContains(t, r.StoreChildOpening(ctx, other, invalid), "does not match")
+
+	want := newChildCollection(repotest.UniqueHash(), repotest.UniqueHash())
+	want.Opening.Runtime = repository.ChildRuntimeEvidence{
+		ServerSHA256: new(repotest.UniqueHash()), LibraryVersion: new(uint64(22000)),
+	}
+	require.NoError(t, r.StoreChildCollection(ctx, key, want))
+	retry := want
+	retry.Opening.Runtime = repository.ChildRuntimeEvidence{PristineHash: new(repotest.UniqueHash())}
+	require.NoError(t, r.StoreChildCollection(ctx, key, retry))
+
+	other := newChildCollection(want.Opening.InitialHash, want.Opening.FinalStateHash)
+	require.ErrorIs(t, r.StoreChildCollection(ctx, key, other), repository.ErrChildOpeningConflict)
+	other = want
+	other.Opening.FinalStateHash = repotest.UniqueHash()
+	require.ErrorIs(t, r.StoreChildCollection(ctx, key, other), repository.ErrChildOpeningConflict)
+	other = want
+	other.Opening.InitialHash = repotest.UniqueHash()
+	require.ErrorIs(t, r.StoreChildCollection(ctx, key, other), repository.ErrChildOpeningConflict)
+	got, err = r.GetChildCollection(ctx, key)
+	require.NoError(t, err)
+	require.Equal(t, &want, got)
+
+	opening, err := r.GetChildOpening(ctx, key)
+	require.NoError(t, err)
+	require.Equal(t, &want.Opening, opening)
+	for _, statement := range []string{
+		"UPDATE prt_child_opening SET root=root WHERE application_id=$1",
+		"UPDATE prt_child_period_chunk SET periods=periods WHERE application_id=$1",
+	} {
+		_, err := r.db.Exec(ctx, statement, app.ID)
+		requireDisputeSchemaError(t, err, "23001", "")
+	}
+
+	_, err = r.db.Exec(ctx, "DELETE FROM prt_child_period_chunk WHERE application_id=$1 AND chunk_index=1", app.ID)
+	require.NoError(t, err)
+	require.NoError(t, r.StoreChildCollection(ctx, key, retry))
+	got, err = r.GetChildCollection(ctx, key)
+	require.NoError(t, err)
+	require.Equal(t, want.Opening, got.Opening)
+	require.Equal(t, want.Chunks[:1], got.Chunks, "a closure retry does not repair retained chunks")
 
 	require.NoError(t, r.UpdateApplicationEnabled(ctx, app.ID, false))
 	require.NoError(t, r.DeleteApplication(ctx, app.ID))
-	got, err = r.GetChildOpening(ctx, key)
+	opening, err = r.GetChildOpening(ctx, key)
 	require.NoError(t, err)
-	require.Nil(t, got, "an application deletion also removes the local opening")
+	require.Nil(t, opening)
+	var chunks int
+	require.NoError(t, r.db.QueryRow(ctx, "SELECT count(*) FROM prt_child_period_chunk WHERE application_id=$1", app.ID).Scan(&chunks))
+	require.Zero(t, chunks, "application removal cascades through the opening to its chunks")
+}
+
+func TestChildCollectionRollsBackHeaderAndChunksOnWriteFailure(t *testing.T) {
+	r, _, _, key := childCollectionFixture(t)
+	ctx := t.Context()
+	_, err := r.db.Exec(ctx, "ALTER TABLE prt_child_period_chunk ADD CONSTRAINT reject_second_test_chunk CHECK (chunk_index <> 1)")
+	require.NoError(t, err)
+	want := newChildCollection(repotest.UniqueHash(), repotest.UniqueHash())
+	err = r.StoreChildCollection(ctx, key, want)
+	requireDisputeSchemaError(t, err, "23514", "reject_second_test_chunk")
+
+	opening, err := r.GetChildOpening(ctx, key)
+	require.NoError(t, err)
+	require.Nil(t, opening)
+	var chunks int
+	require.NoError(t, r.db.QueryRow(ctx, "SELECT count(*) FROM prt_child_period_chunk WHERE application_id=$1",
+		key.ApplicationID).Scan(&chunks))
+	require.Zero(t, chunks)
+	_, err = r.db.Exec(ctx, "ALTER TABLE prt_child_period_chunk DROP CONSTRAINT reject_second_test_chunk")
+	require.NoError(t, err)
+	require.NoError(t, r.StoreChildCollection(ctx, key, want))
+	got, err := r.GetChildCollection(ctx, key)
+	require.NoError(t, err)
+	require.Equal(t, &want, got)
+}
+
+func TestChildCollectionTerminalEpochKeepsOpeningReadable(t *testing.T) {
+	for _, status := range []model.EpochStatus{
+		model.EpochStatus_ClaimAccepted, model.EpochStatus_ClaimLost, model.EpochStatus_ClaimNoWinner,
+	} {
+		t.Run(status.String(), func(t *testing.T) {
+			r, app, epoch, key := childCollectionFixture(t)
+			ctx := t.Context()
+			want := newChildCollection(repotest.UniqueHash(), repotest.UniqueHash())
+			require.NoError(t, r.StoreChildCollection(ctx, key, want))
+			if status == model.EpochStatus_ClaimAccepted {
+				repotest.AdvanceEpochStatus(ctx, t, r, app.Name, epoch, status)
+			} else {
+				// These reads depend only on the stored verdict. Seed the terminal
+				// evidence without driving another tournament.
+				repotest.AdvanceEpochStatus(ctx, t, r, app.Name, epoch, model.EpochStatus_ClaimComputed)
+				var chainMachineHash []byte
+				if status == model.EpochStatus_ClaimLost {
+					chainMachineHash = repotest.UniqueHash().Bytes()
+				}
+				_, err := r.db.Exec(ctx, `
+					UPDATE epoch SET status=$1, chain_machine_hash=$2
+					WHERE application_id=$3 AND index=0`, status, chainMachineHash, app.ID)
+				require.NoError(t, err)
+			}
+			got, err := r.GetChildCollection(ctx, key)
+			require.ErrorIs(t, err, repository.ErrChildEpochTerminal)
+			require.Nil(t, got)
+			opening, err := r.GetChildOpening(ctx, key)
+			require.NoError(t, err)
+			require.Equal(t, &want.Opening, opening)
+		})
+	}
 }
 
 func TestDisputeFilterFindsLocallyComputedUnresolvedRoots(t *testing.T) {

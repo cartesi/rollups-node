@@ -906,21 +906,44 @@ CREATE TYPE "BondEventType" AS ENUM (
 -- Tournament, commitment, and match views describe current state at their
 -- as_of_block. These rows are not a historical snapshot API. Event facts are
 -- immutable and are published atomically with each current-state window.
--- Verified local computation for a child commitment. These rows do not
--- assert that a join or any other transition happened on chain.
+-- Verified local computation for one position in the canonical two-level
+-- PRT table. These rows do not assert that a join happened on chain.
 CREATE TABLE "prt_child_opening"
 (
     "application_id" int4 NOT NULL,
     "epoch_index" uint64 NOT NULL,
-    "tournament_address" ethereum_address NOT NULL,
-    "generation" hash NOT NULL,
+    "base_cycle" uint256 NOT NULL,
     "root" hash NOT NULL,
     "left_node" hash NOT NULL,
     "right_node" hash NOT NULL,
-    "conflicted" BOOLEAN NOT NULL DEFAULT false,
-    PRIMARY KEY ("application_id", "epoch_index", "tournament_address", "generation"),
+    "initial_hash" hash NOT NULL,
+    "final_state_hash" hash NOT NULL,
+    "server_sha256" hash,
+    "pristine_hash" hash,
+    "library_version" uint64,
+    PRIMARY KEY ("application_id", "epoch_index", "base_cycle"),
     FOREIGN KEY ("application_id", "epoch_index") REFERENCES "epoch"("application_id", "index") ON DELETE CASCADE
 );
+
+-- An ordered block of period roots from a completed child computation.
+CREATE TABLE "prt_child_period_chunk"
+(
+    "application_id" int4 NOT NULL,
+    "epoch_index" uint64 NOT NULL,
+    "base_cycle" uint256 NOT NULL,
+    "chunk_index" int4 NOT NULL CHECK ("chunk_index" >= 0),
+    "periods" BYTEA NOT NULL CHECK (octet_length("periods") >= 32 AND octet_length("periods") % 32 = 0),
+    "span_root" hash NOT NULL,
+    PRIMARY KEY ("application_id", "epoch_index", "base_cycle", "chunk_index"),
+    FOREIGN KEY ("application_id", "epoch_index", "base_cycle")
+        REFERENCES "prt_child_opening"("application_id", "epoch_index", "base_cycle") ON DELETE CASCADE
+);
+
+CREATE TRIGGER "prt_child_opening_immutability_check" BEFORE UPDATE ON "prt_child_opening"
+FOR EACH ROW EXECUTE FUNCTION enforce_prt_child_computation_immutability();
+
+CREATE TRIGGER "prt_child_period_chunk_immutability_check" BEFORE UPDATE ON "prt_child_period_chunk"
+FOR EACH ROW EXECUTE FUNCTION enforce_prt_child_computation_immutability();
 
 CREATE TABLE "tournaments"
 (

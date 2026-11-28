@@ -21,16 +21,15 @@ import (
 )
 
 type disputePath struct {
-	app             *model.Application
-	epoch           *model.Epoch
-	head            txsender.BlockRef
-	policy          txsender.BlockRef
-	generation      common.Hash
-	parentMatch     common.Hash
-	foreclosed      bool
-	openingConflict bool
-	budgets         [2]DeploymentParameters
-	witnessScan     *leafWitnessScan
+	app         *model.Application
+	epoch       *model.Epoch
+	head        txsender.BlockRef
+	policy      txsender.BlockRef
+	generation  common.Hash
+	parentMatch common.Hash
+	foreclosed  bool
+	budgets     [2]DeploymentParameters
+	witnessScan *leafWitnessScan
 }
 
 // FAILED keeps the checked work of an existing obligation eligible for defense.
@@ -270,7 +269,7 @@ func (s *delivery) disputeMatchCall(
 	var witness []byte
 	if tournament.Kind == model.TournamentKindLeaf && match.Snapshot.Phase == model.MatchPhaseSealed {
 		switch {
-		case local == (common.Hash{}) || path.openingConflict:
+		case local == (common.Hash{}):
 			if path.witnessScan != nil && s.disputeWorker.hasLeafWitness(path.app.ID, tournament.Address) {
 				path.witnessScan.incomplete = true
 			}
@@ -320,7 +319,7 @@ func (s *delivery) disputeMatchCall(
 				"application", path.app.IApplicationAddress, "epoch", path.epoch.Index, "tournament", tournament.Address,
 				"match", match.IDHash, "block", path.head.Number, "exclusive_expiry", decision.expiresAt)
 		}
-		if heldMove == proveDisputeLeaf && !path.openingConflict && (decision.awaitProof || decision.reserveSigner) {
+		if heldMove == proveDisputeLeaf && (decision.awaitProof || decision.reserveSigner) {
 			// The posted proof can still land even if preparing a new proof would take too long.
 			seal := match.LeafSeal
 			if canIncludeBefore(path.head.Number, 1, min(seal.DeadlineOne, seal.DeadlineTwo)) {
@@ -349,7 +348,7 @@ func (s *delivery) disputeMatchCall(
 		return nil, fmt.Errorf("unsupported match move %d", decision.move)
 	}
 	// Missing local bytes do not prove that a posted move became stale.
-	if err == nil && data == nil && decision.move == heldMove && !path.openingConflict {
+	if err == nil && data == nil && decision.move == heldMove {
 		return nil, errDisputeDataUnavailable
 	}
 	if err != nil || data == nil {

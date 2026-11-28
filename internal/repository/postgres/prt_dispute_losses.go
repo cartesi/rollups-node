@@ -6,6 +6,7 @@ package postgres
 import (
 	"context"
 
+	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 )
 
@@ -26,16 +27,19 @@ func (r *PostgresRepository) ListPRTDisputeLosses(ctx context.Context, appID int
             SELECT application_id,index,address AS tournament,commitment,machine_hash AS final_state,0 AS level,as_of_block
             FROM roots
             UNION
-            SELECT o.application_id,o.epoch_index,o.tournament_address,o.root,
+            SELECT o.application_id,o.epoch_index,t.address,o.root,
                 CASE WHEN p.commitment_one=r.commitment THEN t.contested_final_state_one ELSE t.contested_final_state_two END,
                 t.level,t.as_of_block
             FROM roots r JOIN tournaments t ON t.application_id=r.application_id AND t.epoch_index=r.index
                 AND t.parent_tournament_address=r.address AND t.level=1
+                AND t.max_level=$3 AND t.kind='LEAF' AND t.log2step=0 AND t.height=$4
             JOIN matches p ON p.application_id=t.application_id AND p.epoch_index=t.epoch_index
                 AND p.tournament_address=r.address AND p.id_hash=t.parent_match_id_hash
                 AND r.commitment IN (p.commitment_one,p.commitment_two)
             JOIN prt_child_opening o ON o.application_id=t.application_id AND o.epoch_index=t.epoch_index
-                AND o.tournament_address=t.address
+                AND o.base_cycle=t.base_cycle AND o.initial_hash=t.initial_hash
+                AND o.final_state_hash=CASE WHEN p.commitment_one=r.commitment
+                    THEN t.contested_final_state_one ELSE t.contested_final_state_two END
             WHERE t.as_of_block<=$2::text::uint64
         )
         SELECT d.index,r.address,d.tournament,m.id_hash,d.commitment,d.level,m.deletion_block_number,m.deletion_reason,
@@ -75,7 +79,8 @@ func (r *PostgresRepository) ListPRTDisputeLosses(ctx context.Context, appID int
         JOIN matches m ON m.application_id=d.application_id AND m.epoch_index=d.index AND m.tournament_address=d.tournament
         WHERE m.deletion_tx_hash IS NOT NULL AND m.deletion_block_number<=d.as_of_block
           AND ((m.commitment_one=d.commitment AND m.winner<>'ONE') OR (m.commitment_two=d.commitment AND m.winner<>'TWO'))
-        ORDER BY d.index,d.level,m.deletion_block_number`, appID, unsignedText(head))
+        ORDER BY d.index,d.level,m.deletion_block_number`, appID, unsignedText(head),
+		model.TournamentLevelCount, model.Log2RootTournamentStride)
 	if err != nil {
 		return nil, err
 	}

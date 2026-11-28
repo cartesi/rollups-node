@@ -6,7 +6,6 @@ package prt
 import (
 	"context"
 	"errors"
-	"math"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/txsender"
@@ -30,6 +29,16 @@ type disputeClock struct {
 	opponentDeadline uint64
 }
 
+func observedDisputeDeadline(ours, theirs CommitmentStanding) uint64 {
+	if !ours.ClockRunning && theirs.ClockRunning {
+		if deadline, ok := pausedCommitmentDeadline(theirs.ClockDeadline, ours.ClockAllowance); ok {
+			return deadline
+		}
+	}
+	// If the elimination block does not fit, report the local standing's deadline.
+	return ours.ClockDeadline
+}
+
 // These clock observations are diagnostics. They never authorize a send.
 func (s *delivery) rememberDisputeClock(
 	path disputePath, tournament *model.Tournament, match *model.Match, side model.CommitmentSide, one, two CommitmentStanding,
@@ -38,16 +47,12 @@ func (s *delivery) rememberDisputeClock(
 	if side == model.CommitmentSideTwo {
 		ours, theirs = two, one
 	}
-	deadline := ours.ClockDeadline
-	if !ours.ClockRunning && theirs.ClockRunning && ours.ClockAllowance <= math.MaxUint64-theirs.ClockDeadline {
-		deadline = theirs.ClockDeadline + ours.ClockAllowance
-	}
 	key := actionID{ApplicationID: path.app.ID, Application: path.app.IApplicationAddress, Epoch: path.epoch.Index,
 		Kind: defendDispute, Target: tournament.Address, Match: match.IDHash}
 	if s.disputeClocks == nil {
 		s.disputeClocks = make(map[actionID]disputeClock)
 	}
-	s.disputeClocks[key] = disputeClock{asOf: path.head, deadline: deadline, running: ours.ClockRunning,
+	s.disputeClocks[key] = disputeClock{asOf: path.head, deadline: observedDisputeDeadline(ours, theirs), running: ours.ClockRunning,
 		remaining: ours.ClockAllowance, opponentDeadline: theirs.ClockDeadline}
 }
 
