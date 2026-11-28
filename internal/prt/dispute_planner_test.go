@@ -73,9 +73,16 @@ func TestChildPreparationUsesCurrentLeafWindow(t *testing.T) {
 		}},
 	}
 	timing := disputeBudget{}.leafTiming(false)
-	require.Equal(t, uint64(14), childPreparationExpiry(10, 9, batch, final, timing), "proof uses the earlier clock")
-	require.Equal(t, uint64(18), childPreparationExpiry(12, 9, batch, final, timing), "fallback uses the timeout window")
-	require.Zero(t, childPreparationExpiry(17, 9, batch, final, timing), "no legal next block remains")
+	require.Equal(t, uint64(14), childPreparationExpiry(10, 9, batch, final, common.Hash{}, false, true, timing),
+		"proof uses the earlier clock")
+	require.Equal(t, uint64(18), childPreparationExpiry(12, 9, batch, final, common.Hash{}, false, true, timing),
+		"fallback uses the timeout window")
+	require.Zero(t, childPreparationExpiry(17, 9, batch, final, common.Hash{}, false, true, timing),
+		"no legal next block remains")
+	require.Zero(t, childPreparationExpiry(10, 9, batch, final, local, false, false, timing),
+		"a sealed match with an opening needs no period data")
+	require.Equal(t, uint64(20), childPreparationExpiry(10, 20, batch, final, opponent, true, false, timing),
+		"the other commitments do not narrow this join window")
 }
 
 func TestMatchPlannerRechecksExpiredLeaf(t *testing.T) {
@@ -189,7 +196,7 @@ func TestChildPreparationKeepsPausedBisectionThroughRivalExpiry(t *testing.T) {
 			responder = model.CommitmentSideOne
 		}
 		batch.Matches[0].Snapshot.Bisection.Responder = responder
-		require.Equal(t, want, childPreparationExpiry(head, 900, batch, final, disputeBudget{}.leafTiming(false)))
+		require.Equal(t, want, childPreparationExpiry(head, 900, batch, final, local, false, false, disputeBudget{}.leafTiming(false)))
 	}
 
 	paused := model.CommitmentSnapshot{ClockAllowance: 500}
@@ -213,4 +220,41 @@ func TestChildPreparationKeepsPausedBisectionThroughRivalExpiry(t *testing.T) {
 		theirs := model.CommitmentSnapshot{ClockRunning: true, ClockDeadline: math.MaxUint64 - 1}
 		check(t, 998, paused, theirs, math.MaxUint64-1)
 	})
+}
+
+func TestObservedDisputeDeadlineUsesCommitmentClocks(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		ours, theirs CommitmentStanding
+		want         uint64
+	}{
+		{
+			name:   "paused through rival expiry",
+			ours:   CommitmentStanding{ClockAllowance: 500},
+			theirs: CommitmentStanding{ClockRunning: true, ClockDeadline: 1000},
+			want:   1500,
+		},
+		{
+			name:   "running local clock",
+			ours:   CommitmentStanding{ClockRunning: true, ClockDeadline: 1200},
+			theirs: CommitmentStanding{ClockAllowance: 100},
+			want:   1200,
+		},
+		{
+			name:   "no running clock",
+			ours:   CommitmentStanding{ClockAllowance: 500},
+			theirs: CommitmentStanding{ClockDeadline: 1000},
+			want:   0,
+		},
+		{
+			name:   "overflow keeps the local deadline",
+			ours:   CommitmentStanding{ClockDeadline: 800, ClockAllowance: 500},
+			theirs: CommitmentStanding{ClockRunning: true, ClockDeadline: math.MaxUint64 - 1},
+			want:   800,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.want, observedDisputeDeadline(test.ours, test.theirs))
+		})
+	}
 }

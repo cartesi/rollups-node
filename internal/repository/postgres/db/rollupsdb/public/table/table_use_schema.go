@@ -22,6 +22,7 @@ func UseSchema(schema string) {
 	NodeConfig = NodeConfig.FromSchema(schema)
 	Output = Output.FromSchema(schema)
 	PrtChildOpening = PrtChildOpening.FromSchema(schema)
+	PrtChildPeriodChunk = PrtChildPeriodChunk.FromSchema(schema)
 	PrtRootEntrySamples = PrtRootEntrySamples.FromSchema(schema)
 	Report = Report.FromSchema(schema)
 	SchemaMigrations = SchemaMigrations.FromSchema(schema)

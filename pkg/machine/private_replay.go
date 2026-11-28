@@ -5,8 +5,10 @@ package machine
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/emulator"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 const (
@@ -32,9 +35,25 @@ type PrivateReplay struct {
 }
 
 type replayProcess struct {
-	process *os.Process
-	reaped  chan struct{}
-	unwatch func() bool
+	process          *os.Process
+	reaped           chan struct{}
+	unwatch          func() bool
+	executableSHA256 *common.Hash
+}
+
+// ReplayExecutableSHA256 reports the replay server executable measured at
+// spawn, when available. It is best-effort evidence about the resolved file.
+func ReplayExecutableSHA256(runtime Machine) *common.Hash {
+	m, ok := runtime.(*machineImpl)
+	if !ok || m == nil {
+		return nil
+	}
+	backend, ok := m.backend.(*LibCartesiBackend)
+	if !ok || backend.replay == nil || backend.replay.executableSHA256 == nil {
+		return nil
+	}
+	hash := *backend.replay.executableSHA256
+	return &hash
 }
 
 func (p *PrivateReplay) Available() bool {
@@ -108,13 +127,17 @@ func (p *PrivateReplay) start(ctx context.Context, timeout time.Duration) (Backe
 	}
 	cmd.ExtraFiles = []*os.File{socket}
 	cmd.Stderr = os.Stderr
+	var executableSHA256 *common.Hash
+	if cmd.Err == nil {
+		executableSHA256 = hashReplayExecutable(cmd.Path)
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, "", 0, fmt.Errorf("start the private replay server: %w", err)
 	}
 	// Only the child must retain the socket during the RPC handshake.
 	_ = socket.Close()
 	_ = listener.Close()
-	child := &replayProcess{process: cmd.Process, reaped: make(chan struct{})}
+	child := &replayProcess{process: cmd.Process, reaped: make(chan struct{}), executableSHA256: executableSHA256}
 	p.child = child
 	go func() {
 		_ = cmd.Wait()
@@ -131,6 +154,24 @@ func (p *PrivateReplay) start(ctx context.Context, timeout time.Duration) (Backe
 		return nil, "", 0, errors.Join(fmt.Errorf("connect to the private replay server: %w", err), child.close())
 	}
 	return &LibCartesiBackend{inner: remote, replay: child}, address, 0, nil
+}
+
+func hashReplayExecutable(path string) *common.Hash {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return nil
+	}
+	hash := common.BytesToHash(digest.Sum(nil))
+	return &hash
 }
 
 func (p *replayProcess) exited() bool {

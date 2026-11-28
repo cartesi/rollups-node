@@ -34,12 +34,16 @@ func TestExistingChildActionsPublishTheirExactCall(t *testing.T) {
 		{"expired child cleanup", eliminateDisputeChild},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			assertExistingChildAction(t, test.move)
+			assertExistingChildAction(t, test.move, false)
 		})
 	}
 }
 
-func assertExistingChildAction(t *testing.T, move disputeMove) {
+func TestChildJoinRecheckRefusesPriorSignerCommitment(t *testing.T) {
+	assertExistingChildAction(t, joinDisputeChild, true)
+}
+
+func assertExistingChildAction(t *testing.T, move disputeMove, recheckPriorJoin bool) {
 	t.Helper()
 	f := newDeliveryFixture(t)
 	admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
@@ -130,13 +134,13 @@ func assertExistingChildAction(t *testing.T, move disputeMove) {
 	switch move { //nolint:exhaustive // These are the three child actions at this boundary.
 	case joinDisputeChild:
 		target, value, deadline = child.Address, bond, finished
-		childGeneration := crypto.Keccak256Hash(origin.Hash[:], event.Raw.TxHash[:])
-		work := disputeWorkKey{application: f.app.ID, address: f.app.IApplicationAddress, epoch: f.epoch.Index,
-			tournament: child.Address, parentMatch: parent.IDHash,
-			facts: crypto.Keccak256Hash(rootGeneration[:], childGeneration[:], local[:], end[:])}
-		f.d.disputeWorker.ready[work] = preparedDisputeWork{interiorChecked: true, usedAt: time.Now(), data: disputePreparation{
-			proof:   childProof,
-			opening: repository.ChildOpening{Root: childTree.RootHash, Left: childLeft.RootHash, Right: childRight.RootHash},
+		base, cycleErr := model.Uint256FromBig(desc.BaseCycle)
+		require.NoError(t, cycleErr)
+		key := repository.ChildOpeningKey{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, BaseCycle: base}
+		f.d.childCollections = map[repository.ChildOpeningKey]*childCollectionState{key: {
+			tree: &childDisputeTree{}, proof: childProof,
+			opening: &repository.ChildOpening{Root: childTree.RootHash, Left: childLeft.RootHash, Right: childRight.RootHash,
+				InitialHash: desc.InitialHash, FinalStateHash: end},
 		}}
 		adapter.On("Standing", opts).Return(TournamentStanding{State: model.TournamentStandingAwaitingClosure, AcceptsJoins: true}, nil)
 		adapter.On("InnerResult", opts).Return(InnerResult{Disposition: model.InnerTournamentUnsettled}, nil)
@@ -165,10 +169,10 @@ func assertExistingChildAction(t *testing.T, move disputeMove) {
 	}
 	require.NoError(t, err)
 	f.repo.eventCounts = map[common.Address]repository.TournamentEventCounts{child.Address: counts}
-	adapter.On("StructuralEventCounts", opts).Return(structuralEventCounts(counts), nil)
-	f.repo.On("ListCommitments", mock.Anything, f.app.Name,
-		repository.CommitmentFilter{EpochIndex: &f.epoch.Index, TournamentAddress: &address},
-		repository.Pagination{}, false).Return(commitments, uint64(len(commitments)), nil)
+	countRead := adapter.On("StructuralEventCounts", opts).Return(structuralEventCounts(counts), nil)
+	filter := repository.CommitmentFilter{EpochIndex: &f.epoch.Index, TournamentAddress: &address}
+	commitmentRead := f.repo.On("ListCommitments", mock.Anything, f.app.Name,
+		filter, repository.Pagination{}, false).Return(commitments, uint64(len(commitments)), nil)
 
 	backend := &childActionBackend{deliveryBackendFake: f.backend, target: target, calldata: calldata}
 	f.d.deliveryBackend = backend
@@ -184,6 +188,30 @@ func assertExistingChildAction(t *testing.T, move disputeMove) {
 	require.Equal(t, deadline, actions[0].Deadline)
 	require.Equal(t, target, actions[0].To)
 	require.Equal(t, calldata, actions[0].Data)
+	if recheckPriorJoin {
+		rootKey := recentDisputeRootKey{application: f.app.ID, epoch: f.epoch.Index, root: root.Address, head: f.block}
+		rootView := f.d.recentDisputeRoots[rootKey]
+		f.backend.advance(f.block.Number + 1)
+		f.block = f.chainRef(f.block.Number + 1)
+		parent.Snapshot.AsOfBlock, child.Snapshot.AsOfBlock = f.block.Number, f.block.Number
+		rootKey.head = f.block
+		f.d.recentDisputeRoots[rootKey] = rootView
+
+		prior := &model.Commitment{Commitment: common.HexToHash("0x44aa"), FinalStateHash: end,
+			BlockNumber: f.block.Number, SubmitterAddress: f.repo.signer}
+		counts = repository.TournamentEventCounts{CommitmentJoined: 1, StandingChanged: 1}
+		f.repo.eventCounts[child.Address] = counts
+		countRead.Return(structuralEventCounts(counts), nil)
+		adapter.On("CommitmentStanding", opts, [32]byte(prior.Commitment)).
+			Return(CommitmentStanding{Joined: true, FinalState: end, Claimer: f.repo.signer}, nil)
+		commitmentRead.Return([]*model.Commitment{prior}, uint64(1), nil)
+		eligibility, err := f.d.Recheck(ctx, f.block, actions[0].Key)
+		require.NoError(t, err)
+		require.Equal(t, txsender.ProtocolWait, eligibility)
+		require.Empty(t, f.backend.published)
+		adapter.AssertExpectations(t)
+		return
+	}
 	submitPRTAction(t, f, actions[0])
 	require.GreaterOrEqual(t, backend.actionChecks, 2)
 	require.Len(t, f.backend.published, 1)

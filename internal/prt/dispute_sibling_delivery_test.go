@@ -128,7 +128,7 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 				return nil
 			}
 
-			match, opening := f.expectHealthyChildTimeout(t, root, ours, child, rootGeneration, !test.identityChanged)
+			match, opening := f.expectHealthyChildTimeout(t, root, ours, child, !test.identityChanged)
 			if !test.invalidCreation && !test.slowApplication {
 				adapter := f.expectSiblingChildReads(t, damaged)
 				adapter.On("BondValue", mock.Anything).Return(big.NewInt(1), nil).Once()
@@ -281,7 +281,7 @@ func (f *deliveryFixture) expectSiblingChildReads(t *testing.T,
 }
 
 func (f *deliveryFixture) expectHealthyChildTimeout(t *testing.T, root *model.Tournament, parent *model.Match,
-	event *itournament.ITournamentNewInnerTournament, rootGeneration common.Hash, recheck bool,
+	event *itournament.ITournamentNewInnerTournament, recheck bool,
 ) (*model.Match, repository.ChildOpening) {
 	t.Helper()
 	creation, err := childTournamentCreation(root, parent, event)
@@ -309,10 +309,11 @@ func (f *deliveryFixture) expectHealthyChildTimeout(t *testing.T, root *model.To
 	opening := repository.ChildOpening{Left: common.HexToHash("0x71"), Right: common.HexToHash("0x72")}
 	opening.Root = crypto.Keccak256Hash(opening.Left[:], opening.Right[:])
 	other := common.HexToHash("0x73")
-	generation := crypto.Keccak256Hash(event.Raw.BlockHash[:], event.Raw.TxHash[:])
 	end := *child.ContestedFinalStateOne
-	key := repository.ChildOpeningKey{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, Tournament: child.Address,
-		Generation: crypto.Keccak256Hash(rootGeneration[:], generation[:], parent.CommitmentOne[:], end[:])}
+	opening.InitialHash, opening.FinalStateHash = child.InitialHash, end
+	base, err := model.Uint256FromBig(desc.BaseCycle)
+	require.NoError(t, err)
+	key := repository.ChildOpeningKey{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, BaseCycle: base}
 	f.d.childOpenings = siblingEvidenceOpening{key: key, opening: opening}
 	commitments := []*model.Commitment{
 		{Commitment: opening.Root, FinalStateHash: end, BlockNumber: head - 3, SubmitterAddress: f.repo.signer},

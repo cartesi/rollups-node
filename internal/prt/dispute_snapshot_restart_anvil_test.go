@@ -29,7 +29,7 @@ func TestAnvilPRTDefendsAfterRestartWithVerifiedSnapshot(t *testing.T) {
 
 func requireAnvilRestartRejectsForeignSnapshot(
 	ctx context.Context, t *testing.T, chain *anvilDefenseChain, repo repository.Repository,
-	dsn, snapshots string, app *model.Application, key repository.ChildOpeningKey,
+	dsn, snapshots string, app *model.Application, child common.Address, key repository.ChildOpeningKey,
 	opening repository.ChildOpening, pair itournament.MatchId,
 ) {
 	t.Helper()
@@ -48,7 +48,7 @@ func requireAnvilRestartRejectsForeignSnapshot(
 	head := anvilDisputeHead(ctx, t, client)
 	anvilDisputeMineTo(ctx, t, client, head.Number+4)
 	head = anvilDisputeHead(ctx, t, client)
-	leaf, err := NewITournamentAdapter(key.Tournament, client)
+	leaf, err := NewITournamentAdapter(child, client)
 	require.NoError(t, err)
 	opts := &bind.CallOpts{Context: ctx, BlockHash: head.Hash}
 	before, err := leaf.MatchSnapshot(opts, pair.CommitmentOne, pair.CommitmentTwo)
@@ -105,7 +105,7 @@ func requireAnvilRestartRejectsForeignSnapshot(
 	abi, err := itournament.ITournamentMetaData.GetAbi()
 	require.NoError(t, err)
 	method := abi.Methods["winLeafMatch"]
-	move := waitForAnvilProcessMove(ctx, t, client, goodLog, key.Tournament, method.ID)
+	move := waitForAnvilProcessMove(ctx, t, client, goodLog, child, method.ID)
 	require.Equal(t, nonce, move.Nonce())
 	args, err := method.Inputs.Unpack(move.Data()[len(method.ID):])
 	require.NoError(t, err)

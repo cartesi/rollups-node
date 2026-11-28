@@ -17,14 +17,17 @@ type prtChildOpeningTable struct {
 	postgres.Table
 
 	// Columns
-	ApplicationID     postgres.ColumnInteger
-	EpochIndex        postgres.ColumnFloat
-	TournamentAddress postgres.ColumnBytea
-	Generation        postgres.ColumnBytea
-	Root              postgres.ColumnBytea
-	LeftNode          postgres.ColumnBytea
-	RightNode         postgres.ColumnBytea
-	Conflicted        postgres.ColumnBool
+	ApplicationID  postgres.ColumnInteger
+	EpochIndex     postgres.ColumnFloat
+	BaseCycle      postgres.ColumnFloat
+	Root           postgres.ColumnBytea
+	LeftNode       postgres.ColumnBytea
+	RightNode      postgres.ColumnBytea
+	InitialHash    postgres.ColumnBytea
+	FinalStateHash postgres.ColumnBytea
+	ServerSha256   postgres.ColumnBytea
+	PristineHash   postgres.ColumnBytea
+	LibraryVersion postgres.ColumnFloat
 
 	AllColumns     postgres.ColumnList
 	MutableColumns postgres.ColumnList
@@ -66,31 +69,37 @@ func newPrtChildOpeningTable(schemaName, tableName, alias string) *PrtChildOpeni
 
 func newPrtChildOpeningTableImpl(schemaName, tableName, alias string) prtChildOpeningTable {
 	var (
-		ApplicationIDColumn     = postgres.IntegerColumn("application_id")
-		EpochIndexColumn        = postgres.FloatColumn("epoch_index")
-		TournamentAddressColumn = postgres.ByteaColumn("tournament_address")
-		GenerationColumn        = postgres.ByteaColumn("generation")
-		RootColumn              = postgres.ByteaColumn("root")
-		LeftNodeColumn          = postgres.ByteaColumn("left_node")
-		RightNodeColumn         = postgres.ByteaColumn("right_node")
-		ConflictedColumn        = postgres.BoolColumn("conflicted")
-		allColumns              = postgres.ColumnList{ApplicationIDColumn, EpochIndexColumn, TournamentAddressColumn, GenerationColumn, RootColumn, LeftNodeColumn, RightNodeColumn, ConflictedColumn}
-		mutableColumns          = postgres.ColumnList{RootColumn, LeftNodeColumn, RightNodeColumn, ConflictedColumn}
-		defaultColumns          = postgres.ColumnList{ConflictedColumn}
+		ApplicationIDColumn  = postgres.IntegerColumn("application_id")
+		EpochIndexColumn     = postgres.FloatColumn("epoch_index")
+		BaseCycleColumn      = postgres.FloatColumn("base_cycle")
+		RootColumn           = postgres.ByteaColumn("root")
+		LeftNodeColumn       = postgres.ByteaColumn("left_node")
+		RightNodeColumn      = postgres.ByteaColumn("right_node")
+		InitialHashColumn    = postgres.ByteaColumn("initial_hash")
+		FinalStateHashColumn = postgres.ByteaColumn("final_state_hash")
+		ServerSha256Column   = postgres.ByteaColumn("server_sha256")
+		PristineHashColumn   = postgres.ByteaColumn("pristine_hash")
+		LibraryVersionColumn = postgres.FloatColumn("library_version")
+		allColumns           = postgres.ColumnList{ApplicationIDColumn, EpochIndexColumn, BaseCycleColumn, RootColumn, LeftNodeColumn, RightNodeColumn, InitialHashColumn, FinalStateHashColumn, ServerSha256Column, PristineHashColumn, LibraryVersionColumn}
+		mutableColumns       = postgres.ColumnList{RootColumn, LeftNodeColumn, RightNodeColumn, InitialHashColumn, FinalStateHashColumn, ServerSha256Column, PristineHashColumn, LibraryVersionColumn}
+		defaultColumns       = postgres.ColumnList{}
 	)
 
 	return prtChildOpeningTable{
 		Table: postgres.NewTable(schemaName, tableName, alias, allColumns...),
 
 		//Columns
-		ApplicationID:     ApplicationIDColumn,
-		EpochIndex:        EpochIndexColumn,
-		TournamentAddress: TournamentAddressColumn,
-		Generation:        GenerationColumn,
-		Root:              RootColumn,
-		LeftNode:          LeftNodeColumn,
-		RightNode:         RightNodeColumn,
-		Conflicted:        ConflictedColumn,
+		ApplicationID:  ApplicationIDColumn,
+		EpochIndex:     EpochIndexColumn,
+		BaseCycle:      BaseCycleColumn,
+		Root:           RootColumn,
+		LeftNode:       LeftNodeColumn,
+		RightNode:      RightNodeColumn,
+		InitialHash:    InitialHashColumn,
+		FinalStateHash: FinalStateHashColumn,
+		ServerSha256:   ServerSha256Column,
+		PristineHash:   PristineHashColumn,
+		LibraryVersion: LibraryVersionColumn,
 
 		AllColumns:     allColumns,
 		MutableColumns: mutableColumns,

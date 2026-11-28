@@ -9,14 +9,12 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"time"
+	"slices"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
-	"github.com/cartesi/rollups-node/pkg/machine"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 )
 
 type childOpeningConflictError struct {
@@ -29,8 +27,14 @@ func (e *childOpeningConflictError) Error() string {
 
 func (*childOpeningConflictError) Unwrap() error { return repository.ErrChildOpeningConflict }
 
-const childOpeningWithheldMoves = "join, bisection, seal, step"
-const childOpeningOperatorAction = "restore the previous node binary and emulator"
+const childOpeningOperatorAction = "check the runtime evidence and use a runtime that reproduces the retained root"
+
+func childOpeningWithheldMoves(needsJoin bool) string {
+	if needsJoin {
+		return "join, bisection, seal"
+	}
+	return "bisection, seal"
+}
 
 func (s *delivery) planDisputeChildren(
 	ctx context.Context, path disputePath, rootView recentTournament,
@@ -40,11 +44,12 @@ func (s *delivery) planDisputeChildren(
 	parents := make(map[common.Hash]*model.Match)
 	for _, match := range rootView.batch.Matches {
 		if expected == nil && match.Snapshot.Phase == model.MatchPhaseUninitialized && match.Snapshot.AsOfBlock == path.head.Number {
+			// A child collection can serve another match in the same application scan.
 			for _, worker := range s.disputeWorkers() {
 				if worker != nil && worker.active != nil {
 					key := worker.active.request.key
 					if key.application == path.app.ID && key.epoch == path.epoch.Index &&
-						key.parentMatch != (common.Hash{}) && key.parentMatch == match.IDHash {
+						key.childStage == 0 && key.parentMatch != (common.Hash{}) && key.parentMatch == match.IDHash {
 						worker.active.cancel()
 					}
 				}
@@ -231,191 +236,184 @@ func (s *delivery) planDisputeChild(
 		return nil, fmt.Errorf("child %s join clock overflows", child.Address)
 	}
 	closes := child.StartInstant + child.Allowance
-	deadline := childPreparationExpiry(path.head.Number, closes, batch, *expectedEnd, s.disputeBudget.leafTiming(false))
-	key := disputeWorkKey{application: path.app.ID, address: path.app.IApplicationAddress, epoch: path.epoch.Index,
-		tournament: child.Address, parentMatch: parent.IDHash,
-		facts: crypto.Keccak256Hash(path.generation[:], recent.generation[:], localParent[:], expectedEnd[:])}
-	storageKey := repository.ChildOpeningKey{ApplicationID: key.application, EpochIndex: key.epoch,
-		Tournament: key.tournament, Generation: key.facts}
 	path.generation = recent.generation
-	prepared, ready := s.disputeWorker.prepared(key)
-	if !ready {
-		return s.planChildWithoutTree(ctx, path, batch, expected, *expectedEnd, key, storageKey, deadline)
+	position, err := childDisputePosition(child)
+	if err != nil {
+		return nil, err
 	}
-	if prepared.openingConflict {
-		retained, err := s.childOpenings.GetChildOpening(ctx, storageKey)
-		if err != nil && !errors.Is(err, repository.ErrChildOpeningConflict) {
-			return nil, err
-		}
-		if retained == nil || *retained != prepared.opening {
-			return s.planChildWithoutTree(ctx, path, batch, expected, *expectedEnd, key, storageKey, deadline)
-		}
+	key := repository.ChildOpeningKey{ApplicationID: path.app.ID, EpochIndex: path.epoch.Index, BaseCycle: child.BaseCycle}
+	initial, final := child.InitialHash, *expectedEnd
+	state, err := s.childCollection(ctx, key, initial, final)
+	if err != nil {
+		calls, planErr := s.planDisputeMatches(path, batch, nil, disputeOpening{}, common.Hash{}, expected)
+		return calls, errors.Join(planErr, err)
 	}
-	tree, proof := prepared.tree, prepared.proof
-	s.offerChildInteriorDiagnostic(path, child, tree, key, deadline)
-	local := prepared.opening.Root
-	opening := disputeOpening{prepared.opening.Left, prepared.opening.Right}
-	joined := commitmentOnPath(batch.Commitments, local)
-	if joined == nil {
-		for _, previous := range batch.Commitments {
-			if previous.SubmitterAddress == s.txOptsFactory.From() {
-				if s.planningWarningDue(actionID{ApplicationID: path.app.ID, Target: child.Address, Move: joinDisputeChild}) {
-					s.Logger.Error("PRT already joined this child with a different commitment",
-						"application", path.app.IApplicationAddress, "epoch", path.epoch.Index,
-						"tournament", child.Address, "prior_commitment", previous.Commitment, "computed_commitment", local)
-				}
-				return nil, nil
-			}
-		}
-		return s.joinDisputeChild(ctx, path, child, parent, local, opening, proof.Siblings, *expectedEnd, closes)
+	if s.childInventory != nil {
+		s.childInventory[key] = true
 	}
-	if joined.FinalStateHash != *expectedEnd {
-		return nil, fmt.Errorf("local child commitment has different final state")
+	known := state.opening
+	if known == nil {
+		known = state.pending
 	}
-	return s.planDisputeMatches(path, batch, tree, opening, local, expected)
-}
-
-func (s *delivery) planChildWithoutTree(
-	ctx context.Context, path disputePath, batch *repository.TournamentEventBatch, expected *actionID, expectedEnd common.Hash,
-	key disputeWorkKey, storageKey repository.ChildOpeningKey, deadline uint64,
-) ([]plannedAction, error) {
-	child := batch.Tournament
-	stored, err := s.childOpenings.GetChildOpening(ctx, storageKey)
-	conflicted := errors.Is(err, repository.ErrChildOpeningConflict)
-	path.openingConflict = conflicted
 	var local common.Hash
 	var opening disputeOpening
-	if stored != nil && (err == nil || conflicted) {
-		if !stored.Valid() {
-			err = fmt.Errorf("stored child opening for %s differs from its root", child.Address)
-		} else if joined := commitmentOnPath(batch.Commitments, stored.Root); joined != nil {
-			if joined.FinalStateHash != expectedEnd {
-				err = fmt.Errorf("stored child commitment for %s differs from its parent state", child.Address)
-			} else {
-				local, opening = stored.Root, disputeOpening{stored.Left, stored.Right}
-			}
+	if known != nil {
+		local = known.Root
+		opening = disputeOpening{known.Left, known.Right}
+		if !known.Valid() || known.InitialHash != initial || known.FinalStateHash != final {
+			s.warnInvalidChildOpening(path, child, closes, final, known)
+			calls, planErr := s.planDisputeMatches(path, batch, nil, disputeOpening{}, common.Hash{}, expected)
+			return calls, planErr
 		}
 	}
-	// A cold process can defend with the verified opening while the private
-	// replay slot is occupied. Only bisection, sealing and a new join need a tree.
-	calls, planErr := s.planDisputeMatches(path, batch, nil, opening, local, expected)
-	if err != nil && !errors.Is(err, repository.ErrChildOpeningConflict) {
-		return calls, errors.Join(err, planErr)
+	joined := commitmentOnPath(batch.Commitments, local)
+	if joined != nil && joined.FinalStateHash != final {
+		return nil, fmt.Errorf("local child commitment has different final state")
 	}
-	if conflicted {
-		var retained common.Hash
-		if stored != nil {
-			retained = stored.Root
+	canJoin := child.Snapshot.AcceptsJoins && canIncludeBefore(path.head.Number, 1, closes)
+	// Check the stored opening here. The later guard checks a pending opening before storage.
+	if joined == nil && canJoin && state.opening != nil && s.refuseSecondChildJoin(path, batch, local, closes, closes) {
+		canJoin = false
+	}
+	var calls []plannedAction
+	var planErr error
+	if state.opening != nil && joined != nil {
+		// Keep the interface nil until the collection has a tree.
+		var tree disputeTree
+		if state.tree != nil {
+			tree = state.tree
 		}
-		s.warnChildOpeningConflict(path, child, deadline, retained)
+		calls, planErr = s.planDisputeMatches(path, batch, tree, opening, local, expected)
+	} else if expected == nil || expected.Move != joinDisputeChild {
+		calls, planErr = s.planDisputeMatches(path, batch, nil, disputeOpening{}, common.Hash{}, expected)
 	}
-	if !conflicted && local != (common.Hash{}) && !childNeedsTree(batch.Matches, local) {
+
+	needsJoin := canJoin && joined == nil
+	// The join window allows storage of a pending opening whose root another sender joined.
+	deadline := childPreparationExpiry(path.head.Number, closes, batch, final, local,
+		needsJoin || canJoin && state.pending != nil, state.opening == nil, s.disputeBudget.leafTiming(false))
+	// A collection can finish after the join window with a different root.
+	// Check the current signer commitment before closing the candidate or leaving it idle.
+	if state.pending != nil && s.refuseSecondChildJoin(path, batch, local, closes, deadline) {
 		return calls, planErr
 	}
-	budget := path.budgets[child.Level]
-	var joinMargin uint64
-	if child.Snapshot.AcceptsJoins && deadline == child.StartInstant+child.Allowance {
-		joinMargin = budget.ResponseBudget + min(budget.CommitmentBudget, math.MaxUint64-budget.ResponseBudget)
+	if deadline == 0 || state.terminal {
+		return calls, planErr
 	}
-	_, _, err = s.disputeWorker.offer(disputeWorkRequest{
-		key: key, freeUntil: disputeFreeBudgetEnd(child.StartInstant, joinMargin), expiresAt: deadline,
-		sendBlocks: s.disputeBudget.leafTiming(true).proofBlocks,
-		shared:     true,
-		prepare: func(ctx context.Context) (disputePreparation, error) {
-			tree, err := s.disputeReplay.buildChildTree(ctx, path.app, path.epoch, child, expectedEnd)
-			if err != nil {
-				return disputePreparation{}, err
-			}
-			proof, err := tree.proof(ctx, (1<<child.Height)-1)
-			if err != nil {
-				return disputePreparation{}, err
-			}
-			if proof.Node != expectedEnd {
-				return disputePreparation{}, fmt.Errorf("child %s proof ends at a different parent state", child.Address)
-			}
-			left, right, err := proof.BuildRootChildren()
-			if err != nil {
-				return disputePreparation{}, err
-			}
-			value := repository.ChildOpening{Root: proof.BuildRoot(), Left: left, Right: right}
-			err = s.childOpenings.StoreChildOpening(ctx, storageKey, value)
-			conflicted := errors.Is(err, repository.ErrChildOpeningConflict)
-			if err != nil && !conflicted {
-				return disputePreparation{}, err
-			}
-			if conflicted {
-				// The durable record remains the authority across retries. A
-				// mismatching tree must never occupy the worker's ready cache.
-				kept, readErr := s.childOpenings.GetChildOpening(ctx, storageKey)
-				if readErr != nil && !errors.Is(readErr, repository.ErrChildOpeningConflict) {
-					return disputePreparation{}, readErr
-				}
-				if kept == nil || *kept != value {
-					var retained common.Hash
-					if kept != nil {
-						retained = kept.Root
-					}
-					return disputePreparation{}, &childOpeningConflictError{retained: retained, recalculated: value.Root}
-				}
-			}
-			return disputePreparation{tree: tree, proof: proof, opening: value, openingConflict: conflicted}, nil
-		}})
-	return calls, errors.Join(err, planErr)
-}
-
-func (s *delivery) warnChildOpeningConflict(
-	path disputePath, child *model.Tournament, deadline uint64, retained common.Hash,
-) {
-	scope := actionID{ApplicationID: path.app.ID, Epoch: path.epoch.Index, Target: child.Address, Kind: defendDispute}
-	if s.planningWarningDue(scope) {
-		s.Logger.Warn("PRT child opening needs a matching replay", "condition", "prt_child_opening_replay_pending",
-			"application", path.app.IApplicationAddress, "epoch", path.epoch.Index, "tournament", child.Address,
-			"deadline_block", deadline, "block", path.head.Number, "retained_root", retained,
-			"withheld_moves", childOpeningWithheldMoves, "waits_for", "a replay of the retained opening",
-			"operator_action", childOpeningOperatorAction)
+	signer := s.txOptsFactory.From()
+	ownCommitmentObserved := slices.ContainsFunc(batch.Commitments, func(c *model.Commitment) bool {
+		return c.SubmitterAddress == signer
+	})
+	work := childCollectionWork{
+		path: path, child: child, position: position, final: final, key: key, closes: closes, expires: deadline,
+		needsJoin: needsJoin, ownCommitmentObserved: ownCommitmentObserved,
 	}
-}
-
-func childNeedsTree(matches []*model.Match, local common.Hash) bool {
-	for _, match := range matches {
-		if match.Snapshot.Bisection != nil && matchSide(match, local) != "" {
-			return true
+	switch {
+	case state.pending != nil:
+		err = s.closeChildCollection(work, state)
+	case state.opening == nil:
+		err = s.replayChildCollection(work, state)
+	case state.tree == nil:
+		if state.chunkError == nil {
+			err = s.loadChildCollection(work, state)
+		} else {
+			s.warnChildOpeningReplayPending(work, local)
+			err = s.replayChildCollection(work, state)
 		}
+	case needsJoin:
+		if state.proof == nil {
+			err = s.prepareChildJoinProof(work, state)
+		} else {
+			var joins []plannedAction
+			joins, err = s.joinDisputeChild(ctx, path, batch, parent, local, opening, state.proof.Siblings, final, closes)
+			calls = append(calls, joins...)
+		}
+	}
+	return calls, errors.Join(planErr, err)
+}
+
+func (s *delivery) refuseSecondChildJoin(
+	path disputePath, batch *repository.TournamentEventBatch, proposed common.Hash, closes, deadline uint64,
+) bool {
+	child := batch.Tournament
+	for _, prior := range batch.Commitments {
+		if prior.SubmitterAddress != s.txOptsFactory.From() || prior.Commitment == proposed {
+			continue
+		}
+		scope := actionID{ApplicationID: path.app.ID, Application: path.app.IApplicationAddress,
+			Epoch: path.epoch.Index, Target: child.Address, Kind: defendDispute, Move: joinDisputeChild}
+		if s.planningWarningDue(scope) {
+			priorDeadline := priorChildCommitmentDeadline(batch, prior)
+			if deadline == 0 {
+				deadline = priorDeadline
+				if path.head.Number < closes {
+					deadline = max(deadline, closes)
+				}
+			}
+			s.Logger.Error("PRT signer already joined this child with a different commitment",
+				"condition", "prt_child_second_join_refused", "application", path.app.IApplicationAddress, "epoch", path.epoch.Index,
+				"tournament", child.Address, "parent_match", path.parentMatch, "prior_commitment", prior.Commitment,
+				"computed_commitment", proposed, "join_close_block", closes, "deadline_block", deadline,
+				"prior_clock_deadline_block", priorDeadline, "prior_clock_running", prior.Snapshot.ClockRunning,
+				"own_commitment_observed", true)
+		}
+		return true
 	}
 	return false
 }
 
-// A verified construction is ready before this optional job is offered.
-// A required preparation preempts this diagnostic when both need the slot.
-func (s *delivery) offerChildInteriorDiagnostic(
-	path disputePath, child *model.Tournament, tree *childDisputeTree, key disputeWorkKey, deadline uint64,
-) {
-	const diagnosticHeadroom = 4
-	if s.disputeWorker.ready[key].interiorChecked ||
-		deadline != 0 && !canIncludeBefore(path.head.Number, diagnosticHeadroom, deadline) {
-		return
+// A paused commitment has a projected deadline while its opponent's clock is running.
+func priorChildCommitmentDeadline(batch *repository.TournamentEventBatch, prior *model.Commitment) uint64 {
+	ours := disputeStanding(prior)
+	if ours.ClockRunning {
+		return ours.ClockDeadline
 	}
-	key.diagnostic = true
-	_, _, _ = s.disputeWorker.offer(disputeWorkRequest{
-		key: key, expiresAt: deadline,
-		prepare: func(ctx context.Context) (disputePreparation, error) {
-			const budget = 2 * time.Second
-			check, cancel := context.WithTimeout(ctx, budget)
-			defer cancel()
-			err := s.disputeReplay.checkChildInterior(check, path.app, path.epoch, child, tree)
-			if errors.Is(err, machine.ErrOrphanServer) || ctx.Err() != nil {
-				return disputePreparation{}, errors.Join(err, ctx.Err())
-			}
-			if check.Err() != nil {
-				s.Logger.Info("PRT child interior diagnostic exceeded its time budget",
-					"application", path.app.IApplicationAddress, "epoch", path.epoch.Index, "tournament", child.Address)
-			} else if err != nil {
-				s.Logger.Error("PRT child interior diagnostic failed", "condition", "prt_machine_interior_check_failed",
-					"application", path.app.IApplicationAddress, "epoch", path.epoch.Index, "tournament", child.Address, "error", err)
-			}
-			return disputePreparation{}, nil
-		},
-	})
+	for _, match := range batch.Matches {
+		if match.Snapshot.Bisection == nil {
+			continue
+		}
+		var opponent common.Hash
+		switch matchSide(match, prior.Commitment) {
+		case model.CommitmentSideOne:
+			opponent = match.CommitmentTwo
+		case model.CommitmentSideTwo:
+			opponent = match.CommitmentOne
+		default:
+			continue
+		}
+		if theirs := commitmentOnPath(batch.Commitments, opponent); theirs != nil {
+			return observedDisputeDeadline(ours, disputeStanding(theirs))
+		}
+	}
+	return ours.ClockDeadline
+}
+
+func (s *delivery) warnInvalidChildOpening(
+	path disputePath, child *model.Tournament, closes uint64, expectedEnd common.Hash, stored *repository.ChildOpening,
+) {
+	condition := "prt_child_opening_invalid"
+	if stored.Valid() {
+		condition = "prt_child_computation_key_conflict"
+	}
+	scope := actionID{ApplicationID: path.app.ID, Epoch: path.epoch.Index, Target: child.Address, Kind: defendDispute}
+	if s.planningWarningDue(scope) {
+		s.Logger.Error("PRT child opening does not verify on this path", "condition", condition,
+			"application", path.app.IApplicationAddress, "epoch", path.epoch.Index, "tournament", child.Address,
+			"base_cycle", child.BaseCycle.ToBig(), "join_close_block", closes, "root", stored.Root,
+			"expected_initial", child.InitialHash, "stored_initial", stored.InitialHash,
+			"expected_final", expectedEnd, "stored_final", stored.FinalStateHash)
+	}
+}
+
+func (s *delivery) warnChildOpeningReplayPending(work childCollectionWork, retained common.Hash) {
+	path, child := work.path, work.child
+	scope := actionID{ApplicationID: path.app.ID, Epoch: path.epoch.Index, Target: child.Address, Kind: defendDispute}
+	if s.planningWarningDue(scope) {
+		s.Logger.Warn("PRT child opening needs a matching replay", "condition", "prt_child_opening_replay_pending",
+			"application", path.app.IApplicationAddress, "epoch", path.epoch.Index, "tournament", child.Address,
+			"deadline_block", work.expires, "join_close_block", work.closes, "block", path.head.Number, "retained_root", retained,
+			"withheld_moves", childOpeningWithheldMoves(work.needsJoin), "waits_for", "a replay of the retained opening")
+	}
 }
 
 // A paused commitment pays the blocks after the rival's deadline from its remaining allowance.
@@ -426,20 +424,32 @@ func pausedCommitmentDeadline(rivalDeadline, allowance uint64) (uint64, bool) {
 	return rivalDeadline + allowance, true
 }
 
+// A feasible join can use the work until the join-close block. A sealed match
+// uses it only to reconstruct a missing header for the step or timeout.
 func childPreparationExpiry(
-	head, closes uint64, batch *repository.TournamentEventBatch, final common.Hash, timing leafTiming,
+	head, closes uint64, batch *repository.TournamentEventBatch, final, root common.Hash,
+	canJoin, needsHeader bool, timing leafTiming,
 ) uint64 {
 	var expiry uint64
-	if batch.Tournament.Snapshot.AcceptsJoins && canIncludeBefore(head, 1, closes) {
+	if canJoin {
 		expiry = closes
 	}
 	for _, match := range batch.Matches {
-		for _, pair := range [][2]common.Hash{{match.CommitmentOne, match.CommitmentTwo}, {match.CommitmentTwo, match.CommitmentOne}} {
-			local := commitmentOnPath(batch.Commitments, pair[0])
-			if local == nil || local.FinalStateHash != final {
+		sealed := match.Snapshot.Phase == model.MatchPhaseSealed
+		if sealed {
+			if !needsHeader || match.LeafSeal == nil {
 				continue
 			}
-			if seal := match.LeafSeal; match.Snapshot.Phase == model.MatchPhaseSealed && seal != nil {
+		} else if match.Snapshot.Bisection == nil {
+			continue
+		}
+		for _, pair := range [][2]common.Hash{{match.CommitmentOne, match.CommitmentTwo}, {match.CommitmentTwo, match.CommitmentOne}} {
+			local := commitmentOnPath(batch.Commitments, pair[0])
+			if local == nil || local.FinalStateHash != final || root != (common.Hash{}) && local.Commitment != root {
+				continue
+			}
+			if sealed {
+				seal := match.LeafSeal
 				own, opponent := seal.DeadlineOne, seal.DeadlineTwo
 				if local.Commitment == match.CommitmentTwo {
 					own, opponent = opponent, own
@@ -472,9 +482,13 @@ func childPreparationExpiry(
 }
 
 func (s *delivery) joinDisputeChild(
-	ctx context.Context, path disputePath, child *model.Tournament, parent *model.Match, local common.Hash,
+	ctx context.Context, path disputePath, batch *repository.TournamentEventBatch, parent *model.Match, local common.Hash,
 	opening disputeOpening, siblings []common.Hash, final common.Hash, closes uint64,
 ) ([]plannedAction, error) {
+	child := batch.Tournament
+	if commitmentOnPath(batch.Commitments, local) != nil || s.refuseSecondChildJoin(path, batch, local, closes, closes) {
+		return nil, nil
+	}
 	if child.CreationEvent == nil || path.policy.Hash == (common.Hash{}) || child.CreationEvent.BlockNumber > path.policy.Number ||
 		!child.Snapshot.AcceptsJoins || !canIncludeBefore(path.head.Number, 1, closes) || !opening.verify(local) {
 		return nil, nil

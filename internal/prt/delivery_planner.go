@@ -820,7 +820,7 @@ func (s *delivery) disputePreparationUrgent(head uint64) bool {
 			continue
 		}
 		work := worker.freeSlotChoice()
-		if work == nil || work.key.diagnostic || work.expiresAt == 0 {
+		if work == nil || work.expiresAt == 0 {
 			continue
 		}
 		latest := worker.lastUsefulHead(*work)
@@ -832,12 +832,14 @@ func (s *delivery) disputePreparationUrgent(head uint64) bool {
 }
 
 func (s *delivery) cancelSupersededPreparation(application int64, tournament common.Address) {
+	// A tournament scan can cancel only its own work. A child preparationKey can serve several tournaments.
+	// scanDisputeCandidates checks all the consumers in the application before it cancels shared child work.
 	for _, worker := range s.disputeWorkers() {
 		if worker != nil && worker.active != nil && !worker.active.offered {
 			active := worker.active
 			key := active.request.key
 			if !active.request.witness && key.application == application &&
-				(tournament == (common.Address{}) || key.tournament == tournament) {
+				(tournament == (common.Address{}) || !active.request.shared && key.tournament == tournament) {
 				active.supersede()
 			}
 		}
@@ -869,6 +871,9 @@ func (s *delivery) scanDisputeCandidates(
 	through, err := s.repository.GetApplicationIDBoundary(ctx, filter)
 	var errs []error
 	checked := make(map[int64]struct{})
+	complete := make(map[int64]bool)
+	s.childInventory = make(map[repository.ChildOpeningKey]bool)
+	defer func() { s.childInventory = nil }()
 	scan := func(app *model.Application) {
 		if _, seen := checked[app.ID]; seen {
 			return
@@ -890,7 +895,10 @@ func (s *delivery) scanDisputeCandidates(
 			s.reportInactiveDisputeClocks(app.ID, head)
 		}
 		if err == nil || err == errDisputeInactive {
+			// Shared child preparations can be canceled once the scan has offered
+			// every consumer of the application.
 			s.cancelSupersededPreparation(app.ID, common.Address{})
+			complete[app.ID] = true
 		}
 		calls = append(calls, moves...)
 		if err != nil && err != errProtocolWait && err != errDisputeInactive {
@@ -966,6 +974,14 @@ func (s *delivery) scanDisputeCandidates(
 			default:
 				errs = append(errs, err)
 			}
+		}
+	}
+	// Drop a collection that no child used after a complete scan of its application,
+	// or when the complete inventory no longer lists the application. A failed read can hide a child that still needs it.
+	for key := range s.childCollections {
+		_, sawApplication := checked[key.ApplicationID]
+		if !s.childInventory[key] && (complete[key.ApplicationID] || inventoryErr == nil && !sawApplication) {
+			delete(s.childCollections, key)
 		}
 	}
 	if inventoryErr == nil {

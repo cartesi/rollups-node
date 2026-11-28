@@ -102,7 +102,7 @@ func restartAtAnvilLeaf(
 	repo repository.Repository, dsn, signingKey string, signer, child common.Address, pair itournament.MatchId,
 ) *types.Transaction {
 	t.Helper()
-	storeAnvilLeafOpening(ctx, t, recorded, repo, child, pair.CommitmentOne)
+	storeAnvilLeafOpening(ctx, t, recorded, repo, pair.CommitmentOne)
 	adapter, err := NewITournamentAdapter(child, client)
 	require.NoError(t, err)
 	opts := &bind.CallOpts{Context: ctx}
@@ -164,21 +164,22 @@ func restartAtAnvilLeaf(
 }
 
 func storeAnvilLeafOpening(ctx context.Context, t *testing.T, recorded *anvilDisputeRepository,
-	repo repository.Repository, child common.Address, root common.Hash,
+	repo repository.Repository, root common.Hash,
 ) (repository.ChildOpeningKey, repository.ChildOpening) {
 	t.Helper()
 	var storageKey repository.ChildOpeningKey
-	var opening repository.ChildOpening
+	var collection repository.ChildCollection
 	recorded.openingMu.Lock()
-	for key, value := range recorded.openings {
-		if key.Tournament == child && value.Root == root {
-			storageKey, opening = key, value
+	for key, value := range recorded.collections {
+		if value.Opening.Root == root {
+			storageKey, collection = key, value
 			break
 		}
 	}
 	recorded.openingMu.Unlock()
+	opening := collection.Opening
 	require.True(t, opening.Valid())
-	require.NoError(t, repo.StoreChildOpening(ctx, storageKey, opening))
+	require.NoError(t, repo.StoreChildCollection(ctx, storageKey, collection))
 	stored, err := repo.GetChildOpening(ctx, storageKey)
 	require.NoError(t, err)
 	require.Equal(t, &opening, stored, "the new process must recover the same verified opening")

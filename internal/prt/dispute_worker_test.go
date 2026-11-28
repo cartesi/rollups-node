@@ -103,6 +103,48 @@ func TestDisputeWorkerClearsQueuedPriorityAtReplacementHead(t *testing.T) {
 	require.Nil(t, w.best)
 }
 
+func TestDisputeWorkerKeepsSharedChildWorkPastFirstConsumerDeadline(t *testing.T) {
+	cancelled := false
+	key := disputeWorkKey{application: 1, epoch: 2, childStage: replayChildPeriods, tournament: common.Address{1}}
+	worker := &disputeWorker{
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), head: observerFacts(99),
+		active: &activeDisputeWork{
+			request: disputeWorkRequest{key: key, expiresAt: 100},
+			cancel:  func() { cancelled = true },
+		},
+	}
+	worker.observeHead(observerFacts(100))
+	require.False(t, cancelled, "the previous offer is only the earliest known consumer")
+	key.tournament = common.Address{2}
+	_, _, err := worker.offer(disputeWorkRequest{key: key, expiresAt: 110})
+	require.NoError(t, err)
+	require.True(t, worker.active.offered)
+	require.EqualValues(t, 110, worker.active.request.expiresAt)
+	d := &delivery{disputeWorker: worker}
+	d.cancelSupersededPreparation(key.application, common.Address{})
+	require.False(t, cancelled)
+	worker.active.offered = false
+	d.cancelSupersededPreparation(key.application, common.Address{})
+	require.True(t, cancelled, "a full inventory with no remaining consumer ends the job")
+}
+
+func TestDisputeWorkerKeepsFeasibleHandoffForSharedChild(t *testing.T) {
+	key := disputeWorkKey{application: 1, epoch: 2, childStage: replayChildPeriods, tournament: common.Address{1}}
+	first := disputeWorkRequest{key: key, expiresAt: 110, sendBlocks: 1}
+	worker := &disputeWorker{head: observerFacts(100), prepBlocks: 5, preemptor: &first}
+	_, _, err := worker.offer(first)
+	require.NoError(t, err)
+	require.True(t, worker.preemptorOffered)
+
+	second := first
+	second.key.tournament = common.Address{2}
+	second.expiresAt = 104
+	_, _, err = worker.offer(second)
+	require.NoError(t, err)
+	require.True(t, worker.preemptorOffered)
+	require.Equal(t, first.key, worker.preemptor.key)
+}
+
 func TestDisputeWorkerRetryAfterIndependentWorkStarts(t *testing.T) {
 	for _, test := range []struct {
 		name        string
@@ -509,6 +551,7 @@ func TestChildOpeningConflictRetriesUntilReplayMatches(t *testing.T) {
 	request.prepare = func(context.Context) (disputePreparation, error) {
 		var prepared disputePreparation
 		prepared.opening.Root = retained
+		prepared.recovered = true
 		return prepared, nil
 	}
 	finish()
