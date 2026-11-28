@@ -726,14 +726,18 @@ check-license: ## Verify license headers on Go source files
 # gets its own CI runner and the full per-job `go test -timeout 55m`
 # (run-integration-tests.sh) budget; `restart` (multi-suite, ~25-min setup
 # contexts) is the first to watch if a shard ever approaches that ceiling.
+# `prt-active-disputes` holds only TestPrtActiveDisputes. If this test and the
+# `prt` tests run in one cell, their Anvil and run files use most of the free
+# disk of a CI runner.
 # Discovery (integration-test-shard-check) parses Go-selected test files with
 # a plain Go toolchain; native fixture dependencies are not built on the
 # CI setup runner.
-INTEGRATION_SHARDS := basic quorum prt replay restart withdrawal awskms
+INTEGRATION_SHARDS := basic quorum prt prt-active-disputes replay restart withdrawal awskms
 
 INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMachineStates|MultiApp|EchoAuthorityStaging|IntegrationCLI|IntegrationLogScanner|TransactionFeeReplacement|NodeTelemetryAddresses|MultiNodePreflightConfiguredAddress|ApplicationNameAddressPrefix)$$
 INTEGRATION_SHARD_quorum     := ^Test(EchoQuorum|SameBlockInputs|StaleInputScanAfterReregistration|InputScanStartsAtApplicationDeployment|InputsBeforeReportedDeployment)$$
 INTEGRATION_SHARD_prt        := ^Test(EchoPrt|RejectExceptionPrt|ForeclosePrt|PrtPassiveDisputeObserver|PrtExactSubmission|PrtRecoveryFixtureConfig|ReaderConfigClearsSignerAndCanRestoreExactSubmittingRecord|RecoveryFixturePreservesFinalizedProfileAndParentLimits|SparseDisputeCommitment(MatchesDenseTrees|CanonicalGeometry|RejectsOutOfRangeRequests)|PassiveObserver(CleanupPreservesRestoreOrder|Config(PreservesOriginalAndUnrelatedFields|RejectsMissingFieldsAndInvalidJSON))|PrtCommitmentMatchesMachineCLI)$$
+INTEGRATION_SHARD_prt-active-disputes := ^TestPrtActiveDisputes$$
 INTEGRATION_SHARD_replay     := ^Test(Foreclose|ForecloseReplay|DivergentClaim|IndependentClaimWatch|IndependentClaimObserverCorrectClaims|MachineToolReplayRejectedInput)$$
 INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotCadence|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit|PrtJoinsRootAfterFailedClear)$$
 INTEGRATION_SHARD_withdrawal := ^Test(WithdrawalLifecycle|RefundLifecycle|AccountsDriveStartIndex_MemoryRanges_ReturnsStartIndex)$$
