@@ -73,6 +73,18 @@ func rivalState(
 	}
 }
 
+// rivalCommitment is the rival's commitment in one match, as rivalJoin and
+// rivalPlay use it: the root and its height, the join proof of the last leaf,
+// the frontier pair the rival reveals, and the agree state with its proof for
+// the seal.
+type rivalCommitment interface {
+	root() common.Hash
+	treeHeight() uint64
+	leafProof() (common.Hash, []common.Hash)
+	pairAt(position, height uint64) (common.Hash, common.Hash)
+	agree() (common.Hash, []common.Hash)
+}
+
 // rivalTree is the rival's commitment in one match: the root, the frontier
 // pair the rival reveals, and the agree state with its proof for the seal.
 // There are two shapes: a tree of equal leaves, and the node's own tree with
@@ -111,6 +123,10 @@ func (t *rivalTree) root() common.Hash {
 	}
 	proof := &merkle.Proof{Pos: new(big.Int).SetUint64((1 << t.height) - 1), Node: t.final, Siblings: t.siblings}
 	return proof.BuildRoot()
+}
+
+func (t *rivalTree) treeHeight() uint64 {
+	return t.height
 }
 
 // leafProof is the join proof of the last leaf: its value with the siblings
@@ -163,11 +179,11 @@ func (t *rivalTree) agree() (common.Hash, []common.Hash) {
 // commitment. In the active dispute tests the node joins first, so the rival
 // commitment is the second one of the match.
 func rivalJoin(
-	f *passiveDisputeFixture, tournament *itournament.ITournament, rival *bind.TransactOpts, tree *rivalTree,
+	f *passiveDisputeFixture, tournament *itournament.ITournament, rival *bind.TransactOpts, tree rivalCommitment,
 ) common.Hash {
 	f.t.Helper()
 	final, siblings := tree.leafProof()
-	left, right := tree.pairAt(0, tree.height)
+	left, right := tree.pairAt(0, tree.treeHeight())
 	bond, err := tournament.BondValue(&bind.CallOpts{Context: f.ctx})
 	f.r.NoError(err)
 	opts := *rival
@@ -193,7 +209,7 @@ type activeDispute struct {
 	*passiveDisputeFixture
 	rival      *bind.TransactOpts
 	nodeSigner common.Address
-	relay      common.Address // relay is the contract that sent the input of epoch 1.
+	relay      common.Address // relay is the contract that sent the last input of epoch 1.
 	epoch0     *model.Epoch
 	start      common.Hash
 	state      common.Hash
@@ -269,6 +285,27 @@ func newActiveFixture(ctx context.Context, t *testing.T, client *ethclient.Clien
 // input and derives the rival state from that input with one byte swapped.
 func newActiveDispute(ctx context.Context, t *testing.T, client *ethclient.Client, dappPath string) *activeDispute {
 	t.Helper()
+	d, app, input := prepareActiveDisputeInput(ctx, t, client, dappPath)
+	d.state, d.proof = rivalState(ctx, t, app.TemplateURI, d.start, input.RawData)
+	d.r.NotEqual(*d.epoch.MachineHash, d.state, "the swapped input must change the final state")
+	return d
+}
+
+// prepareActiveDisputeInput settles epoch zero and leaves the input in sealed epoch one.
+func prepareActiveDisputeInput(
+	ctx context.Context, t *testing.T, client *ethclient.Client, dappPath string,
+) (*activeDispute, *model.Application, *model.Input) {
+	t.Helper()
+	d, app, inputs := prepareActiveDisputeInputs(ctx, t, client, dappPath, activeDisputePayload)
+	return d, app, inputs[0]
+}
+
+// prepareActiveDisputeInputs settles epoch zero and leaves one input for each
+// payload, in order, in sealed epoch one. It returns those inputs.
+func prepareActiveDisputeInputs(
+	ctx context.Context, t *testing.T, client *ethclient.Client, dappPath string, payloads ...string,
+) (*activeDispute, *model.Application, []*model.Input) {
+	t.Helper()
 	d := &activeDispute{}
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
@@ -286,9 +323,11 @@ func newActiveDispute(ctx context.Context, t *testing.T, client *ethclient.Clien
 	// The echo voucher sends value to the input sender, and a call with a payload to an address
 	// without code reverts: the input comes from the relay, a contract with a payable fallback.
 	d.r.NoError(anvilSetBalance(ctx, f.appAddress.Hex(), oneEtherWei), "fund the application")
-	index, _, relay := sendInputThroughRelay(ctx, t, f.appAddress, activeDisputePayload)
-	d.r.Equal(uint64(0), index, "the fixture reads input 0")
-	d.relay = relay
+	for i, payload := range payloads {
+		index, _, relay := sendInputThroughRelay(ctx, t, f.appAddress, payload)
+		d.r.Equal(uint64(i), index, "the fixture reads input %d", i)
+		d.relay = relay
+	}
 	joinCtx, joinCancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer joinCancel()
 	d.r.NoError(pollUntil(joinCtx, passiveObserverPoll, func() (bool, error) {
@@ -311,7 +350,8 @@ func newActiveDispute(ctx context.Context, t *testing.T, client *ethclient.Clien
 		return e.MachineHash != nil && e.Commitment != nil && e.TournamentAddress != nil
 	})
 	d.r.NoError(err, "the playing node must compute epoch 1")
-	d.r.Greater(epoch1.InputIndexUpperBound, epoch1.InputIndexLowerBound, "epoch 1 must contain the sent input")
+	d.r.GreaterOrEqual(epoch1.InputIndexUpperBound-epoch1.InputIndexLowerBound, uint64(len(payloads)),
+		"epoch 1 must contain the sent inputs")
 	f.epoch = epoch1
 	d.rival = f.actors[1]
 	d.nodeSigner = transactorForMnemonicIndex(ctx, t, client, 6).From // the node PRT signer: foundry mnemonic index 6
@@ -324,12 +364,13 @@ func newActiveDispute(ctx context.Context, t *testing.T, client *ethclient.Clien
 	d.r.NoError(err)
 	d.r.NotNil(app)
 	d.r.Zero(app.ExecutionParameters.AdvanceMaxDeadline, "PRT uses the default of no total advance deadline")
-	input, err := repo.GetInput(ctx, f.appName, 0)
-	d.r.NoError(err)
-	d.r.NotNil(input)
-	d.state, d.proof = rivalState(ctx, t, app.TemplateURI, d.start, input.RawData)
-	d.r.NotEqual(*f.epoch.MachineHash, d.state, "the swapped input must change the final state")
-	return d
+	inputs := make([]*model.Input, len(payloads))
+	for i := range inputs {
+		inputs[i], err = repo.GetInput(ctx, f.appName, uint64(i))
+		d.r.NoError(err)
+		d.r.NotNil(inputs[i])
+	}
+	return d, app, inputs
 }
 
 // waitNodeJoined waits for the node's own join of a tournament commitment.
@@ -407,7 +448,7 @@ func isPanicUnderflowRevert(err error) bool {
 // a leaf match. A nil stop plays to the end.
 func (d *activeDispute) rivalPlay(
 	tournament *itournament.ITournament, address common.Address, id itournament.MatchId, inner bool,
-	tree *rivalTree, stop func(moves int) bool,
+	tree rivalCommitment, stop func(moves int) bool,
 ) {
 	d.t.Helper()
 	moves := 0

@@ -25,6 +25,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,6 +38,9 @@ func TestPrtActiveDisputes(t *testing.T) {
 	t.Run("silent_rival", func(t *testing.T) { runSilentRival(t) })
 	t.Run("node_off_during_its_clock", func(t *testing.T) { runNodeOffDuringItsClock(t) })
 	t.Run("signer_without_funds", func(t *testing.T) { runSignerWithoutFunds(t) })
+	t.Run("report_echo_plays_to_the_leaf", func(t *testing.T) { runReportEchoPlaysToTheLeaf(t) })
+	t.Run("unexpected_yield_plays_to_the_leaf", runUnexpectedYieldPlaysToTheLeaf)
+	t.Run("restart_during_child_collection", func(t *testing.T) { runRestartDuringChildCollection(t) })
 }
 
 type pinnedReadRevert string
@@ -83,6 +87,12 @@ func (d *activeDispute) nodeLogLines(pattern *regexp.Regexp) []string {
 		}
 	}
 	return lines
+}
+
+// childDiscoveryPattern matches the node's first sight of the child tournament.
+func (d *activeDispute) childDiscoveryPattern(child common.Address) *regexp.Regexp {
+	return regexp.MustCompile("(?i)Found open tournament service=prt level=inner application=" +
+		regexp.QuoteMeta(d.appName) + " epoch=1 tournament_address=" + regexp.QuoteMeta(child.Hex()))
 }
 
 // childCollectionEndPattern matches the line that ends each collection of the child, also a canceled one.
@@ -368,31 +378,7 @@ func (d *activeDispute) finishWonLeafDispute(
 	d.t.Helper()
 	childDescriptor, err := child.TournamentDescriptor(&bind.CallOpts{Context: d.ctx})
 	d.r.NoError(err)
-	// Find the node's successful winLeafMatch transaction.
-	abi, err := itournament.ITournamentMetaData.GetAbi()
-	d.r.NoError(err)
-	selector := abi.Methods["winLeafMatch"].ID
-	head, err := d.client.BlockNumber(d.ctx)
-	d.r.NoError(err)
-	var winTx *types.Transaction
-	for height := searchFrom; height <= head; height++ {
-		block, err := d.client.BlockByNumber(d.ctx, new(big.Int).SetUint64(height))
-		d.r.NoError(err)
-		for _, tx := range block.Transactions() {
-			if tx.To() == nil || *tx.To() != childAddress || !bytes.HasPrefix(tx.Data(), selector) {
-				continue
-			}
-			sender, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
-			d.r.NoError(err)
-			if sender == d.nodeSigner {
-				winTx = tx
-			}
-		}
-	}
-	d.r.NotNil(winTx, "the node must win the leaf match from its PRT signer")
-	receipt, err := d.client.TransactionReceipt(d.ctx, winTx.Hash())
-	d.r.NoError(err)
-	d.r.Equal(uint64(1), receipt.Status, "the leaf win must be mined successfully")
+	d.requireLeafWin(childAddress, searchFrom)
 	// The node resolves the root match: the test mines to the child deadline,
 	// waits for the root match to be deleted, mines to the root deadline, and
 	// waits for the root candidate.
@@ -452,6 +438,38 @@ func (d *activeDispute) finishWonLeafDispute(
 	d.r.NoError(d.rpc.Call(d.ctx, "cartesi_getApplication", api.GetApplicationParams{Application: d.appName}, &appResponse))
 	d.r.NotNil(appResponse.Data)
 	d.r.Equal(model.ApplicationStatus_OK, appResponse.Data.Status, "the node won the dispute, so the application must be OK")
+}
+
+// requireLeafWin finds the node's winLeafMatch transaction and checks that
+// the deployed leaf tournament accepted it.
+func (d *activeDispute) requireLeafWin(childAddress common.Address, searchFrom uint64) *types.Transaction {
+	d.t.Helper()
+	// Find the node's successful winLeafMatch transaction.
+	abi, err := itournament.ITournamentMetaData.GetAbi()
+	d.r.NoError(err)
+	selector := abi.Methods["winLeafMatch"].ID
+	head, err := d.client.BlockNumber(d.ctx)
+	d.r.NoError(err)
+	var winTx *types.Transaction
+	for height := searchFrom; height <= head; height++ {
+		block, err := d.client.BlockByNumber(d.ctx, new(big.Int).SetUint64(height))
+		d.r.NoError(err)
+		for _, tx := range block.Transactions() {
+			if tx.To() == nil || *tx.To() != childAddress || !bytes.HasPrefix(tx.Data(), selector) {
+				continue
+			}
+			sender, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
+			d.r.NoError(err)
+			if sender == d.nodeSigner {
+				winTx = tx
+			}
+		}
+	}
+	d.r.NotNil(winTx, "the node must win the leaf match from its PRT signer")
+	receipt, err := d.client.TransactionReceipt(d.ctx, winTx.Hash())
+	d.r.NoError(err)
+	d.r.Equal(uint64(1), receipt.Status, "the leaf win must be mined successfully")
+	return winTx
 }
 
 func runNodeOffDuringItsClock(t *testing.T) {
@@ -881,4 +899,229 @@ func runSignerWithoutFunds(t *testing.T) {
 	fullBalance := big.NewInt(1000)
 	fullBalance.Mul(fullBalance, big.NewInt(1e18))
 	d.r.Equal(fullBalance, refunded, "the node signer must hold its balance back")
+}
+
+// firstLeafDispute has a child tournament for the first sample of an epoch.
+type firstLeafDispute struct {
+	d            *activeDispute
+	root         *itournament.ITournament
+	rootAddress  common.Address
+	id           itournament.MatchId
+	child        *itournament.ITournament
+	childAddress common.Address
+}
+
+// reportEchoChild sets up the report-echo dispute: the echo application with
+// reports only, the rival tree of equal leaves, the rival join, and the root
+// match sealed at leaf 0. The subtest then waits for the node in the child and
+// calls finish.
+func reportEchoChild(ctx context.Context, t *testing.T, client *ethclient.Client, logs *LogChecker) firstLeafDispute {
+	t.Helper()
+	reportPath := os.Getenv("CARTESI_TEST_REPORT_ECHO_DAPP_PATH")
+	if reportPath == "" {
+		t.Fatal("CARTESI_TEST_REPORT_ECHO_DAPP_PATH must be set")
+	}
+	logs.StartLogCapture()
+	logs.SetExpectedLogs(t, prtBlockOutOfRangeAllowlist)
+	d := newActiveDispute(ctx, t, client, reportPath)
+	return openFirstLeafDispute(ctx, t, client, logs, d)
+}
+
+func openFirstLeafDispute(
+	ctx context.Context, t *testing.T, client *ethclient.Client, logs *LogChecker, d *activeDispute, extraLogs ...ExpectedLog,
+) firstLeafDispute {
+	t.Helper()
+	rootAddress := *d.epoch.TournamentAddress
+	root, err := itournament.NewITournament(rootAddress, client)
+	d.r.NoError(err)
+	d.waitNodeJoined(root, *d.epoch.Commitment)
+	descriptor, err := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
+	d.r.NoError(err)
+	d.r.Equal(d.start, common.Hash(descriptor.InitialHash), "the root must start at the epoch 1 state")
+	tree := newEqualRivalTree(d.r, d.state, d.start, model.Log2EpochComputationHashLeafCount)
+	rivalRoot := rivalJoin(d.passiveDisputeFixture, root, d.rival, tree)
+	id := d.matchWithNodeFirst(rootAddress, *d.epoch.Commitment, rivalRoot)
+	// The node logs the rival join; the full list needs the rival root.
+	logs.SetExpectedLogs(t, append(d.leafDisputeExpectedLogs(rootAddress, rivalRoot), extraLogs...)...)
+	// Turn block production on. From here the test does not mine during the collection.
+	setAnvilIntervalMining(ctx, t, 1)
+	// Play the root match until the rival seals it at leaf 0. The seal creates
+	// the child tournament, where the node wins with the step proof.
+	d.rivalPlay(root, rootAddress, id, true, tree, nil)
+	view := d.matchView(rootAddress, id)
+	d.r.Equal(model.MatchPhaseSealed, view.Phase, "the root match must be sealed")
+	d.r.NotNil(view.Sealed)
+	d.r.Equal(d.start, view.Sealed.AgreeState, "the rival shares every leaf with the node, so the agree state is the initial hash")
+	d.r.Equal(0, view.Sealed.DivergencePosition.Cmp(big.NewInt(0)), "the only divergent leaf is leaf 0")
+	childAddress := d.childOf(root, id)
+	child, err := itournament.NewITournament(childAddress, client)
+	d.r.NoError(err)
+	childDescriptor, err := child.TournamentDescriptor(&bind.CallOpts{Context: ctx})
+	d.r.NoError(err)
+	d.r.Equal(d.start, common.Hash(childDescriptor.InitialHash), "the child must start at the agree state")
+	return firstLeafDispute{d: d, root: root, rootAddress: rootAddress, id: id, child: child, childAddress: childAddress}
+}
+
+// playLeaf drives the existing local rival fixture through the child match.
+// It returns the first block in which to look for the node's leaf proof.
+func (s firstLeafDispute) playLeaf(nodeChild common.Hash) uint64 {
+	s.d.t.Helper()
+	d := s.d
+	childJoinFrom, err := d.client.BlockNumber(d.ctx)
+	d.r.NoError(err)
+	childTree := newEqualRivalTree(d.r, d.state, d.start, model.Log2RootTournamentStride)
+	rivalChild := rivalJoin(d.passiveDisputeFixture, s.child, d.rival, childTree)
+	childID := d.matchWithNodeFirst(s.childAddress, nodeChild, rivalChild)
+	d.rivalPlay(s.child, s.childAddress, childID, false, childTree, nil)
+	return childJoinFrom
+}
+
+// finishReportEcho verifies settlement and the report after the leaf win.
+func (s firstLeafDispute) finishReportEcho(nodeChild common.Hash) {
+	s.d.t.Helper()
+	d := s.d
+	childJoinFrom := s.playLeaf(nodeChild)
+	d.finishWonLeafDispute(s.root, s.rootAddress, s.id, s.child, s.childAddress, childJoinFrom)
+	d.requireAcceptedEpochRoots()
+	outputs, err := readOutputs(d.ctx, d.appName)
+	d.r.NoError(err, "read the node outputs")
+	for _, output := range outputs.Data {
+		d.r.NotEqual(uint64(1), output.EpochIndex, "the report echo must not output the input in epoch 1")
+	}
+	reports, err := readReports(d.ctx, d.appName)
+	d.r.NoError(err, "read the node reports")
+	var report *model.Report
+	for i := range reports.Data {
+		if reports.Data[i].EpochIndex == 1 {
+			d.r.Nil(report, "epoch 1 must hold exactly one report")
+			report = &reports.Data[i]
+		}
+	}
+	d.r.NotNil(report, "the report-echo application must report the input in epoch 1")
+	d.r.Equal([]byte(activeDisputePayload), report.RawData, "the report must be the automatic yield of the input")
+}
+
+func runReportEchoPlaysToTheLeaf(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
+	defer cancel()
+	client := newIntegrationEthClient(ctx, t)
+	defer client.Close()
+	var logs LogChecker
+	t.Cleanup(func() { logs.CheckLogs(t) })
+	s := reportEchoChild(ctx, t, client, &logs)
+	d, child := s.d, s.child
+	// Wait for the node's join in the child. The node collects the child with
+	// real execution of the input, in about three minutes; the subtest logs the
+	// margin of the join to the join deadline.
+	joinStart := time.Now()
+	nodeChild := common.Hash{}
+	joinCtx, joinCancel := context.WithTimeout(ctx, 8*time.Minute)
+	defer joinCancel()
+	d.r.NoError(pollUntil(joinCtx, passiveObserverPoll, func() (bool, error) {
+		standing, err := child.TournamentStanding(&bind.CallOpts{Context: joinCtx})
+		if err != nil {
+			return false, err
+		}
+		if standing.HasCandidate {
+			nodeChild = common.Hash(standing.Candidate)
+		}
+		return nodeChild != (common.Hash{}), nil
+	}), "the node must join the child tournament")
+	t.Logf("the node joined the child tournament after %s", time.Since(joinStart))
+	for _, line := range d.nodeLogLines(d.childCollectionEndPattern(s.childAddress)) {
+		t.Logf("node child collection end: %s", line)
+	}
+	head, err := client.BlockNumber(ctx)
+	d.r.NoError(err)
+	childDescriptor, err := child.TournamentDescriptor(&bind.CallOpts{Context: ctx})
+	d.r.NoError(err)
+	margin := new(big.Int).Sub(new(big.Int).SetUint64(childDescriptor.StartInstant+childDescriptor.Allowance), new(big.Int).SetUint64(head))
+	t.Logf("the node joined the child with %s blocks before its join deadline", margin)
+	s.finishReportEcho(nodeChild)
+}
+
+func runRestartDuringChildCollection(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Minute)
+	defer cancel()
+	client := newIntegrationEthClient(ctx, t)
+	defer client.Close()
+	var logs LogChecker
+	t.Cleanup(func() { logs.CheckLogs(t) })
+	// 1. The report-echo dispute, the root match sealed at leaf 0.
+	s := reportEchoChild(ctx, t, client, &logs)
+	d, child, childAddress := s.d, s.child, s.childAddress
+	// 2. The node found the child tournament and started its collection.
+	discoveryCtx, discoveryCancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer discoveryCancel()
+	var discoveryLine string
+	d.r.NoError(pollUntil(discoveryCtx, time.Second, func() (bool, error) {
+		line, ok := d.nodeLogLine(d.childDiscoveryPattern(childAddress))
+		if ok {
+			discoveryLine = line
+		}
+		return ok, nil
+	}), "the node must find the child tournament")
+	t.Logf("the node found the child tournament: %s", discoveryLine)
+	// 3. Inside the collection the child must have no candidate yet and the
+	// collection must not have ended.
+	time.Sleep(60 * time.Second)
+	standing, err := child.TournamentStanding(&bind.CallOpts{Context: ctx})
+	d.r.NoError(err)
+	d.r.False(standing.HasCandidate, "the collection is still open, so the child must have no candidate")
+	endLines := d.nodeLogLines(d.childCollectionEndPattern(childAddress))
+	d.r.Empty(endLines, "the collection is still open, so it must not have ended")
+	// 4. Stopping the node cancels the collection.
+	stopSharedNode(t)
+	t.Cleanup(func() {
+		if !isNodeSelfManaged() {
+			startSharedNode(t)
+		}
+	})
+	stoppedAt := time.Now()
+	time.Sleep(5 * time.Second)
+	endElapsed := regexp.MustCompile(`(?i)elapsed=([^ ]+)`)
+	elapsedOf := func(line string) string {
+		if match := endElapsed.FindStringSubmatch(line); match != nil {
+			return match[1]
+		}
+		return ""
+	}
+	canceled := d.nodeLogLines(d.childCollectionEndPattern(childAddress))
+	d.r.Len(canceled, 1, "the stop must end the collection exactly once")
+	d.r.NotContains(canceled[0], "error=<nil>", "the stop must interrupt the collection, not finish it")
+	t.Logf("the canceled child collection: elapsed=%s line=%s", elapsedOf(canceled[0]), canceled[0])
+	// 5. The node restarts and collects the child again.
+	startSharedNode(t)
+	// 6. The node joins the child after the restart.
+	nodeChild := common.Hash{}
+	joinCtx, joinCancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer joinCancel()
+	d.r.NoError(pollUntil(joinCtx, passiveObserverPoll, func() (bool, error) {
+		standing, err := child.TournamentStanding(&bind.CallOpts{Context: joinCtx})
+		if err != nil {
+			return false, err
+		}
+		if standing.HasCandidate {
+			nodeChild = common.Hash(standing.Candidate)
+		}
+		return nodeChild != (common.Hash{}), nil
+	}), "the node must join the child tournament after the restart")
+	t.Logf("the node joined the child tournament %s after the stop", time.Since(stoppedAt))
+	head, err := client.BlockNumber(ctx)
+	d.r.NoError(err)
+	childDescriptor, err := child.TournamentDescriptor(&bind.CallOpts{Context: ctx})
+	d.r.NoError(err)
+	margin := new(big.Int).Sub(new(big.Int).SetUint64(childDescriptor.StartInstant+childDescriptor.Allowance), new(big.Int).SetUint64(head))
+	t.Logf("the node joined the child with %s blocks before its join deadline", margin)
+	// 7. The restarted collection ends normally.
+	done := d.nodeLogLines(d.childCollectionEndPattern(childAddress))
+	d.r.Len(done, 2, "the restart must end the collection exactly once more")
+	d.r.Contains(done[1], "error=<nil>", "the restarted collection must end without error")
+	for _, line := range done {
+		t.Logf("child collection end: elapsed=%s line=%s", elapsedOf(line), line)
+	}
+	// 8. The rival plays the leaf and the node wins the dispute.
+	s.finishReportEcho(nodeChild)
 }
