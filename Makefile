@@ -397,6 +397,8 @@ delivery-test: ## Run delivery fixtures with private PostgreSQL and Anvil --slot
 
 echo-dapp: applications/echo-dapp ## Echo dapp
 
+report-echo-dapp: applications/report-echo-dapp ## Echo dapp with reports only
+
 reject-dapp: applications/reject-dapp ## Reject dapp
 
 exception-dapp: applications/exception-dapp ## Exception dapp
@@ -405,6 +407,11 @@ applications/echo-dapp: ## Create echo-dapp test application
 	@echo "Creating echo-dapp test application"
 	@mkdir -p applications
 	@cartesi-machine --ram-length=128Mi --store=applications/echo-dapp --final-hash --assert-rolling-template -- ioctl-echo-loop --vouchers=1 --delegate-call-vouchers=1 --notices=1 --reports=1 --verbose=1 || { rm -rf "$@"; exit 1; }
+
+applications/report-echo-dapp: ## Create the echo test application with reports only
+	@echo "Creating report-echo-dapp test application"
+	@mkdir -p applications
+	@cartesi-machine --ram-length=128Mi --store=applications/report-echo-dapp --final-hash --assert-rolling-template -- ioctl-echo-loop --vouchers=0 --delegate-call-vouchers=0 --notices=0 --reports=1 --verbose=1 || { rm -rf "$@"; exit 1; }
 
 applications/reject-dapp: ## Create reject-dapp test application
 	@echo "Creating reject-dapp test application"
@@ -888,7 +895,7 @@ test-with-compose: ## Run all tests using docker compose with auto-shutdown
 	@$(MAKE) unit-test-with-compose
 	@$(MAKE) integration-test-with-compose
 
-integration-test-local: build cartesi-rollups-machine-tool echo-dapp reject-loop-dapp exception-loop-dapp halt-loop-dapp mcycle-overflow-dapp unexpected-yield-dapp advance-loop-dapp invalid-outputs-root-dapps oversized-automatic-yields-dapps erc20-withdrawal-dapp erc20-withdrawal-nvram-dapp rejected-template-dapps ## Run integration tests on the host (NODE_TOPOLOGY=, SHARD=, DEFAULT_BLOCK=; requires: make start && eval $$(make env); CLEAN_STALE_LOCAL_NODE=true to stop test-port listeners)
+integration-test-local: build cartesi-rollups-machine-tool echo-dapp report-echo-dapp reject-loop-dapp exception-loop-dapp halt-loop-dapp mcycle-overflow-dapp unexpected-yield-dapp advance-loop-dapp invalid-outputs-root-dapps oversized-automatic-yields-dapps erc20-withdrawal-dapp erc20-withdrawal-nvram-dapp rejected-template-dapps ## Run integration tests on the host (NODE_TOPOLOGY=, SHARD=, DEFAULT_BLOCK=; requires: make start && eval $$(make env); CLEAN_STALE_LOCAL_NODE=true to stop test-port listeners)
 	@set -e; first=1; for t in $(TOPOLOGIES_SELECTED); do \
 		if [ "$$first" = 1 ]; then first=0; else echo "=== resetting dev DB + devnet between topologies ==="; $(MAKE) restart; fi; \
 		$(MAKE) _local-topology-$$t; \
@@ -922,6 +929,7 @@ _local-topology-%:
 			fi; \
 		fi; \
 		export CARTESI_TEST_DAPP_PATH=$(CURDIR)/applications/echo-dapp; \
+		export CARTESI_TEST_REPORT_ECHO_DAPP_PATH=$(CURDIR)/applications/report-echo-dapp; \
 		export CARTESI_TEST_REJECT_DAPP_PATH=$(CURDIR)/applications/reject-loop-dapp; \
 		export CARTESI_TEST_EXCEPTION_DAPP_PATH=$(CURDIR)/applications/exception-loop-dapp; \
 		export CARTESI_TEST_HALT_DAPP_PATH=$(CURDIR)/applications/halt-loop-dapp; \
