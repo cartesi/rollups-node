@@ -79,5 +79,6 @@ type DisputeComputationRepository interface {
 	GetChildCollection(ctx context.Context, key ChildOpeningKey) (*ChildCollection, error)
 	// StoreChildCollection writes the header and all chunks in one transaction.
 	// The first stored header and chunks remain in place across identical retries and conflicts.
+	// A terminal epoch gives ErrChildEpochTerminal, including on retry.
 	StoreChildCollection(ctx context.Context, key ChildOpeningKey, collection ChildCollection) error
 }

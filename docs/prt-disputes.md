@@ -42,6 +42,9 @@ to foreclose.
 | `prt_child_computation_key_conflict` | The child has a different initial or final state at a position with a stored opening. PRT retains that opening and withholds moves that need its data on the new path. |
 | `prt_child_opening_invalid` | The stored opening halves do not reproduce their root. PRT cannot use those halves for moves, including the step and a timeout win. |
 | `prt_child_second_join_refused` | The signer already joined this child with a different root. PRT refuses a new opening even if another account joined the local root. Check both roots, the parent match and the clocks. |
+| `prt_child_chunks_swept` | PRT reports the `application_id` and the count of confirmed chunk deletions for this tick. |
+| `prt_child_chunk_sweep_budget_exhausted` | The sweep used its polling interval. `removed_chunks` counts confirmed deletions this tick. Zero means the client received no confirmation. PRT tries again at the next tick and logs this warning at most once every 30 seconds. |
+| `prt_child_chunk_sweep_failed` | A database error stopped a sweep. Check the error. Completed batches stay deleted, and PRT retries at the next tick. |
 | `prt_child_collection_store_failed` or `prt_child_period_chunks_read_failed` | The database operation failed. Check the reported deadline and error. PRT keeps a verified candidate across write failures and retries the transaction. |
 | `prt_dispute_publication_refused` | Check the fee and other publication limits in the error, the nonce and the match deadline. When a zero-fee estimate shows that the balance cannot pay a move, the node logs `prt_dispute_insufficient_funds` instead. |
 | `prt_dispute_insufficient_funds` | Check the signer, balance and required amount before the reported deadline. It also follows a refused real-fee gas estimate of a move; the error then names `funding after a refused real-fee gas estimate`. |
@@ -118,6 +121,31 @@ Keep the same database while a dispute is active. PRT stores the verified
 child opening and its period chunks together. After a restart, it checks
 the chunks before it uses them for a move. Bisection above the period level
 can use the checked data without starting an emulator.
+
+PRT removes period chunks after an enabled application's epoch reaches
+`CLAIM_ACCEPTED`, `CLAIM_LOST` or `CLAIM_NO_WINNER`. It keeps the opening
+for loss evidence. The sweep removes up to 128 chunks per statement.
+PRT gives the sweep one polling interval per tick.
+
+Each statement reads which applications are enabled at its start. If a
+disable completes after a statement starts, that statement can still remove
+up to one batch of 128 chunks. The remaining sweep time limits the
+client's wait. PostgreSQL can finish the statement after this limit if
+the cancel request arrives late or fails. Later statements skip the
+disabled application until it is enabled again or removed.
+
+On macOS arm64 with PostgreSQL 18.6, 128 MiB of shared buffers, and a
+warm cache, a search past 16.4 million ineligible chunks took 3.10 s
+under low load and 4.75 s under high load without visibility map
+coverage. With coverage, the estimated threshold of the 3 s budget is
+44 million chunks. Repeated budget warnings with `removed_chunks=0` and
+no `prt_child_chunks_swept` lines show that the sweep has confirmed no
+deletions.
+
+If `app remove` fails with PostgreSQL error `40P01` or `55P03` during a
+sweep, repeat the command. Foreclosure can leave an epoch in a live state,
+so its chunks can stay until the epoch reaches a terminal state or the
+application is removed.
 
 If PRT cannot use the chunks, it can recompute the tree in memory. It
 retains the stored opening and chunks. A replay that gives a different

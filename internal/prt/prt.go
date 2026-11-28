@@ -33,6 +33,7 @@ type prtRepository interface {
 	ListApplications(ctx context.Context, f repository.ApplicationFilter,
 		p repository.Pagination, descending bool) ([]*Application, uint64, error)
 	MarkForeclosedEpochs(context.Context, repository.ForeclosureRequest) (repository.ForeclosureResult, error)
+	SweepChildPeriodChunks(context.Context) (map[int64]int64, error)
 	StoreEpochSubmission(context.Context, int64, uint64, repository.EpochEvent, *repository.DeploymentAssessment) error
 	StorePRTChosenResult(context.Context, repository.DeploymentAssessment, uint64,
 		repository.EpochEvent, common.Hash, common.Hash) error

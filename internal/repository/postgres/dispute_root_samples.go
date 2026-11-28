@@ -132,3 +132,20 @@ func (r *PostgresRepository) RootSampleDigest(ctx context.Context, key repositor
 	}
 	return new([sha256.Size]byte(digest)), nil
 }
+
+const sweepRootSamplesSQL = `
+	WITH eligible AS MATERIALIZED (
+		SELECT r.application_id, r.epoch_index, r.input_index, r.bundle_index
+		FROM prt_root_entry_samples r
+		JOIN epoch e ON (e.application_id, e.index) = (r.application_id, r.epoch_index)
+		JOIN application a ON a.id = e.application_id AND a.enabled
+		WHERE e.status = ANY($1::text[]::"EpochStatus"[])
+		ORDER BY r.application_id, r.epoch_index, r.input_index, r.bundle_index
+		LIMIT $2
+	), removed AS (
+		DELETE FROM prt_root_entry_samples r USING eligible e
+		WHERE (r.application_id, r.epoch_index, r.input_index, r.bundle_index) =
+		      (e.application_id, e.epoch_index, e.input_index, e.bundle_index)
+		RETURNING r.application_id
+	)
+	SELECT application_id, count(*) FROM removed GROUP BY application_id`

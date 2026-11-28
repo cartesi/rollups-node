@@ -1254,7 +1254,7 @@ type NodeConfig struct {
 	// Estimated blocks from the first legal timeout head through inclusion. Include poll, signing, queue and nonce replacement delays.
 	PrtDisputeTimeoutPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS"`
 
-	// Seconds between PRT passes. A refused candidate comes back at the next pass, which a finished dispute preparation can start earlier. The interval also sets the cadence for replay retries and receipt polling.
+	// Seconds between PRT passes. A refused candidate comes back at the next pass, which a finished dispute preparation can start earlier. The interval also limits the child chunk cleanup and sets the cadence for replay retries and receipt polling.
 	PrtPollingInterval Duration `mapstructure:"CARTESI_PRT_POLLING_INTERVAL"`
 
 	// How many seconds the node will wait before trying to finish epochs for all applications.
@@ -1631,7 +1631,7 @@ type PrtConfig struct {
 	// Estimated blocks from the first legal timeout head through inclusion. Include poll, signing, queue and nonce replacement delays.
 	PrtDisputeTimeoutPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS"`
 
-	// Seconds between PRT passes. A refused candidate comes back at the next pass, which a finished dispute preparation can start earlier. The interval also sets the cadence for replay retries and receipt polling.
+	// Seconds between PRT passes. A refused candidate comes back at the next pass, which a finished dispute preparation can start earlier. The interval also limits the child chunk cleanup and sets the cadence for replay retries and receipt polling.
 	PrtPollingInterval Duration `mapstructure:"CARTESI_PRT_POLLING_INTERVAL"`
 
 	// Path to the directory where the snapshots will be written.

@@ -109,14 +109,14 @@ func TestDisputeWorkerKeepsSharedChildWorkPastFirstConsumerDeadline(t *testing.T
 	worker := &disputeWorker{
 		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), head: observerFacts(99),
 		active: &activeDisputeWork{
-			request: disputeWorkRequest{key: key, expiresAt: 100},
+			request: disputeWorkRequest{key: key, expiresAt: 100, shared: true},
 			cancel:  func() { cancelled = true },
 		},
 	}
 	worker.observeHead(observerFacts(100))
 	require.False(t, cancelled, "the previous offer is only the earliest known consumer")
 	key.tournament = common.Address{2}
-	_, _, err := worker.offer(disputeWorkRequest{key: key, expiresAt: 110})
+	_, _, err := worker.offer(disputeWorkRequest{key: key, expiresAt: 110, shared: true})
 	require.NoError(t, err)
 	require.True(t, worker.active.offered)
 	require.EqualValues(t, 110, worker.active.request.expiresAt)
