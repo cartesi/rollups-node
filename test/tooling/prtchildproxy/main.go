@@ -23,6 +23,7 @@ import (
 
 const (
 	collect = "machine.collect_uarch_cycle_root_hashes"
+	bundle  = "machine.collect_mcycle_bundle"
 	getRoot = "machine.get_root_hash"
 
 	privateServerFD = 3
@@ -32,10 +33,14 @@ const (
 )
 
 type config struct {
-	Server        string `json:"server"`
-	Trace         string `json:"trace"`
-	AlterInterior bool   `json:"alter_interior"`
-	AlterEnd      bool   `json:"alter_end"`
+	Server         string `json:"server"`
+	Trace          string `json:"trace"`
+	AlterInterior  bool   `json:"alter_interior"`
+	AlterEnd       bool   `json:"alter_end"`
+	HoldCollection bool   `json:"hold_collection"`
+	// HoldBundleMillis holds each root sample bundle reply for this time, then
+	// releases it. Zero forwards the reply at once.
+	HoldBundleMillis int64 `json:"hold_bundle_ms"`
 }
 
 type event struct {
@@ -271,6 +276,15 @@ func (c config) forwardRequest(
 	}
 	switch {
 	case e.Height != nil && *e.Height == 20:
+		if c.HoldCollection {
+			held := *e
+			held.Kind = "collection_reply_held"
+			c.record(held)
+			// The emulator did the work. Withhold the reply until the client's
+			// deadline closes the request or the proxy is shut down.
+			<-in.Context().Done()
+			return in.Context().Err()
+		}
 		if c.AlterEnd {
 			ended, err := terminalCollection(result)
 			if err != nil {
@@ -281,6 +295,19 @@ func (c config) forwardRequest(
 		if c.AlterInterior && alteredInterior.CompareAndSwap(false, true) {
 			result, err = replaceInteriorRoot(result)
 			e.Altered = true
+		}
+	case e.Method == bundle && c.HoldBundleMillis > 0:
+		held := *e
+		held.Kind = "bundle_reply_held"
+		c.record(held)
+		// The emulator did the work. Release the reply after the hold, or stop
+		// when the client closes the request first.
+		timer := time.NewTimer(time.Duration(c.HoldBundleMillis) * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-in.Context().Done():
+			return in.Context().Err()
 		}
 	case e.Method == getRoot && alterNextRoot.Swap(false):
 		result, err = replaceRoot(result)
