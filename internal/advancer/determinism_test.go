@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -96,6 +97,66 @@ func TestProcessInputs_RetryFromNonzeroPredecessorMatchesUninterruptedResult(t *
 			}
 		})
 	}
+}
+
+func TestProcessInputs_MissingFinalBundleProofStopsApplication(t *testing.T) {
+	repo := &MockRepository{}
+	harness := newTemplateDeterminismHarness(t, repo, determinismWaitTimeout, determinismAdvanceWithoutFinalBundleProof)
+	app := harness.app
+	var output bytes.Buffer
+	harness.service.Logger = slog.New(slog.NewJSONHandler(&output, nil))
+
+	const stoppedEpoch uint8 = 7
+	const earlierEpoch = stoppedEpoch - 1
+	const inputIndex uint64 = 0
+	repo.GetEpochsReturn = make(map[common.Address][]*model.Epoch)
+	repo.Tournaments = make(map[common.Address]*model.Tournament)
+	for _, epoch := range []uint8{earlierEpoch, stoppedEpoch} {
+		index := uint64(epoch)
+		root := common.Address{epoch}
+		block := 100 + index
+		repo.GetEpochsReturn[app.IApplicationAddress] = append(repo.GetEpochsReturn[app.IApplicationAddress], &model.Epoch{
+			ApplicationID: app.ID, Index: index, LastBlock: block,
+			Status: model.EpochStatus_Closed, TournamentAddress: &root,
+		})
+		repo.Tournaments[root] = &model.Tournament{
+			ApplicationID: app.ID, EpochIndex: index, Address: root, StartInstant: block, Allowance: 50,
+		}
+	}
+	resultWrites := 0
+	repo.StoreAdvanceHook = func(context.Context) error {
+		resultWrites++
+		return nil
+	}
+
+	err := harness.process(t.Context(), inputIndex, []byte("overflow:full-span"))
+	require.ErrorContains(t, err, "missing final bundle siblings")
+	require.ErrorContains(t, err, "re-enabling repeats the input and this deterministic failure")
+	require.ErrorContains(t, err, "application "+app.Name+" epoch 7 input 0")
+	require.Equal(t, model.ApplicationStatus_Failed, app.Status)
+	require.Equal(t, model.ApplicationStatus_Failed, repo.LastApplicationStatus)
+	require.Equal(t, 1, repo.ApplicationStatusUpdates)
+	require.NotNil(t, repo.LastApplicationStatusReason)
+	require.Equal(t, err.Error(), *repo.LastApplicationStatusReason)
+	require.Zero(t, resultWrites)
+	require.Zero(t, harness.instance.ProcessedInputs())
+	require.True(t, harness.factory.base.isClosed())
+	require.True(t, harness.lastFork(t).isClosed())
+	deadlines := make(map[uint64]uint64)
+	for line := range bytes.Lines(output.Bytes()) {
+		var entry struct {
+			Message string `json:"msg"`
+			Cause   string `json:"cause"`
+			Epoch   uint64 `json:"epoch_index"`
+			Close   uint64 `json:"join_close_block"`
+		}
+		require.NoError(t, json.Unmarshal(line, &entry))
+		if entry.Message == "PRT protection stopped" {
+			require.Equal(t, *repo.LastApplicationStatusReason, entry.Cause)
+			deadlines[entry.Epoch] = entry.Close
+		}
+	}
+	require.Equal(t, map[uint64]uint64{uint64(earlierEpoch): 156, uint64(stoppedEpoch): 157}, deadlines)
 }
 
 func determinismBaseline(
@@ -617,6 +678,7 @@ const (
 	determinismAdvanceSuccess determinismAdvanceBehavior = iota
 	determinismAdvanceWaitForContext
 	determinismAdvanceInfrastructureFailure
+	determinismAdvanceWithoutFinalBundleProof
 )
 
 type determinismMachineState struct {
@@ -874,6 +936,11 @@ func (m *determinismRuntime) Advance(
 		return nil, ctx.Err()
 	case determinismAdvanceInfrastructureFailure:
 		return nil, machine.ErrMachineInternal
+	case determinismAdvanceWithoutFinalBundleProof:
+		// Model a completed input that filled its span. The test double keeps
+		// only enough sampled roots to exercise the manager's last-bundle check.
+		response.PaddingRepetitions = 0
+		return response, nil
 	default:
 		return nil, errors.New("unknown determinism advance behavior")
 	}

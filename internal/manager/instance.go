@@ -6,6 +6,7 @@ package manager
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -332,6 +333,22 @@ func (m *MachineInstanceImpl) Advance(
 		if err != nil {
 			return nil, errors.Join(err, fork.Close())
 		}
+		// A collection that fills the input span retains a mixed last bundle.
+		// The cycle limit is one cycle short of a complete span of periodic
+		// samples, so the fixed-point proof targets that last retained entry.
+		if result.PaddingRepetitions == 0 {
+			result.FinalBundleSiblingHashes, err = validateFinalBundleProof(
+				advanceResp.FinalBundleSiblingHashes, result.PeriodicStateHashes, result.MachineHash,
+			)
+			if err != nil {
+				failure := fmt.Errorf(
+					"application %s epoch %d input %d: invalid final bundle proof from emulator: %w "+
+						"(re-enabling repeats the input and this deterministic failure)",
+					m.application.Name, epochIndex, index, err,
+				)
+				return nil, errors.Join(failure, fork.Close())
+			}
+		}
 	}
 
 	switch {
@@ -391,6 +408,25 @@ func validateCanonicalInputHashCollection(
 			finalEntry.Hex(), expected.Hex())
 	}
 	return nil
+}
+
+// validateFinalBundleProof authenticates the last retained entry of a collection
+// without a separate padding entry.
+func validateFinalBundleProof(
+	data json.RawMessage, hashes [][32]byte, leaf common.Hash,
+) (*[model.Log2StateHashesPerEntry]common.Hash, error) {
+	siblings, err := machine.DecodeFinalBundleSiblingHashes(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(hashes) == 0 {
+		return nil, errors.New("missing final sampled entry")
+	}
+	root := model.FinalBundleRoot(leaf, *siblings)
+	if expected := common.Hash(hashes[len(hashes)-1]); root != expected {
+		return nil, fmt.Errorf("final bundle siblings reconstruct %s, expected %s", root.Hex(), expected.Hex())
+	}
+	return siblings, nil
 }
 
 func ignoredAutomaticYieldAttr(yields []machine.IgnoredAutomaticYield) slog.Attr {
