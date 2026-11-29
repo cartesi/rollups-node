@@ -233,8 +233,8 @@ func DefaultConfig(path string) *MachineConfig {
 			AdvanceMaxCycles:   0,
 			InspectIncCycles:   1 << 22, //nolint:mnd
 			InspectMaxCycles:   0,
-			AdvanceIncDeadline: time.Second * 10,  //nolint:mnd
-			AdvanceMaxDeadline: time.Second * 180, //nolint:mnd
+			AdvanceIncDeadline: time.Second * 10, //nolint:mnd
+			AdvanceMaxDeadline: 0,
 			InspectIncDeadline: time.Second * 10,  //nolint:mnd
 			InspectMaxDeadline: time.Second * 180, //nolint:mnd
 			LoadDeadline:       time.Second * 300, //nolint:mnd
