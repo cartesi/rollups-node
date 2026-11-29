@@ -120,7 +120,7 @@ func (s openedSnapshot) CreateMachineRuntime(context.Context, *model.Application
 	return s.runtime, nil
 }
 
-func (m *MachineManager) openSavedBoundary(ctx context.Context, app *model.Application, logger *slog.Logger) (MachineInstance, error) {
+func (m *MachineManager) openSavedBoundary(ctx context.Context, app *model.Application) (MachineInstance, error) {
 	if m.boundaryLoader == nil {
 		return nil, nil
 	}
@@ -131,7 +131,7 @@ func (m *MachineManager) openSavedBoundary(ctx context.Context, app *model.Appli
 	if err != nil {
 		return nil, err
 	}
-	instance, err := NewMachineInstanceWithFactory(ctx, app, position, logger, openedSnapshot{runtime: runtime})
+	instance, err := NewMachineInstanceWithFactory(ctx, app, position, m.logger, openedSnapshot{runtime: runtime})
 	if err != nil {
 		return nil, errors.Join(err, runtime.Close())
 	}
@@ -290,7 +290,7 @@ func (m *MachineManager) UpdateMachines(ctx context.Context, prepare func(contex
 		}
 		appLogger.Info("Creating new machine instance")
 
-		instance, err := m.openSavedBoundary(ctx, app, appLogger)
+		instance, err := m.openSavedBoundary(ctx, app)
 		if err != nil {
 			var mismatch *machine.SnapshotRootMismatch
 			if errors.As(err, &mismatch) {
@@ -323,6 +323,8 @@ func (m *MachineManager) UpdateMachines(ctx context.Context, prepare func(contex
 			continue
 		}
 
+		warnAdvanceLimits(appLogger, app)
+
 		// Canonical verification is the normal reconstruction policy: replay all
 		// completed inputs after the candidate's starting point and compare each
 		// status, exception payload, machine root, and cumulative outputs root.
@@ -338,6 +340,9 @@ func (m *MachineManager) UpdateMachines(ctx context.Context, prepare func(contex
 			reason, logMessage, shouldFence := classifyReplayFailure(err)
 			appLogger.Error(logMessage, "error", err)
 			if shouldFence {
+				if limitReason := AdvanceLimitFailureReason(app, err); limitReason != "" {
+					reason = limitReason + " Replay failure: " + reason
+				}
 				m.FenceApplicationFailure(app, reason)
 				m.ReportProtectionStop(ctx, app, errors.New(reason))
 				fenced[app.ID] = struct{}{}

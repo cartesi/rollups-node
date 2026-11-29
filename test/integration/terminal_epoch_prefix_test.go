@@ -353,7 +353,7 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 	s.Require().NoError(err)
 	consensus, err := idaveconsensus.NewIDaveConsensus(app.IConsensusAddress, s.ethClient)
 	s.Require().NoError(err)
-	s.acceptStoppedPrtEpoch(consensus, app.IConsensusAddress, epoch0, local.SubmitterAddress)
+	s.acceptPrtEpochAsExternalSigner(consensus, app.IConsensusAddress, epoch0, local.SubmitterAddress)
 	_, _, err = sendInput(s.ctx, s.appName, "later epoch two terminal input")
 	s.Require().NoError(err)
 	f := newTerminalPrefixFixture(s.ctx, s.T())

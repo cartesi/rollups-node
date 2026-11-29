@@ -147,7 +147,7 @@ func NewMachineInstanceWithFactory(
 		inspectSemaphore:      semaphore.NewWeighted(int64(app.ExecutionParameters.MaxConcurrentInspects)),
 		closeTimeout:          defaultCloseTimeout,
 		runtimeFactory:        factory,
-		logger:                logger.With("application", app.Name),
+		logger:                logger.With("application", app.Name, "address", app.IApplicationAddress),
 	}
 	instance.processedInputs.Store(processedInputs)
 
@@ -226,7 +226,11 @@ func (m *MachineInstanceImpl) Advance(
 		return nil, errors.Join(err, fork.Close())
 	}
 
-	advanceResp, err := fork.Advance(ctx, input, prevProof.MachineHash, computeHashes)
+	advanceResp, err := func() (*machine.AdvanceResponse, error) {
+		stopWatch := m.watchAdvance(ctx, epochIndex, index, advanceProgressInterval)
+		defer stopWatch()
+		return fork.Advance(ctx, input, prevProof.MachineHash, computeHashes)
+	}()
 	if err != nil {
 		return nil, errors.Join(err, fork.Close())
 	}
