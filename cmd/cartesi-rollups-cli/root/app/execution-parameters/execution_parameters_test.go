@@ -6,6 +6,7 @@ package execution
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,23 @@ func TestCycleMaximumParameters(t *testing.T) {
 	value, err = getParameterValue(params, "inspect_max_cycles")
 	require.NoError(t, err)
 	require.Equal(t, "456", value)
+}
+
+func TestAdvanceMaximumDeadlineParameter(t *testing.T) {
+	const field = "advance_max_deadline"
+	params := &model.ExecutionParameters{AdvanceMaxDeadline: time.Second}
+	require.NoError(t, setParameterValue(params, field, "0s"))
+	require.Zero(t, params.AdvanceMaxDeadline)
+	value, err := getParameterValue(params, field)
+	require.NoError(t, err)
+	require.Equal(t, "0s", value)
+
+	var output bytes.Buffer
+	writeParameters(&output, params)
+	require.Contains(t, output.String(), "advance_max_deadline: 0s")
+
+	require.NoError(t, setParameterValue(params, field, "25h"))
+	require.Equal(t, 25*time.Hour, params.AdvanceMaxDeadline)
 }
 
 func TestWriteParametersIncludesCycleMaximums(t *testing.T) {

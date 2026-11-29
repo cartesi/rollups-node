@@ -5,6 +5,7 @@ package snapshot
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
@@ -116,6 +117,48 @@ func TestOpenVerifiedChecksPRTIdentityAfterVerifyingRoot(t *testing.T) {
 	require.ErrorIs(t, err, model.ErrIncompatibleStateTransition)
 	require.ErrorContains(t, err, "loaded machine uarch state")
 	require.Nil(t, runtime)
+}
+
+func TestOpenVerifiedAppliesAdvanceCycleLimit(t *testing.T) {
+	source := yieldingSnapshotMachine(t)
+	const ramStart = uint64(0x80000000)
+	require.NoError(t, source.WriteReg(emulator.REG_PC, ramStart))
+
+	// The guest rejects after three instructions. With the limit copied
+	// from the application, the first instruction consumes the local budget.
+	instructions := [...]uint32{
+		0x400082b7, // lui t0,0x40008: load the HTIF base
+		0x0002b423, // sd zero,8(t0): clear fromhost
+		0x0132b023, // sd x19,0(t0): write the rejection
+	}
+	program := make([]byte, 0, 4*len(instructions))
+	for _, instruction := range instructions {
+		program = binary.LittleEndian.AppendUint32(program, instruction)
+	}
+	require.NoError(t, source.WriteMemory(ramStart, program))
+	reject := emulator.HtifDeviceYield<<emulator.HtifDeviceShift |
+		uint64(emulator.YieldManual)<<emulator.HtifCommandShift |
+		uint64(emulator.ManualYieldReasonRejected)<<emulator.HtifReasonShift
+	require.NoError(t, source.WriteReg(emulator.REG_X19, reject))
+	expected, err := source.GetRootHash()
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "image")
+	require.NoError(t, source.Store(path))
+
+	params := machine.DefaultConfig(path).ExecutionParameters
+	const limit = uint64(1)
+	params.AdvanceMaxCycles = limit
+	app := &model.Application{ExecutionParameters: params}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	runtime, err := OpenVerified(t.Context(), logger, app, path, expected)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, runtime.Close()) })
+
+	result, err := runtime.Advance(t.Context(), []byte("input"), expected, false)
+	var reached *machine.AdvanceCycleLimitError
+	require.ErrorAs(t, err, &reached)
+	require.Equal(t, limit, reached.Limit)
+	require.Nil(t, result)
 }
 
 func yieldingSnapshotMachine(t *testing.T) *emulator.Machine {

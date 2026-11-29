@@ -2887,7 +2887,7 @@
 						"$ref": "#/components/schemas/UnsignedInteger"
 					},
 					"advance_max_deadline": {
-						"description": "Duration in nanoseconds",
+						"description": "Total time limit for one advance, in nanoseconds. The default of zero disables this limit.",
 						"$ref": "#/components/schemas/UnsignedInteger"
 					},
 					"inspect_inc_deadline": {
