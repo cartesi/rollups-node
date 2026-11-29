@@ -169,7 +169,7 @@ func TestBuildCommitmentPagesMatchFullBuilder(t *testing.T) {
 		t.Run(fmt.Sprintf("%d rows %d inputs", test.rows, test.inputs), func(t *testing.T) {
 			r, s, app, epoch := newPagedCommitmentFixture(t, test.rows, test.inputs)
 			wantRoot, wantProof := expectedPagedCommitment(t, r)
-			commitment, proof, err := s.buildCommitment(t.Context(), app, epoch)
+			commitment, proof, err := s.buildCommitment(t.Context(), app, epoch, nil)
 			require.NoError(t, err)
 			require.Equal(t, wantRoot, *commitment)
 			require.Equal(t, wantProof, proof)
@@ -206,7 +206,7 @@ func TestBuildCommitmentLostRowPrecedesAppendError(t *testing.T) {
 				return []model.EpochStateHash{row}, nil
 			}
 			expectPagedCorruption(r, app, "inconsistent number of state hashes")
-			_, _, err := s.buildCommitment(t.Context(), app, epoch)
+			_, _, err := s.buildCommitment(t.Context(), app, epoch, nil)
 			require.ErrorContains(t, err, "inconsistent number of state hashes")
 			require.NotContains(t, err.Error(), "invalid repetitions")
 			require.Equal(t, 2, r.countCalls)
@@ -243,7 +243,7 @@ func TestBuildCommitmentReadErrorsAreOperational(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			r, s, app, epoch := newPagedCommitmentFixture(t, 2*stateHashPageSize, 1)
 			test.configure(r, epoch)
-			_, _, err := s.buildCommitment(t.Context(), app, epoch)
+			_, _, err := s.buildCommitment(t.Context(), app, epoch, nil)
 			require.ErrorContains(t, err, test.want)
 			if test.name == countReadError || test.name == "page error" {
 				require.ErrorIs(t, err, sentinel)
@@ -252,6 +252,34 @@ func TestBuildCommitmentReadErrorsAreOperational(t *testing.T) {
 			r.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 		})
 	}
+}
+
+func TestBuildCommitmentReadErrorAfterTwoFullPages(t *testing.T) {
+	r, s, app, epoch := newPagedCommitmentFixture(t, 2*stateHashPageSize, 1)
+	readErr := errors.New("final page read failed")
+	r.pageFn = func(_ context.Context, after *uint64, limit uint64) ([]model.EpochStateHash, error) {
+		if r.pageCalls == 3 {
+			return nil, readErr
+		}
+		start := uint64(0)
+		if after != nil {
+			start = (*after-17)/2 + 1
+		}
+		page := make([]model.EpochStateHash, limit)
+		for i := range page {
+			page[i] = generatedStateHash(start+uint64(i), r.total, r.inputs, r.final)
+		}
+		return page, nil
+	}
+
+	commitment, proof, err := s.buildCommitment(t.Context(), app, epoch, nil)
+	require.ErrorIs(t, err, readErr)
+	require.Nil(t, commitment)
+	require.Nil(t, proof)
+	require.Equal(t, 3, r.pageCalls)
+	require.Equal(t, uint64(17+2*(r.total-1)), *r.cursors[2])
+	require.Equal(t, model.ApplicationStatus_OK, app.Status)
+	r.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
 func TestBuildCommitmentRejectsPageCursorRegression(t *testing.T) {
@@ -263,7 +291,7 @@ func TestBuildCommitmentRejectsPageCursorRegression(t *testing.T) {
 		}
 		return page, nil
 	}
-	_, _, err := s.buildCommitment(t.Context(), app, epoch)
+	_, _, err := s.buildCommitment(t.Context(), app, epoch, nil)
 	require.ErrorContains(t, err, "not strictly increasing")
 	require.Equal(t, 2, r.pageCalls)
 	require.Equal(t, uint64(17+2*(stateHashPageSize-1)), *r.cursors[1])
@@ -285,7 +313,7 @@ func TestBuildCommitmentStopsUnboundedPagesAtCount(t *testing.T) {
 	expectPagedCorruption(r, app, "inconsistent number of state hashes")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	_, _, err := s.buildCommitment(ctx, app, epoch)
+	_, _, err := s.buildCommitment(ctx, app, epoch, nil)
 	require.ErrorContains(t, err, "inconsistent number of state hashes")
 	require.Equal(t, 2, r.pageCalls)
 	r.AssertExpectations(t)
@@ -339,7 +367,7 @@ func TestBuildCommitmentRechecksBeforeCorruption(t *testing.T) {
 				}
 				return &repository.EpochCompletionState{Application: &currentApp, Epoch: &currentEpoch}, nil
 			}
-			_, _, err := s.buildCommitment(t.Context(), app, epoch)
+			_, _, err := s.buildCommitment(t.Context(), app, epoch, nil)
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), "inconsistent number of state hashes")
 			require.NotContains(t, err.Error(), "invalid repetitions")
@@ -360,7 +388,7 @@ func TestBuildCommitmentRechecksBeforeCorruption(t *testing.T) {
 
 func TestBuildCommitmentEmptyLaterEpoch(t *testing.T) {
 	r, s, app, epoch := newPagedCommitmentFixture(t, 0, 0)
-	commitment, proof, err := s.buildCommitment(t.Context(), app, epoch)
+	commitment, proof, err := s.buildCommitment(t.Context(), app, epoch, nil)
 	require.NoError(t, err)
 	want := merkle.TreeLeaf(*epoch.MachineHash).Iterated(model.Log2EpochComputationHashLeafCount)
 	require.Equal(t, want.RootHash, *commitment)
@@ -374,7 +402,7 @@ func TestBuildCommitmentCancellationDoesNotWriteStatus(t *testing.T) {
 	r, s, app, epoch := newPagedCommitmentFixture(t, 1, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, _, err := s.buildCommitment(ctx, app, epoch)
+	_, _, err := s.buildCommitment(ctx, app, epoch, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, r.pageCalls)
 	require.Equal(t, model.ApplicationStatus_OK, app.Status)
@@ -408,7 +436,7 @@ func TestValidatorStreamsNonemptyEpochBeforeTerminalBoundary(t *testing.T) {
 	r.AssertExpectations(t)
 }
 
-func TestOpaqueCommitmentProofNamesBothCauses(t *testing.T) {
+func TestProveCommitmentTraversalFailureIsInternal(t *testing.T) {
 	r, s, app, epoch := newPagedCommitmentFixture(t, 0, 0)
 	const height = model.Log2EpochComputationHashLeafCount
 	tree := merkle.OpaqueTree(common.HexToHash("0xabcd"), 1).Iterated(height - 1)
@@ -416,8 +444,22 @@ func TestOpaqueCommitmentProofNamesBothCauses(t *testing.T) {
 	r.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).Return(nil).Once()
 	_, _, err := s.proveCommitment(t.Context(), app, epoch, tree)
 	require.ErrorIs(t, err, merkle.ErrOpaqueTree)
-	require.ErrorContains(t, err, "last input fills its span")
-	require.ErrorContains(t, err, "stored padding row is not the epoch's final entry")
+	require.ErrorContains(t, err, "failed to retrieve commitment proof")
+	require.Equal(t, model.ApplicationStatus_Failed, app.Status)
+	r.AssertExpectations(t)
+}
+
+func TestProveCommitmentRejectsInconsistentRoot(t *testing.T) {
+	r, s, app, epoch := newPagedCommitmentFixture(t, 0, 0)
+	tree := merkle.TreeLeaf(*epoch.MachineHash).Iterated(model.Log2EpochComputationHashLeafCount)
+	tree.RootHash[0] ^= 1
+	expectNoStoredProtectionRoots(r.Mockrepo, app)
+	r.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).Return(nil).Once()
+
+	commitment, proof, err := s.proveCommitment(t.Context(), app, epoch, tree)
+	require.ErrorContains(t, err, "invalid final commitment proof")
+	require.Nil(t, commitment)
+	require.Nil(t, proof)
 	require.Equal(t, model.ApplicationStatus_Failed, app.Status)
 	r.AssertExpectations(t)
 }
