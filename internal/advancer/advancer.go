@@ -365,13 +365,19 @@ func (s *Service) processInputs(
 				return processed, false, err
 			}
 
-			// Anything else, including a deadline, is an execution failure.
-			s.Logger.Error("Error executing advance",
-				"application", app.Name,
-				"index", input.Index,
-				"error", err)
+			// Store the limit and recovery advice so the PRT observer can
+			// report it later with the validated root clock.
+			reason := err.Error()
+			fields := []any{
+				"application", app.Name, "address", app.IApplicationAddress, "epoch", input.EpochIndex, "index", input.Index, "error", err,
+			}
+			if limitReason := manager.AdvanceLimitFailureReason(app, err); limitReason != "" {
+				reason = fmt.Sprintf("epoch %d input %d: %s", input.EpochIndex, input.Index, limitReason)
+				fields = append(fields, "reason", reason)
+			}
+			s.Logger.Error("Error executing advance", fields...)
 
-			s.markApplicationFailed(ctx, app, err.Error())
+			s.markApplicationFailed(ctx, app, reason)
 
 			// Eagerly close the machine to release the child process.
 			// The app has failed, so no further operations will succeed.
