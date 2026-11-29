@@ -89,8 +89,8 @@ func TestProcessInputs_RetryFromNonzeroPredecessorMatchesUninterruptedResult(t *
 				)
 			})
 			for _, deadline := range []time.Duration{100 * time.Millisecond, 250 * time.Millisecond} {
-				t.Run("manager watchdog "+deadline.String(), func(t *testing.T) {
-					testDeterminismManagerWatchdog(
+				t.Run("configured advance deadline "+deadline.String(), func(t *testing.T) {
+					testDeterminismAdvanceDeadline(
 						t, prefix, predecessor, target, tt.targetPayload, deadline,
 					)
 				})
@@ -365,7 +365,7 @@ func testDeterminismInfrastructureRetries(
 	requireSuccessfulRetryState(t, recovered, recovered.factory.base, wantTarget)
 }
 
-func testDeterminismManagerWatchdog(
+func testDeterminismAdvanceDeadline(
 	t *testing.T,
 	wantPrefix *model.AdvanceResult,
 	predecessor determinismMachineState,
@@ -376,15 +376,12 @@ func testDeterminismManagerWatchdog(
 	t.Helper()
 	repo := repositoryWithDeterminismPrefix(wantPrefix)
 	harness := newSnapshotDeterminismHarness(
-		t, repo, predecessor, deadline, determinismAdvanceWaitForContext,
+		t, repo, predecessor, deadline, determinismAdvanceDeadline,
 	)
-	parent := context.Background()
-	errCh := make(chan error, 1)
-	go func() { errCh <- harness.process(parent, 1, targetPayload) }()
-
-	err := waitDeterminismError(t, errCh)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.NoError(t, parent.Err(), "the manager watchdog, not the caller, must expire")
+	err := harness.process(t.Context(), 1, targetPayload)
+	var expired *machine.AdvanceDeadlineError
+	require.ErrorAs(t, err, &expired)
+	require.Equal(t, deadline, expired.Limit)
 	requireCanonicalPrefix(t, repo, wantPrefix)
 	require.Equal(t, uint64(1), harness.instance.ProcessedInputs())
 	require.Equal(t, 1, repo.ApplicationStatusUpdates)
@@ -677,6 +674,7 @@ type determinismAdvanceBehavior uint8
 const (
 	determinismAdvanceSuccess determinismAdvanceBehavior = iota
 	determinismAdvanceWaitForContext
+	determinismAdvanceDeadline
 	determinismAdvanceInfrastructureFailure
 	determinismAdvanceWithoutFinalBundleProof
 )
@@ -704,6 +702,7 @@ func (s determinismMachineState) clone() determinismMachineState {
 type determinismRuntimeFactory struct {
 	mu        sync.Mutex
 	behaviors []determinismAdvanceBehavior
+	deadline  time.Duration
 	next      int
 	start     determinismMachineState
 	base      *determinismRuntime
@@ -725,7 +724,7 @@ func newDeterminismRuntimeFactory(
 
 func (f *determinismRuntimeFactory) CreateMachineRuntime(
 	ctx context.Context,
-	_ *model.Application,
+	app *model.Application,
 	_ *slog.Logger,
 ) (machine.Machine, error) {
 	if err := ctx.Err(); err != nil {
@@ -733,6 +732,7 @@ func (f *determinismRuntimeFactory) CreateMachineRuntime(
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.deadline = app.ExecutionParameters.AdvanceMaxDeadline
 	f.base = &determinismRuntime{factory: f, state: f.start.clone()}
 	return f.base, nil
 }
@@ -934,6 +934,9 @@ func (m *determinismRuntime) Advance(
 	case determinismAdvanceWaitForContext:
 		<-ctx.Done()
 		return nil, ctx.Err()
+	case determinismAdvanceDeadline:
+		// The real runtime owns the total deadline and returns the configured limit.
+		return nil, &machine.AdvanceDeadlineError{Limit: m.factory.deadline}
 	case determinismAdvanceInfrastructureFailure:
 		return nil, machine.ErrMachineInternal
 	case determinismAdvanceWithoutFinalBundleProof:

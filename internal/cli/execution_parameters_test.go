@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/spf13/cobra"
@@ -49,6 +50,53 @@ func TestReadExecutionParametersSnapshotGap(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.gap, params.SnapshotGapInputs)
 			require.EqualValues(t, 16, params.AdvanceIncCycles)
+		})
+	}
+}
+
+func TestExecutionParametersAdvanceDeadlineInput(t *testing.T) {
+	const required = `"advance_inc_cycles":"0x10","inspect_inc_cycles":"0x10"`
+	for _, test := range []struct {
+		name     string
+		field    string
+		deadline time.Duration
+		wantErr  string
+	}{
+		{name: "omitted"},
+		{name: "null", field: `,"advance_max_deadline":null`},
+		{name: "empty", field: `,"advance_max_deadline":""`},
+		{name: "explicit zero", field: `,"advance_max_deadline":"0x0"`},
+		{name: "above 24h", field: `,"advance_max_deadline":"0x51dac207a000"`, deadline: 25 * time.Hour},
+		{name: "negative", field: `,"advance_max_deadline":"0x-1"`, wantErr: "duration cannot be negative"},
+		{name: "overflow", field: `,"advance_max_deadline":"0x8000000000000000"`, wantErr: "value out of range"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data := "{" + required + test.field + "}"
+			t.Run("load", func(t *testing.T) {
+				params, err := ReadExecutionParameters(strings.NewReader(data), model.Consensus_PRT)
+				if test.wantErr != "" {
+					require.ErrorContains(t, err, test.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, test.deadline, params.AdvanceMaxDeadline)
+			})
+			t.Run("duration field decoder", func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "execution.json")
+				require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+				cmd := &cobra.Command{}
+				cmd.Flags().String("execution-parameters-file", "", "")
+				require.NoError(t, cmd.Flags().Set("execution-parameters-file", path))
+
+				params, opts, err := ApplicationExecutionParameters(cmd, path, model.Consensus_PRT)
+				if test.wantErr != "" {
+					require.ErrorContains(t, err, test.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				require.True(t, opts.WithExecutionParameters)
+				require.Equal(t, test.deadline, params.AdvanceMaxDeadline)
+			})
 		})
 	}
 }

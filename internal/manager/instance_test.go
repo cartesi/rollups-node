@@ -1158,7 +1158,6 @@ func (s *MachineInstanceSuite) setupAdvance() (*MockRollupsMachine, *MockRollups
 	machineInst := &MachineInstanceImpl{
 		application:           app,
 		runtime:               inner,
-		advanceTimeout:        decisecond,
 		inspectTimeout:        centisecond,
 		maxConcurrentInspects: 3,
 		closeTimeout:          defaultCloseTimeout,
@@ -1217,7 +1216,6 @@ func (s *MachineInstanceSuite) setupInspect() (*MockRollupsMachine, *MockRollups
 	machineInst := &MachineInstanceImpl{
 		application:           app,
 		runtime:               inner,
-		advanceTimeout:        decisecond,
 		inspectTimeout:        centisecond,
 		maxConcurrentInspects: 3,
 		closeTimeout:          defaultCloseTimeout,
@@ -1264,7 +1262,6 @@ func (s *MachineInstanceSuite) setupStateProof() (*MockRollupsMachine, *MachineI
 	machineInst := &MachineInstanceImpl{
 		application:           app,
 		runtime:               inner,
-		advanceTimeout:        decisecond,
 		inspectTimeout:        centisecond,
 		maxConcurrentInspects: 3,
 		closeTimeout:          defaultCloseTimeout,

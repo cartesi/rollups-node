@@ -61,8 +61,7 @@ type MachineInstanceImpl struct {
 	// atomically from the perspective of readers). Read without locks via Load().
 	processedInputs atomic.Uint64
 
-	// Timeouts for operations
-	advanceTimeout time.Duration
+	// Timeout for inspect operations
 	inspectTimeout time.Duration
 
 	// Concurrency control
@@ -142,7 +141,6 @@ func NewMachineInstanceWithFactory(
 	instance := &MachineInstanceImpl{
 		application:           app,
 		runtime:               runtime,
-		advanceTimeout:        app.ExecutionParameters.AdvanceMaxDeadline,
 		inspectTimeout:        app.ExecutionParameters.InspectMaxDeadline,
 		maxConcurrentInspects: app.ExecutionParameters.MaxConcurrentInspects,
 		mutex:                 pmutex.New(),
@@ -228,12 +226,7 @@ func (m *MachineInstanceImpl) Advance(
 		return nil, errors.Join(err, fork.Close())
 	}
 
-	// Create a timeout context for the advance operation
-	advanceCtx, cancel := context.WithTimeout(ctx, m.advanceTimeout)
-	defer cancel()
-
-	// Process the input
-	advanceResp, err := fork.Advance(advanceCtx, input, prevProof.MachineHash, computeHashes)
+	advanceResp, err := fork.Advance(ctx, input, prevProof.MachineHash, computeHashes)
 	if err != nil {
 		return nil, errors.Join(err, fork.Close())
 	}

@@ -180,7 +180,7 @@ func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
 			check.NoError(err)
 			s.T().Cleanup(func() { check.NoError(rt.Close()) })
 			instance.runtime = rt
-			instance.advanceTimeout = config.ExecutionParameters.AdvanceMaxDeadline
+			instance.application.ExecutionParameters = config.ExecutionParameters
 			before, err := rt.Hash(s.T().Context())
 			check.NoError(err)
 

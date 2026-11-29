@@ -39,9 +39,9 @@ cartesi-rollups-cli app execution-parameters dump echo-dapp > echo-dapp-params.j
 cartesi-rollups-cli app execution-parameters load echo-dapp < echo-dapp-params.json
 
 Note: Duration values can be set using time suffixes (e.g., "11s", "1m", "1h", or "1h20m0.5s").
-      When using 'dump' and 'load', durations are represented in nanoseconds.
-
-      Snapshot policy is one of: NONE, EVERY_INPUT, EVERY_EPOCH`
+      The default advance_max_deadline is 0s. Zero disables the total time limit of an advance.
+      In 'dump' and 'load' files, durations are hexadecimal strings in nanoseconds.
+      Cycle counts are also hexadecimal strings.`
 
 const maxJSONSize = 1 << 20 // 1MB limit
 const maxParamLength = 100
