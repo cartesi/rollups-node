@@ -11,6 +11,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/test/tooling/db"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
@@ -30,17 +31,20 @@ func TestPostgresTerminalAdvanceRollsBackStateHashes(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, conn.Close(context.Background())) })
 
 	seed := repotest.Seed(ctx, t, repo)
+	// The manager only supplies proofs without padding. Use a short padded
+	// collection here to exercise the repository's transaction.
 	result := &model.AdvanceResult{
-		EpochIndex:          seed.Epoch.Index,
-		InputIndex:          seed.Input.Index,
-		Status:              model.InputCompletionStatus_MachineHalted,
-		StateProof:          *repotest.DummyStateProof(),
-		IsDaveConsensus:     true,
-		PeriodicStateHashes: [][32]byte{repotest.UniqueHash()},
-		PaddingRepetitions:  model.InputHashCollectionCapacity - 1,
+		EpochIndex:               seed.Epoch.Index,
+		InputIndex:               seed.Input.Index,
+		Status:                   model.InputCompletionStatus_MachineHalted,
+		StateProof:               *repotest.DummyStateProof(),
+		IsDaveConsensus:          true,
+		PeriodicStateHashes:      [][32]byte{repotest.UniqueHash()},
+		PaddingRepetitions:       model.InputHashCollectionCapacity - 1,
+		FinalBundleSiblingHashes: &[model.Log2StateHashesPerEntry]common.Hash{repotest.UniqueHash()},
 	}
 	// Reject the final application update after StoreAdvanceResult has written
-	// the hash collection, input result, and epoch proof. All must roll back.
+	// the hash collection, input result with its bundle proof, and epoch proof.
 	_, err = conn.Exec(ctx, `ALTER TABLE application ADD CONSTRAINT terminal_advance_test_rejection
 		CHECK (status <> 'MACHINE_HALTED') NOT VALID`)
 	require.NoError(t, err)
@@ -50,11 +54,13 @@ func TestPostgresTerminalAdvanceRollsBackStateHashes(t *testing.T) {
 	})
 	err = repo.StoreAdvanceResult(ctx, seed.App.ID, result)
 	requirePostgresConstraint(t, err, "terminal_advance_test_rejection")
-	input, err := repo.GetInput(ctx, seed.App.Name, seed.Input.Index)
+	input, err := repo.GetLastInput(ctx, seed.App.Name, seed.Epoch.Index)
 	require.NoError(t, err)
+	require.NotNil(t, input)
 	require.Equal(t, model.InputCompletionStatus_None, input.Status)
 	require.Nil(t, input.MachineHash)
 	require.Nil(t, input.TxBufferDataBlock)
+	require.Nil(t, input.FinalBundleSiblingHashes)
 	epoch, err := repo.GetEpoch(ctx, seed.App.Name, seed.Epoch.Index)
 	require.NoError(t, err)
 	require.False(t, epoch.HasCompleteStateProof())
