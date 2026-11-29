@@ -5,6 +5,7 @@ package machine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -113,6 +114,9 @@ type AdvanceResponse struct {
 	// FinalStateEntry is the collector's entry of repeated final-state roots.
 	// It is zero when collection is disabled.
 	FinalStateEntry Hash
+	// FinalBundleSiblingHashes is the raw proof from the final collection
+	// response. Its target is the entry before the raw padding entry.
+	FinalBundleSiblingHashes json.RawMessage
 }
 
 // InspectResponse contains the result of an inspect operation. On incomplete
