@@ -12,6 +12,8 @@ the preceding position. The template provides position zero.
 ## Set the interval
 
 Set `snapshot_gap_inputs` for each application with the CLI.
+See [Application execution parameters](execution-parameters.md) for the
+other execution parameters and the procedure for long inputs.
 
 ```sh
 cartesi-rollups-cli app execution-parameters set my-app snapshot_gap_inputs 64
