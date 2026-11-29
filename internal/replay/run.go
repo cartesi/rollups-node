@@ -110,8 +110,9 @@ func Run(
 			)
 			if err != nil {
 				return Result{}, fmt.Errorf(
-					"%w: input %d: %w",
+					"%w: epoch %d input %d: %w",
 					ErrExecution,
+					input.EpochIndex,
 					input.InputIndex,
 					err,
 				)

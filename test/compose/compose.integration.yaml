@@ -76,6 +76,8 @@ services:
       make mcycle-overflow-dapp
       echo "Building unexpected-yield-dapp machine snapshot..."
       make unexpected-yield-dapp
+      echo "Building advance-loop-dapp machine snapshot..."
+      make advance-loop-dapp
       echo "Building invalid outputs-root snapshots..."
       make invalid-outputs-root-dapps
       echo "Building oversized automatic yield snapshots..."
@@ -91,6 +93,7 @@ services:
       cp -r applications/halt-loop-dapp /dapps/halt-loop-dapp
       cp -r applications/mcycle-overflow-dapp /dapps/mcycle-overflow-dapp
       cp -r applications/unexpected-yield-dapp /dapps/unexpected-yield-dapp
+      cp -r applications/advance-loop-dapp /dapps/advance-loop-dapp
       cp -r applications/invalid-outputs-root-dapp /dapps/invalid-outputs-root-dapp
       cp -r applications/invalid-outputs-root-length-dapp /dapps/invalid-outputs-root-length-dapp
       cp -r applications/invalid-template-outputs-root-dapp /dapps/invalid-template-outputs-root-dapp
@@ -161,6 +164,7 @@ services:
       CARTESI_TEST_HALT_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/halt-loop-dapp
       CARTESI_TEST_MCYCLE_OVERFLOW_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/mcycle-overflow-dapp
       CARTESI_TEST_UNEXPECTED_YIELD_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/unexpected-yield-dapp
+      CARTESI_TEST_ADVANCE_LOOP_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/advance-loop-dapp
       CARTESI_TEST_INVALID_OUTPUTS_ROOT_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/invalid-outputs-root-dapp
       CARTESI_TEST_INVALID_OUTPUTS_ROOT_LENGTH_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/invalid-outputs-root-length-dapp
       CARTESI_TEST_INVALID_TEMPLATE_OUTPUTS_ROOT_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/invalid-template-outputs-root-dapp
