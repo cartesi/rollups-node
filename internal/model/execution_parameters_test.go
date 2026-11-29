@@ -64,6 +64,60 @@ func TestExecutionParametersZeroCycleMaximumsRoundtrip(t *testing.T) {
 	require.Zero(t, decoded.InspectMaxCycles)
 }
 
+func TestExecutionParametersAdvanceMaximumDeadline(t *testing.T) {
+	const maximum = time.Duration(1<<63 - 1)
+	for _, test := range []struct {
+		name     string
+		deadline time.Duration
+		wire     string
+	}{
+		{"zero", 0, "0x0"},
+		{"positive", time.Second, "0x3b9aca00"},
+		{"maximum representable", maximum, "0x7fffffffffffffff"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			params := ExecutionParameters{AdvanceIncCycles: 1, InspectIncCycles: 1, AdvanceMaxDeadline: test.deadline}
+			require.NoError(t, params.Validate())
+			data, err := json.Marshal(&params)
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &fields))
+			require.Equal(t, `"`+test.wire+`"`, string(fields["advance_max_deadline"]))
+			var decoded ExecutionParameters
+			require.NoError(t, json.Unmarshal(data, &decoded))
+			require.Equal(t, test.deadline, decoded.AdvanceMaxDeadline)
+		})
+	}
+
+	params := ExecutionParameters{AdvanceIncCycles: 1, InspectIncCycles: 1, AdvanceMaxDeadline: -time.Nanosecond}
+	require.ErrorContains(t, params.Validate(), "advance_max_deadline cannot be negative")
+}
+
+func TestExecutionParametersOtherDeadlineBounds(t *testing.T) {
+	for _, test := range []struct {
+		field  string
+		assign func(*ExecutionParameters, time.Duration)
+	}{
+		{"advance_inc_deadline", func(p *ExecutionParameters, d time.Duration) { p.AdvanceIncDeadline = d }},
+		{"inspect_inc_deadline", func(p *ExecutionParameters, d time.Duration) { p.InspectIncDeadline = d }},
+		{"inspect_max_deadline", func(p *ExecutionParameters, d time.Duration) { p.InspectMaxDeadline = d }},
+		{"load_deadline", func(p *ExecutionParameters, d time.Duration) { p.LoadDeadline = d }},
+		{"store_deadline", func(p *ExecutionParameters, d time.Duration) { p.StoreDeadline = d }},
+		{"fast_deadline", func(p *ExecutionParameters, d time.Duration) { p.FastDeadline = d }},
+	} {
+		t.Run(test.field, func(t *testing.T) {
+			const upperBound = 24 * time.Hour
+			params := ExecutionParameters{AdvanceIncCycles: 1, InspectIncCycles: 1}
+			test.assign(&params, upperBound)
+			require.NoError(t, params.Validate())
+			test.assign(&params, upperBound+time.Nanosecond)
+			require.ErrorContains(t, params.Validate(), test.field)
+			test.assign(&params, -time.Nanosecond)
+			require.ErrorContains(t, params.Validate(), test.field)
+		})
+	}
+}
+
 func TestExecutionParametersCycleMaximumBounds(t *testing.T) {
 	for _, value := range []uint64{0, 1, MaxExecutionCycleSpan} {
 		params := ExecutionParameters{
