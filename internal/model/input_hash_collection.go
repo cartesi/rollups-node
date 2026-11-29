@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/crypto/keccak"
 )
 
@@ -70,6 +71,15 @@ func RepeatedStateHashRoot(h common.Hash, log2Count uint64) common.Hash {
 // FinalStateEntry returns the entry root used to pad an input's final state.
 func FinalStateEntry(h common.Hash) common.Hash {
 	return RepeatedStateHashRoot(h, Log2StateHashesPerEntry)
+}
+
+// FinalBundleRoot folds a proof of the rightmost leaf in leaf-to-root order.
+func FinalBundleRoot(leaf common.Hash, siblings [Log2StateHashesPerEntry]common.Hash) common.Hash {
+	root := leaf
+	for _, sibling := range siblings {
+		root = crypto.Keccak256Hash(sibling[:], root[:])
+	}
+	return root
 }
 
 // canonicalInputHashCollectionCounts maps a completed input's cycle delta to

@@ -55,24 +55,52 @@ type proofJSON struct {
 }
 
 func decodeB64To32(dst *Hash, s string) error {
-	// accepts Std (with '=') and Raw (without '=')
-	n, err := base64.StdEncoding.Decode(dst[:], []byte(s))
-	if err == nil {
-		if n != HashSize {
-			return fmt.Errorf("provided hash base64 size is %d bytes (expected %d)", n, HashSize)
-		}
-		return nil
+	// A 44-character payload can decode to 33 bytes if it has no '='.
+	// Give the decoder room before checking the actual decoded length.
+	var buffer [HashSize + 1]byte
+	decoded := buffer[:]
+	if maxSize := base64.RawStdEncoding.DecodedLen(len(s)); maxSize > len(decoded) {
+		decoded = make([]byte, maxSize)
 	}
-
-	// fallback RawStdEncoding
-	n, err2 := base64.RawStdEncoding.Decode(dst[:], []byte(s))
-	if err2 != nil {
-		return fmt.Errorf("invalid hash base64 (std: %v, raw: %w)", err, err2)
+	n, err := base64.StdEncoding.Decode(decoded, []byte(s))
+	if err != nil {
+		var rawErr error
+		n, rawErr = base64.RawStdEncoding.Decode(decoded, []byte(s))
+		if rawErr != nil {
+			return fmt.Errorf("invalid hash base64 (std: %v, raw: %w)", err, rawErr)
+		}
 	}
 	if n != HashSize {
 		return fmt.Errorf("provided hash base64 size is %d bytes (expected %d)", n, HashSize)
 	}
+	copy(dst[:], decoded[:n])
 	return nil
+}
+
+// DecodeFinalBundleSiblingHashes reads the emulator proof for the rightmost
+// leaf of a bundle. The caller decides if the input needs this proof.
+func DecodeFinalBundleSiblingHashes(data json.RawMessage) (*[model.Log2StateHashesPerEntry]common.Hash, error) {
+	var encoded []string
+	if len(data) != 0 {
+		if err := json.Unmarshal(data, &encoded); err != nil {
+			return nil, fmt.Errorf("decoding final bundle siblings: %w", err)
+		}
+	}
+	if encoded == nil {
+		return nil, errors.New("missing final bundle siblings")
+	}
+	var siblings [model.Log2StateHashesPerEntry]common.Hash
+	if len(encoded) != len(siblings) {
+		return nil, fmt.Errorf("expected %d final bundle siblings, got %d", len(siblings), len(encoded))
+	}
+	for i, sibling := range encoded {
+		var hash Hash
+		if err := decodeB64To32(&hash, sibling); err != nil {
+			return nil, fmt.Errorf("decoding final bundle sibling %d: %w", i, err)
+		}
+		siblings[i] = hash
+	}
+	return &siblings, nil
 }
 
 func (p *proofJSON) UnmarshalJSON(data []byte) error {
@@ -448,11 +476,12 @@ func (e *LibCartesiBackend) RunAndCollectRootHashes(
 		return Failed, err
 	}
 	result := struct {
-		RootHashes     []string        `json:"hashes"`
-		MCyclePhase    uint64          `json:"mcycle_phase"`
-		BreakReason    string          `json:"break_reason"`
-		PartialBundle  json.RawMessage `json:"partial_bundle,omitempty"`
-		ConsoleIOError string          `json:"console_io_error,omitempty"`
+		RootHashes               []string        `json:"hashes"`
+		MCyclePhase              uint64          `json:"mcycle_phase"`
+		BreakReason              string          `json:"break_reason"`
+		PartialBundle            json.RawMessage `json:"partial_bundle,omitempty"`
+		ConsoleIOError           string          `json:"console_io_error,omitempty"`
+		FinalBundleSiblingHashes json.RawMessage `json:"final_bundle_sibling_hashes,omitempty"`
 	}{}
 	err = json.Unmarshal(rawResult, &result)
 	if err != nil {
@@ -480,6 +509,7 @@ func (e *LibCartesiBackend) RunAndCollectRootHashes(
 	state.Hashes = append(state.Hashes, decodedHashes...)
 	state.MCyclePhase = result.MCyclePhase
 	state.PartialBundle = result.PartialBundle
+	state.FinalBundleSiblingHashes = result.FinalBundleSiblingHashes
 	state.ConsoleIOError = result.ConsoleIOError
 
 	return reason, nil

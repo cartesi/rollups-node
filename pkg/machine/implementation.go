@@ -37,6 +37,7 @@ type runResult struct {
 	periodicStateHashes      []Hash
 	paddingRepetitions       uint64
 	finalStateEntry          Hash
+	finalBundleSiblingHashes json.RawMessage
 }
 
 type processResult struct {
@@ -360,6 +361,7 @@ func (m *machineImpl) Advance(ctx context.Context, input []byte, checkpointHash 
 		PeriodicStateHashes:      result.periodicStateHashes,
 		PaddingRepetitions:       result.paddingRepetitions,
 		FinalStateEntry:          result.finalStateEntry,
+		FinalBundleSiblingHashes: result.finalBundleSiblingHashes,
 	}
 
 	if resp.Status == CompletionStatusException {
@@ -882,6 +884,7 @@ func finalizeRunResult(
 	result.periodicStateHashes = kept
 	result.paddingRepetitions = padding
 	result.finalStateEntry = final
+	result.finalBundleSiblingHashes = collector.FinalBundleSiblingHashes
 	return result, runErr
 }
 

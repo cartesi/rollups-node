@@ -1458,6 +1458,8 @@ type AdvanceResult struct {
 	// PaddingRepetitions counts final-state entries; see input_hash_collection.go.
 	PaddingRepetitions uint64
 	IsDaveConsensus    bool
+	// FinalBundleSiblingHashes opens the last sampled entry of an input with no padding.
+	FinalBundleSiblingHashes *[Log2StateHashesPerEntry]common.Hash
 }
 
 // ReplaySummary identifies the immutable completed-input prefix selected for
