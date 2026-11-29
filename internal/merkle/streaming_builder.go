@@ -16,8 +16,9 @@ import (
 // StreamingBuilder builds trees with memory independent of the number of appends.
 // It keeps one root per level and the last aligned block of the latest run.
 // Build retains the last leaf for proof generation. Other indices can return
-// ErrOpaqueTree; every successful proof is correct. An opaque last entry above
-// height zero cannot be proved, by this representation.
+// ErrOpaqueTree; every successful proof is correct. To prove a leaf in an
+// opaque last entry, first use ReplaceLast with a tree that exposes that leaf
+// and has the same root and height.
 //
 // AppendRepeated and Build reject invalid inputs, with two special cases:
 // totals of 2^64 entries or more overflow, and height is checked before overflow.
@@ -102,6 +103,16 @@ func (b *StreamingBuilder) hashPair(left, right common.Hash) common.Hash {
 	_, _ = b.hasher.Write(b.hashInput[:])
 	b.hasher.Sum(b.hashOutput[:0])
 	return b.hashOutput
+}
+
+// ReplaceLast supplies a more detailed tree for the last entry without
+// changing its root or the roots that the builder has already carried.
+func (b *StreamingBuilder) ReplaceLast(entry *Tree) error {
+	if entry == nil || b.pendingTree == nil || entry.Height != b.pendingTree.Height || entry.RootHash != b.pendingTree.RootHash {
+		return fmt.Errorf("replacement does not match last merkle entry: %w", ErrBadInput)
+	}
+	b.pendingTree = entry
+	return nil
 }
 
 // Build returns a pruned tree without changing the builder.

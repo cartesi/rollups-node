@@ -13,6 +13,7 @@ import (
 type entryBuilder struct {
 	builder    merkle.StreamingBuilder
 	finalEntry *merkle.Tree
+	lastRow    model.EpochStateHash
 	appendErr  error
 }
 
@@ -28,6 +29,7 @@ func (b *entryBuilder) appendRow(row model.EpochStateHash) {
 	if row.MachineHash == b.finalEntry.RootHash {
 		entry = b.finalEntry
 	}
+	b.lastRow = row
 	b.appendErr = b.builder.AppendRepeated(entry, row.Repetitions)
 }
 
