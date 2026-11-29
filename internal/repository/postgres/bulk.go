@@ -335,13 +335,15 @@ func updateInput(
 	ctx context.Context,
 	tx pgx.Tx,
 	appID int64,
-	epochIndex uint64,
-	inputIndex uint64,
-	status model.InputCompletionStatus,
-	exceptionData []byte,
-	txBufferDataBlock common.Hash,
-	machineHash common.Hash,
+	res *model.AdvanceResult,
 ) error {
+	var finalBundleProof []byte
+	if res.FinalBundleSiblingHashes != nil {
+		finalBundleProof = make([]byte, 0, finalBundleProofSize)
+		for _, sibling := range res.FinalBundleSiblingHashes {
+			finalBundleProof = append(finalBundleProof, sibling[:]...)
+		}
+	}
 
 	updStmt := table.Input.
 		UPDATE(
@@ -349,17 +351,19 @@ func updateInput(
 			table.Input.ExceptionData,
 			table.Input.MachineHash,
 			table.Input.TxBufferDataBlock,
+			table.Input.FinalBundleSiblingHashes,
 		).
 		SET(
-			status,
-			exceptionData,
-			machineHash[:],
-			txBufferDataBlock[:],
+			res.Status,
+			res.ExceptionData,
+			res.MachineHash[:],
+			res.TxBufferDataBlock[:],
+			finalBundleProof,
 		).
 		WHERE(
 			table.Input.EpochApplicationID.EQ(postgres.Int64(appID)).
-				AND(table.Input.EpochIndex.EQ(uint64Expr(epochIndex))).
-				AND(table.Input.Index.EQ(uint64Expr(inputIndex))).
+				AND(table.Input.EpochIndex.EQ(uint64Expr(res.EpochIndex))).
+				AND(table.Input.Index.EQ(uint64Expr(res.InputIndex))).
 				AND(table.Input.Status.EQ(postgres.NewEnumValue(model.InputCompletionStatus_None.String()))),
 		)
 
@@ -592,6 +596,9 @@ func (r *PostgresRepository) StoreAdvanceResult(
 	if !res.IsComplete() {
 		return repository.ErrInvalidStateProof
 	}
+	if !res.IsDaveConsensus && res.FinalBundleSiblingHashes != nil {
+		return errors.New("unexpected final bundle proof for non-PRT input")
+	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -634,10 +641,7 @@ func (r *PostgresRepository) StoreAdvanceResult(
 		}
 	}
 
-	err = updateInput(
-		ctx, tx, appID, res.EpochIndex, res.InputIndex, res.Status, res.ExceptionData,
-		res.TxBufferDataBlock, res.MachineHash,
-	)
+	err = updateInput(ctx, tx, appID, res)
 	if err != nil {
 		return err
 	}
