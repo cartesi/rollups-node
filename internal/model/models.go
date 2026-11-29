@@ -979,6 +979,8 @@ type Input struct {
 	SnapshotURI        *string               `json:"-"`
 	CreatedAt          time.Time             `json:"created_at"`
 	UpdatedAt          time.Time             `json:"updated_at"`
+	// FinalBundleSiblingHashes opens the last sampled bundle from MachineHash.
+	FinalBundleSiblingHashes *[Log2StateHashesPerEntry]common.Hash `json:"-"`
 }
 
 func (i *Input) MarshalJSON() ([]byte, error) {

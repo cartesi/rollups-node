@@ -548,6 +548,9 @@ CREATE TABLE "input"
     "snapshot_uri" VARCHAR(4096),
     "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- Six 32-byte siblings in leaf-to-root order. The proof opens the rightmost
+    -- leaf (machine_hash) of the last sampled bundle of an input without padding.
+    "final_bundle_sibling_hashes" BYTEA,
     CONSTRAINT "input_exception_data_check" CHECK (
         ("status" = 'EXCEPTION' AND "exception_data" IS NOT NULL)
         OR
@@ -566,6 +569,10 @@ CREATE TABLE "input"
         ("status" = 'NONE' AND "machine_hash" IS NULL AND "tx_buffer_data_block" IS NULL)
         OR
         ("status" <> 'NONE' AND "machine_hash" IS NOT NULL AND "tx_buffer_data_block" IS NOT NULL)
+    ),
+    CONSTRAINT "input_final_bundle_sibling_hashes_check" CHECK (
+        "final_bundle_sibling_hashes" IS NULL
+        OR ("status" <> 'NONE' AND octet_length("final_bundle_sibling_hashes") = 192)
     ),
     CONSTRAINT "input_epoch_id_fkey" FOREIGN KEY ("epoch_application_id", "epoch_index") REFERENCES "epoch"("application_id", "index") ON DELETE CASCADE
 );
@@ -603,6 +610,7 @@ BEGIN
         OR NEW.exception_data IS DISTINCT FROM OLD.exception_data
         OR NEW.machine_hash IS DISTINCT FROM OLD.machine_hash
         OR NEW.tx_buffer_data_block IS DISTINCT FROM OLD.tx_buffer_data_block
+        OR NEW.final_bundle_sibling_hashes IS DISTINCT FROM OLD.final_bundle_sibling_hashes
     ) THEN
         RAISE EXCEPTION
             'completed input result is immutable';
@@ -614,7 +622,8 @@ $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER "input_completion_immutability_check"
     BEFORE UPDATE OF "epoch_application_id", "epoch_index", "index", "raw_data",
-        "status", "exception_data", "machine_hash", "tx_buffer_data_block", "snapshot_uri" ON "input"
+        "status", "exception_data", "machine_hash", "tx_buffer_data_block", "snapshot_uri",
+        "final_bundle_sibling_hashes" ON "input"
     FOR EACH ROW
     EXECUTE FUNCTION enforce_input_completion_immutability();
 

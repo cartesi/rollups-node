@@ -17,20 +17,21 @@ type inputTable struct {
 	postgres.Table
 
 	// Columns
-	EpochApplicationID postgres.ColumnInteger
-	EpochIndex         postgres.ColumnFloat
-	Index              postgres.ColumnFloat
-	BlockNumber        postgres.ColumnFloat
-	RawData            postgres.ColumnBytea
-	Status             postgres.ColumnString
-	ExceptionData      postgres.ColumnBytea
-	MachineHash        postgres.ColumnBytea
-	TxBufferDataBlock  postgres.ColumnBytea
-	TransactionHash    postgres.ColumnBytea
-	LogIndex           postgres.ColumnFloat
-	SnapshotURI        postgres.ColumnString
-	CreatedAt          postgres.ColumnTimestampz
-	UpdatedAt          postgres.ColumnTimestampz
+	EpochApplicationID       postgres.ColumnInteger
+	EpochIndex               postgres.ColumnFloat
+	Index                    postgres.ColumnFloat
+	BlockNumber              postgres.ColumnFloat
+	RawData                  postgres.ColumnBytea
+	Status                   postgres.ColumnString
+	ExceptionData            postgres.ColumnBytea
+	MachineHash              postgres.ColumnBytea
+	TxBufferDataBlock        postgres.ColumnBytea
+	TransactionHash          postgres.ColumnBytea
+	LogIndex                 postgres.ColumnFloat
+	SnapshotURI              postgres.ColumnString
+	CreatedAt                postgres.ColumnTimestampz
+	UpdatedAt                postgres.ColumnTimestampz
+	FinalBundleSiblingHashes postgres.ColumnBytea
 
 	AllColumns     postgres.ColumnList
 	MutableColumns postgres.ColumnList
@@ -72,43 +73,45 @@ func newInputTable(schemaName, tableName, alias string) *InputTable {
 
 func newInputTableImpl(schemaName, tableName, alias string) inputTable {
 	var (
-		EpochApplicationIDColumn = postgres.IntegerColumn("epoch_application_id")
-		EpochIndexColumn         = postgres.FloatColumn("epoch_index")
-		IndexColumn              = postgres.FloatColumn("index")
-		BlockNumberColumn        = postgres.FloatColumn("block_number")
-		RawDataColumn            = postgres.ByteaColumn("raw_data")
-		StatusColumn             = postgres.StringColumn("status")
-		ExceptionDataColumn      = postgres.ByteaColumn("exception_data")
-		MachineHashColumn        = postgres.ByteaColumn("machine_hash")
-		TxBufferDataBlockColumn  = postgres.ByteaColumn("tx_buffer_data_block")
-		TransactionHashColumn    = postgres.ByteaColumn("transaction_hash")
-		LogIndexColumn           = postgres.FloatColumn("log_index")
-		SnapshotURIColumn        = postgres.StringColumn("snapshot_uri")
-		CreatedAtColumn          = postgres.TimestampzColumn("created_at")
-		UpdatedAtColumn          = postgres.TimestampzColumn("updated_at")
-		allColumns               = postgres.ColumnList{EpochApplicationIDColumn, EpochIndexColumn, IndexColumn, BlockNumberColumn, RawDataColumn, StatusColumn, ExceptionDataColumn, MachineHashColumn, TxBufferDataBlockColumn, TransactionHashColumn, LogIndexColumn, SnapshotURIColumn, CreatedAtColumn, UpdatedAtColumn}
-		mutableColumns           = postgres.ColumnList{EpochIndexColumn, BlockNumberColumn, RawDataColumn, StatusColumn, ExceptionDataColumn, MachineHashColumn, TxBufferDataBlockColumn, TransactionHashColumn, LogIndexColumn, SnapshotURIColumn, CreatedAtColumn, UpdatedAtColumn}
-		defaultColumns           = postgres.ColumnList{CreatedAtColumn, UpdatedAtColumn}
+		EpochApplicationIDColumn       = postgres.IntegerColumn("epoch_application_id")
+		EpochIndexColumn               = postgres.FloatColumn("epoch_index")
+		IndexColumn                    = postgres.FloatColumn("index")
+		BlockNumberColumn              = postgres.FloatColumn("block_number")
+		RawDataColumn                  = postgres.ByteaColumn("raw_data")
+		StatusColumn                   = postgres.StringColumn("status")
+		ExceptionDataColumn            = postgres.ByteaColumn("exception_data")
+		MachineHashColumn              = postgres.ByteaColumn("machine_hash")
+		TxBufferDataBlockColumn        = postgres.ByteaColumn("tx_buffer_data_block")
+		TransactionHashColumn          = postgres.ByteaColumn("transaction_hash")
+		LogIndexColumn                 = postgres.FloatColumn("log_index")
+		SnapshotURIColumn              = postgres.StringColumn("snapshot_uri")
+		CreatedAtColumn                = postgres.TimestampzColumn("created_at")
+		UpdatedAtColumn                = postgres.TimestampzColumn("updated_at")
+		FinalBundleSiblingHashesColumn = postgres.ByteaColumn("final_bundle_sibling_hashes")
+		allColumns                     = postgres.ColumnList{EpochApplicationIDColumn, EpochIndexColumn, IndexColumn, BlockNumberColumn, RawDataColumn, StatusColumn, ExceptionDataColumn, MachineHashColumn, TxBufferDataBlockColumn, TransactionHashColumn, LogIndexColumn, SnapshotURIColumn, CreatedAtColumn, UpdatedAtColumn, FinalBundleSiblingHashesColumn}
+		mutableColumns                 = postgres.ColumnList{EpochIndexColumn, BlockNumberColumn, RawDataColumn, StatusColumn, ExceptionDataColumn, MachineHashColumn, TxBufferDataBlockColumn, TransactionHashColumn, LogIndexColumn, SnapshotURIColumn, CreatedAtColumn, UpdatedAtColumn, FinalBundleSiblingHashesColumn}
+		defaultColumns                 = postgres.ColumnList{CreatedAtColumn, UpdatedAtColumn}
 	)
 
 	return inputTable{
 		Table: postgres.NewTable(schemaName, tableName, alias, allColumns...),
 
 		//Columns
-		EpochApplicationID: EpochApplicationIDColumn,
-		EpochIndex:         EpochIndexColumn,
-		Index:              IndexColumn,
-		BlockNumber:        BlockNumberColumn,
-		RawData:            RawDataColumn,
-		Status:             StatusColumn,
-		ExceptionData:      ExceptionDataColumn,
-		MachineHash:        MachineHashColumn,
-		TxBufferDataBlock:  TxBufferDataBlockColumn,
-		TransactionHash:    TransactionHashColumn,
-		LogIndex:           LogIndexColumn,
-		SnapshotURI:        SnapshotURIColumn,
-		CreatedAt:          CreatedAtColumn,
-		UpdatedAt:          UpdatedAtColumn,
+		EpochApplicationID:       EpochApplicationIDColumn,
+		EpochIndex:               EpochIndexColumn,
+		Index:                    IndexColumn,
+		BlockNumber:              BlockNumberColumn,
+		RawData:                  RawDataColumn,
+		Status:                   StatusColumn,
+		ExceptionData:            ExceptionDataColumn,
+		MachineHash:              MachineHashColumn,
+		TxBufferDataBlock:        TxBufferDataBlockColumn,
+		TransactionHash:          TransactionHashColumn,
+		LogIndex:                 LogIndexColumn,
+		SnapshotURI:              SnapshotURIColumn,
+		CreatedAt:                CreatedAtColumn,
+		UpdatedAt:                UpdatedAtColumn,
+		FinalBundleSiblingHashes: FinalBundleSiblingHashesColumn,
 
 		AllColumns:     allColumns,
 		MutableColumns: mutableColumns,
