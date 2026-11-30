@@ -26,6 +26,7 @@ const (
 	sentryUnknownStatus         sentryReason = "application_status_unknown"
 	sentryDeploymentChanged     sentryReason = "deployment_changed"
 	sentryDeploymentUnverified  sentryReason = "deployment_unverified"
+	sentryDeploymentRefused     sentryReason = "deployment_refused"
 	sentryUnverifiedOrigin      sentryReason = "unverified_deployment_origin"
 	sentryUnverifiedObservation sentryReason = "unverified_observation"
 	sentryForeclosed            sentryReason = "application_foreclosed"
@@ -38,6 +39,7 @@ const (
 	sentryPeriodUnverified      sentryReason = "staging_period_unverified"
 	sentryMembershipUnread      sentryReason = "membership_unavailable"
 	sentryNotRegistered         sentryReason = "not_registered"
+	sentrySignerNotRegistered   sentryReason = "signer_not_registered"
 	sentrySlotUsed              sentryReason = "slot_used"
 	sentrySlotUnread            sentryReason = "slot_unavailable"
 	sentryInvalidStopProof      sentryReason = "invalid_stop_proof"
@@ -61,6 +63,8 @@ const (
 	sentryUnverifiedStopProof   sentryReason = "unverified_stop_proof"
 	sentryMissingStopBoundary   sentryReason = "missing_stop_boundary"
 	sentryCertificateUnread     sentryReason = "certificate_unavailable"
+	sentrySignerNotIdle         sentryReason = "signer_not_idle"
+	sentrySiblingNonceHeld      sentryReason = "sibling_nonce_held"
 )
 
 type sentryWindow struct {
@@ -69,14 +73,15 @@ type sentryWindow struct {
 }
 
 type sentryPlan struct {
-	call   *plannedAction
-	epoch  uint64
-	root   common.Address
-	slot   *big.Int
-	reason sentryReason
-	closed bool
-	hash   common.Hash
-	window sentryWindow
+	call     *plannedAction
+	epoch    uint64
+	root     common.Address
+	slot     *big.Int
+	reason   sentryReason
+	closed   bool
+	hash     common.Hash
+	evidence daveConsensusSnapshot
+	window   sentryWindow
 }
 
 func (p sentryPlan) eligibility() txsender.Eligibility {
@@ -123,7 +128,7 @@ func (s *delivery) planSentryDeclaration(
 	gateErr := snapshot.actionRefusal(sentryClaim)
 	if gateErr != nil {
 		if expected == nil {
-			return plan.wait(sentryDeploymentUnverified, nil)
+			return plan.wait(sentryDeploymentReason(gateErr), nil)
 		}
 	} else {
 		first, last := snapshot.Evidence.Head, head
@@ -155,6 +160,7 @@ func (s *delivery) planSentryDeclaration(
 	if err != nil {
 		return plan.wait(sentryChainRead, err)
 	}
+	plan.evidence = view
 	plan.epoch, plan.root = view.sealed.EpochNumber, view.sealed.Tournament
 	if expected != nil && plan.epoch < expected.Epoch {
 		return plan.wait(sentryEpochChanged, nil)
@@ -189,6 +195,7 @@ func (s *delivery) planSentryDeclaration(
 	if err != nil {
 		return plan.wait(sentryMembershipUnread, err)
 	}
+	s.reportSentryRole(ctx, app, head, dave, plan.slot)
 	if plan.slot.Sign() == 0 {
 		return plan.close(sentryNotRegistered)
 	}
@@ -200,7 +207,7 @@ func (s *delivery) planSentryDeclaration(
 		return plan.close(sentrySlotUsed)
 	}
 	if gateErr != nil {
-		return plan.wait(sentryDeploymentUnverified, nil)
+		return plan.wait(sentryDeploymentReason(gateErr), nil)
 	}
 
 	state, _, err := s.readDeploymentCompletion(ctx, app, plan.epoch, sentryClaim, s.repository.GetSentryCompletionState)
@@ -210,7 +217,7 @@ func (s *delivery) planSentryDeclaration(
 		case errors.Is(err, repository.ErrInvalidStateProof):
 			return plan.wait(sentryInvalidStopProof, err)
 		case deploymentRefused:
-			return plan.wait(sentryDeploymentUnverified, err)
+			return plan.wait(sentryDeploymentReason(err), err)
 		default:
 			return plan.wait(sentryCompletionRead, err)
 		}
@@ -294,6 +301,13 @@ func (s *delivery) planSentryDeclaration(
 	}
 	plan.call = &call
 	return plan, nil
+}
+
+func sentryDeploymentReason(err error) sentryReason {
+	if refusal, ok := errors.AsType[*model.DeploymentRefusal](err); ok && refusal.Conclusive {
+		return sentryDeploymentRefused
+	}
+	return sentryDeploymentUnverified
 }
 
 func (s *delivery) readSentryRole(ctx context.Context, head txsender.BlockRef, adapter sentryDaveConsensus) (*big.Int, error) {

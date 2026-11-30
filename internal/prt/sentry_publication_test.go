@@ -227,10 +227,10 @@ func TestSentryWaitReportsLatestUsefulBlock(t *testing.T) {
 			plan, err := f.d.planSentryDeclaration(t.Context(), f.app, f.block, f.chainRef(100), nil)
 			require.NoError(t, err)
 			require.Nil(t, plan.call)
-			f.d.reportSentryPlan(t.Context(), f.app, f.block, plan, nil)
+			f.d.reportSentryPlan(t.Context(), f.app, f.block, plan, nil, false)
 			output := logs.String()
 			require.Contains(t, output, "level=WARN")
-			f.d.reportSentryPlan(t.Context(), f.app, f.block, plan, nil)
+			f.d.reportSentryPlan(t.Context(), f.app, f.block, plan, nil, false)
 			require.Equal(t, 1, strings.Count(logs.String(), "reason=application_failed"))
 			require.Contains(t, output, "reason=application_failed")
 			if staged {

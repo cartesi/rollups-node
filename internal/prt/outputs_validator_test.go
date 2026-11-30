@@ -484,3 +484,56 @@ func TestSentryRecheckWaitsForRegisteredOutputsValidator(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, txsender.ProtocolWait, result)
 }
+
+// A vote that waits on the field until its staging period ends is lost. The WARN
+// prt_sentry_missed names the field wait in last_wait, and the sentry report adds
+// no second WARN for that wait.
+func TestLostSentryVoteNamesTheFieldWait(t *testing.T) {
+	f, dave := newSentryFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx := t.Context()
+	plan, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan.call, plan.reason)
+	f.d.reportSentryPlan(ctx, f.app, f.block, plan, nil, false)
+
+	f.backend.validators = map[common.Address]common.Address{f.app.IApplicationAddress: otherOutputsValidator}
+	plan, err = f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.Equal(t, sentryOutputsValidator, plan.reason)
+	f.d.reportSentryPlan(ctx, f.app, f.block, plan, nil, false)
+	require.NotContains(t, logs.String(), "condition=prt_sentry_wait")
+
+	dave.period = new(big.Int).SetUint64(f.block.Number - dave.view.sealed.StagingBlockNumber)
+	dave.view.accept.IsClaimStagingPeriodOver = true
+	plan, err = f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.Equal(t, sentryPeriodElapsed, plan.reason)
+	f.d.reportSentryPlan(ctx, f.app, f.block, plan, nil, false)
+
+	var missed []string
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "condition=prt_sentry_missed") {
+			missed = append(missed, line)
+		}
+	}
+	require.Len(t, missed, 1)
+	require.Contains(t, missed[0], "last_wait="+string(sentryOutputsValidator))
+}
+
+// A vote that waited on the field goes out in the first pass that reads the registered
+// DaveConsensus again. The sentry report keeps the field wait only for last_wait of the
+// missed-slot WARN; each plan reads the field again (PRTSentry live_field_returns.cfg;
+// the control mut_stored_field_wait.cfg fails).
+func TestReportedFieldWaitDoesNotHoldTheVote(t *testing.T) {
+	f, _ := newSentryFixture(t)
+	f.backend.validators = map[common.Address]common.Address{f.app.IApplicationAddress: otherOutputsValidator}
+	require.NoError(t, f.d.tick(t.Context()))
+	require.Empty(t, f.backend.published)
+	require.Equal(t, sentryOutputsValidator, f.d.sentry.application(f.app).wait, "the report keeps the field wait")
+
+	f.backend.validators = nil
+	require.NoError(t, f.d.tick(t.Context()))
+	requireSentryInventoryVote(t, f)
+}

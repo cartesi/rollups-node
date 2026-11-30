@@ -4,9 +4,11 @@
 package prt
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"slices"
 	"testing"
@@ -424,12 +426,16 @@ func TestSentryPageRequiresFullCoverageFromStart(t *testing.T) {
 	i := newSentryInventory(head, head, false)
 	i.page(joinTournament, 0, 8, apps)
 	require.True(t, i.pages[joinTournament])
+	require.False(t, i.pageLimit)
 	i.page(stageTournament, 0, 9, apps)
 	require.False(t, i.pages[stageTournament])
+	require.True(t, i.pageLimit)
+	require.Equal(t, int64(9), i.boundary)
 
 	i = newSentryInventory(head, head, false)
 	i.page(joinTournament, 1, 8, apps[1:])
 	require.False(t, i.pages[joinTournament])
+	require.False(t, i.pageLimit)
 	require.NotNil(t, i.global)
 }
 
@@ -506,6 +512,47 @@ func TestSentryIdleRejectsUntimedOrdinaryPreparation(t *testing.T) {
 	require.NotNil(t, blocked)
 	require.Equal(t, "dispute_preparation", string(blocked.reason))
 	require.Equal(t, f.app.ID, blocked.action.ApplicationID)
+}
+
+func TestSentryClosureReadsThePriorSlot(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		used       bool
+		err        error
+	}{
+		{"unused", "prt_sentry_missed", false, nil},
+		{"used", "prt_sentry_slot_used", true, nil},
+		{"inconclusive bitmap", "vote status unknown", false, errors.New("bitmap unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, dave := newSentryFixture(t)
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			plan, err := f.d.planSentryDeclaration(t.Context(), f.app, f.block, f.chainRef(100), nil)
+			require.NoError(t, err)
+			require.NotNil(t, plan.call, plan.reason)
+			f.d.reportSentryPlan(t.Context(), f.app, f.block, plan, nil, false)
+
+			oldSlot, oldEpoch := dave.role, f.epoch.Index
+			dave.role = big.NewInt(2)
+			dave.view.sealed.EpochNumber++
+			dave.view.stage.EpochNumber++
+			dave.view.accept.EpochNumber++
+			dave.bitmap, dave.bitmapErr = tc.used, tc.err
+			closed, err := f.d.planSentryDeclaration(t.Context(), f.app, f.block, f.chainRef(100), &plan.call.Key)
+			require.NoError(t, err)
+			require.Equal(t, txsender.Obsolete, closed.eligibility())
+			require.Equal(t, "epoch_changed", string(closed.reason))
+			f.d.reportSentryPlan(t.Context(), f.app, f.block, closed, nil, false)
+
+			require.Equal(t, oldEpoch, dave.bitmapEpoch)
+			require.Equal(t, oldSlot, dave.bitmapSlot)
+			require.Contains(t, logs.String(), tc.want)
+			if tc.used || tc.err != nil {
+				require.NotContains(t, logs.String(), "prt_sentry_missed")
+			}
+		})
+	}
 }
 
 func TestSentryOffAddsNoRoleReadToOrdinaryPublication(t *testing.T) {

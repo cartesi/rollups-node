@@ -7,10 +7,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
@@ -288,7 +290,10 @@ func TestHeldSentryClosureCanPrecedeConclusiveDeploymentWait(t *testing.T) {
 
 // A held sentry vote holds the optional turn until that nonce advances. The held vote waits when its role read fails
 // and when its application is FAILED. While it waits, the vote of an eligible sibling must not use that nonce: it would
-// replace the held vote. The sibling's declaration waits.
+// replace the held vote. The sibling's declaration waits and can be lost, so after one warning interval the sibling
+// gets a WARN that names the held vote and the cause of the hold. The passes with the held vote also keep the
+// sibling's wait for ordinary work (decided 2026-12-02), so its signer_not_idle WARN comes at once when ordinary work
+// holds the signer again.
 func TestHeldSentryVoteKeepsNonceFromEligibleSibling(t *testing.T) {
 	t.Parallel()
 	roleUnavailable := errors.New("held vote role unavailable")
@@ -297,17 +302,20 @@ func TestHeldSentryVoteKeepsNonceFromEligibleSibling(t *testing.T) {
 		hold     func(*deliveryFixture, *sentryTestDave)
 		decision string
 		err      error
+		cause    string // the reason of the held vote's plan
 	}{
 		{
 			name:     "role read fails",
 			hold:     func(_ *deliveryFixture, d *sentryTestDave) { d.roleErr = roleUnavailable },
 			decision: "current sentry eligibility is unavailable",
 			err:      roleUnavailable,
+			cause:    "membership_unavailable",
 		},
 		{
 			name:     "application FAILED",
 			hold:     func(f *deliveryFixture, _ *sentryTestDave) { f.app.Status = model.ApplicationStatus_Failed },
 			decision: waitingSentryDecision,
+			cause:    "application_failed",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -328,16 +336,69 @@ func TestHeldSentryVoteKeepsNonceFromEligibleSibling(t *testing.T) {
 			require.Equal(t, f.app.IConsensusAddress, *held.To())
 			require.Equal(t, sentryClaimCalldata(f.epoch.Index, *f.epoch.MachineHash), held.Data())
 
+			// The sibling was eligible before and waits for the held nonce for more than one interval. Before that,
+			// ordinary work also kept the signer from the sibling's vote for more than one interval.
+			f.d.reportSentryPlan(ctx, sibling, f.block, vote, nil, false)
+			f.d.sentry.application(sibling).waitTimes = map[sentryReason]sentryWaitTimes{
+				sentrySiblingNonceHeld: {since: time.Now().Add(-2 * publicationWarningInterval)},
+				sentrySignerNotIdle:    {since: time.Now().Add(-2 * publicationWarningInterval)},
+			}
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			nonceHeldWarnings := func() []string {
+				var lines []string
+				for _, line := range strings.Split(logs.String(), "\n") {
+					if strings.Contains(line, "reason=sibling_nonce_held") {
+						lines = append(lines, line)
+					}
+				}
+				return lines
+			}
+
 			test.hold(f, dave)
 			pass := &deliveryPass{delivery: f.d}
 			decision, err := pass.nextForTest(ctx, f.block, &txsender.Current[actionID]{Action: action})
 			require.Equal(t, txsender.Wait[actionID](test.decision), decision)
 			require.ErrorIs(t, err, test.err)
 			require.Nil(t, pass.selected, "no sibling vote is selected for the held nonce")
+			warnings := nonceHeldWarnings()
+			require.Len(t, warnings, 1)
+			// The text handler writes addresses in lower case.
+			fields := []string{
+				"level=WARN", "condition=prt_sentry_wait", "address=" + strings.ToLower(sibling.IApplicationAddress.Hex()),
+				"holding_application=" + strings.ToLower(f.app.IApplicationAddress.Hex()),
+				fmt.Sprintf("holding_application_id=%d ", f.app.ID), "holding_action=sentry_claim",
+				fmt.Sprintf("holding_epoch=%d ", action.Epoch), "cause=" + test.cause, fmt.Sprintf(" nonce=%d ", held.Nonce()),
+			}
+			// A FAILED application is not a failed read: its hold has no error to name.
+			if test.err != nil {
+				fields = append(fields, fmt.Sprintf("error=%q", test.err.Error()))
+			}
+			for _, field := range fields {
+				require.Contains(t, warnings[0], field)
+			}
 
 			// The publisher's own pass with the held vote also sends nothing.
 			require.ErrorIs(t, f.d.tick(ctx), test.err)
 			require.Len(t, f.backend.published, 1, "no sibling vote replaces the held vote")
+			require.Len(t, nonceHeldWarnings(), 1, "one WARN in each interval")
+
+			// Ordinary work then holds the signer again. The passes with the held vote did not end the sibling's wait
+			// for the signer, so the signer_not_idle WARN is due at once.
+			busy := newSentryInventory(f.block, f.chainRef(100), false)
+			busy.apps = []*model.Application{f.app, sibling}
+			busy.blockAll("ordinary_inventory_incomplete", nil)
+			pass = &deliveryPass{delivery: f.d, sentryInventory: busy}
+			_, err = pass.nextSentry(ctx, f.block, &txsender.Current[actionID]{Action: action})
+			require.NoError(t, err)
+			siblingAddress := " address=" + strings.ToLower(sibling.IApplicationAddress.Hex())
+			busyWarnings := 0
+			for _, line := range strings.Split(logs.String(), "\n") {
+				if strings.Contains(line, "reason=signer_not_idle") && strings.Contains(line, siblingAddress) {
+					busyWarnings++
+				}
+			}
+			require.Equal(t, 1, busyWarnings, "the held vote kept the sibling's wait for ordinary work")
 		})
 	}
 }

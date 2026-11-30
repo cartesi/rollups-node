@@ -14,7 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-// sentryDaveConsensus is used only by the optional declaration planner.
+// sentryDaveConsensus adds the reads for declarations and historical slot diagnostics.
 type sentryDaveConsensus interface {
 	DaveConsensusAdapter
 	SentryID(ctx context.Context, signer common.Address, head txsender.BlockRef) (*big.Int, error)
