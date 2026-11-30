@@ -473,6 +473,11 @@ func (s *Sender[A]) recheck(ctx context.Context, planner Planner[A], original ac
 	if err := s.canonical(ctx, original.block); err != nil {
 		return err
 	}
+	if preparer, ok := planner.(RecheckPreparer[A]); ok {
+		if err := preparer.PrepareRecheck(ctx, candidate.action); err != nil {
+			return err
+		}
+	}
 	fresh, err := s.account(ctx)
 	if err != nil {
 		return err

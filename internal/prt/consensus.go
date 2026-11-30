@@ -221,9 +221,12 @@ func matchConsensusSnapshotToEpoch(epoch *model.Epoch, snapshot daveConsensusSna
 		return nil
 	}
 	if *epoch.MachineHash != snapshot.stage.WinnerPostEpochMachineStateHash {
-		return fmt.Errorf(
-			"epoch %d has inconsistent machine hash between off-chain (%s) and on-chain (%s)",
+		err := fmt.Errorf("epoch %d has inconsistent machine hash between off-chain (%s) and on-chain (%s)",
 			epoch.Index, epoch.MachineHash, snapshot.stage.WinnerPostEpochMachineStateHash)
+		if matchesCurrentSeal(epoch, snapshot.sealed) {
+			return &differentRootWinner{err: err}
+		}
+		return err
 	}
 	if snapshot.sealed.IsTournamentResultStaged {
 		if *epoch.MachineHash != snapshot.sealed.StagedPostEpochMachineStateHash {
@@ -239,3 +242,10 @@ func matchConsensusSnapshotToEpoch(epoch *model.Epoch, snapshot daveConsensusSna
 	}
 	return nil
 }
+
+// differentRootWinner preserves the ordinary error and identifies only the
+// verified current seal for the optional signer-idle decision.
+type differentRootWinner struct{ err error }
+
+func (e *differentRootWinner) Error() string { return e.err.Error() }
+func (e *differentRootWinner) Unwrap() error { return e.err }
