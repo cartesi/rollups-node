@@ -20,6 +20,7 @@ type sentryBlocker struct {
 	action actionID
 	reason string
 	err    error
+	nonce  uint64
 }
 
 type sentryAppInventory struct {
@@ -40,8 +41,11 @@ type sentryInventory struct {
 	byApp       map[repository.DeploymentIdentity]*sentryAppInventory
 	global      *sentryBlocker
 	firstPage   bool
+	pageLimit   bool
+	boundary    int64
 	postSign    bool
 	snapshots   map[sentrySnapshotKey]daveConsensusSnapshot
+	seals       map[sentrySnapshotKey]CurrentSealedEpoch
 }
 
 type sentrySnapshotKey struct {
@@ -64,6 +68,7 @@ func readEpochSnapshot(ctx context.Context, dave common.Address, reader DaveCons
 	view, err := readDaveConsensusSnapshot(ctx, reader, head.Number)
 	if i != nil && err == nil && head.Hash != (common.Hash{}) {
 		i.snapshots[key] = view
+		i.rememberSeal(dave, head, view.sealed)
 	}
 	return view, err
 }
@@ -86,6 +91,7 @@ func newSentryInventory(head, facts txsender.BlockRef, postSign bool) *sentryInv
 		head: head, facts: facts, postSign: postSign,
 		pages: make(map[actionKind]bool), byApp: make(map[repository.DeploymentIdentity]*sentryAppInventory),
 		snapshots: make(map[sentrySnapshotKey]daveConsensusSnapshot),
+		seals:     make(map[sentrySnapshotKey]CurrentSealedEpoch),
 	}
 }
 
@@ -97,6 +103,12 @@ func sentryInventoryOf(ctx context.Context) *sentryInventory {
 func sentryPostSign(ctx context.Context) bool {
 	i := sentryInventoryOf(ctx)
 	return i != nil && i.postSign
+}
+
+func (i *sentryInventory) rememberSeal(dave common.Address, head txsender.BlockRef, seal CurrentSealedEpoch) {
+	if i != nil && head == i.head && head.Hash != (common.Hash{}) && seal.Tournament != (common.Address{}) {
+		i.seals[sentrySnapshotKey{dave: dave, head: head}] = seal
+	}
 }
 
 func (i *sentryInventory) start(s *delivery, app *model.Application) {
@@ -121,6 +133,9 @@ func (i *sentryInventory) page(kind actionKind, after, through int64, apps []*mo
 	}
 	complete := after == 0 && (through == 0 && len(apps) == 0 ||
 		len(apps) > 0 && apps[len(apps)-1].ID == through)
+	if after == 0 && uint64(len(apps)) == deliveryApplicationPageSize && apps[len(apps)-1].ID < through {
+		i.pageLimit, i.boundary = true, through
+	}
 	if !complete {
 		i.blockAll("incomplete_application_page", nil)
 		return
@@ -326,6 +341,7 @@ func (s *deliveryPass) refreshSentryInventory(ctx context.Context, head, facts t
 	i := newSentryInventory(head, facts, true)
 	if s.sentryInventory != nil && s.sentryInventory.head == head {
 		i.snapshots = s.sentryInventory.snapshots
+		i.seals = s.sentryInventory.seals
 	}
 	if err := s.verifyPublicationPair(ctx, facts, head); err != nil {
 		i.blockAll("unverified_observation", err)

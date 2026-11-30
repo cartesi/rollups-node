@@ -120,6 +120,7 @@ func (s *delivery) disputeCalls(
 	if err != nil {
 		return nil, err
 	}
+	sentryInventoryOf(ctx).rememberSeal(app.IConsensusAddress, head, sealed)
 	if expected != nil && sealed.EpochNumber != expected.Epoch {
 		if sealed.EpochNumber < expected.Epoch {
 			return nil, txsender.ErrInconclusive

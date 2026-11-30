@@ -20,6 +20,9 @@ func (s *deliveryPass) nextSentry(
 	if i == nil || i.head != head {
 		return txsender.Wait[actionID]("optional PRT inventory is unavailable at the action head"), nil
 	}
+	if i.pageLimit {
+		s.reportSentryPageLimit(head, i.boundary)
+	}
 	if i.firstPage && i.global == nil {
 		s.sentry.prune(i.apps)
 	}
@@ -28,6 +31,7 @@ func (s *deliveryPass) nextSentry(
 		return txsender.Wait[actionID]("optional PRT priority was not verified"), err
 	}
 	if blocker != nil {
+		s.reportBlockedSentryApplications(ctx, head, i, blocker)
 		return txsender.Wait[actionID]("ordinary PRT inventory does not allow optional work"), nil
 	}
 	if current == nil && len(i.apps) == 0 {
@@ -40,10 +44,17 @@ func (s *deliveryPass) nextSentry(
 	if current != nil {
 		plan, app, err := s.fixedSentryPlan(context.WithValue(ctx, sentryInventoryKey{}, i), head, i.facts, current.Action)
 		if app != nil {
-			s.reportSentryPlan(ctx, app, head, plan, err)
+			s.reportSentryPlan(ctx, app, head, plan, err, false)
 		}
 		if txsender.PassInvalid(err) || ctx.Err() != nil {
 			return txsender.Wait[actionID]("optional PRT eligibility is unavailable"), errors.Join(err, ctx.Err())
+		}
+		hold := &sentryBlocker{action: current.Action, reason: string(plan.reason), nonce: s.diagnostics.nonce, err: err}
+		if hold.reason == "" {
+			hold.reason = "vote_pending"
+		}
+		if siblingErr := s.reportHeldSentrySiblings(ctx, head, i, hold); siblingErr != nil {
+			return txsender.Wait[actionID]("optional PRT eligibility is unavailable"), errors.Join(err, siblingErr)
 		}
 		if err != nil {
 			return txsender.Wait[actionID]("current sentry eligibility is unavailable"), err
@@ -77,11 +88,12 @@ func (s *deliveryPass) visitSentryApplications(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if _, excluded := i.deploymentExclusion(app); excluded {
+		if refusal, excluded := i.deploymentExclusion(app); excluded {
+			s.reportSentryPlan(ctx, app, head, sentryPlan{reason: sentryDeploymentReason(refusal)}, refusal, false)
 			continue
 		}
 		plan, err := s.planSentryDeclaration(ctx, app, head, i.facts, nil)
-		s.reportSentryPlan(ctx, app, head, plan, err)
+		s.reportSentryPlan(ctx, app, head, plan, err, false)
 		if txsender.PassInvalid(err) {
 			return nil, err
 		}
@@ -133,19 +145,26 @@ func (s *deliveryPass) recheckSentry(ctx context.Context, head txsender.BlockRef
 	if err != nil {
 		return txsender.ProtocolWait, err
 	}
+	if i.pageLimit {
+		s.reportSentryPageLimit(head, i.boundary)
+	}
 	blocker, err := s.sentryBlocker(ctx, head, i)
 	if err != nil {
 		return txsender.ProtocolWait, err
 	}
 	if blocker != nil {
+		s.reportBlockedSentryApplications(ctx, head, i, blocker)
 		return txsender.ProtocolWait, nil
 	}
 	plan, app, err := s.fixedSentryPlan(context.WithValue(ctx, sentryInventoryKey{}, i), head, i.facts, action)
 	if app != nil {
-		s.reportSentryPlan(ctx, app, head, plan, err)
+		s.reportSentryPlan(ctx, app, head, plan, err, false)
 	}
 	if err != nil {
 		return txsender.ProtocolWait, err
+	}
+	if plan.call != nil && app != nil {
+		s.reportSentryDissent(app, head, plan)
 	}
 	return plan.eligibility(), nil
 }
