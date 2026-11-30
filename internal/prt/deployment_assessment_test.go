@@ -21,9 +21,9 @@ func TestDeploymentAssessmentUsesMeasuredMachineValues(t *testing.T) {
 		{"matches", func(*model.AdvancerMachineIdentity) {}, deploymentCompatible, deploymentCauseComplete},
 		{"missing", func(i *model.AdvancerMachineIdentity) { *i = model.AdvancerMachineIdentity{} },
 			deploymentNone, "advancer_identity_unavailable"},
-		{"marchid", func(i *model.AdvancerMachineIdentity) { i.MarchID++ }, deploymentGeneration, deploymentCauseMarchID},
+		{"marchid", func(i *model.AdvancerMachineIdentity) { i.MarchID++ }, deploymentMismatch, deploymentCauseMarchID},
 		{"uarch", func(i *model.AdvancerMachineIdentity) { i.PristineHash = common.Hash{1} },
-			deploymentGeneration, deploymentCausePristine},
+			deploymentMismatch, deploymentCausePristine},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			identity := testedMachineIdentity
@@ -35,22 +35,21 @@ func TestDeploymentAssessmentUsesMeasuredMachineValues(t *testing.T) {
 	}
 }
 
-func TestDeploymentAssessmentKeepsNoncanonicalGeometryDistinct(t *testing.T) {
+func TestDeploymentAssessmentWithholdsAllActionsForUnsupportedTable(t *testing.T) {
 	evidence := compatibleDeploymentEvidence(observerFacts(100))
-	evidence.Candidate = deploymentTable
-	state, cause := classifyDeployment(evidence, testedMachineIdentity)
-	require.Equal(t, deploymentTable, state)
-	require.Equal(t, deploymentCauseComplete, cause)
-	require.True(t, deploymentAllowsVerdict(state))
-	require.Error(t, deploymentRefusal(state, cause, joinTournament))
-	require.NoError(t, deploymentRefusal(state, cause, recoverBond))
+	evidence.Candidate, evidence.Cause = deploymentMismatch, deploymentCauseUnsupportedTable
+	state, cause := classifyDeployment(evidence, model.AdvancerMachineIdentity{})
+	require.Equal(t, deploymentMismatch, state)
+	require.Equal(t, deploymentCauseUnsupportedTable, cause)
+	require.False(t, deploymentAllowsVerdict(state))
+	assertIncompatibleAction(t, (deploymentSnapshot{State: state, Cause: cause}).actionRefusal())
 }
 
 func TestDeploymentAssessmentRejectsOnlyAffirmativeStaticMismatch(t *testing.T) {
-	for _, cause := range []deploymentCause{deploymentCauseStaticShape, deploymentCauseCount, deploymentCauseGeometry} {
-		evidence := DeploymentEvidence{Head: observerFacts(100), Candidate: deploymentGeneration, Cause: cause}
+	for _, cause := range []deploymentCause{deploymentCauseUnsupportedTable, deploymentCauseMarchID, deploymentCausePristine} {
+		evidence := DeploymentEvidence{Head: observerFacts(100), Candidate: deploymentMismatch, Cause: cause}
 		state, why := classifyDeployment(evidence, model.AdvancerMachineIdentity{})
-		require.Equal(t, deploymentGeneration, state)
+		require.Equal(t, deploymentMismatch, state)
 		require.Equal(t, cause, why)
 	}
 	evidence := DeploymentEvidence{Head: observerFacts(100), Candidate: deploymentNone, Cause: deploymentCauseEmpty}
@@ -60,7 +59,7 @@ func TestDeploymentAssessmentRejectsOnlyAffirmativeStaticMismatch(t *testing.T) 
 }
 
 func TestDeploymentRefusalDoesNotDependOnProviderErrorText(t *testing.T) {
-	err := deploymentRefusal(deploymentNone, deploymentCauseEmpty, joinTournament)
+	err := deploymentRefusal(deploymentNone, deploymentCauseEmpty)
 	var refusal *model.DeploymentRefusal
 	require.ErrorAs(t, err, &refusal)
 	require.False(t, refusal.Conclusive)

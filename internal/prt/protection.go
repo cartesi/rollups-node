@@ -130,7 +130,7 @@ func (s *Service) observeProtection(ctx context.Context, app *model.Application,
 func sealResponseBudget(deployment deploymentSnapshot, observationErr error) (*uint64, error) {
 	evidence := deployment.Evidence
 	checked := evidence.Candidate == deploymentCompatible && len(evidence.Rows) != 0 &&
-		deployment.State != deploymentGeneration && deployment.Cause != deploymentCauseIdentityInvalid
+		deployment.State != deploymentMismatch && deployment.Cause != deploymentCauseIdentityInvalid
 	verified := observationErr == nil || deployment.State == deploymentCompatible ||
 		deployment.CompatibleVerificationWritePending
 	if checked && verified && !txsender.PassInvalid(observationErr) {

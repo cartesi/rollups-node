@@ -349,17 +349,19 @@ func TestSentryDeploymentDiagnosticDistinguishesRefusalFromWait(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		state     deploymentState
+		cause     deploymentCause
 		condition string
 		message   string
 	}{
-		{"proved mismatch", deploymentGeneration, "prt_sentry_deployment_refused", "PRT sentry declaration refused"},
-		{"evidence pending", deploymentNone, "prt_sentry_deployment_unverified", "PRT sentry declaration waits"},
+		{"proved mismatch", deploymentMismatch, deploymentCauseUnsupportedTable,
+			"prt_sentry_deployment_refused", "PRT sentry declaration refused"},
+		{"evidence pending", deploymentNone, deploymentCauseEmpty, "prt_sentry_deployment_unverified", "PRT sentry declaration waits"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := newSentryFixture(t)
 			var logs bytes.Buffer
 			f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-			f.d.deployments.publish(deploymentIdentity(f.app), deploymentSnapshot{State: tc.state, Cause: deploymentCauseCount})
+			f.d.deployments.publish(deploymentIdentity(f.app), deploymentSnapshot{State: tc.state, Cause: tc.cause})
 			plan, err := f.d.planSentryDeclaration(t.Context(), f.app, f.block, f.chainRef(100), nil)
 			require.NoError(t, err)
 			require.Equal(t, txsender.ProtocolWait, plan.eligibility())

@@ -128,7 +128,7 @@ func (s *delivery) disputeCalls(
 		return nil, errDisputeInactive
 	}
 	// The factory and the budget rows come from the assessment that the completion read was checked against.
-	view, assessment, err := s.readDeploymentCompletion(rootCtx, app, sealed.EpochNumber, defendDispute,
+	view, assessment, err := s.readDeploymentCompletion(rootCtx, app, sealed.EpochNumber,
 		s.repository.GetDeploymentCompletionState)
 	if err != nil {
 		return nil, err

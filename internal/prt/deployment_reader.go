@@ -26,7 +26,6 @@ const (
 	deploymentUint64Bytes       = 8
 	deploymentMethodMissingCode = -32601
 	deploymentRulerBits         = model.Log2MaxAdvanceStatesPerEpoch + model.Log2MaxExecutionCycles + model.Log2MaxUarchCyclesPerMCycle
-	deploymentWindowBits        = model.Log2MaxExecutionCycles + model.Log2MaxUarchCyclesPerMCycle
 )
 
 const (
@@ -43,7 +42,6 @@ type deploymentReadStatus uint8
 const (
 	deploymentReadAbsent deploymentReadStatus = iota
 	deploymentReadValue
-	deploymentReadMismatch
 )
 
 type deploymentReader struct {
@@ -119,8 +117,8 @@ func (r *deploymentReader) call(
 			call.HasLevel, call.Level = true, args[0].(uint64)
 		}
 		r.evidence.Malformed = &call
-		r.evidence.Candidate, r.evidence.Cause = deploymentGeneration, deploymentCauseStaticShape
-		return nil, deploymentReadMismatch, nil
+		r.evidence.Cause = deploymentCauseStaticShape
+		return nil, deploymentReadAbsent, nil
 	}
 	if len(output) != words*deploymentABIWordBytes {
 		return malformed()
@@ -183,7 +181,7 @@ func (r *deploymentReader) read() (DeploymentEvidence, error) {
 	}
 	e.MarchID = deploymentWord(output, 0)
 	if e.MarchID != model.CartesiMachineMarchID {
-		e.Candidate, e.Cause = deploymentGeneration, deploymentCauseMarchID
+		e.Candidate, e.Cause = deploymentMismatch, deploymentCauseMarchID
 		return *e, nil
 	}
 	output, status, err = r.call(e.Transition, r.transition, "UARCH_PRISTINE_STATE_HASH")
@@ -192,7 +190,7 @@ func (r *deploymentReader) read() (DeploymentEvidence, error) {
 	}
 	e.Pristine = common.BytesToHash(output)
 	if e.Pristine != model.UarchPristineStateHash() {
-		e.Candidate, e.Cause = deploymentGeneration, deploymentCausePristine
+		e.Candidate, e.Cause = deploymentMismatch, deploymentCausePristine
 		return *e, nil
 	}
 	output, status, err = r.call(e.Factory, r.factory, "tournamentLevelCount")
@@ -201,7 +199,7 @@ func (r *deploymentReader) read() (DeploymentEvidence, error) {
 	}
 	e.Count = deploymentWord(output, 0)
 	if e.Count == 0 || e.Count > deploymentRulerBits {
-		e.Candidate, e.Cause = deploymentGeneration, deploymentCauseCount
+		e.Candidate, e.Cause = deploymentMismatch, deploymentCauseUnsupportedTable
 		return *e, nil
 	}
 	for level := uint64(1); level < e.Count; level++ {
@@ -212,38 +210,19 @@ func (r *deploymentReader) read() (DeploymentEvidence, error) {
 		e.Rows = append(e.Rows, deploymentParameters(output))
 	}
 	e.Candidate, e.Cause = classifyDeploymentGeometry(e.Rows, e.Count), deploymentCauseComplete
-	if e.Candidate == deploymentGeneration {
-		e.Cause = deploymentCauseGeometry
+	if e.Candidate == deploymentMismatch {
+		e.Cause = deploymentCauseUnsupportedTable
 	}
 	return *e, nil
 }
 
 func classifyDeploymentGeometry(rows []DeploymentParameters, count uint64) deploymentState {
-	if count == 0 || count > deploymentRulerBits || uint64(len(rows)) != count {
-		return deploymentGeneration
+	if count != model.TournamentLevelCount || uint64(len(rows)) != count {
+		return deploymentMismatch
 	}
-	for i, row := range rows {
-		if row.Levels != count || row.Height == 0 || row.Log2Step > deploymentRulerBits ||
-			row.Height > deploymentRulerBits || row.Log2Step+row.Height > deploymentRulerBits {
-			return deploymentGeneration
-		}
-		if i == 0 && row.Log2Step+row.Height != deploymentRulerBits {
-			return deploymentGeneration
-		}
-		if i != 0 && row.Log2Step+row.Height != rows[i-1].Log2Step {
-			return deploymentGeneration
-		}
-	}
-	if rows[len(rows)-1].Log2Step != 0 || rows[0].Log2Step < model.Log2MaxUarchCyclesPerMCycle ||
-		rows[0].Log2Step > deploymentWindowBits {
-		return deploymentGeneration
-	}
-	if count != model.TournamentLevelCount {
-		return deploymentTable
-	}
-	for i, row := range rows {
-		if !model.IsCanonicalTournamentLevel(uint64(i), row.Height, row.Log2Step) {
-			return deploymentTable
+	for level, row := range rows {
+		if row.Levels != count || !model.IsCanonicalTournamentLevel(uint64(level), row.Height, row.Log2Step) {
+			return deploymentMismatch
 		}
 	}
 	return deploymentCompatible

@@ -437,8 +437,15 @@ func TestDeliveryRecoveryNeedsRecoverableConfiguredCodeFreeRecipient(t *testing.
 			adapter := &tournamentAdapterMock{}
 			adapter.On("BondRecovery", mock.Anything).Return(recovery, nil).Once()
 			f.factory.On("CreateTournamentAdapter", target).Return(adapter, nil).Once()
-			call, err := f.d.recoveryCall(withLiveBlock(t.Context(), f.block.Number, f.block.Hash),
-				f.app, 2, target, f.block)
+			ctx := withLiveBlock(t.Context(), f.block.Number, f.block.Hash)
+			recoverable, err := f.d.bondRecoverable(ctx, target, f.block)
+			require.NoError(t, err)
+			require.Equal(t, caseName == recipientCodeCase, recoverable)
+			if !recoverable {
+				require.Empty(t, f.backend.published)
+				return
+			}
+			call, err := f.d.recoveryCall(ctx, f.app, 2, target, f.block)
 			require.Nil(t, call)
 			if caseName == recipientCodeCase {
 				require.ErrorContains(t, err, "unsupported code")

@@ -125,7 +125,7 @@ func (s *delivery) planSentryDeclaration(
 	// A deployment refusal withholds a new vote or repost. For a held vote,
 	// verify the live Dave links and check closure at this head before waiting.
 	// Only the independent closure checks can release its nonce.
-	gateErr := snapshot.actionRefusal(sentryClaim)
+	gateErr := snapshot.actionRefusal()
 	if gateErr != nil {
 		if expected == nil {
 			return plan.wait(sentryDeploymentReason(gateErr), nil)
@@ -210,7 +210,7 @@ func (s *delivery) planSentryDeclaration(
 		return plan.wait(sentryDeploymentReason(gateErr), nil)
 	}
 
-	state, _, err := s.readDeploymentCompletion(ctx, app, plan.epoch, sentryClaim, s.repository.GetSentryCompletionState)
+	state, _, err := s.readDeploymentCompletion(ctx, app, plan.epoch, s.repository.GetSentryCompletionState)
 	if err != nil {
 		_, deploymentRefused := errors.AsType[*model.DeploymentRefusal](err)
 		switch {

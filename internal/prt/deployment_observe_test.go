@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
@@ -53,20 +54,27 @@ func TestDeploymentObserverRejectsNoncanonicalObservation(t *testing.T) {
 	}
 }
 
-func TestDeploymentNoncanonicalTableStillVerifiesSettlement(t *testing.T) {
-	f := newObserverCheckpointFixture(t)
-	f.s.deployments = deploymentCache{}
-	f.consensus.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
-		evidence := compatibleDeploymentEvidence(head)
-		evidence.Candidate = deploymentTable
-		return evidence, nil
+func TestDeploymentMismatchDoesNotRequireAdvancerIdentity(t *testing.T) {
+	for _, identity := range [][]byte{nil, []byte("invalid")} {
+		t.Run(fmt.Sprintf("identity %q", identity), func(t *testing.T) {
+			f := newObserverCheckpointFixture(t)
+			f.s.deployments = deploymentCache{}
+			f.repo.measuredIdentity = identity
+			f.consensus.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
+				evidence := compatibleDeploymentEvidence(head)
+				evidence.Candidate, evidence.Cause = deploymentMismatch, deploymentCauseUnsupportedTable
+				return evidence, nil
+			}
+			next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
+			require.NoError(t, err)
+			require.Equal(t, deploymentMismatch, next.State)
+			require.True(t, next.Evidence.Alpha6Shape)
+			require.NotNil(t, next.Admission)
+			require.Nil(t, next.Admission.MachineIdentity)
+			require.Equal(t, model.VerificationMismatch, f.repo.verificationRows[f.app.ID].Result)
+			require.Equal(t, new(string(deploymentCauseUnsupportedTable)), f.repo.verificationRows[f.app.ID].Cause)
+		})
 	}
-	next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
-	require.NoError(t, err)
-	require.Equal(t, deploymentTable, next.State)
-	require.Equal(t, model.VerificationVerified, f.repo.verificationRows[f.app.ID].Result)
-	require.Error(t, deploymentRefusal(next.State, next.Cause, joinTournament))
-	require.NoError(t, deploymentRefusal(next.State, next.Cause, acceptTournament))
 }
 
 func TestDeploymentObservationSkipsDisabledApplicationBeforeRPC(t *testing.T) {
@@ -77,16 +85,26 @@ func TestDeploymentObservationSkipsDisabledApplicationBeforeRPC(t *testing.T) {
 }
 
 func TestDeploymentIncompleteReadLeavesHistoricalVerification(t *testing.T) {
-	f := newObserverCheckpointFixture(t)
-	f.s.deployments = deploymentCache{}
-	f.consensus.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
-		return DeploymentEvidence{Head: head, Candidate: deploymentNone, Cause: deploymentCauseEmpty}, nil
+	for _, cause := range []deploymentCause{deploymentCauseEmpty, deploymentCauseStaticShape} {
+		t.Run(string(cause), func(t *testing.T) {
+			f := newObserverCheckpointFixture(t)
+			f.s.deployments = deploymentCache{}
+			f.consensus.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
+				return DeploymentEvidence{Head: head, Candidate: deploymentNone, Cause: cause}, nil
+			}
+			f.repo.deploymentWrite = func(context.Context, repository.DisputeDeploymentVerification) error {
+				t.Fatal("an incomplete reply must not store a deployment verdict")
+				return nil
+			}
+			previous := f.repo.verificationRows[f.app.ID]
+			next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
+			require.NoError(t, err)
+			require.Nil(t, next.Admission)
+			require.Equal(t, deploymentNone, next.State)
+			require.Equal(t, cause, next.Cause)
+			require.Equal(t, previous, f.repo.verificationRows[f.app.ID])
+		})
 	}
-	previous := f.repo.verificationRows[f.app.ID]
-	next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
-	require.NoError(t, err)
-	require.Nil(t, next.Admission)
-	require.Equal(t, previous, f.repo.verificationRows[f.app.ID])
 }
 
 func TestDeploymentSameHeadCanRecoverFromReadError(t *testing.T) {
@@ -110,19 +128,63 @@ func TestDeploymentSameHeadCanRecoverFromReadError(t *testing.T) {
 	require.NotNil(t, next.Admission)
 }
 
-func TestDeploymentObserverConclusiveMismatchUsesOneCanonicalHead(t *testing.T) {
+func TestDeploymentIdentityDependentMismatchKeepsMeasuredIdentity(t *testing.T) {
+	for _, test := range []struct {
+		cause  deploymentCause
+		change func(*DeploymentEvidence)
+	}{
+		{deploymentCauseMarchID, func(e *DeploymentEvidence) { e.MarchID++ }},
+		{deploymentCausePristine, func(e *DeploymentEvidence) { e.Pristine = common.Hash{1} }},
+	} {
+		t.Run(string(test.cause), func(t *testing.T) {
+			f := newObserverCheckpointFixture(t)
+			f.s.deployments = deploymentCache{}
+			f.consensus.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
+				evidence := compatibleDeploymentEvidence(head)
+				test.change(&evidence)
+				return evidence, nil
+			}
+			writes := 0
+			f.repo.deploymentWrite = func(_ context.Context, req repository.DisputeDeploymentVerification) error {
+				require.Equal(t, f.repo.measuredIdentity, []byte(req.MachineIdentity))
+				require.Equal(t, model.VerificationMismatch, req.Result)
+				require.Equal(t, new(string(test.cause)), req.Cause)
+				require.Equal(t, uint64(100), req.Block)
+				writes++
+				return nil
+			}
+			next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
+			require.NoError(t, err)
+			require.Equal(t, deploymentMismatch, next.State)
+			require.Equal(t, 1, writes)
+		})
+	}
+}
+
+func TestDeploymentIdentityIndependentMismatchSkipsASecondChainRead(t *testing.T) {
 	f := newObserverCheckpointFixture(t)
 	f.s.deployments = deploymentCache{}
 	f.consensus.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
 		evidence := compatibleDeploymentEvidence(head)
-		evidence.Pristine = common.Hash{1}
+		evidence.Candidate, evidence.Cause = deploymentMismatch, deploymentCauseUnsupportedTable
 		return evidence, nil
 	}
 	next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
 	require.NoError(t, err)
-	require.Equal(t, deploymentGeneration, next.State)
-	require.Equal(t, model.VerificationMismatch, f.repo.verificationRows[f.app.ID].Result)
-	require.Equal(t, new("pristine_hash"), f.repo.verificationRows[f.app.ID].Cause)
+	require.Equal(t, deploymentMismatch, next.State)
+	require.NotNil(t, next.Admission)
+	require.Nil(t, next.Admission.MachineIdentity)
+	f.app.Verification.DisputeDeployment = f.repo.verificationRows[f.app.ID]
+	f.repo.measuredIdentity = []byte("invalid")
+	f.consensus.deploymentRead = func(context.Context, txsender.BlockRef) (DeploymentEvidence, error) {
+		t.Fatal("a stored, identity-independent MISMATCH must not read the immutable factory again")
+		return DeploymentEvidence{}, nil
+	}
+	next, err = f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(101))
+	require.NoError(t, err)
+	require.Equal(t, deploymentMismatch, next.State)
+	require.Equal(t, deploymentCauseUnsupportedTable, next.Cause)
+	require.Equal(t, uint64(100), next.Evidence.Head.Number)
 }
 
 func TestDeploymentCachedObservationDoesNotRereadAtEachHead(t *testing.T) {
@@ -167,7 +229,7 @@ func TestDeploymentPatchRefreshDoesNotClosePublisherGate(t *testing.T) {
 
 func TestDeploymentForcedPolicyRecheckReplacesPriorMismatch(t *testing.T) {
 	f := newObserverCheckpointFixture(t)
-	setTestDeployment(f.s, f.repo, f.app, deploymentGeneration)
+	setTestDeployment(f.s, f.repo, f.app, deploymentMismatch)
 	key := deploymentIdentity(f.app)
 	f.s.deployments.requestRecheck(key, f.s.deployments.capture(key))
 	next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(101))
@@ -231,7 +293,7 @@ func TestDeploymentObserverChecksDaveApplicationBeforeAdmission(t *testing.T) {
 			require.Error(t, err)
 			require.Empty(t, backend.rowCalls)
 			require.Nil(t, next.Admission)
-			require.Error(t, next.actionRefusal(recoverBond))
+			require.Error(t, next.actionRefusal())
 			require.Zero(t, updates)
 		})
 	}
@@ -273,4 +335,35 @@ func TestDeploymentObserverReportsReadFailureAsWait(t *testing.T) {
 	require.Contains(t, logs.String(), "level=WARN")
 	require.Contains(t, logs.String(), "reason=advancer_identity_read_unavailable")
 	require.NotContains(t, logs.String(), "identity_invalid")
+}
+
+// An identity-dependent MISMATCH is reused only while the Advancer keeps the
+// measured identity. A new identity makes the observer read the contracts again.
+func TestIdentityDependentMismatchRereadsAfterIdentityChange(t *testing.T) {
+	f := newObserverCheckpointFixture(t)
+	f.s.deployments = deploymentCache{}
+	reads := 0
+	f.consensus.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
+		reads++
+		return compatibleDeploymentEvidence(head), nil
+	}
+	f.repo.measuredIdentity = encodeMeasuredIdentity(t, testedMachineIdentity.MarchID+1, testedMachineIdentity.Version)
+	next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
+	require.NoError(t, err)
+	require.Equal(t, deploymentMismatch, next.State)
+	require.Equal(t, deploymentCauseMarchID, next.Cause)
+	require.Equal(t, 1, reads)
+	f.app.Verification.DisputeDeployment = f.repo.verificationRows[f.app.ID]
+
+	next, err = f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(101))
+	require.NoError(t, err)
+	require.Equal(t, deploymentMismatch, next.State)
+	require.Equal(t, 1, reads, "the same measured identity reuses the stored verdict")
+
+	f.repo.measuredIdentity = testedMachineIdentityJSON
+	next, err = f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(102))
+	require.NoError(t, err)
+	require.Equal(t, 2, reads, "a new Advancer identity must not reuse the stored verdict")
+	require.Equal(t, deploymentCompatible, next.State)
+	require.Equal(t, model.VerificationVerified, f.repo.verificationRows[f.app.ID].Result)
 }

@@ -14,14 +14,14 @@ import (
 )
 
 func deploymentAllowsVerdict(state deploymentState) bool {
-	return state == deploymentCompatible || state == deploymentTable
+	return state == deploymentCompatible
 }
 
 // The repository returns completion, verification and measured identity in
 // one read-only snapshot. Check that the observer's assessment stayed current.
-func (s *Service) deploymentCompletion(ctx context.Context, app *model.Application, index uint64, kind actionKind,
+func (s *Service) deploymentCompletion(ctx context.Context, app *model.Application, index uint64,
 ) (*repository.EpochCompletionState, error) {
-	view, _, err := s.readDeploymentCompletion(ctx, app, index, kind, s.repository.GetDeploymentCompletionState)
+	view, _, err := s.readDeploymentCompletion(ctx, app, index, s.repository.GetDeploymentCompletionState)
 	if view == nil {
 		return nil, err
 	}
@@ -32,7 +32,7 @@ type deploymentCompletionReader func(context.Context, repository.DeploymentIdent
 
 // readDeploymentCompletion also returns the capture of the deployment assessment
 // that it checked the completion read against.
-func (s *Service) readDeploymentCompletion(ctx context.Context, app *model.Application, index uint64, kind actionKind,
+func (s *Service) readDeploymentCompletion(ctx context.Context, app *model.Application, index uint64,
 	read deploymentCompletionReader,
 ) (*repository.DeploymentCompletionState, deploymentCapture, error) {
 	key := deploymentIdentity(app)
@@ -53,7 +53,7 @@ func (s *Service) readDeploymentCompletion(ctx context.Context, app *model.Appli
 	if !s.deployments.same(key, captured) {
 		return view, captured, &model.DeploymentRefusal{Cause: "policy deployment assessment changed"}
 	}
-	if refusal := snapshot.actionRefusal(kind); refusal != nil {
+	if refusal := snapshot.actionRefusal(); refusal != nil {
 		return view, captured, refusal
 	}
 	record := completion.Application.Verification.DisputeDeployment
@@ -72,7 +72,7 @@ func (s *Service) readDeploymentCompletion(ctx context.Context, app *model.Appli
 		if state == snapshot.State {
 			return view, captured, &model.DeploymentRefusal{Cause: "Advancer emulator generation changed; policy verification must refresh"}
 		}
-		return view, captured, deploymentRefusal(state, cause, kind)
+		return view, captured, deploymentRefusal(state, cause)
 	}
 	return view, captured, nil
 }
@@ -80,7 +80,7 @@ func (s *Service) readDeploymentCompletion(ctx context.Context, app *model.Appli
 func (s *delivery) checkDeploymentAction(ctx context.Context, app *model.Application, index uint64,
 	kind actionKind, block txsender.BlockRef,
 ) (*repository.EpochCompletionState, error) {
-	completion, gateErr := s.deploymentCompletion(ctx, app, index, kind)
+	completion, gateErr := s.deploymentCompletion(ctx, app, index)
 	if completion == nil {
 		return nil, gateErr
 	}

@@ -227,21 +227,11 @@ func (i *sentryInventory) deploymentExclusion(app *model.Application) (*model.De
 }
 
 func sentryAllKindsWithheld(snapshot deploymentSnapshot) (*model.DeploymentRefusal, bool) {
-	for _, kind := range ordinaryEpochActions {
-		if snapshot.actionRefusal(kind) == nil {
-			return nil, false
-		}
-	}
-	refusal, ok := errors.AsType[*model.DeploymentRefusal](snapshot.actionRefusal(defendDispute))
-	return refusal, ok
+	return errors.AsType[*model.DeploymentRefusal](snapshot.actionRefusal())
 }
 
-// deploymentRefusal refuses a defense exactly when it refuses a join, so the
-// ordinary kinds also show when a gate admits the defense scan again.
-func sentryGateAdmitsNewKind(captured, current deploymentSnapshot) bool {
-	return slices.ContainsFunc(ordinaryEpochActions[:], func(kind actionKind) bool {
-		return captured.actionRefusal(kind) != nil && current.actionRefusal(kind) == nil
-	})
+func sentryGateReopened(captured, current deploymentSnapshot) bool {
+	return !deploymentAllowsVerdict(captured.State) && deploymentAllowsVerdict(current.State)
 }
 
 // Both admission and post-sign checks apply this predicate to ordinary results
@@ -269,9 +259,9 @@ func (i *sentryInventory) signerIdleAt(s *delivery, head txsender.BlockRef) *sen
 		entry := i.byApp[key]
 		current := s.deployments.capture(key)
 		// A republish cannot invalidate a complete scan with no call unless it
-		// admits a kind the scan's gate withheld. Keep the scan's own blockers.
+		// opens a deployment gate that the scan found closed. Keep the scan's own blockers.
 		if entry == nil || entry.capture.revision != current.revision &&
-			(entry.hasOrdinaryCall || sentryGateAdmitsNewKind(entry.capture.snapshot, current.snapshot)) {
+			(entry.hasOrdinaryCall || sentryGateReopened(entry.capture.snapshot, current.snapshot)) {
 			return &sentryBlocker{action: actionID{ApplicationID: app.ID, Application: app.IApplicationAddress},
 				reason: "deployment_gate_changed"}
 		}

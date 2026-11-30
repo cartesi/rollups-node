@@ -43,7 +43,7 @@ func (s *Service) reportRootJoinClosures(
 		delete(s.closedRootJoins, app.ID)
 		return
 	}
-	if deployment.actionRefusal(joinTournament) != nil || consensus == nil || facts.Hash == (common.Hash{}) || sealed == nil {
+	if deployment.actionRefusal() != nil || consensus == nil || facts.Hash == (common.Hash{}) || sealed == nil {
 		return
 	}
 	// A verified Dave exposes only one current seal in the pinned policy view.

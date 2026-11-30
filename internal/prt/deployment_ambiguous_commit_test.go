@@ -35,6 +35,6 @@ func TestDeploymentAmbiguousCommitKeepsClosedAdmissionUntilRechecked(t *testing.
 	require.Nil(t, first.Admission)
 	next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
 	require.NoError(t, err)
-	require.Equal(t, deploymentGeneration, next.State)
+	require.Equal(t, deploymentMismatch, next.State)
 	require.Equal(t, 2, write)
 }
