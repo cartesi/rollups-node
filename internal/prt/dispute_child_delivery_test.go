@@ -36,13 +36,13 @@ func TestExistingChildActionsPublishTheirExactCall(t *testing.T) {
 		{"expired child cleanup", eliminateDisputeChild},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			assertExistingChildAction(t, test.move, false, nil)
+			assertExistingChildAction(t, test.move, false, nil, nil)
 		})
 	}
 }
 
 func TestChildJoinRecheckRefusesPriorSignerCommitment(t *testing.T) {
-	assertExistingChildAction(t, joinDisputeChild, true, nil)
+	assertExistingChildAction(t, joinDisputeChild, true, nil, nil)
 }
 
 func TestPendingPublishedChildJoinOffersReadWithoutHandoff(t *testing.T) {
@@ -209,13 +209,15 @@ func TestPendingPublishedChildActionsKeepNonce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				assertExistingChildAction(t, tc.move, false, &tc.check)
+				assertExistingChildAction(t, tc.move, false, &tc.check, nil)
 			})
 		})
 	}
 }
 
-func assertExistingChildAction(t *testing.T, move disputeMove, recheckPriorJoin bool, pending *pendingChildArtifactCheck) {
+func assertExistingChildAction(
+	t *testing.T, move disputeMove, recheckPriorJoin bool, pending *pendingChildArtifactCheck, failed *deploymentState,
+) {
 	t.Helper()
 	f := newDeliveryFixture(t)
 	var logs bytes.Buffer
@@ -378,7 +380,20 @@ func assertExistingChildAction(t *testing.T, move disputeMove, recheckPriorJoin 
 	f.d.sender, err = txsender.New[actionID](backend, f.d.txOptsFactory, 31337, f.d.deliveryPolicy, f.d.guardPublication, f.d.Logger)
 	require.NoError(t, err)
 
+	if failed != nil {
+		f.app.Status = model.ApplicationStatus_Failed
+		setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, *failed)
+		if move == eliminateDisputeChild {
+			f.epoch.Commitment, f.epoch.CommitmentProof = nil, nil
+		}
+	}
 	actions, err := f.d.disputeCalls(ctx, f.app, f.block, f.block, nil)
+	if failed != nil && *failed == deploymentMismatch {
+		assertIncompatibleAction(t, err)
+		require.Empty(t, actions)
+		require.Empty(t, f.backend.published)
+		return
+	}
 	require.NoError(t, err)
 	if store != nil {
 		require.Empty(t, actions)

@@ -49,7 +49,7 @@ func TestDeploymentCompletionDoesNotRetryUnexpectedRepositoryErrors(t *testing.T
 		reads++
 		return nil, cause
 	}
-	_, err := f.d.deploymentCompletion(t.Context(), f.app, action.Key.Epoch, stageTournament)
+	_, err := f.d.deploymentCompletion(t.Context(), f.app, action.Key.Epoch)
 	require.ErrorIs(t, err, cause)
 	require.Equal(t, 1, reads)
 }
@@ -69,7 +69,7 @@ func TestDeploymentGateRequiresFreshMajorAndMinorRelease(t *testing.T) {
 }
 
 func TestCandidateInventoryDistinguishesConclusiveAndUnresolvedJoin(t *testing.T) {
-	for _, state := range []deploymentState{deploymentGeneration, deploymentNone} {
+	for _, state := range []deploymentState{deploymentMismatch, deploymentNone} {
 		t.Run(string(state), func(t *testing.T) {
 			f := newDeliveryFixture(t)
 			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, state)

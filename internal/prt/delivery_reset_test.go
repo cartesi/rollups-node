@@ -61,7 +61,7 @@ func TestRetainedResetKeepsIndependentJoinSelection(t *testing.T) {
 }
 
 func TestUnknownDeploymentAllowsIndependentlyObsoleteCancellation(t *testing.T) {
-	for _, state := range []deploymentState{deploymentNone, deploymentGeneration} {
+	for _, state := range []deploymentState{deploymentNone, deploymentMismatch} {
 		t.Run(string(state), func(t *testing.T) {
 			f, held, _ := preparePRTAction(t, stageTournament)
 			before := submitPRTAction(t, f, held)
@@ -111,8 +111,6 @@ func TestUnknownHeldJoinRetainsNonceAgainstAuthorizedZeroDeadlineActions(t *test
 			var err error
 			if kind == recoverBond {
 				target := common.HexToAddress("0x9870")
-				f.factory.On("CreateTournamentAdapter", target).Return(&recoveryPortAdapter{
-					recovery: canonicalBondRecovery(model.BondDispositionRecoverable, f.repo.signer, 1)}, nil)
 				epoch := f.epoch.Index - 1
 				f.repo.recoveries = []repository.RootBondRecoveryCandidate{{EpochIndex: epoch, Tournament: target}}
 				call, err = f.d.recoveryCall(t.Context(), sibling, epoch, target, f.block)

@@ -83,7 +83,7 @@ func setTestDeployment(s *Service, repo *prtRepositoryMock, app *model.Applicati
 	if deploymentAllowsVerdict(state) {
 		record = &model.ApplicationVerification{Result: model.VerificationVerified}
 		snapshot.Admission = fixtureAdmission(app)
-	} else if state == deploymentGeneration {
+	} else if state == deploymentMismatch {
 		snapshot.Cause = deploymentCauseMarchID
 		record = &model.ApplicationVerification{Result: model.VerificationMismatch, Cause: new(string(snapshot.Cause))}
 		snapshot.Admission = fixtureAdmission(app)

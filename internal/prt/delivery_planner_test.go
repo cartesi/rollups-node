@@ -121,7 +121,7 @@ func TestPRTTransientLatestLinkReadIsLocal(t *testing.T) {
 			require.Equal(t, 1, latestReads)
 
 			f.consensus.deploymentRead = func(ctx context.Context, ref txsender.BlockRef) (DeploymentEvidence, error) {
-				_, gateErr := f.d.deploymentCompletion(ctx, f.app, f.epoch.Index, acceptTournament)
+				_, gateErr := f.d.deploymentCompletion(ctx, f.app, f.epoch.Index)
 				require.NoError(t, gateErr, "the observer must not close admission for another action after a transient latest read")
 				return compatibleDeploymentEvidence(ref), nil
 			}
@@ -129,7 +129,7 @@ func TestPRTTransientLatestLinkReadIsLocal(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, observed.Admission)
 			require.True(t, f.d.deployments.same(key, confirmed), "the observer must reuse the confirmed policy check")
-			_, err = f.d.deploymentCompletion(ctx, f.app, f.epoch.Index, acceptTournament)
+			_, err = f.d.deploymentCompletion(ctx, f.app, f.epoch.Index)
 			require.NoError(t, err)
 
 			eligibility, err = f.d.Recheck(ctx, f.block, call.Key)

@@ -12,7 +12,7 @@ import (
 )
 
 func TestForeclosureRequiresCompatibleDeployment(t *testing.T) {
-	for _, state := range []deploymentState{deploymentNone, deploymentGeneration} {
+	for _, state := range []deploymentState{deploymentNone, deploymentMismatch} {
 		t.Run(string(state), func(t *testing.T) {
 			f := newDeliveryFixture(t)
 			f.d.defaultBlock = model.DefaultBlock_Finalized

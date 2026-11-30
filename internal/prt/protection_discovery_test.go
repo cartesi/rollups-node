@@ -21,7 +21,7 @@ import (
 )
 
 func TestProtectionConfirmedRestrictionIsConclusive(t *testing.T) {
-	for _, state := range []deploymentState{deploymentNone, deploymentGeneration, deploymentTable} {
+	for _, state := range []deploymentState{deploymentNone, deploymentMismatch} {
 		t.Run(string(state), func(t *testing.T) {
 			f := newObserverCheckpointFixture(t)
 			var output bytes.Buffer

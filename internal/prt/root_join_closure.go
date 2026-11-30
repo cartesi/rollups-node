@@ -44,7 +44,7 @@ func (s *Service) reportRootJoinClosures(
 	if sealed != nil {
 		s.observeRootSeal(ctx, app, sealed.Tournament, facts)
 	}
-	if deployment.actionRefusal(joinTournament) != nil || consensus == nil || facts.Hash == (common.Hash{}) || sealed == nil {
+	if deployment.actionRefusal() != nil || consensus == nil || facts.Hash == (common.Hash{}) || sealed == nil {
 		return
 	}
 	// A verified Dave exposes only one current seal in the pinned policy view.

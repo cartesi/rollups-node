@@ -201,8 +201,8 @@ func (s *delivery) planEpochAction(
 	revalidating := expected != nil
 	retained := revalidating
 	var state *repository.EpochCompletionState
+	var gateErr error
 	if expected != nil {
-		var gateErr error
 		state, gateErr = s.checkDeploymentAction(ctx, app, expected.Epoch, kind, snap)
 		if gateErr != nil && state == nil {
 			return nil, gateErr
@@ -215,7 +215,7 @@ func (s *delivery) planEpochAction(
 			return nil, err
 		}
 		snapshot := s.deployments.capture(deploymentIdentity(app)).snapshot
-		if refusal := snapshot.actionRefusal(kind); refusal != nil {
+		if refusal := snapshot.actionRefusal(); refusal != nil {
 			return nil, refusal
 		}
 	}
@@ -367,6 +367,13 @@ func (s *delivery) planEpochAction(
 	var call plannedAction
 	if kind == joinTournament {
 		call, err = s.joinCall(ctx, app, epoch, snap, facts, &joinRead)
+		// A conclusive refusal replaces an unreadable join only when the read did
+		// not prove closure and the action block can still be used.
+		var refusal *model.DeploymentRefusal
+		if err != nil && errors.As(gateErr, &refusal) && refusal.Conclusive && !txsender.PassInvalid(err) && ctx.Err() == nil &&
+			(!errors.Is(err, txsender.ErrIneligible) || !txsender.WaitOnly(err)) {
+			err = gateErr
+		}
 	} else {
 		if err := s.verifyPublicationPair(ctx, facts, snap); err != nil {
 			return nil, fmt.Errorf("verify %s policy ancestry: %w", actionName(kind), err)
@@ -790,7 +797,7 @@ func (s *delivery) planRecovery(
 		return nil, nil
 	}
 	snapshot := s.deployments.capture(deploymentIdentity(app)).snapshot
-	if refusal := snapshot.actionRefusal(recoverBond); refusal != nil {
+	if refusal := snapshot.actionRefusal(); refusal != nil {
 		return nil, refusal
 	}
 	scan := s.rootBondRecoveryScans[app.ID]
@@ -845,15 +852,45 @@ func (s *delivery) rootRecoveryCall(
 	head txsender.BlockRef,
 ) (*plannedAction, error) {
 	ctx = withLiveBlock(ctx, head.Number, head.Hash)
-	completion, err := s.deploymentCompletion(ctx, app, epoch, recoverBond)
-	if err != nil {
-		return nil, err
+	completion, gateErr := s.deploymentCompletion(ctx, app, epoch)
+	if completion == nil {
+		return nil, gateErr
+	}
+	if gateErr != nil {
+		refusal, ok := errors.AsType[*model.DeploymentRefusal](gateErr)
+		if !ok || !refusal.Conclusive {
+			return nil, gateErr
+		}
 	}
 	if !completion.Application.Enabled || completion.Epoch == nil || completion.Epoch.TournamentAddress == nil ||
 		*completion.Epoch.TournamentAddress != target {
+		if gateErr != nil {
+			return nil, gateErr
+		}
 		return nil, &model.DeploymentRefusal{Cause: "current local recovery target is unavailable"}
 	}
+	// The registered epoch confirmed the target. A closure read can release a
+	// held recovery's nonce under a conclusive refusal. New recoveries stop in
+	// planRecovery before this read.
+	if recoverable, err := s.bondRecoverable(ctx, target, head); err != nil || !recoverable {
+		return nil, err
+	}
+	if gateErr != nil {
+		return nil, gateErr
+	}
 	return s.recoveryCall(ctx, completion.Application, epoch, target, head)
+}
+
+func (s *delivery) bondRecoverable(ctx context.Context, target common.Address, snap txsender.BlockRef) (bool, error) {
+	adapter, err := s.adapterFactory.CreateTournamentAdapter(target)
+	if err != nil {
+		return false, err
+	}
+	recovery, err := adapter.BondRecovery(pinnedCallOpts(ctx, snap.Number))
+	if err != nil {
+		return false, err
+	}
+	return recovery.Disposition == model.BondDispositionRecoverable && recovery.Claimer == s.txOptsFactory.From(), nil
 }
 
 func (s *delivery) recoveryCall(
@@ -863,20 +900,6 @@ func (s *delivery) recoveryCall(
 	if !app.Enabled {
 		return nil, &model.DeploymentRefusal{Conclusive: true, Cause: "local application is disabled"}
 	}
-	adapter, err := s.adapterFactory.CreateTournamentAdapter(target)
-	if err != nil {
-		return nil, err
-	}
-	recovery, err := adapter.BondRecovery(pinnedCallOpts(ctx, snap.Number))
-	if err != nil {
-		return nil, err
-	}
-	if recovery.Disposition != model.BondDispositionRecoverable {
-		return nil, nil
-	}
-	if recovery.Claimer != s.txOptsFactory.From() {
-		return nil, nil
-	}
 	code, err := s.deliveryBackend.Code(ctx, app.IApplicationAddress, snap)
 	if err != nil {
 		return nil, err
@@ -884,7 +907,7 @@ func (s *delivery) recoveryCall(
 	if len(code) == 0 {
 		return nil, &model.DeploymentRefusal{Cause: "registered application has no code"}
 	}
-	code, err = s.deliveryBackend.Code(ctx, recovery.Claimer, snap)
+	code, err = s.deliveryBackend.Code(ctx, s.txOptsFactory.From(), snap)
 	if err != nil {
 		return nil, err
 	}

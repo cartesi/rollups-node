@@ -32,8 +32,9 @@ func (s *Service) observeDeployment(
 	}
 	policyCurrent := previous.Admission != nil && !previous.Recheck &&
 		verificationMatches(app.Verification.DisputeDeployment, previous)
-	if policyCurrent && identityErr == nil && bytes.Equal(previous.Admission.MachineIdentity, raw) {
-		if previous.State == deploymentGeneration && warningDue(previous.LastNotice) {
+	independentMismatch := previous.State == deploymentMismatch && previous.Evidence.Candidate == deploymentMismatch
+	if policyCurrent && (independentMismatch || identityErr == nil && bytes.Equal(previous.Admission.MachineIdentity, raw)) {
+		if previous.State == deploymentMismatch && warningDue(previous.LastNotice) {
 			next := previous
 			s.deploymentNotice(ctx, app, previous, &next, nil)
 			s.deployments.publish(key, next)
@@ -83,9 +84,13 @@ func (s *Service) observeDeployment(
 	}
 	if next.State != deploymentNone {
 		admission := repository.DeploymentAssessment{Identity: key, MachineIdentity: raw}
+		if next.Evidence.Candidate == deploymentMismatch {
+			// A checked contract mismatch does not depend on what the Advancer recorded.
+			admission.MachineIdentity = nil
+		}
 		request := repository.DisputeDeploymentVerification{DeploymentAssessment: admission, Block: next.Evidence.Head.Number,
 			Result: model.VerificationVerified}
-		if next.State == deploymentGeneration {
+		if next.State == deploymentMismatch {
 			request.Result = model.VerificationMismatch
 			request.Cause = new(string(next.Cause))
 		}
@@ -131,6 +136,6 @@ func verificationMatches(record *model.ApplicationVerification, snapshot deploym
 	if deploymentAllowsVerdict(snapshot.State) {
 		return record.Result == model.VerificationVerified
 	}
-	return snapshot.State == deploymentGeneration && record.Result == model.VerificationMismatch &&
+	return snapshot.State == deploymentMismatch && record.Result == model.VerificationMismatch &&
 		record.Cause != nil && *record.Cause == string(snapshot.Cause)
 }

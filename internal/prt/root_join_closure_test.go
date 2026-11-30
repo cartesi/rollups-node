@@ -348,7 +348,7 @@ func TestRootJoinClosureSkipsExcludedApplicationsAndEpochs(t *testing.T) {
 		{"reader mode", func(f *rootJoinClosureFixture) { f.service.submissionEnabled = false }},
 		{"disabled application", func(f *rootJoinClosureFixture) { f.app.Enabled = false }},
 		{"application failed", func(f *rootJoinClosureFixture) { f.app.Status = model.ApplicationStatus_Failed }},
-		{"incompatible deployment", func(f *rootJoinClosureFixture) { f.deployment.State = deploymentGeneration }},
+		{"incompatible deployment", func(f *rootJoinClosureFixture) { f.deployment.State = deploymentMismatch }},
 		{"local result missing", func(f *rootJoinClosureFixture) { f.epoch.Commitment = nil }},
 		{"settled epoch", func(f *rootJoinClosureFixture) { f.epoch.Status = model.EpochStatus_ClaimNoWinner }},
 		{"different sealed epoch", func(f *rootJoinClosureFixture) { f.sealed.EpochNumber++ }},

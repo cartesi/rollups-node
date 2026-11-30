@@ -212,8 +212,7 @@ func TestSentryTickKeepsUnresolvedSiblingInLiveInventory(t *testing.T) {
 		posted bool
 	}{
 		{"open gate", deploymentCompatible, false},
-		{"gate allows recovery", deploymentTable, false},
-		{"gate withholds every kind", deploymentGeneration, true},
+		{"gate withholds every kind", deploymentMismatch, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
