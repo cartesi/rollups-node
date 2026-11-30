@@ -5,10 +5,11 @@
 // This binary should be called with `go generate` in the parent dir.
 // The Makefile extracts the release artifacts before this generator runs.
 // It reads their ABIs and generates the Go bindings with bind.Bind.
-// It stores the bindings in the current directory.
+// It stores the bindings in the current directory and factory deployment fixtures in test/integration/testdata.
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -22,6 +23,7 @@ import (
 
 const rollupsContractsPath = "../../rollups-contracts/"
 const rollupsPrtContractsPath = "../../rollups-prt-contracts/"
+const integrationTestDataPath = "../../test/integration/testdata/"
 
 type contractBinding struct {
 	jsonPath string
@@ -111,10 +113,31 @@ var bindings = []contractBinding{
 	},
 }
 
+type factoryFixture struct {
+	jsonPath string
+	name     string
+}
+
+// Only tests deploy these factories. Keep their constructor ABI and creation
+// bytecode together in testdata, from the same pinned source as the bindings.
+var factoryFixtures = []factoryFixture{
+	{
+		jsonPath: rollupsPrtContractsPath + "prt/contracts/out/MultiLevelTournamentFactory.sol/MultiLevelTournamentFactory.json",
+		name:     "multilevel_tournament_factory",
+	},
+	{
+		jsonPath: rollupsPrtContractsPath + "cartesi-rollups/contracts/out/DaveAppFactory.sol/DaveAppFactory.json",
+		name:     "dave_app_factory",
+	},
+}
+
 func main() {
 	files := make(map[string]bool)
 	for _, b := range bindings {
 		files[b.jsonPath] = true
+	}
+	for _, f := range factoryFixtures {
+		files[f.jsonPath] = true
 	}
 	contents := readFilesFromDir(files)
 
@@ -125,6 +148,51 @@ func main() {
 		}
 		generateBinding(b, content)
 	}
+	for _, f := range factoryFixtures {
+		generateFactoryFixture(f, contents[f.jsonPath])
+	}
+}
+
+func generateFactoryFixture(f factoryFixture, contents []byte) {
+	var artifact struct {
+		ABI      []json.RawMessage `json:"abi"`
+		Bytecode struct {
+			Object         string                     `json:"object"`
+			LinkReferences map[string]json.RawMessage `json:"linkReferences"`
+		} `json:"bytecode"`
+	}
+	checkErr("decode "+f.jsonPath, json.Unmarshal(contents, &artifact))
+	code := strings.TrimPrefix(artifact.Bytecode.Object, "0x")
+	if code == "" || len(artifact.Bytecode.LinkReferences) != 0 {
+		log.Fatal("factory fixture requires self-contained creation bytecode: ", f.jsonPath)
+	}
+	_, err := hex.DecodeString(code)
+	checkErr("read creation bytecode from "+f.jsonPath, err)
+
+	var constructors []json.RawMessage
+	for _, entry := range artifact.ABI {
+		var abiEntry struct {
+			Type string `json:"type"`
+		}
+		checkErr("decode ABI entry from "+f.jsonPath, json.Unmarshal(entry, &abiEntry))
+		if abiEntry.Type == "constructor" {
+			constructors = append(constructors, entry)
+		}
+	}
+	if len(constructors) != 1 {
+		log.Fatal("factory fixture requires exactly one constructor: ", f.jsonPath)
+	}
+	constructorABI, err := json.MarshalIndent(constructors, "", "  ")
+	checkErr("encode constructor ABI for "+f.name, err)
+	writeFactoryFixture(f.name+"_constructor.json", constructorABI)
+	writeFactoryFixture(f.name+"_bytecode.hex", []byte(code))
+}
+
+func writeFactoryFixture(name string, contents []byte) {
+	path := filepath.Join(integrationTestDataPath, name)
+	const sourceMode = 0664
+	checkErr("write factory fixture "+path, os.WriteFile(path, append(contents, '\n'), sourceMode))
+	checkErr("setting factory fixture permissions", os.Chmod(path, sourceMode))
 }
 
 // Exit if there is any error.

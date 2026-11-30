@@ -1,0 +1,23 @@
+[
+  {
+    "type": "constructor",
+    "inputs": [
+      {
+        "name": "inputBox",
+        "type": "address",
+        "internalType": "contract IInputBox"
+      },
+      {
+        "name": "appFactory",
+        "type": "address",
+        "internalType": "contract IApplicationFactory"
+      },
+      {
+        "name": "tournamentFactory",
+        "type": "address",
+        "internalType": "contract ITournamentFactory"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  }
+]

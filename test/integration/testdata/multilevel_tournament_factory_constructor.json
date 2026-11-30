@@ -1,0 +1,23 @@
+[
+  {
+    "type": "constructor",
+    "inputs": [
+      {
+        "name": "_impl",
+        "type": "address",
+        "internalType": "contract Tournament"
+      },
+      {
+        "name": "_tournamentParametersProvider",
+        "type": "address",
+        "internalType": "contract ITournamentParametersProvider"
+      },
+      {
+        "name": "_stateTransition",
+        "type": "address",
+        "internalType": "contract IStateTransition"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  }
+]
