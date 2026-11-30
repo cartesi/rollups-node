@@ -447,8 +447,9 @@ last block stored. Consensus observation continues while the epoch is in
 progress. The other tournaments keep their own observation and bond work.
 For discovery of defense moves, the publisher can use the stored finish and
 bond resolution when the policy view and the current seal identify the same
-root. The publisher checks the seal and contract state for each possible action. A root
-join, stage or accept can proceed without a saved root projection.
+root. The publisher checks the seal and contract state for each possible
+action. A root join, stage, accept or sentry vote can proceed without a saved
+root projection.
 For a tournament window, the publisher uses events through the lower of its
 read block and the stored cursor. It reads the remaining window and compares
 each of the six event counts with its contract counter at the read block hash.

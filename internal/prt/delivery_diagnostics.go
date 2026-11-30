@@ -53,6 +53,8 @@ func actionName(kind actionKind) string {
 		return "recover bond"
 	case defendDispute:
 		return "defend dispute"
+	case sentryClaim:
+		return "sentry_claim"
 	default:
 		return fmt.Sprintf("unknown action %d", kind)
 	}

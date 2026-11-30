@@ -17,6 +17,7 @@ const (
 	acceptTournament
 	recoverBond
 	defendDispute
+	sentryClaim
 )
 
 const (
