@@ -47,6 +47,7 @@ const (
 // root with its default check (exit code 1 and the mismatch message). Then it
 // replays the same inputs without that check.
 type cliEpochOptions struct {
+	rootLog2Step            uint64
 	lastOutputProof         string
 	terminalErrorBanner     string
 	allowInvalidOutputsRoot bool
@@ -177,6 +178,44 @@ func TestPrtCommitmentMatchesMachineCLI(t *testing.T) {
 	})
 }
 
+// TestPrtDynamicTableMatchesMachineCLI compares the node and CLI commitments
+// for two factory tables, including an epoch with a rejected input.
+func TestPrtDynamicTableMatchesMachineCLI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
+	defer cancel()
+	client := newIntegrationEthClient(ctx, t)
+	defer client.Close()
+	var logs LogChecker
+	logs.StartLogCapture()
+	logs.SetExpectedLogs(t, prtBlockOutOfRangeAllowlist)
+	t.Cleanup(func() { logs.CheckLogs(t) })
+
+	for _, step := range []uint64{30, 29} {
+		t.Run(fmt.Sprintf("root_log2step_%d", step), func(t *testing.T) {
+			path := envOrDefault("CARTESI_TEST_REJECT_DAPP_PATH", "applications/reject-loop-dapp")
+			const rulerHeight = 92
+			factory := deployTestPRTFactory(ctx, t, client, []testTournamentLevel{
+				{Log2Step: step, Height: rulerHeight - step}, {Height: step},
+			})
+			name, _ := deployCLIOracleApplication(ctx, t, path, testPRTFactoryFlag, factory.Hex())
+			options := cliEpochOptions{rootLog2Step: step}
+			assertPrtCommitmentCLI(ctx, t, client, name, 0, path, options)
+			for index, payload := range []string{"before-reject", "rejected", strings.Repeat("b", 65_000)} {
+				input := sendCLIOracleInput(ctx, t, name, payload)
+				require.Equal(t, uint64(index), input.Index)
+				require.Equal(t, uint64(1), input.EpochIndex)
+				status := model.InputCompletionStatus_Accepted
+				if index == 1 {
+					status = model.InputCompletionStatus_Rejected
+				}
+				require.Equal(t, status, input.Status)
+			}
+			finalizePrtEpoch(ctx, t, require.New(t), client, name, 0)
+			assertPrtCommitmentCLI(ctx, t, client, name, 1, path, options)
+		})
+	}
+}
+
 func assertStoppedPRTSettlementWithheld(
 	ctx context.Context, t testing.TB, client *ethclient.Client, logs *LogChecker,
 	name string, consensusAddress common.Address, commitment common.Hash,
@@ -225,10 +264,11 @@ func prtEpochHasStage(ctx context.Context, t testing.TB, consensus *idaveconsens
 	return hasStage
 }
 
-func deployCLIOracleApplication(ctx context.Context, t testing.TB, path string) (string, common.Address) {
+func deployCLIOracleApplication(ctx context.Context, t testing.TB, path string, extraArgs ...string) (string, common.Address) {
 	t.Helper()
 	name := uniqueAppName("cli-oracle")
-	address, consensus, err := deployApplicationWithConsensus(ctx, name, path, "--salt", uniqueSalt(), prtFlag)
+	args := append([]string{terminalFixtureSaltFlag, uniqueSalt(), prtFlag}, extraArgs...)
+	address, consensus, err := deployApplicationWithConsensus(ctx, name, path, args...)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -311,6 +351,9 @@ func assertPrtCommitmentCLI(
 	require.GreaterOrEqual(t, descriptor.Log2Stride, cliOracleUarchCycleBits)
 	period := descriptor.Log2Stride - cliOracleUarchCycleBits
 	require.LessOrEqual(t, period, cliOracleMCycleBits)
+	if options.rootLog2Step != 0 {
+		require.Equal(t, options.rootLog2Step, descriptor.Log2Stride)
+	}
 	require.Equal(t, cliOracleInputBits+cliOracleMCycleBits-period, descriptor.Height)
 	inputBoxAddress, err := consensus.GetInputBox(callOpts)
 	require.NoError(t, err)
@@ -354,12 +397,14 @@ func assertPrtCommitmentCLI(
 	require.Equal(t, *epoch.Commitment, run.root, "unbundled CLI root must match the node commitment")
 	require.Equal(t, *epoch.MachineHash, run.final, "CLI final hash must match the local final state")
 	if epochIndex == 0 {
-		require.Equal(t, cliOracleRootHeight, descriptor.Height)
+		if options.rootLog2Step == 0 {
+			require.Equal(t, cliOracleRootHeight, descriptor.Height)
+		}
 		repeated := common.Hash(descriptor.InitialHash)
-		for range cliOracleRootHeight {
+		for range descriptor.Height {
 			repeated = crypto.Keccak256Hash(repeated[:], repeated[:])
 		}
-		require.Equal(t, repeated, run.root, "empty epoch root must independently equal 54 Keccak iterations")
+		require.Equal(t, repeated, run.root, "empty epoch root must match repeated Keccak over its height")
 	}
 	joined, err := tournament.FilterCommitmentJoined(opts, nil, nil)
 	require.NoError(t, err)
@@ -424,6 +469,7 @@ func runEpochCommitmentCLI(
 		"--mcycle-computation-hash=filename:" + rootFile + ",log2_mcycle_period:" + strconv.FormatUint(period, 10)}
 	version, err := exec.CommandContext(ctx, "cartesi-machine", "--version").CombinedOutput()
 	require.NoError(t, err, "%s", version)
+	require.Regexp(t, `^cartesi-machine 0\.23\.0\r?\n`, string(version))
 	pristine, err := emulator.GetUarchPristineHash()
 	require.NoError(t, err)
 	t.Logf("CLI version: %s; library version: %#x; pristine hash: %s", strings.TrimSpace(string(version)),
