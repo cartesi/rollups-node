@@ -286,6 +286,13 @@ A bond in a live tournament is already outside the signer's balance. Count it ag
 the signer can have to pay another bond of that amount. You can use a refund to reduce the
 funding requirement after it reaches the signer.
 
+When `CARTESI_FEATURE_SENTRY_ENABLED` is on, include one vote per epoch and Dave contract
+for each slot that the signer can use. A slot rotation can let the signer vote
+again in the same epoch. Also include a possible neutral self-transfer for an
+obsolete vote. The sender reserves one fee increase for an ordinary replacement.
+If a vote or its neutral is pending, keep that fee margin until the nonce
+advances. This also applies when you restart the node.
+
 For a refused funding check for a join or a dispute move, read the ERROR for the signer,
 deadline, balance, required amount and shortfall. The field `retained_attempt`
 is true when the sender holds an earlier signed transaction for the same action.
@@ -848,6 +855,7 @@ It is ignored; there is no cumulative application revert breaker.
 | PRT cannot publish consensus action with the registered contracts | Check the named contract link or geometry; staging and acceptance for that application are paused |
 | Action prefixed with "cancel obsolete" | The node is trying to replace a sent action; check funds, the fee ceiling and pool replacement policy |
 | PRT cannot join a tournament | Check the named geometry, registration link or missed join window; protection for that epoch is unavailable |
+| `prt_sentry_config` | At startup, INFO with `effective=off` or `effective=on` gives the state of `CARTESI_FEATURE_SENTRY_ENABLED`. WARN with `effective=reader`: the option is on, but claim submission is off, so the node sends no sentry declaration. Turn the option off on a node in reader mode |
 | `ior_settlement_withheld` | Inspect the declared and calculated roots, join evidence from the normal observers and guardian foreclosure options. See [invalid outputs root handling](invalid-outputs-root.md) |
 | `ior_result_staged` | An observed IOR result is staged. Check the source block, staging period and guardian options; the observation policy does not guarantee time to act |
 | `prt_failed_result_staged` | A pending epoch of a PRT application in `FAILED` is staged. Read the staged pair and `local_result`. Check the acceptance clock and the guardian's options on chain |

@@ -386,6 +386,72 @@ func (s *EchoPrtSuite) TestPublisherReportsReadLimitAndRetries() {
 	holdBond.release()
 	receipt := f.requireJoin(ctx, t, s.ethClient, proxy, hit.index+1, epoch)
 	t.Logf("publisher canceled bounded read of %s and then joined in block %d before %d", f.address, receipt.BlockNumber, f.close)
+	s.requirePublisherRecoveryReadLimit(ctx, proxy, repo, f, epoch, signer, strconv.Itoa(readLimitSeconds))
+}
+
+func (s *EchoPrtSuite) requirePublisherRecoveryReadLimit(
+	ctx context.Context, proxy *publisherRPCProxy, repo repository.Repository, f publisherRootFixture,
+	epoch *model.Epoch, signer common.Address, readLimit string,
+) {
+	t, r := s.T(), s.Require()
+	t.Helper()
+
+	// Settle through a distinct signer while the publisher is stopped. An
+	// accepted root with an unpaid bond is a recovery candidate, not a defense.
+	stopCollectionNode(t)
+	publisherMineTo(ctx, t, s.ethClient, f.close)
+	dave, err := idaveconsensus.NewIDaveConsensus(f.consensus, s.ethClient)
+	r.NoError(err)
+	accepted := s.acceptPrtEpochAsExternalSigner(dave, f.consensus, epoch, signer)
+	opts := &bind.CallOpts{Context: ctx, BlockHash: accepted.BlockHash}
+	recovery, err := f.root.BondRecovery(opts)
+	r.NoError(err)
+	r.Equal(uint8(bondDispositionRecoverable), recovery.Disposition)
+	r.Equal(signer, recovery.Claimer)
+	r.Positive(recovery.Payment.Sign())
+
+	nonces := proxy.hold(func(query publisherRPCRequest) bool { return query.isNonce(signer) })
+	startPublisherNode(t, proxy, readLimit, "4")
+	row := publisherCursor(ctx, t, repo, f.name, f.address, accepted.BlockNumber.Uint64())
+	r.Equal(model.BondDispositionRecoverable, row.Snapshot.BondRecovery.Disposition)
+	r.Equal(&signer, row.Snapshot.BondRecovery.Claimer)
+	recoverySelector := publisherSelector(t, "bondRecovery")
+	holdRecovery := proxy.hold(func(query publisherRPCRequest) bool {
+		return query.isCall(f.address, recoverySelector) && query.block() == (publisherRPCBlock{Object: true, Hash: accepted.BlockHash})
+	})
+	nonces.release()
+	hit := holdRecovery.next(ctx, t)
+	proxy.waitRecord(ctx, t, hit.index, "the read limit must cancel the held recovery request", func(record publisherRPCRecord) bool {
+		return record.index == hit.index && record.canceled
+	})
+	timeout := ExpectedLog{
+		Pattern: regexp.MustCompile(fmt.Sprintf(
+			`(?i)condition=prt_tournament_evidence_incomplete.*application=%s.*cause=path_timeout.*action="recover bond"`,
+			regexp.QuoteMeta(f.app.Hex()))),
+		Level: LevelWarn, Required: true, Reason: "the bounded recovery reports which read was cut",
+	}
+	requirePrtProtectionLogs(ctx, t, &s.LogChecker, timeout)
+	stillRecoverable, err := f.root.BondRecovery(&bind.CallOpts{Context: ctx})
+	r.NoError(err)
+	r.Equal(uint8(bondDispositionRecoverable), stillRecoverable.Disposition)
+	holdRecovery.release()
+
+	recoverBond := publisherSelector(t, "tryRecoveringBond")
+	_, receipt := publisherMinedAction(ctx, t, s.ethClient, proxy, hit.index+1, signer, f.address, recoverBond)
+	recovered, err := f.root.BondRecovery(&bind.CallOpts{Context: ctx, BlockHash: receipt.BlockHash})
+	r.NoError(err)
+	r.Equal(uint8(bondDispositionRecovered), recovered.Disposition)
+	events, err := f.root.FilterBondRecovered(&bind.FilterOpts{
+		Start: receipt.BlockNumber.Uint64(), End: new(receipt.BlockNumber.Uint64()), Context: ctx,
+	}, [][32]byte{*epoch.Commitment}, []common.Address{signer})
+	r.NoError(err)
+	defer events.Close()
+	r.True(events.Next())
+	r.Equal(receipt.TxHash, events.Event.Raw.TxHash)
+	r.Equal(receipt.BlockHash, events.Event.Raw.BlockHash)
+	r.NoError(events.Error())
+	t.Logf("publisher canceled bounded recovery of %s at block %d and recovered in tx %s",
+		f.address, accepted.BlockNumber.Uint64(), receipt.TxHash)
 }
 
 func (s *EchoPrtSuite) TestPublisherReportsClosedRootWithoutReaderCursor() {

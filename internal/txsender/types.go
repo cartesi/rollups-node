@@ -69,6 +69,13 @@ type Planner[A comparable] interface {
 	Recheck(context.Context, BlockRef, A) (Eligibility, error)
 }
 
+// RecheckPreparer is an optional planner extension. It prepares the fixed
+// action's policy before the sender reads the fresh account for Recheck.
+// The sender calls it before each fee retry. An error stops the attempt.
+type RecheckPreparer[A comparable] interface {
+	PrepareRecheck(context.Context, A) error
+}
+
 type decisionKind uint8
 
 const (

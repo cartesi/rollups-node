@@ -94,6 +94,44 @@ func TestSigningAcrossForwardBlocksPublishesWithoutQuietChain(t *testing.T) {
 	require.Equal(t, uint64(2), b.callBlocks[len(b.callBlocks)-1].Number)
 }
 
+type recheckPreparingPlanner struct {
+	*fakePlanner
+	prepare func(int) error
+}
+
+func (p *recheckPreparingPlanner) PrepareRecheck(_ context.Context, action int) error {
+	return p.prepare(action)
+}
+
+func TestPrepareRecheckRunsBeforeFreshAccountOnEachFeeAttempt(t *testing.T) {
+	s, b, _ := testSender(t)
+	p := &recheckPreparingPlanner{fakePlanner: newPlanner()}
+	var prepared []int
+	var rechecked []uint64
+	p.prepare = func(action int) error {
+		prepared = append(prepared, action)
+		b.advance(b.head.Number.Uint64()+1, 0)
+		return nil
+	}
+	p.recheckFn = func(block BlockRef, _ int) (Eligibility, error) {
+		rechecked = append(rechecked, block.Number)
+		return Useful, nil
+	}
+	b.publishFn = func([]byte) error {
+		if len(b.published) == 1 {
+			return testRPCError{replacementUnderpricedMessage, -32000}
+		}
+		return nil
+	}
+
+	report, err := s.PublishNext(t.Context(), p)
+	require.NoError(t, err)
+	require.Equal(t, Accepted, report.Class)
+	require.Len(t, b.published, 2)
+	require.Equal(t, []int{1, 1}, prepared)
+	require.Equal(t, []uint64{2, 3}, rechecked)
+}
+
 func TestPostSignChangesNeverPublish(t *testing.T) {
 	for _, test := range []struct {
 		name   string

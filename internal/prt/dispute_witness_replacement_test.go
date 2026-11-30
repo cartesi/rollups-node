@@ -305,7 +305,7 @@ func preparePendingStep(t *testing.T) (
 	}
 	// Reuse the stored creation and participants from the child fixture, with
 	// both leaf clocks running and fresh snapshots at every requested head.
-	match, opening := f.expectHealthyChildTimeout(t, root, parent, creation, false)
+	match, opening := f.expectHealthyChildTimeout(t, root, parent, creation, 1)
 	match.LeafSeal.DeadlineOne, match.LeafSeal.DeadlineTwo, match.LeafSeal.EliminableAt = 130, 135, 135
 	raw, err := f.factory.CreateTournamentAdapter(creation.ChildTournament)
 	require.NoError(t, err)

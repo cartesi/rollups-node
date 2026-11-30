@@ -51,7 +51,9 @@ func TestLatestForeclosureIsAProtocolWait(t *testing.T) {
 	require.False(t, f.d.deployments.capture(key).snapshot.Recheck)
 	call, joinErr := f.d.planAction(t.Context(), f.app, joinTournament, f.block, f.chainRef(100))
 	require.Nil(t, call)
-	require.ErrorIs(t, joinErr, errProtocolWait)
+	// A root join keeps errProtocolWait itself, not the wait type of a new stage or accept,
+	// so its wait stays ordinary work for the optional sentry turn.
+	require.Same(t, errProtocolWait, joinErr)
 	_, _, err = f.d.candidates(t.Context(), f.block, f.chainRef(100))
 	require.ErrorIs(t, err, errProtocolWait)
 	require.True(t, deliveryWaitOnly(err))

@@ -52,7 +52,7 @@ func TestDisputeInventoryPrunesOnlyUnusedFactsAtSharedChildPosition(t *testing.T
 				Commitments: []*model.Commitment{{Commitment: local, FinalStateHash: *f.epoch.MachineHash}, {Commitment: peer}}},
 		},
 	}
-	_, opening := f.expectHealthyChildTimeout(t, root, parent, child, false)
+	_, opening := f.expectHealthyChildTimeout(t, root, parent, child, 1)
 	key := f.d.childOpenings.(siblingEvidenceOpening).key
 	store := &childPlannerStore{}
 	f.d.childOpenings, f.d.childAttempts, f.d.childArtifacts = store, store, store
@@ -176,7 +176,11 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 				return nil
 			}
 
-			match, opening := f.expectHealthyChildTimeout(t, root, ours, child, !test.identityChanged)
+			matchReads := 2
+			if test.identityChanged {
+				matchReads = 1
+			}
+			match, opening := f.expectHealthyChildTimeout(t, root, ours, child, matchReads)
 			if !test.invalidCreation && !test.slowApplication {
 				adapter := f.expectSiblingChildReads(t, damaged)
 				adapter.On("BondValue", mock.Anything).Return(big.NewInt(1), nil).Once()
@@ -328,18 +332,23 @@ func (f *deliveryFixture) expectSiblingChildReads(t *testing.T,
 	return adapter
 }
 
+// expectHealthyChildTimeout expects the reads of a sealed child match that times out.
+// A positive matchReads fixes the number of match reads. Zero allows any number,
+// and the mock still requires at least one read.
 func (f *deliveryFixture) expectHealthyChildTimeout(t *testing.T, root *model.Tournament, parent *model.Match,
-	event *itournament.ITournamentNewInnerTournament, recheck bool,
+	event *itournament.ITournamentNewInnerTournament, matchReads int,
 ) (*model.Match, repository.ChildOpening) {
 	t.Helper()
 	creation, err := childTournamentCreation(root, parent, event)
 	require.NoError(t, err)
 	desc := creation.Descriptor
+	base, err := model.Uint256FromBig(desc.BaseCycle)
+	require.NoError(t, err)
 	head := f.block.Number
 	child := &model.Tournament{
 		ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, Address: event.ChildTournament,
 		ParentTournamentAddress: &root.Address, ParentMatchIDHash: &parent.IDHash, MaxLevel: root.MaxLevel,
-		Level: desc.Level, Kind: desc.Kind, Height: desc.Height, InitialHash: desc.InitialHash, Allowance: desc.Allowance,
+		Level: desc.Level, Kind: desc.Kind, Height: desc.Height, InitialHash: desc.InitialHash, BaseCycle: base, Allowance: desc.Allowance,
 		StartInstant: desc.StartInstant, BondValue: creation.BondValue, CreationEvent: &creation.Event,
 		ContestedFinalStateOne: creation.ContestedFinalStateOne, ContestedFinalStateTwo: creation.ContestedFinalStateTwo,
 		Snapshot: model.TournamentSnapshot{AsOfBlock: head, BondRecovery: model.TournamentBondRecovery{
@@ -359,8 +368,6 @@ func (f *deliveryFixture) expectHealthyChildTimeout(t *testing.T, root *model.To
 	other := common.HexToHash("0x73")
 	end := *child.ContestedFinalStateOne
 	opening.InitialHash, opening.FinalStateHash = child.InitialHash, end
-	base, err := model.Uint256FromBig(desc.BaseCycle)
-	require.NoError(t, err)
 	key := repository.ChildOpeningKey{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, BaseCycle: base}
 	f.d.childOpenings = siblingEvidenceOpening{key: key, opening: opening}
 	commitments := []*model.Commitment{
@@ -386,14 +393,13 @@ func (f *deliveryFixture) expectHealthyChildTimeout(t *testing.T, root *model.To
 			ClockRunning: true, ClockDeadline: deadline,
 		}, nil)
 	}
-	matchReads := 1
-	if recheck {
-		matchReads++
-	}
-	adapter.On("MatchSnapshot", opts, [32]byte(match.CommitmentOne), [32]byte(match.CommitmentTwo)).
+	read := adapter.On("MatchSnapshot", opts, [32]byte(match.CommitmentOne), [32]byte(match.CommitmentTwo)).
 		Return(ObservedMatchSnapshot{Phase: model.MatchPhaseSealed, TimeoutOutcome: model.MatchTimeoutOneWins,
 			Sealed: &SealedMatch{AgreeState: seal.AgreeState, DivergencePosition: new(big.Int), DivergenceCycle: new(big.Int),
-				FinalStateOne: seal.FinalStateOne, FinalStateTwo: seal.FinalStateTwo}}, nil).Times(matchReads)
+				FinalStateOne: seal.FinalStateOne, FinalStateTwo: seal.FinalStateTwo}}, nil)
+	if matchReads > 0 {
+		read.Times(matchReads)
+	}
 	return match, opening
 }
 

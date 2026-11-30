@@ -31,6 +31,7 @@ Authority and Quorum store the calculated root, output proofs and `CLAIM_COMPUTE
 | Compute the true result and store normal proofs | Permitted when the required local sources are available. |
 | Join the Dave root tournament with the true commitment | Permitted under the existing deployment, source, clock, funding and signer checks. |
 | Stage or accept the Dave result | Refused, including accept after another party stages the result. |
+| Send a PRT sentry declaration for the epoch | Refused. |
 | Authority submission/acceptance and Quorum vote/acceptance | Refused. |
 | Observe another party's staging or acceptance | Continues. A matching machine hash and declared root do not cause divergence. |
 | Query stored epochs, output bytes and proofs | Continues. A local output proof does not validate a different accepted declared root. |
@@ -327,5 +328,5 @@ The following limits remain:
 ## Separate work
 
 The limit of 65,536 outputs and 65,536 reports per input still applies. An advance that exceeds a count limit
-fails with an explicit execution error and can set the application to `FAILED`. Count and memory budgets,
-sentry sending and snapshot redesign remain separate work.
+fails with an explicit execution error and can set the application to `FAILED`. Count and memory budgets
+and snapshot redesign remain separate work.

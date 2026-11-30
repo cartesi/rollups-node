@@ -84,6 +84,7 @@ func (s *delivery) tick(ctx context.Context) (err error) {
 		pass.selected = nil
 		pass.held = nil
 		pass.priorityChanged = false
+		pass.sentryTurn = false
 		report, publishErr := pass.publishNext(ctx)
 		if publishErr != nil && (pass.selected != nil && pass.selected.Key.Move == proveDisputeLeaf ||
 			pass.selected == nil && report.Current != nil && report.Current.Action.Move == proveDisputeLeaf) {
@@ -92,10 +93,16 @@ func (s *delivery) tick(ctx context.Context) (err error) {
 		s.recordLiveProgress(report, pass.selected, pass.held, publishErr)
 		s.recordDisputeAttempt(report)
 		if publishErr == nil {
+			if pass.sentryTurn {
+				return errors.Join(refused, pass.planErr)
+			}
 			return refused
 		}
 		refusedAction := pass.selected
-		if refusedAction == nil && report.Current != nil {
+		// A pass-invalid ordinary error can stop selection before the held
+		// vote is read. Keep that error out of the held vote's refusal log.
+		if refusedAction == nil && report.Current != nil &&
+			(report.Current.Action.Kind != sentryClaim || !txsender.PassInvalid(pass.planErr)) {
 			refusedAction = &plannedAction{Key: report.Current.Action, Deadline: s.diagnostics.pendingDeadline(report.Current.Action)}
 		}
 		if refusedAction != nil {
@@ -111,8 +118,11 @@ func (s *delivery) tick(ctx context.Context) (err error) {
 			publishErr = fmt.Errorf("PRT application %s, action %s, epoch %d, nonce %d: %w",
 				key.Application, kind, key.Epoch, report.Nonce, publishErr)
 		}
-		if report.Attempted || pass.selected == nil || txsender.PassInvalid(publishErr) ||
+		if report.Attempted || pass.selected == nil || pass.selected.Key.Kind == sentryClaim || txsender.PassInvalid(publishErr) ||
 			ctx.Err() != nil {
+			if pass.sentryTurn {
+				return errors.Join(refused, publishErr, pass.planErr)
+			}
 			return errors.Join(refused, publishErr)
 		}
 		if pass.priorityChanged {
@@ -163,6 +173,7 @@ type deliveryPass struct {
 	observationErr      error
 	planningPolicy      txsender.BlockRef // Available to fresh discovery until a block pair is rejected.
 	selectedPolicy      txsender.BlockRef // Anchor of the ordinary request offered to the sender.
+	recheckPolicy       txsender.BlockRef // One vote observation from PrepareRecheck, consumed by recheckSentry.
 	planned             bool
 	candidates          []plannedAction
 	planErr             error
@@ -177,6 +188,8 @@ type deliveryPass struct {
 	joinInventoryHead   txsender.BlockRef
 	disputeDeliveries   map[disputeWorkKey]disputePreparation
 	childMetadataChecks map[repository.ChildOpeningKey]error
+	sentryInventory     *sentryInventory
+	sentryTurn          bool // The optional selector leaves planErr for the tick to join once.
 }
 
 // The worker hands a result to this pass once. Every decision in the pass
@@ -221,7 +234,8 @@ type publicationPair struct {
 	policy, action txsender.BlockRef
 }
 
-// Only the publisher goroutine uses the publication pair cache.
+// The temporary sentry inventory delivery shares the pass cache through
+// the context. Only the publisher goroutine uses the map.
 type publicationPairsKey struct{}
 
 func checkPublicationPair(policy, action txsender.BlockRef) error {
@@ -290,7 +304,8 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 	var held *plannedAction
 	var heldErr error
 	var heldEligibility txsender.Eligibility
-	if current != nil && !current.Neutral {
+	optionalCurrent := current != nil && current.Action.Kind == sentryClaim
+	if current != nil && !current.Neutral && !optionalCurrent {
 		held, heldEligibility, heldErr = s.decide(ctx, block, current.Action, heldPolicy)
 		s.held = held
 		if heldErr != nil && (txsender.PassInvalid(heldErr) || ctx.Err() != nil) {
@@ -299,7 +314,7 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 	}
 	retained := s.retainedDeadline(block, held, heldEligibility)
 	var expired bool
-	if current != nil && !current.Neutral {
+	if current != nil && !current.Neutral && !optionalCurrent {
 		deadline := s.diagnostics.pendingDeadline(current.Action)
 		expired = deadline != 0 && !canIncludeBefore(block.Number, 1, deadline)
 	}
@@ -327,7 +342,12 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 			}
 		} else {
 			s.planningPolicy = facts
-			s.candidates, s.timedJoinUnresolved, s.planErr = s.delivery.candidates(ctx, block, facts)
+			planCtx := ctx
+			if s.sentry != nil {
+				s.sentryInventory = newSentryInventory(block, facts, false)
+				planCtx = context.WithValue(ctx, sentryInventoryKey{}, s.sentryInventory)
+			}
+			s.candidates, s.timedJoinUnresolved, s.planErr = s.delivery.candidates(planCtx, block, facts)
 			s.joinInventoryHead = block
 		}
 	} else if s.plannedAt != block {
@@ -437,6 +457,9 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 		s.selectedPolicy = policy
 		return txsender.Publish(candidate.Key, candidate.Request), nil
 	}
+	if s.sentry != nil && (current == nil || optionalCurrent) {
+		return s.nextSentry(ctx, block, current)
+	}
 	if held == nil || held.Deadline == 0 {
 		if err := s.disputeInventoryError(block); err != nil {
 			return txsender.Wait[actionID]("live dispute inventory is unavailable"), err
@@ -496,6 +519,9 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 // page, choose another candidate, or consult a second pending-request cache.
 func (s *deliveryPass) Recheck(ctx context.Context, block txsender.BlockRef, action actionID) (txsender.Eligibility, error) {
 	s.observeDisputeHead(block)
+	if action.Kind == sentryClaim {
+		return s.recheckSentry(ctx, block, action)
+	}
 	facts := txsender.BlockRef{}
 	if s.pending != nil && s.pending.Action == action {
 		facts = s.heldPolicyFor(s.pending)
@@ -711,7 +737,8 @@ func (s *delivery) candidates(ctx context.Context, block, facts txsender.BlockRe
 	if disputeErr != nil {
 		errs = append(errs, disputeErr)
 	}
-	for _, kind := range []actionKind{joinTournament, recoverBond, acceptTournament, stageTournament} {
+	inventory := sentryInventoryOf(ctx)
+	for _, kind := range ordinaryEpochActions {
 		if kind != joinTournament &&
 			(s.disputePreparationUrgent(block.Number) || s.earlierDispute(block, actionID{}, 0, s.refusedInPreviousPass)) {
 			break
@@ -722,6 +749,7 @@ func (s *delivery) candidates(ctx context.Context, block, facts txsender.BlockRe
 		}
 		apps, err := s.nextDeliveryApplications(ctx, kind)
 		if err != nil {
+			inventory.blockAll("application_inventory_read", err)
 			errs = append(errs, err)
 			continue
 		}
@@ -729,29 +757,15 @@ func (s *delivery) candidates(ctx context.Context, block, facts txsender.BlockRe
 			if err := ctx.Err(); err != nil {
 				return calls, timedJoinUnresolved, errors.Join(append(errs, err)...)
 			}
-			started := time.Now()
-			appCtx, cancel := ctx, func() {}
-			if kind == joinTournament || kind == recoverBond {
-				appCtx, cancel = s.disputeReadContext(ctx)
-			}
-			call, planErr := s.planAction(appCtx, app, kind, block, facts)
-			var child *plannedAction
-			var childErr error
-			if kind == recoverBond && appCtx.Err() == nil && !txsender.PassInvalid(planErr) {
-				child, childErr = s.planChildRecovery(appCtx, app, block, facts)
-			}
-			cutoff := context.Cause(appCtx) == errDisputeReadLimit
-			if cutoff && kind == joinTournament && ctx.Err() == nil && call == nil && stoppedByContext(planErr) {
-				s.warnRootJoinReadTimeout(app, planErr, time.Since(started))
-			}
-			cancel()
+			result := s.planOrdinaryApplication(ctx, app, kind, block, facts)
+			call, planErr, childErr := result.call, result.err, result.childErr
 			if err := errors.Join(planErr, childErr, ctx.Err()); ctx.Err() != nil || txsender.PassInvalid(err) {
 				if active := s.deliverySweeps[kind]; kind == joinTournament && active != nil {
 					active.unresolvedJoin = true
 				}
 				return calls, timedJoinUnresolved, errors.Join(append(errs, err)...)
 			}
-			if cutoff {
+			if result.cutoff {
 				// An incomplete join still protects the nonce against a neutral send.
 				// Keep any independent failure returned together with cancellation.
 				if planErr == nil && call == nil || txsender.WaitOnly(planErr, context.Canceled, context.DeadlineExceeded) {
@@ -776,8 +790,8 @@ func (s *delivery) candidates(ctx context.Context, block, facts txsender.BlockRe
 			if childErr != nil {
 				errs = append(errs, childErr)
 			}
-			if child != nil {
-				calls = append(calls, *child)
+			if result.child != nil {
+				calls = append(calls, *result.child)
 			}
 		}
 		if active := s.deliverySweeps[kind]; kind == joinTournament && active != nil {
@@ -786,6 +800,50 @@ func (s *delivery) candidates(ctx context.Context, block, facts txsender.BlockRe
 	}
 	sortPlannedActions(calls)
 	return calls, timedJoinUnresolved, errors.Join(errs...)
+}
+
+type ordinaryApplicationPlan struct {
+	call, child   *plannedAction
+	err, childErr error
+	cutoff        bool
+}
+
+func (s *delivery) planOrdinaryApplication(ctx context.Context, app *model.Application, kind actionKind,
+	block, facts txsender.BlockRef,
+) ordinaryApplicationPlan {
+	inventory := sentryInventoryOf(ctx)
+	inventory.start(s, app)
+	started := time.Now()
+	appCtx, cancel := ctx, func() {}
+	if kind == joinTournament || kind == recoverBond {
+		appCtx, cancel = s.disputeReadContext(ctx)
+	}
+	defer cancel()
+	call, err := s.planAction(appCtx, app, kind, block, facts)
+	result := ordinaryApplicationPlan{call: call, err: err}
+	inventory.result(app, kind, call, err)
+	lastCall, lastErr := call, err
+	if kind == recoverBond && appCtx.Err() == nil && !txsender.PassInvalid(err) {
+		result.child, result.childErr = s.planChildRecovery(appCtx, app, block, facts)
+		inventory.result(app, kind, result.child, result.childErr)
+		// The child read shares the limit. A prior root error cannot describe this cutoff.
+		lastCall, lastErr = result.child, result.childErr
+	}
+	result.cutoff = context.Cause(appCtx) == errDisputeReadLimit
+	if result.cutoff {
+		// A cutoff can suppress an ordinary planning error. It is not proof of an idle signer.
+		inventory.result(app, kind, nil, errDisputeReadLimit)
+		if !sentryPostSign(ctx) && ctx.Err() == nil && lastCall == nil && stoppedByContext(lastErr) {
+			// Only a join and a bond recovery read under the limit.
+			if kind == joinTournament {
+				s.warnRootJoinReadTimeout(app, lastErr, time.Since(started))
+			} else {
+				scope := actionID{ApplicationID: app.ID, Application: app.IApplicationAddress, Kind: recoverBond}
+				s.warnDisputeEvidence(scope, block, disputeClock{}, disputeReadError(appCtx, lastErr))
+			}
+		}
+	}
+	return result
 }
 
 func (s *delivery) disputeInventoryError(head txsender.BlockRef) error {
@@ -855,6 +913,9 @@ func (s *delivery) collectDisputeCandidates(ctx context.Context, head, policy tx
 	// The background page also finds permissionless cleanup for applications
 	// that have no local commitment. It never limits the live defense set.
 	background, pageErr := s.nextDeliveryApplications(ctx, defendDispute)
+	if pageErr != nil {
+		sentryInventoryOf(ctx).blockAll("cleanup_inventory_read", pageErr)
+	}
 	calls, err := s.scanDisputeCandidates(ctx, head, policy, background)
 	return calls, errors.Join(pageErr, err)
 }
@@ -863,7 +924,11 @@ func (s *delivery) scanDisputeCandidates(
 	ctx context.Context, head, policy txsender.BlockRef, background []*model.Application,
 ) (calls []plannedAction, scanErr error) {
 	var inventoryErr error
+	inventory := sentryInventoryOf(ctx)
 	defer func() {
+		if inventoryErr != nil {
+			inventory.blockAll("live_dispute_inventory", inventoryErr)
+		}
 		s.defensesScannedAt, s.freshDefenses = head, slices.Clone(calls)
 		s.defenseInventoryErr = inventoryErr
 		if inventoryErr != nil && ctx.Err() == nil {
@@ -891,7 +956,17 @@ func (s *delivery) scanDisputeCandidates(
 		}
 		var witnesses leafWitnessScan
 		appCtx := context.WithValue(ctx, leafWitnessScanContext{}, &witnesses)
+		inventory.start(s, app)
 		moves, err := s.disputeCalls(appCtx, app, head, policy, nil)
+		inventory.result(app, defendDispute, nil, err)
+		// The typed wait is only for the optional inventory. The scanner's
+		// ordinary error and clock handling still need the original sentinel.
+		if _, unobserved := err.(*disputeSealUnobserved); unobserved {
+			err = errProtocolWait
+		}
+		for j := range moves {
+			inventory.result(app, defendDispute, &moves[j], nil)
+		}
 		err = disputeRefusalWait(err)
 		if !applicationAllowsDisputeWork(app) || (err == nil || err == errDisputeInactive) && !witnesses.incomplete {
 			s.disputeWorker.finishLeafWitnessScan(app.ID, witnesses.seen)
@@ -932,6 +1007,9 @@ func (s *delivery) scanDisputeCandidates(
 			break
 		}
 		if len(apps) == 0 {
+			if inventory != nil {
+				inventory.blockAll("live_dispute_inventory_incomplete", nil)
+			}
 			break
 		}
 		live = append(live, apps...)
@@ -980,6 +1058,7 @@ func (s *delivery) scanDisputeCandidates(
 			case err == nil:
 				scan(app)
 			default:
+				inventory.blockAll("live_dispute_inventory_read", err)
 				errs = append(errs, err)
 			}
 		}

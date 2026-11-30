@@ -6,6 +6,7 @@ package prt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"slices"
 	"testing"
@@ -100,6 +101,7 @@ func newSentryFixture(t *testing.T) (*deliveryFixture, *sentryTestDave) {
 	snapshot.Evidence.Head = f.chainRef(100)
 	f.d.deployments.publish(key, snapshot)
 	f.d.observedFacts = f.chainRef(100)
+	f.d.sentry = newSentryDiagnostics()
 
 	dave := &sentryTestDave{DaveConsensusAdapter: f.consensus, view: resultTestSnapshot(f.epoch, true),
 		role: new(big.Int).Lsh(big.NewInt(1), 130), period: big.NewInt(150)}
@@ -326,6 +328,61 @@ func setSentryStop(s *repository.EpochCompletionState, index uint64) {
 	s.Problem = &model.ApplicationProblem{Kind: s.Application.Status, EpochIndex: index, InputIndex: new(uint64(4))}
 }
 
+func TestSentryPlannerScopesDeploymentAndWinnerEvidence(t *testing.T) {
+	f, dave := newSentryFixture(t)
+	ctx := t.Context()
+	unreadable := *f.app
+	unreadable.ID++
+	unreadable.IApplicationAddress = common.HexToAddress("0xf100")
+	unreadable.IConsensusAddress = common.HexToAddress("0xf200")
+	sealErr := errors.New("contract has no deployed code")
+	adapters := f.d.adapterFactory.(sentryFixtureFactory)
+	adapters.dave[unreadable.IConsensusAddress] = &sentryTestDave{sealErr: sealErr}
+	i := newSentryInventory(f.block, f.chainRef(100), false)
+	for _, k := range ordinaryEpochActions {
+		i.page(k, 0, unreadable.ID, []*model.Application{f.app, &unreadable})
+	}
+	i.start(f.d, f.app)
+	i.start(f.d, &unreadable)
+	calls, ordinary := f.d.disputeCalls(ctx, &unreadable, f.block, f.chainRef(100), nil)
+	require.Empty(t, calls)
+	require.ErrorIs(t, ordinary, sealErr)
+	i.result(&unreadable, defendDispute, nil, ordinary)
+
+	winner := resultTestSnapshot(f.epoch, false)
+	winner.stage.WinnerPostEpochMachineStateHash = common.HexToHash("0xabc")
+	winnerErr := matchConsensusSnapshotToEpoch(f.epoch, winner)
+	require.Error(t, winnerErr)
+	i.result(f.app, stageTournament, nil, winnerErr)
+	require.Nil(t, i.signerIdleAt(f.d, f.block))
+	positive, err := (&deliveryPass{delivery: f.d}).visitSentryApplications(ctx, f.block, i)
+	require.NoError(t, err)
+	require.NotNil(t, positive)
+	require.Equal(t, f.app.ID, positive.Key.ApplicationID)
+	require.NotEmpty(t, dave.roleHeads)
+
+	// The old inventory cannot assert idleness once the gate opens at the same head.
+	f.d.deployments.publish(deploymentIdentity(&unreadable), deploymentSnapshot{State: deploymentCompatible})
+	stale := i.signerIdleAt(f.d, f.block)
+	require.NotNil(t, stale)
+	require.Equal(t, "deployment_gate_changed", stale.reason)
+	require.Equal(t, unreadable.ID, stale.action.ApplicationID)
+
+	unrelated := errors.New("independent repository failure")
+	i.result(f.app, recoverBond, nil, errors.Join(winnerErr, unrelated))
+	require.ErrorIs(t, i.signerIdleAt(f.d, f.block).err, unrelated)
+	require.False(t, sentryPlanConclusive(recoverBond, winnerErr))
+
+	fresh := newSentryInventory(f.block, f.chainRef(100), false)
+	for _, k := range ordinaryEpochActions {
+		fresh.page(k, 0, unreadable.ID, []*model.Application{f.app, &unreadable})
+	}
+	fresh.start(f.d, f.app)
+	fresh.start(f.d, &unreadable)
+	fresh.result(&unreadable, defendDispute, nil, sealErr)
+	require.ErrorIs(t, fresh.signerIdleAt(f.d, f.block).err, sealErr)
+}
+
 func TestSentryRoleAndFixedActionUseFreshEvidence(t *testing.T) {
 	f, dave := newSentryFixture(t)
 	ctx := t.Context()
@@ -356,6 +413,113 @@ func TestSentryRoleAndFixedActionUseFreshEvidence(t *testing.T) {
 	require.NotNil(t, rotated.call, rotated.reason)
 	require.Equal(t, want, rotated.call.Key)
 	require.Equal(t, dave.role, dave.bitmapSlot)
+}
+
+func TestSentryPageRequiresFullCoverageFromStart(t *testing.T) {
+	head := observerFacts(110)
+	var apps []*model.Application
+	for id := int64(1); id <= 8; id++ {
+		apps = append(apps, &model.Application{ID: id, Name: fmt.Sprint(id)})
+	}
+	i := newSentryInventory(head, head, false)
+	i.page(joinTournament, 0, 8, apps)
+	require.True(t, i.pages[joinTournament])
+	i.page(stageTournament, 0, 9, apps)
+	require.False(t, i.pages[stageTournament])
+
+	i = newSentryInventory(head, head, false)
+	i.page(joinTournament, 1, 8, apps[1:])
+	require.False(t, i.pages[joinTournament])
+	require.NotNil(t, i.global)
+}
+
+func TestSentryPostSignUsesLocalAdmissionAtSameHash(t *testing.T) {
+	f, dave := newSentryFixture(t)
+	ctx := t.Context()
+	f.app.Status = model.ApplicationStatus_Diverged
+	dave.view = resultTestSnapshot(f.epoch, false)
+	plan, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan.call, plan.reason)
+	sweep := &applicationSweep{after: f.app.ID, through: f.app.ID + 1, unresolvedJoin: true}
+	recovery := &rootBondRecoveryScan{ThroughEpoch: 2, AfterEpoch: new(uint64(1))}
+	f.d.deliverySweeps[joinTournament], f.d.rootBondRecoveryScans[f.app.ID] = sweep, recovery
+
+	pass := &deliveryPass{delivery: f.d}
+	result, err := pass.recheckSentryForTest(ctx, f.block, plan.call.Key)
+	require.NoError(t, err)
+	require.Equal(t, txsender.Useful, result)
+
+	// The chain view did not change while signing. Local admission now allows stage.
+	f.app.Status = model.ApplicationStatus_OK
+	result, err = pass.recheckSentryForTest(ctx, f.block, plan.call.Key)
+	require.NoError(t, err)
+	require.Equal(t, txsender.ProtocolWait, result)
+	require.Equal(t, &applicationSweep{after: f.app.ID, through: f.app.ID + 1, unresolvedJoin: true}, sweep)
+	require.Same(t, sweep, f.d.deliverySweeps[joinTournament])
+	require.Same(t, recovery, f.d.rootBondRecoveryScans[f.app.ID])
+	require.EqualValues(t, 1, *recovery.AfterEpoch)
+	require.Empty(t, f.d.previousRefusals)
+	require.Empty(t, f.d.diagnostics.planningWarnings)
+}
+
+func TestSentryHeldVoteYieldsToOrdinaryBeforeRoleRead(t *testing.T) {
+	f, dave := newSentryFixture(t)
+	ctx := t.Context()
+	f.app.Status = model.ApplicationStatus_Diverged
+	dave.view = resultTestSnapshot(f.epoch, false)
+
+	require.NoError(t, f.d.tick(ctx))
+	require.Len(t, f.backend.published, 1)
+	vote := f.backend.published[0]
+	expectVote, err := packSentryClaim(f.epoch.Index, *f.epoch.MachineHash)
+	require.NoError(t, err)
+	require.Equal(t, expectVote, vote.Data())
+	roleReads := len(dave.roleHeads)
+
+	f.app.Status = model.ApplicationStatus_OK
+	dave.roleErr = errors.New("sentry role call would fail")
+	require.NoError(t, f.d.tick(ctx))
+	require.Len(t, f.backend.published, 2)
+	stage := f.backend.published[1]
+	expectStage, err := consensusActionData(f.epoch, stageTournament)
+	require.NoError(t, err)
+	require.Equal(t, expectStage, stage.Data())
+	require.Equal(t, vote.Nonce(), stage.Nonce())
+	require.Len(t, dave.roleHeads, roleReads)
+}
+
+func TestSentryIdleRejectsUntimedOrdinaryPreparation(t *testing.T) {
+	f, _ := newSentryFixture(t)
+	i := newSentryInventory(f.block, f.chainRef(100), false)
+	for _, k := range ordinaryEpochActions {
+		i.page(k, 0, f.app.ID, []*model.Application{f.app})
+	}
+	i.page(defendDispute, 0, f.app.ID, []*model.Application{f.app})
+	i.start(f.d, f.app)
+	require.Nil(t, i.signerIdleAt(f.d, f.block))
+
+	f.d.disputeWorker = &disputeWorker{best: &disputeWorkRequest{key: disputeWorkKey{
+		application: f.app.ID, address: f.app.IApplicationAddress,
+	}}}
+	blocked := i.signerIdleAt(f.d, f.block)
+	require.NotNil(t, blocked)
+	require.Equal(t, "dispute_preparation", string(blocked.reason))
+	require.Equal(t, f.app.ID, blocked.action.ApplicationID)
+}
+
+func TestSentryOffAddsNoRoleReadToOrdinaryPublication(t *testing.T) {
+	f, dave := newSentryFixture(t)
+	f.d.sentry = nil
+	dave.view = resultTestSnapshot(f.epoch, false)
+	dave.roleErr = errors.New("optional role read unavailable")
+
+	require.NoError(t, f.d.tick(t.Context()))
+	require.Len(t, f.backend.published, 1)
+	stage, err := consensusActionData(f.epoch, stageTournament)
+	require.NoError(t, err)
+	require.Equal(t, stage, f.backend.published[0].Data())
+	require.Empty(t, dave.roleHeads)
 }
 
 // sentryClaimCalldata encodes submitSentryClaim(uint256,bytes32) from the

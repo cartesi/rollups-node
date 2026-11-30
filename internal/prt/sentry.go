@@ -63,6 +63,11 @@ const (
 	sentryCertificateUnread     sentryReason = "certificate_unavailable"
 )
 
+type sentryWindow struct {
+	stage  uint64
+	period *big.Int
+}
+
 type sentryPlan struct {
 	call   *plannedAction
 	epoch  uint64
@@ -71,6 +76,7 @@ type sentryPlan struct {
 	reason sentryReason
 	closed bool
 	hash   common.Hash
+	window sentryWindow
 }
 
 func (p sentryPlan) eligibility() txsender.Eligibility {
@@ -145,7 +151,7 @@ func (s *delivery) planSentryDeclaration(
 	if !ok {
 		return plan.wait(sentryChainRead, fmt.Errorf("cannot read sentry state with Dave adapter: %w", txsender.ErrUnsupported))
 	}
-	view, err := readDaveConsensusSnapshot(withLiveBlock(ctx, head.Number, head.Hash), consensus, head.Number)
+	view, err := sentrySnapshot(withLiveBlock(ctx, head.Number, head.Hash), app.IConsensusAddress, consensus, head)
 	if err != nil {
 		return plan.wait(sentryChainRead, err)
 	}
@@ -165,6 +171,7 @@ func (s *delivery) planSentryDeclaration(
 		return plan.close(sentryRootFailed)
 	}
 	if view.sealed.IsTournamentResultStaged {
+		plan.window.stage = view.sealed.StagingBlockNumber
 		period, err := dave.ClaimStagingPeriod(ctx, head)
 		if err != nil {
 			return plan.wait(sentryPeriodUnverified, err)
@@ -173,6 +180,7 @@ func (s *delivery) planSentryDeclaration(
 		if period == nil || period.Sign() < 0 || (elapsed.Cmp(period) >= 0) != view.accept.IsClaimStagingPeriodOver {
 			return plan.wait(sentryPeriodUnverified, fmt.Errorf("%w: inconsistent Dave staging period", txsender.ErrInconclusive))
 		}
+		plan.window.period = new(big.Int).Set(period)
 		if elapsed.Cmp(period) >= 0 {
 			return plan.close(sentryPeriodElapsed)
 		}
