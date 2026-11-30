@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -20,9 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These tests check decision 1 of 2026-12-04: the stage and the accept wait
-// while the outputs validator field of the application is not the registered
-// DaveConsensus. The other actions do not read the field.
+// These tests check decision 1 of 2026-12-04: the stage, the accept and the
+// sentry declaration wait while the outputs validator field of the application
+// is not the registered DaveConsensus. The other actions do not read the field.
 
 var otherOutputsValidator = common.HexToAddress("0x0715")
 
@@ -277,4 +278,68 @@ func TestOnlySettlementActionsReadOutputsValidator(t *testing.T) {
 	require.ErrorIs(t, err, errProtocolWait)
 	require.Nil(t, call)
 	require.Zero(t, *reads, "the foreclosure rule comes first")
+}
+
+// PRTSentry Safety_VoteNeedsField, Safety_VoteInWindow and Safety_ObsoleteReleasable:
+// a declaration waits while the field at the action block differs, a field wait
+// releases no held vote, and a window that closes during the wait closes the vote.
+// It never goes late.
+func TestSentryDeclarationWaitsForRegisteredOutputsValidator(t *testing.T) {
+	f, dave := newSentryFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	ctx := t.Context()
+	ready, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.NotNil(t, ready.call, ready.reason)
+	held := ready.call.Key
+
+	// The field differs only at the action block f.block. The policy block still
+	// reads the registered consensus, so a read there would plan the vote.
+	selector := crypto.Keccak256([]byte("getOutputsMerkleRootValidator()"))[:4]
+	f.backend.onCall = func(_ context.Context, msg ethereum.CallMsg, ref txsender.BlockRef) error {
+		if msg.To != nil && *msg.To == f.app.IApplicationAddress && bytes.Equal(msg.Data, selector) {
+			f.backend.validators = nil
+			if ref == f.block {
+				f.backend.validators = map[common.Address]common.Address{f.app.IApplicationAddress: otherOutputsValidator}
+			}
+		}
+		return nil
+	}
+	for _, expected := range []*actionID{nil, &held} {
+		plan, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), expected)
+		require.NoError(t, err)
+		require.Nil(t, plan.call)
+		require.Equal(t, sentryOutputsValidator, plan.reason)
+		require.Equal(t, txsender.ProtocolWait, plan.eligibility(), "a field change releases no held vote")
+	}
+	requireOutputsValidatorWait(t, &logs, f.app, sentryClaim, otherOutputsValidator, nil)
+
+	// The staging period ends during the wait. Each pass reads the window again.
+	f.backend.onCall = nil
+	dave.period = new(big.Int).SetUint64(f.block.Number - dave.view.sealed.StagingBlockNumber)
+	dave.view.accept.IsClaimStagingPeriodOver = true
+	for _, field := range []map[common.Address]common.Address{{f.app.IApplicationAddress: otherOutputsValidator}, nil} {
+		f.backend.validators = field
+		plan, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), &held)
+		require.NoError(t, err)
+		require.True(t, plan.closed)
+		require.Equal(t, sentryPeriodElapsed, plan.reason)
+	}
+}
+
+// A declaration is never an existing obligation. A foreclosure closes a held vote
+// also when the deployment gate refuses it and a link read fails.
+func TestHeldSentryVoteClosesAtForeclosureBeforeLinkRead(t *testing.T) {
+	f, _ := newSentryFixture(t)
+	ctx := t.Context()
+	ready, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.NotNil(t, ready.call, ready.reason)
+	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentGeneration)
+	f.backend.foreclosure, f.backend.wrongConsensus = true, true
+	plan, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), &ready.call.Key)
+	require.NoError(t, err)
+	require.True(t, plan.closed)
+	require.Equal(t, sentryForeclosed, plan.reason)
 }

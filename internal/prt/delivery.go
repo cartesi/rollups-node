@@ -96,7 +96,7 @@ func usesPublicationPolicy(action actionID) bool {
 		return action.Move == joinDisputeChild
 	case recoverBond:
 		return action.Generation != (common.Hash{})
-	case noAction:
+	case noAction, sentryClaim:
 	}
 	return false
 }
@@ -336,7 +336,7 @@ func (s *delivery) planEpochAction(
 		}
 	case noAction:
 		return nil, errors.New("neutral resolution has no PRT protocol plan")
-	case recoverBond, defendDispute:
+	case recoverBond, defendDispute, sentryClaim:
 		return nil, fmt.Errorf("%s uses its own plan", actionName(kind))
 	default:
 		return nil, fmt.Errorf("unsupported PRT action %d", kind)
@@ -453,7 +453,7 @@ func (s *delivery) validateApplicationLinks(ctx context.Context, app *model.Appl
 
 // checkOutputsValidator reads getOutputsMerkleRootValidator of the application
 // at the action block (decision 1 of 2026-12-04). Only actions that the
-// registered DaveConsensus executes call it: stage and accept.
+// registered DaveConsensus executes call it: stage, accept and the sentry declaration.
 // A root join, a defense and a bond recovery do not read the field.
 // The result is errProtocolWait unless the field is the registered DaveConsensus,
 // whose code the deployment check of the same pass read. Thus another address,
@@ -743,7 +743,7 @@ func consensusActionData(epoch *model.Epoch, kind actionKind) ([]byte, error) {
 		return contract.Pack("acceptStagedTournamentResult", new(big.Int).SetUint64(epoch.Index))
 	case noAction:
 		return nil, errors.New("neutral resolution has no consensus calldata")
-	case joinTournament, recoverBond, defendDispute:
+	case joinTournament, recoverBond, defendDispute, sentryClaim:
 		return nil, fmt.Errorf("unsupported consensus action %d", kind)
 	default:
 		return nil, fmt.Errorf("unsupported consensus action %d", kind)
