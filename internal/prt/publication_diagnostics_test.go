@@ -31,7 +31,12 @@ func TestPRTHeldPublicationErrorsWarnWithBackoff(t *testing.T) {
 	require.Equal(t, 1, strings.Count(logs.String(), "PRT publication deferred"))
 	require.Equal(t, 1, strings.Count(logs.String(), "PRT transaction could not publish"))
 	require.NotContains(t, logs.String(), "level=ERROR")
-	require.Contains(t, logs.String(), f.app.IApplicationAddress.Hex())
+	// The zero-count patterns in test/integration/prt_dynamic_table_refusal_test.go
+	// use these warning formats to identify the application.
+	address := f.app.IApplicationAddress.Hex()
+	require.Regexp(t, `level=WARN msg="PRT transaction could not publish.* address=`+
+		strings.ToLower(address)+`\b`, logs.String())
+	require.Regexp(t, `level=WARN msg="PRT publication deferred".*PRT application `+address+`\b`, logs.String())
 	require.Contains(t, logs.String(), "stage tournament result")
 }
 

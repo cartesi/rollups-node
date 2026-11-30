@@ -233,8 +233,8 @@ var zeroRootBase64 = base64.StdEncoding.EncodeToString(make([]byte, emulator.Has
 
 // limitRecordingSource is an emulator server that records each request with
 // the timeout set before it. Run and a period collection reach their target,
-// a period has two roots, a bundle has one root, and a logged step has no
-// access.
+// a period has two roots, a bundle has the requested number of roots, and a
+// logged step has no access.
 type limitRecordingSource struct {
 	RemoteMachineInterface
 	timeout  int64
@@ -295,9 +295,46 @@ func (s *limitRecordingSource) LogDisputeUarch(emulator.Hash, bool) ([]byte, emu
 	return []byte(`{"accesses":[]}`), emulator.Hash{}, nil
 }
 
-func (s *limitRecordingSource) CollectMCycleBundle(offset, period uint64, height int32) ([]byte, error) {
-	s.record(fmt.Sprintf("collect_mcycle_bundle(%d, %d, %d)", offset, period, height))
-	return json.Marshal([]string{zeroRootBase64})
+func (s *limitRecordingSource) CollectMCycleBundle(offset, period uint64, log2Count int32) ([]byte, error) {
+	s.record(fmt.Sprintf("collect_mcycle_bundle(%d, %d, %d)", offset, period, log2Count))
+	hashes := make([]string, 1<<log2Count)
+	for i := range hashes {
+		hashes[i] = zeroRootBase64
+	}
+	return json.Marshal(hashes)
+}
+
+func TestDisputeSampleBundleHasNoTimeLimitAtSupportedHeights(t *testing.T) {
+	for _, test := range []struct {
+		step       uint64
+		log2Period uint64
+		height     int32
+	}{
+		{29, 9, 15},
+		{30, 10, 14},
+		{31, 11, 13},
+		{32, 12, 12},
+		{33, 13, 11},
+		{34, 14, 10},
+		{35, 15, 9},
+		{36, 16, 8},
+		{37, 17, 7},
+		{38, 18, 6},
+	} {
+		t.Run(fmt.Sprint("step_", test.step), func(t *testing.T) {
+			source := &limitRecordingSource{}
+			m := testDisputeMachine(source)
+			m.params.AdvanceIncCycles = 1 << 22
+			m.params.AdvanceIncDeadline = 500 * time.Millisecond
+			hashes, err := ReadDisputeSamples(t.Context(), m, []byte{1}, Hash{1}, 0, test.log2Period, test.height)
+			require.NoError(t, err)
+			require.Len(t, hashes, 1<<test.height)
+			require.Equal(t, []string{
+				fmt.Sprint("send_cmio_response ", testFastMilliseconds),
+				fmt.Sprintf("collect_mcycle_bundle(0, %d, %d) -1", test.log2Period, test.height),
+			}, source.requests)
+		})
+	}
 }
 
 func TestDisputeSamplesRejectOversizedBundleBeforeReadingTheMachine(t *testing.T) {

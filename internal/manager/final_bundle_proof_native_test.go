@@ -24,6 +24,10 @@ const (
 	finalBundleJumpCycles = finalBundleCycleLimit - finalBundleTailCycles
 	lastBundleSampleStep  = uint64(1) << 18
 
+	step29                  = 29
+	step29SampleCycles      = 512
+	step29BundleProofHeight = 15
+
 	manualYieldWord   = emulator.HtifDeviceYield<<emulator.HtifDeviceShift | uint64(emulator.YieldManual)<<emulator.HtifCommandShift
 	acceptedYieldWord = manualYieldWord | uint64(emulator.ManualYieldReasonAccepted)<<emulator.HtifReasonShift | machine.HashSize
 	rejectedYieldWord = manualYieldWord | uint64(emulator.ManualYieldReasonRejected)<<emulator.HtifReasonShift
@@ -154,16 +158,61 @@ func storeFinalBundleGuest(t *testing.T, cycles, tohost uint64) string {
 	return path
 }
 
+// step29FinalBundleReference samples a second local emulator with plain Run.
+// It builds the last bundle from the one periodic root and the terminal root.
+func step29FinalBundleReference(t *testing.T, path string, input []byte, checkpoint machine.Hash) (common.Hash, *merkle.Proof) {
+	t.Helper()
+	oracle, err := emulator.CreateMachine(`{"ram":{"length":4096}}`, "", "")
+	require.NoError(t, err)
+	defer oracle.Delete()
+	require.NoError(t, oracle.Destroy())
+	require.NoError(t, oracle.Load(path, ""))
+	defer func() { require.NoError(t, oracle.Destroy()) }()
+	before, err := oracle.GetRootHash()
+	require.NoError(t, err)
+	require.Equal(t, checkpoint, before)
+	require.NoError(t, oracle.SendCmioResponse(uint16(machine.AdvanceStateRequest), input, &before))
+	origin, err := oracle.ReadReg(emulator.REG_MCYCLE)
+	require.NoError(t, err)
+	start := origin + finalBundleJumpCycles
+	require.NoError(t, oracle.WriteReg(emulator.REG_MCYCLE, start))
+
+	sampleCycle := start + step29SampleCycles
+	reason, err := oracle.Run(sampleCycle)
+	require.NoError(t, err)
+	require.Equal(t, emulator.BreakReasonReachedTargetMcycle, reason)
+	sample, err := oracle.GetRootHash()
+	require.NoError(t, err)
+	reason, err = oracle.Run(sampleCycle + 2)
+	require.NoError(t, err)
+	require.Equal(t, emulator.BreakReasonYieldedManually, reason)
+	end, err := oracle.ReadReg(emulator.REG_MCYCLE)
+	require.NoError(t, err)
+	require.Equal(t, sampleCycle+1, end)
+	final, err := oracle.GetRootHash()
+	require.NoError(t, err)
+	require.NotEqual(t, sample, final)
+
+	tree := merkle.TreeLeaf(common.Hash(sample))
+	padding := merkle.TreeLeaf(common.Hash(final))
+	for range step29BundleProofHeight {
+		tree = tree.Join(padding)
+		padding = padding.Join(padding)
+	}
+	proof, err := tree.ProveLast()
+	require.NoError(t, err)
+	return tree.RootHash, proof
+}
+
 // TestAdvanceNativeFinalBundleWithoutPadding checks that Advance uses the
 // real terminal root and rightmost opening when the last sampled bundle is
 // the last retained input entry. It jumps the mcycle counter after input
 // delivery, substitutes zero roots for the skipped entries, and executes the
-// last part with the real emulator. Its expected root is model.FinalBundleRoot,
-// the fold that the manager uses, so it shows that the emulator and the node
-// agree, not an independent value. It does not execute the full 2^48-cycle
-// span or run a whole node on the no-padding path. TestFinalBundleFullScale
-// (make final-bundle-test) checks three of these endings against dense samples
-// and takes them through the database, the Validator and the release contract.
+// last part with the real emulator. The canonical cases check that the
+// emulator result agrees with the manager's fold. The step 29 case also
+// checks an independently built tree. TestFinalBundleFullScale (make
+// final-bundle-test) checks three of these endings against dense samples and
+// takes them through the database, the Validator and the release contract.
 func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
 	const (
 		firstRetainedMixedBundle = lastBundleSampleStep + 1
@@ -173,28 +222,35 @@ func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
 		unexpectedWord           = manualYieldWord | unsupportedManualReason<<emulator.HtifReasonShift
 	)
 	for _, test := range []struct {
-		name   string
-		cycles uint64
-		tohost uint64
-		flagsY uint64
-		status model.InputCompletionStatus
+		name        string
+		cycles      uint64
+		tohost      uint64
+		flagsY      uint64
+		status      model.InputCompletionStatus
+		step        uint64
+		proofHeight int
 	}{
 		// A loop reaches overflow with the accepted tohost word left by the
 		// predecessor. Input delivery cleared Y.
-		{"overflow at the final mcycle", 0, acceptedYieldWord, 0, model.InputCompletionStatus_Overflow},
-		{"halt at first no-padding cycle", firstRetainedMixedBundle, haltExitZero, 0, model.InputCompletionStatus_MachineHalted},
-		{"exception at imcyclemax", lastCycleBeforeLimit, exceptionWord, 1, model.InputCompletionStatus_Exception},
+		{"overflow at the final mcycle", 0, acceptedYieldWord, 0, model.InputCompletionStatus_Overflow, 38, 6},
+		{"halt at first no-padding cycle", firstRetainedMixedBundle, haltExitZero, 0, model.InputCompletionStatus_MachineHalted, 38, 6},
+		{"exception at imcyclemax", lastCycleBeforeLimit, exceptionWord, 1, model.InputCompletionStatus_Exception, 38, 6},
 		{"unexpected manual yield after retained samples", firstRetainedMixedBundle + 3*lastBundleSampleStep,
-			unexpectedWord, 1, model.InputCompletionStatus_UnexpectedYield},
-		{"accepted yield at imcyclemax", lastCycleBeforeLimit, acceptedYieldWord, 1, model.InputCompletionStatus_Accepted},
+			unexpectedWord, 1, model.InputCompletionStatus_UnexpectedYield, 38, 6},
+		{"accepted yield at imcyclemax", lastCycleBeforeLimit, acceptedYieldWord, 1, model.InputCompletionStatus_Accepted, 38, 6},
 		{"rejected yield in the middle of the last bundle", midBundleCycles, rejectedYieldWord, 1,
-			model.InputCompletionStatus_Rejected},
+			model.InputCompletionStatus_Rejected, 38, 6},
+		// The first sample at step 29 is at 512 mcycles. The next cycle
+		// yields and the emulator fills the rest of the last bundle.
+		{"step 29 accepted yield after first sample", step29SampleCycles + 1, acceptedYieldWord, 1,
+			model.InputCompletionStatus_Accepted, step29, step29BundleProofHeight},
 	} {
 		s.Run(test.name, func() {
 			_, _, instance := s.setupAdvance()
 			check := s.Require()
 			ctx := s.T().Context()
-			config := machine.DefaultConfig(storeFinalBundleGuest(s.T(), test.cycles, test.tohost))
+			path := storeFinalBundleGuest(s.T(), test.cycles, test.tohost)
+			config := machine.DefaultConfig(path)
 			config.BackendFactoryFn = func(address string, timeout time.Duration) (machine.Backend, string, uint32, error) {
 				backend, bound, pid, err := machine.NewLibCartesiBackend(address, timeout)
 				if err != nil {
@@ -212,7 +268,10 @@ func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
 			check.NoError(err)
 
 			input := instance.ProcessedInputs()
-			result, err := instance.Advance(ctx, []byte("input"), 2, input, canonicalTestPRTLayout)
+			layout, err := model.NewPRTLayout(test.step)
+			check.NoError(err)
+			payload := []byte("input")
+			result, err := instance.Advance(ctx, payload, 2, input, &layout)
 			check.NoError(err)
 			check.Equal(test.status, result.Status)
 			const (
@@ -228,9 +287,15 @@ func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
 			check.Equal(wantTohost, binary.LittleEndian.Uint64(result.HtifTohostDataBlock[tohostOffset:]))
 			check.Zero(result.PaddingRepetitions)
 			check.Len(result.PeriodicStateHashes, int(model.InputHashCollectionCapacity))
-			check.NotNil(result.FinalBundleSiblingHashes)
+			check.Len(result.FinalBundleSiblingHashes, test.proofHeight)
 			last := common.Hash(result.PeriodicStateHashes[len(result.PeriodicStateHashes)-1])
 			check.Equal(last, model.FinalBundleRoot(result.MachineHash, result.FinalBundleSiblingHashes))
+			if test.step == step29 {
+				root, proof := step29FinalBundleReference(s.T(), path, payload, before)
+				check.Equal(root, last, "last bundle root")
+				check.Equal(proof.Node, result.MachineHash, "terminal leaf")
+				check.Equal(proof.Siblings, result.FinalBundleSiblingHashes, "rightmost siblings")
+			}
 			check.Equal(input+1, instance.ProcessedInputs())
 			switch test.status {
 			case model.InputCompletionStatus_Accepted:
