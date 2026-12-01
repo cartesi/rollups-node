@@ -34,6 +34,10 @@ type MachineInstance interface {
 	Inspect(ctx context.Context, query []byte) (*InspectResult, error)
 	CreateSnapshot(ctx context.Context, processedInputs uint64, path string) error
 	ProcessedInputs() uint64
+	// LoadedInputs is the processed-input count of the snapshot that the
+	// instance loaded, or 0 for the template. The Manager replays the inputs
+	// from there before the Advancer gets the instance.
+	LoadedInputs() uint64
 	Hash(ctx context.Context) ([32]byte, error)
 	StateProof(ctx context.Context) (*model.StateProof, error)
 	Close() error
