@@ -8,7 +8,6 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
@@ -95,54 +94,27 @@ func TestChildPlannerWarnsAboutUnstoredReplacementAfterJoinCloses(t *testing.T) 
 	}
 }
 
-func TestChildPlannerRefusesSecondJoinFromEveryTreeSource(t *testing.T) {
-	for _, source := range []string{"warm", "loaded", "matching replay"} {
-		t.Run(source, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				f := newChildPlannerFixture()
-				f.batch.Tournament.Snapshot.AcceptsJoins = true
-				opening, proof := f.repeatedOpening(t)
-				f.replay.next = plannerReplayTree(f.end, f.end)
-				switch source {
-				case "warm":
-					f.cacheOpening(opening, proof)
-				case "loaded":
-					chunks, err := encodeChildChunks(t.Context(), f.replay.next.periods, opening.Root)
-					require.NoError(t, err)
-					f.store.saved = &repository.ChildCollection{Opening: opening, Chunks: chunks}
-					require.Empty(t, f.pass(t, nil), "load the retained chunks")
-					require.Equal(t, 1, f.store.loads)
-					require.Equal(t, 1, f.replay.restores)
-					require.Zero(t, f.replay.attempts)
-					require.Empty(t, f.pass(t, nil), "prepare the join proof")
-				case "matching replay":
-					f.store.saved = &repository.ChildCollection{Opening: opening}
-					require.Empty(t, f.pass(t, nil), "detect the missing chunks")
-					require.Equal(t, 1, f.store.loads)
-					require.Empty(t, f.pass(t, nil), "replay the retained opening")
-					require.Equal(t, 1, f.replay.attempts)
-					require.Zero(t, f.replay.restores)
-					require.Empty(t, f.pass(t, nil), "prepare the join proof")
-				}
-				state := f.d.childCollections[f.key]
-				require.NotNil(t, state.proof)
-				require.Equal(t, opening.Root, state.proof.BuildRoot())
-
-				f.observeOwnJoin()
-				require.Empty(t, f.pass(t, nil), "a ready commitment must not replace the signer's observed commitment")
-				require.Zero(t, f.store.writes)
-				f.requireSecondJoinAlarm(t, opening.Root)
-			})
-		})
-	}
+func TestChildPlannerRefusesSecondJoinWithPublishedProof(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newChildPlannerFixture()
+		f.batch.Tournament.Snapshot.AcceptsJoins = true
+		opening := f.seedPublishedChild(t)
+		require.Empty(t, f.pass(t, nil), "read the stored proof and assemble a join")
+		require.Len(t, f.store.publishedReads, 1)
+		f.observeOwnJoin()
+		require.Empty(t, f.pass(t, nil), "a prepared join cannot replace the signer's commitment")
+		require.Zero(t, f.store.writes)
+		f.requireSecondJoinAlarm(t, opening.Root)
+	})
 }
 
 func TestChildJoinGuardRechecksCommitmentAfterPlanning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newChildPlannerFixture()
 		f.batch.Tournament.Snapshot.AcceptsJoins = true
-		opening, proof := f.repeatedOpening(t)
-		f.cacheOpening(opening, proof)
+		opening := f.seedPublishedChild(t)
+		_, proof := f.repeatedOpening(t)
+		require.Empty(t, f.pass(t, nil), "read the stored proof before joining")
 		calls := f.pass(t, nil)
 		require.Len(t, calls, 1)
 		require.Equal(t, joinDisputeChild, calls[0].Key.Move)
@@ -154,12 +126,6 @@ func TestChildJoinGuardRechecksCommitmentAfterPlanning(t *testing.T) {
 		f.moveHead(f.path.head.Number + 1)
 		f.observeOwnJoin()
 		require.Empty(t, f.pass(t, &calls[0].Key), "the same prepared action is no longer eligible on the fresh view")
-		path := f.path
-		path.parentMatch = f.parent.IDHash
-		rechecked, err := f.d.joinDisputeChild(t.Context(), path, f.batch, f.parent, opening.Root,
-			disputeOpening{opening.Left, opening.Right}, proof.Siblings, f.end, 190)
-		require.NoError(t, err)
-		require.Empty(t, rechecked, "the common join helper must enforce the same guard")
 		require.Zero(t, f.store.writes)
 		f.requireSecondJoinAlarm(t, opening.Root)
 	})
@@ -180,8 +146,7 @@ func TestChildPlannerWaitsForCreationInPolicyView(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newChildPlannerFixture()
 				f.batch.Tournament.Snapshot.AcceptsJoins = true
-				opening, proof := f.repeatedOpening(t)
-				f.cacheOpening(opening, proof)
+				f.seedPublishedChild(t)
 				f.setChildPolicyBlock(f.batch.Tournament.CreationEvent.BlockNumber - tc.blocksBeforeCreation)
 				require.Less(t, f.path.policy.Number, f.path.head.Number)
 
@@ -189,12 +154,13 @@ func TestChildPlannerWaitsForCreationInPolicyView(t *testing.T) {
 				factory := &adapterFactoryMock{}
 				factory.On("CreateDaveConsensusAdapter", f.path.app.IConsensusAddress).Return(nil, errPolicyRead).Maybe()
 				f.d.adapterFactory = factory
-				f.d.disputeWorker.beginPass()
-				calls, err := f.d.planDisputeChild(t.Context(), f.path, f.root, f.parent,
-					recentTournament{batch: f.batch}, disputeOpening{}, f.parent.CommitmentOne, nil)
-				f.d.disputeWorker.finishPass(t.Context())
-				synctest.Wait()
-				f.d.disputeWorker.receive()
+				// When the policy view shows the child, the first pass only offers
+				// the stored join proof. The second pass has the proof and reads the policy view.
+				calls, err := f.plan(t, nil)
+				require.NoError(t, err)
+				require.Empty(t, calls)
+				factory.AssertNumberOfCalls(t, "CreateDaveConsensusAdapter", 0)
+				calls, err = f.plan(t, nil)
 
 				factory.AssertNumberOfCalls(t, "CreateDaveConsensusAdapter", tc.policyReads)
 				require.ErrorIs(t, err, tc.err)
@@ -224,7 +190,7 @@ func TestPolicyChildJoinWaitsForSealedParent(t *testing.T) {
 		Return(nil, errChildRead).Maybe()
 	f.d.repository = repo
 
-	child, err := f.d.policyChildJoin(t.Context(), f.path, f.batch.Tournament, f.parent.IDHash)
+	child, err := f.d.policyChildJoinView(t.Context(), f.path, f.batch.Tournament, f.parent.IDHash)
 	repo.AssertNumberOfCalls(t, getTournamentMethod, 0)
 	require.ErrorIs(t, err, errProtocolWait)
 	require.Nil(t, child)
@@ -244,8 +210,7 @@ func TestChildPlannerDefendsExactChildJoinFromAnotherSender(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newChildPlannerFixture()
 		f.batch.Tournament.Snapshot.AcceptsJoins = true
-		opening, proof := f.repeatedOpening(t)
-		f.cacheOpening(opening, proof)
+		opening := f.seedPublishedChild(t)
 		f.observeOwnJoin()
 		f.bisecting(opening.Root, common.Address{0x91})
 
@@ -254,12 +219,6 @@ func TestChildPlannerDefendsExactChildJoinFromAnotherSender(t *testing.T) {
 		require.Zero(t, f.store.writes)
 		require.NotContains(t, f.logs.String(), "condition=prt_child_second_join_refused")
 	})
-}
-
-func (f *childPlannerFixture) cacheOpening(opening repository.ChildOpening, proof *merkle.Proof) {
-	f.d.childCollections = map[repository.ChildOpeningKey]*childCollectionState{
-		f.key: {opening: &opening, tree: plannerReplayTree(f.end, f.end), proof: proof},
-	}
 }
 
 func (f *childPlannerFixture) observeOwnJoin() {

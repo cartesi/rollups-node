@@ -12,7 +12,9 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/snapshot"
+	"github.com/cartesi/rollups-node/pkg/emulator"
 	"github.com/cartesi/rollups-node/pkg/machine"
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -29,14 +31,20 @@ type disputeBoundaryLoader interface {
 type disputeReplaySource interface {
 	openSampleEntry(context.Context, *model.Application, *model.Epoch, uint64, uint64) (*merkle.Tree, error)
 	buildChildTree(context.Context, *model.Application, *model.Epoch, *model.Tournament, common.Hash) (*childDisputeTree, error)
-	restoreChildTree(*model.Application, *model.Epoch, disputePosition, disputeHashRuns) *childDisputeTree
+	openChildPrefix(context.Context, childCollectionWork, []repository.ChildPeriodChunk, childChunkLayout,
+		func(repository.ChildRuntimeEvidence) error) (
+		machine.Machine, common.Hash, emulator.RevertUarchTail, repository.ChildRuntimeEvidence, error)
+	openChildPeriod(context.Context, *model.Application, *model.Epoch, disputePosition, uint64,
+		func(repository.ChildRuntimeEvidence) error) (
+		disputeHashRuns, repository.ChildRuntimeEvidence, error)
 	buildLeafWitness(context.Context, *model.Application, *model.Epoch, *model.Tournament, *model.Match, common.Hash) ([]byte, error)
 }
 
 type disputeReplay struct {
-	inputs disputeInputReader
-	loader disputeBoundaryLoader
-	logger *slog.Logger
+	inputs      disputeInputReader
+	loader      disputeBoundaryLoader
+	logger      *slog.Logger
+	readContext func(context.Context) (context.Context, context.CancelFunc)
 }
 
 // openDisputeBoundary opens a private machine at the boundary immediately

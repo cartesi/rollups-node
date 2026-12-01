@@ -25,7 +25,7 @@ func publishChildForArtifactTest(t *testing.T, r *PostgresRepository, key reposi
 	t.Helper()
 	collection := newChildCollection(repotest.UniqueHash(), repotest.UniqueHash())
 	collection.JoinProof[1] = repotest.UniqueHash()
-	require.NoError(t, r.StoreChildCollection(t.Context(), key, collection))
+	require.NoError(t, storeTestChildCollection(t.Context(), r, key, collection))
 	opening, err := r.GetChildOpening(t.Context(), key)
 	require.NoError(t, err)
 	require.NotNil(t, opening)
@@ -95,7 +95,7 @@ func TestInsertChildAttemptWithholdsOnOrphanedOrdinal(t *testing.T) {
 	_, err = r.StoreChildProgress(ctx, key, facts, 0, session, progressChunks(session, 1), 2)
 	requireChildMetadataMissing(t, err, key, 2, 3)
 	collection := newChildCollection(facts.InitialHash, facts.FinalStateHash)
-	requireChildMetadataMissing(t, r.StoreChildCollection(ctx, key, collection), key, 2, 3)
+	requireChildMetadataMissing(t, storeTestChildCollection(ctx, r, key, collection), key, 2, 3)
 
 	requireChildProgressRows(t, r, key, 1, 2, 0, 0, 0)
 	neighbor := key
@@ -435,7 +435,7 @@ func TestDisputeArtifactStoreRejectsBeforeCommit(t *testing.T) {
 	// The trigger changes the value PostgreSQL received. RETURNING must
 	// detect this before COMMIT, after the opening and its sessions exist.
 	testChildInsertTrigger(t, r, "prt_child_join_proof", "NEW.payload := set_byte(NEW.payload,0,1); RETURN NEW;")
-	require.ErrorIs(t, r.StoreChildCollection(ctx, key, collection), repository.ErrChildArtifactTransport)
+	require.ErrorIs(t, storeTestChildCollection(ctx, r, key, collection), repository.ErrChildArtifactTransport)
 	requireChildProgressRows(t, r, key, 0, 0, 0)
 	_, err := r.db.Exec(ctx, "DROP TRIGGER test_child_transport ON prt_child_join_proof")
 	require.NoError(t, err)

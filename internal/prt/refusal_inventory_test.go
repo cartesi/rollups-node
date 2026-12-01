@@ -51,14 +51,16 @@ func TestPendingJoinPreservesPriorityDuringLocalRefusal(t *testing.T) {
 			require.ErrorIs(t, err, txsender.ErrInconclusive)
 			require.Equal(t, txsender.ProtocolWait, eligibility)
 
-			pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{*later}}
+			pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{*later},
+				planningPolicy: f.d.observedFacts}
 			report, err := f.d.sender.PublishNext(ctx, pass)
 			require.NoError(t, err)
 			require.False(t, report.Attempted)
 			require.Equal(t, &txsender.Current[actionID]{Action: held.Key}, report.Current)
 			require.Len(t, f.backend.published, 1)
 
-			pass = &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{*earlier}}
+			pass = &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{*earlier},
+				planningPolicy: f.d.observedFacts}
 			report, err = f.d.sender.PublishNext(ctx, pass)
 			require.NoError(t, err)
 			require.True(t, report.Attempted)
@@ -81,7 +83,9 @@ func TestPendingStageWaitsWhenTheActionKeyDiffers(t *testing.T) {
 
 func TestPendingDefenseWaitsWhenThePreparedActionKeyDiffers(t *testing.T) {
 	f := newDeliveryFixture(t)
-	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger, ready: make(map[disputeWorkKey]preparedDisputeWork)}
+	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
+	f.d.storedDisputeWorker = &disputeWorker{logger: f.d.Logger}
+	f.d.rootSamples = &rootSampleTestRepository{}
 	path := disputePath{app: f.app, epoch: f.epoch, head: f.block}
 	tournament := &model.Tournament{Address: *f.epoch.TournamentAddress, Kind: model.TournamentKindNonLeaf}
 	local, peer := common.HexToHash("0x11"), common.HexToHash("0x22")
@@ -97,13 +101,13 @@ func TestPendingDefenseWaitsWhenThePreparedActionKeyDiffers(t *testing.T) {
 	require.NoError(t, err)
 	f.d.disputePass = &deliveryPass{disputeDeliveries: map[disputeWorkKey]disputePreparation{key: {data: []byte{1, 2, 3}}}}
 	tree := &rootDisputeTree{}
-	ready, err := f.d.planDisputeMatches(path, batch, tree, disputeOpening{}, local, nil)
+	ready, err := f.d.planDisputeMatches(t.Context(), path, batch, tree, disputeOpening{}, local, nil)
 	require.NoError(t, err)
 	require.Len(t, ready, 1)
 
 	retained := ready[0].Key
 	retained.Identity = common.HexToHash("0xbad")
-	calls, err := f.d.planDisputeMatches(path, batch, tree, disputeOpening{}, local, &retained)
+	calls, err := f.d.planDisputeMatches(t.Context(), path, batch, tree, disputeOpening{}, local, &retained)
 	require.ErrorIs(t, err, txsender.ErrInconclusive)
 	require.Empty(t, calls)
 }

@@ -25,6 +25,54 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDisputeInventoryPrunesOnlyUnusedFactsAtSharedChildPosition(t *testing.T) {
+	f := newDeliveryFixture(t)
+	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
+	admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
+	view := resultTestSnapshot(f.epoch, false)
+	view.stage.IsFinished = false
+	f.snapshot(view)
+
+	root := &model.Tournament{
+		Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
+		MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: model.Log2EpochComputationHashLeafCount,
+		Log2Step: model.Log2RootTournamentStride, StartInstant: f.epoch.LastBlock,
+	}
+	local, peer := *f.epoch.Commitment, common.HexToHash("0x42")
+	parent := siblingEvidenceParent(root.Address, f.block.Number, local, peer)
+	child := siblingEvidenceCreation(root.Address, parent, common.HexToAddress("0x1234"), f.chainRef(105), 0)
+	rootAdapter := &tournamentAdapterMock{}
+	f.factory.On("CreateTournamentAdapter", root.Address).Return(rootAdapter, nil)
+	rootAdapter.On("CommitmentStanding", mock.Anything, [32]byte(local)).
+		Return(CommitmentStanding{Joined: true, FinalState: *f.epoch.MachineHash}, nil)
+	f.d.recentDisputeRoots = map[recentDisputeRootKey]recentTournament{
+		{application: f.app.ID, epoch: f.epoch.Index, root: root.Address, head: f.block}: {
+			generation: common.HexToHash("0x51"), children: []*itournament.ITournamentNewInnerTournament{child},
+			batch: &repository.TournamentEventBatch{Tournament: root, Matches: []*model.Match{parent},
+				Commitments: []*model.Commitment{{Commitment: local, FinalStateHash: *f.epoch.MachineHash}, {Commitment: peer}}},
+		},
+	}
+	_, opening := f.expectHealthyChildTimeout(t, root, parent, child, false)
+	key := f.d.childOpenings.(siblingEvidenceOpening).key
+	store := &childPlannerStore{}
+	f.d.childOpenings, f.d.childAttempts, f.d.childArtifacts = store, store, store
+	live := repository.ChildFacts{InitialHash: opening.InitialHash, FinalStateHash: opening.FinalStateHash}
+	unused := repository.ChildFacts{InitialHash: live.InitialHash, FinalStateHash: common.HexToHash("0xee")}
+	work := childCollectionWork{path: disputePath{app: f.app}, child: &model.Tournament{Address: child.ChildTournament},
+		key: key, closes: child.Descriptor.StartInstant + child.Descriptor.Allowance}
+	pending := &preparedChildReplay{attempt: 1, notice: newChildWriteNotice(work)}
+	state := &childCollectionState{prepared: map[repository.ChildFacts]*preparedChildReplay{
+		live: pending, unused: {attempt: 2, notice: newChildWriteNotice(work)},
+	}}
+	f.d.childCollections = map[repository.ChildOpeningKey]*childCollectionState{key: state}
+
+	_, err := f.d.scanDisputeCandidates(t.Context(), f.block, f.chainRef(100), []*model.Application{f.app})
+	require.NoError(t, err)
+	require.Same(t, state, f.d.childCollections[key])
+	require.Len(t, state.prepared, 1)
+	require.Same(t, pending, state.prepared[live], "an observed child retains only its own material")
+}
+
 func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) {
 	for _, test := range []struct {
 		name            string
@@ -55,7 +103,7 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 			}
 			var logs bytes.Buffer
 			f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-			f.d.disputeWorker = &disputeWorker{logger: f.d.Logger, ready: make(map[disputeWorkKey]preparedDisputeWork)}
+			f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
 			admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
 			snapshot := resultTestSnapshot(f.epoch, false)
 			snapshot.stage.IsFinished = false

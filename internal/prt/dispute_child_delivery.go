@@ -17,25 +17,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-type childOpeningConflictError struct {
-	retained, recalculated common.Hash
-}
-
-func (e *childOpeningConflictError) Error() string {
-	return fmt.Sprintf("retained root %s, recalculated root %s", e.retained, e.recalculated)
-}
-
-func (*childOpeningConflictError) Unwrap() error { return repository.ErrChildOpeningConflict }
-
-const childOpeningOperatorAction = "check the runtime evidence and use a runtime that reproduces the retained root"
-
-func childOpeningWithheldMoves(needsJoin bool) string {
-	if needsJoin {
-		return "join, bisection, seal"
-	}
-	return "bisection, seal"
-}
-
 func (s *delivery) planDisputeChildren(
 	ctx context.Context, path disputePath, rootView recentTournament,
 	rootOpening disputeOpening, localParent common.Hash, expected *actionID,
@@ -157,7 +138,9 @@ func (s *delivery) planDisputeChildren(
 				Kind: defendDispute, Target: target}
 			err = &disputeEvidenceError{scope: scope, cause: err}
 		}
-		if err != nil && err != errProtocolWait {
+		if err == errProtocolWait {
+			sentryInventoryOf(ctx).result(path.app, defendDispute, nil, err)
+		} else if err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -230,7 +213,7 @@ func (s *delivery) planDisputeChild(
 		expectedEnd = child.ContestedFinalStateTwo
 	}
 	if expectedEnd == nil {
-		return s.planDisputeMatches(path, batch, nil, disputeOpening{}, common.Hash{}, expected)
+		return s.planDisputeMatches(ctx, path, batch, nil, disputeOpening{}, common.Hash{}, expected)
 	}
 	if child.Allowance > math.MaxUint64-child.StartInstant {
 		return nil, fmt.Errorf("child %s join clock overflows", child.Address)
@@ -245,11 +228,14 @@ func (s *delivery) planDisputeChild(
 	initial, final := child.InitialHash, *expectedEnd
 	state, err := s.childCollection(ctx, key, initial, final)
 	if err != nil {
-		calls, planErr := s.planDisputeMatches(path, batch, nil, disputeOpening{}, common.Hash{}, expected)
+		calls, planErr := s.planDisputeMatches(ctx, path, batch, nil, disputeOpening{}, common.Hash{}, expected)
 		return calls, errors.Join(planErr, err)
 	}
 	if s.childInventory != nil {
-		s.childInventory[key] = true
+		if s.childInventory[key] == nil {
+			s.childInventory[key] = make(map[repository.ChildFacts]bool)
+		}
+		s.childInventory[key][repository.ChildFacts{InitialHash: initial, FinalStateHash: final}] = true
 	}
 	known := state.opening
 	if known == nil {
@@ -262,7 +248,14 @@ func (s *delivery) planDisputeChild(
 		opening = disputeOpening{known.Left, known.Right}
 		if !known.Valid() || known.InitialHash != initial || known.FinalStateHash != final {
 			s.warnInvalidChildOpening(path, child, closes, final, known)
-			calls, planErr := s.planDisputeMatches(path, batch, nil, disputeOpening{}, common.Hash{}, expected)
+			var calls []plannedAction
+			var planErr error
+			if expected == nil || expected.Move != joinDisputeChild {
+				calls, planErr = s.planDisputeMatches(ctx, path, batch, nil, disputeOpening{}, common.Hash{}, expected)
+			}
+			if s.pendingChildActionNeedsOpening(path.head.Number, expected) {
+				planErr = errors.Join(planErr, errDisputeDataUnavailable)
+			}
 			return calls, planErr
 		}
 	}
@@ -278,14 +271,18 @@ func (s *delivery) planDisputeChild(
 	var calls []plannedAction
 	var planErr error
 	if state.opening != nil && joined != nil {
-		// Keep the interface nil until the collection has a tree.
-		var tree disputeTree
-		if state.tree != nil {
-			tree = state.tree
-		}
-		calls, planErr = s.planDisputeMatches(path, batch, tree, opening, local, expected)
+		tree := &publishedChildTree{work: childCollectionWork{path: path, child: child, key: key, position: position,
+			final: final, closes: closes}, opening: *state.opening}
+		calls, planErr = s.planDisputeMatches(ctx, path, batch, tree, opening, local, expected)
 	} else if expected == nil || expected.Move != joinDisputeChild {
-		calls, planErr = s.planDisputeMatches(path, batch, nil, disputeOpening{}, common.Hash{}, expected)
+		// A valid opening identifies the local root even if this complete
+		// tournament view contains no commitment for it, so the leaf-witness
+		// scan stays complete.
+		var knownRoot common.Hash
+		if state.opening != nil {
+			knownRoot = local
+		}
+		calls, planErr = s.planDisputeMatches(ctx, path, batch, nil, disputeOpening{}, knownRoot, expected)
 	}
 
 	needsJoin := canJoin && joined == nil
@@ -306,30 +303,57 @@ func (s *delivery) planDisputeChild(
 	})
 	work := childCollectionWork{
 		path: path, child: child, position: position, final: final, key: key, closes: closes, expires: deadline,
-		needsJoin: needsJoin, ownCommitmentObserved: ownCommitmentObserved,
+		ownCommitmentObserved: ownCommitmentObserved,
 	}
 	switch {
-	case state.pending != nil:
-		err = s.closeChildCollection(work, state)
 	case state.opening == nil:
-		err = s.replayChildCollection(work, state)
-	case state.tree == nil:
-		if state.chunkError == nil {
-			err = s.loadChildCollection(work, state)
+		if _, held := s.childMetadataHolds[key]; state.pending == nil || held {
+			var writable bool
+			writable, err = s.checkChildArtifactWrite(ctx, work, nil)
+			if !writable {
+				break
+			}
+		}
+		if state.pending != nil {
+			err = s.closeChildCollection(work, state)
 		} else {
-			s.warnChildOpeningReplayPending(work, local)
 			err = s.replayChildCollection(work, state)
 		}
-	case needsJoin:
-		if state.proof == nil {
-			err = s.prepareChildJoinProof(work, state)
-		} else {
+	default:
+		if needsJoin && child.CreationEvent != nil &&
+			child.CreationEvent.BlockNumber <= path.policy.Number && path.policy.Hash != (common.Hash{}) {
 			var joins []plannedAction
-			joins, err = s.joinDisputeChild(ctx, path, batch, parent, local, opening, state.proof.Siblings, final, closes)
+			joins, err = s.preparePublishedChildJoin(ctx, work, batch, parent, *state.opening)
 			calls = append(calls, joins...)
 		}
+		if needsJoin && expected != nil && expected.Move == joinDisputeChild && len(calls) == 0 && err == nil {
+			err = errDisputeDataUnavailable
+		}
+	}
+	if state.opening == nil && planErr == nil && s.pendingChildActionNeedsOpening(path.head.Number, expected) {
+		// A new candidate cannot release a pending nonce until the durable
+		// opening can be read. The job above only offers a write.
+		planErr = errDisputeDataUnavailable
 	}
 	return calls, errors.Join(planErr, err)
+}
+
+// The calldata of a pending child join, bisection, seal, timeout or leaf proof
+// comes from the stored opening. While the opening is absent or invalid, such a
+// pending action stays inconclusive. The guard turns off only when the deadline
+// recorded for the action is known and the next block can no longer precede it,
+// because then the action cannot land in time. An unknown deadline keeps the
+// guard on.
+func (s *delivery) pendingChildActionNeedsOpening(head uint64, pending *actionID) bool {
+	if pending == nil {
+		return false
+	}
+	if deadline := s.diagnostics.pendingDeadline(*pending); deadline != 0 && !canIncludeBefore(head, 1, deadline) {
+		return false
+	}
+	move := pending.Move
+	return move == joinDisputeChild || move == advanceDisputeMatch || move == sealDisputeLeaf || move == sealDisputeInner ||
+		move == winDisputeByTimeout || move == proveDisputeLeaf
 }
 
 func (s *delivery) refuseSecondChildJoin(
@@ -405,17 +429,6 @@ func (s *delivery) warnInvalidChildOpening(
 	}
 }
 
-func (s *delivery) warnChildOpeningReplayPending(work childCollectionWork, retained common.Hash) {
-	path, child := work.path, work.child
-	scope := actionID{ApplicationID: path.app.ID, Epoch: path.epoch.Index, Target: child.Address, Kind: defendDispute}
-	if s.planningWarningDue(scope) {
-		s.Logger.Warn("PRT child opening needs a matching replay", "condition", "prt_child_opening_replay_pending",
-			"application", path.app.IApplicationAddress, "epoch", path.epoch.Index, "tournament", child.Address,
-			"deadline_block", work.expires, "join_close_block", work.closes, "block", path.head.Number, "retained_root", retained,
-			"withheld_moves", childOpeningWithheldMoves(work.needsJoin), "waits_for", "a replay of the retained opening")
-	}
-}
-
 // A paused commitment pays the blocks after the rival's deadline from its remaining allowance.
 func pausedCommitmentDeadline(rivalDeadline, allowance uint64) (uint64, bool) {
 	if allowance > math.MaxUint64-rivalDeadline {
@@ -481,22 +494,10 @@ func childPreparationExpiry(
 	return expiry
 }
 
-func (s *delivery) joinDisputeChild(
-	ctx context.Context, path disputePath, batch *repository.TournamentEventBatch, parent *model.Match, local common.Hash,
-	opening disputeOpening, siblings []common.Hash, final common.Hash, closes uint64,
+func (s *delivery) childJoinCall(
+	path disputePath, child, policyChild *model.Tournament, parent common.Hash, opening disputeOpening,
+	siblings []common.Hash, final common.Hash, closes uint64,
 ) ([]plannedAction, error) {
-	child := batch.Tournament
-	if commitmentOnPath(batch.Commitments, local) != nil || s.refuseSecondChildJoin(path, batch, local, closes, closes) {
-		return nil, nil
-	}
-	if child.CreationEvent == nil || path.policy.Hash == (common.Hash{}) || child.CreationEvent.BlockNumber > path.policy.Number ||
-		!child.Snapshot.AcceptsJoins || !canIncludeBefore(path.head.Number, 1, closes) || !opening.verify(local) {
-		return nil, nil
-	}
-	policyChild, err := s.policyChildJoin(ctx, path, child, parent.IDHash)
-	if err != nil {
-		return nil, err
-	}
 	bond := policyChild.BondValue.ToBig()
 	if bond.Sign() <= 0 || policyChild.BondValue != child.BondValue {
 		return nil, fmt.Errorf("child %s join bond contradicts its policy creation", child.Address)
@@ -505,20 +506,20 @@ func (s *delivery) joinDisputeChild(
 	if err != nil {
 		return nil, err
 	}
-	return []plannedAction{*s.disputeCall(path, child, parent.IDHash, joinDisputeChild, data, bond, closes)}, nil
+	return []plannedAction{*s.disputeCall(path, child, parent, joinDisputeChild, data, bond, closes)}, nil
 }
 
 // A policy view supplies the child generation, parent link and bond. The
 // latest view supplies independent eligibility for the same exact payload.
-func (s *delivery) policyChildJoin(
+func (s *delivery) policyChildJoinView(
 	ctx context.Context, path disputePath, child *model.Tournament, parentID common.Hash,
-) (*model.Tournament, error) {
-	if err := s.verifyDisputeOrigin(ctx, path.policy, path.head); err != nil {
+) (*repository.TournamentEventBatch, error) {
+	if err := s.verifyPublicationPair(ctx, path.policy, path.head); err != nil {
 		return nil, fmt.Errorf("verify child join policy ancestry: %w", err)
 	}
 	if path.policy.Number == path.head.Number && path.policy.Hash == path.head.Hash {
 		// The caller already verified the complete path at this exact hash.
-		return child, nil
+		return &repository.TournamentEventBatch{Tournament: child}, nil
 	}
 	adapter, err := s.adapterFactory.CreateDaveConsensusAdapter(path.app.IConsensusAddress)
 	if err != nil {
@@ -564,5 +565,5 @@ func (s *delivery) policyChildJoin(
 		projection.Height != child.Height || projection.Log2Step != child.Log2Step || projection.Kind != child.Kind {
 		return nil, fmt.Errorf("%w: child %s changes across latest and policy views", txsender.ErrInconclusive, child.Address)
 	}
-	return projection, nil
+	return policyChild.batch, nil
 }

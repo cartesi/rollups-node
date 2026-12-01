@@ -46,8 +46,12 @@ type delivery struct {
 	freshDefenses           []plannedAction
 	disputePass             *deliveryPass
 	childOpenings           repository.DisputeComputationRepository
+	childAttempts           repository.ChildAttemptRepository
+	childArtifacts          repository.ChildArtifactRepository
+	childMetadataHolds      map[repository.ChildOpeningKey]childMetadataHold
+	childArtifactWrites     map[repository.ChildOpeningKey]*childArtifactWrite
 	childCollections        map[repository.ChildOpeningKey]*childCollectionState
-	childInventory          map[repository.ChildOpeningKey]bool
+	childInventory          map[repository.ChildOpeningKey]map[repository.ChildFacts]bool
 	disputeReplay           disputeReplaySource
 	disputeWorker           *disputeWorker
 	storedDisputeWorker     *disputeWorker

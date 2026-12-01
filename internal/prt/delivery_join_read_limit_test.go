@@ -55,7 +55,7 @@ func TestSlowJoinReadDoesNotDelaySiblingDefense(t *testing.T) {
 func newJoinSiblingDefenseFixture(t *testing.T) (*deliveryFixture, common.Address, []byte) {
 	t.Helper()
 	f := newDeliveryFixture(t)
-	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger, ready: make(map[disputeWorkKey]preparedDisputeWork)}
+	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
 	f.d.disputeBudget.timeoutPublication = 2
 	admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
 	snapshot := resultTestSnapshot(f.epoch, false)

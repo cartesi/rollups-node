@@ -170,18 +170,20 @@ func storeAnvilLeafOpening(ctx context.Context, t *testing.T, recorded *anvilDis
 	t.Helper()
 	var storageKey repository.ChildOpeningKey
 	var collection repository.ChildCollection
-	recorded.openingMu.Lock()
+	recorded.artifactMu.Lock()
 	for key, value := range recorded.collections {
 		if value.Opening.Root == root {
 			storageKey, collection = key, value
 			break
 		}
 	}
-	recorded.openingMu.Unlock()
+	recorded.artifactMu.Unlock()
 	opening := collection.Opening
 	require.True(t, opening.Valid())
+	collection.Opening.Attempt = 0
 	collection.ProofSession.ID = uuid.New()
-	require.NoError(t, repo.StoreChildCollection(ctx, storageKey, collection))
+	_, err := repo.StoreChildContinuousCollection(ctx, storageKey, collection)
+	require.NoError(t, err)
 	stored, err := repo.GetChildOpening(ctx, storageKey)
 	require.NoError(t, err)
 	require.NotNil(t, stored)

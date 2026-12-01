@@ -111,34 +111,6 @@ func getChildChunks(ctx context.Context, tx pgx.Tx, key repository.ChildOpeningK
 	return chunks, nil
 }
 
-func (r *PostgresRepository) GetChildCollection(
-	ctx context.Context, key repository.ChildOpeningKey,
-) (*repository.ChildCollection, error) {
-	ctx, cancel := beginDatabaseOperation(ctx)
-	defer cancel()
-	tx, err := beginReadTx(ctx, r.db)
-	if err != nil {
-		return nil, fmt.Errorf("begin child collection read: %w", err)
-	}
-	defer rollbackDeliveryTx(tx)
-
-	if err := requireLiveChildEpoch(ctx, tx, key, false); err != nil {
-		return nil, err
-	}
-	opening, err := getChildOpening(ctx, tx, key)
-	if err != nil || opening == nil {
-		return nil, err
-	}
-	chunks, err := getChildChunks(ctx, tx, key, opening.Attempt)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("finish child collection read: %w", err)
-	}
-	return &repository.ChildCollection{Opening: *opening, Chunks: chunks}, nil
-}
-
 const childIdleTimeout = 5 * time.Second
 
 // Use one deadline from connection acquisition through commit. A running
@@ -394,35 +366,6 @@ func sameStoredChildOpening(a, b repository.ChildOpening) bool {
 	a.ProofSession, b.ProofSession = uuid.Nil, uuid.Nil
 	a.Runtime, b.Runtime = repository.ChildRuntimeEvidence{}, repository.ChildRuntimeEvidence{}
 	return a == b
-}
-
-// StoreChildCollection preserves the original all-at-once caller while replay
-// adopts the incremental contract. A synthetic session belongs to a complete,
-// accepted collection only. Such rows are never a resumable prefix.
-func (r *PostgresRepository) StoreChildCollection(
-	ctx context.Context, key repository.ChildOpeningKey, collection repository.ChildCollection,
-) error {
-	collection.Opening.Attempt = 0
-	if len(collection.Sessions) == 0 {
-		id, err := uuid.NewRandom()
-		if err != nil {
-			return fmt.Errorf("identify child collection session: %w", err)
-		}
-		collection.Sessions = []repository.ChildSession{{ID: id, Runtime: collection.Opening.Runtime}}
-		collection.Chunks = append([]repository.ChildPeriodChunk(nil), collection.Chunks...)
-		for index := range collection.Chunks {
-			collection.Chunks[index].Session = id
-		}
-	}
-	if collection.ProofSession.ID == uuid.Nil {
-		id, err := uuid.NewRandom()
-		if err != nil {
-			return fmt.Errorf("identify child join proof session: %w", err)
-		}
-		collection.ProofSession = repository.ChildSession{ID: id, Runtime: collection.Opening.Runtime}
-	}
-	_, err := r.StoreChildContinuousCollection(ctx, key, collection)
-	return err
 }
 
 func (r *PostgresRepository) StoreChildContinuousCollection(

@@ -405,7 +405,7 @@ func TestContinuousOpeningReadsOnlyTheAcceptedAttempt(t *testing.T) {
 	confirmed, err := r.StoreChildContinuousCollection(ctx, key, retry)
 	require.NoError(t, err)
 	require.Equal(t, opening, confirmed)
-	collection, err := r.GetChildCollection(ctx, key)
+	collection, err := r.GetPublishedChild(ctx, key, repository.PublishedChildQuery{})
 	require.NoError(t, err)
 	require.NotNil(t, collection)
 	require.Equal(t, opening, collection.Opening)

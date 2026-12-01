@@ -80,7 +80,8 @@ func TestPendingDefenseCompetesWithRootJoin(t *testing.T) {
 					return nil
 				}
 			}
-			pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{join}}
+			pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{join},
+				planningPolicy: f.d.observedFacts}
 			report, err := f.d.sender.PublishNext(t.Context(), pass)
 			f.d.recordLiveProgress(report, pass.selected, pass.held, err)
 			require.Equal(t, tc.replaces, report.Attempted)
@@ -137,7 +138,9 @@ func TestPendingPriorityUsesFreshHeldDeadlineBeforeSend(t *testing.T) {
 	require.Greater(t, join.Deadline, held.Deadline)
 	// The original deadline would let this candidate take the nonce.
 	f.d.diagnostics.deadlineAction, f.d.diagnostics.deadline = held.Key, join.Deadline+1
-	pass := &deliveryPass{delivery: f.d, pending: &txsender.Current[actionID]{Action: held.Key}}
+	f.d.heldAction, f.d.heldPolicy = held.Key, f.d.observedFacts
+	pass := &deliveryPass{delivery: f.d, pending: &txsender.Current[actionID]{Action: held.Key},
+		selected: join, selectedPolicy: f.d.observedFacts}
 	got, err := pass.Recheck(t.Context(), f.block, join.Key)
 	require.NoError(t, err)
 	require.Equal(t, txsender.ProtocolWait, got)
@@ -212,7 +215,9 @@ func TestPendingDisputeNeedsPreparedBytes(t *testing.T) {
 			f := newDeliveryFixture(t)
 			var logs bytes.Buffer
 			f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-			f.d.disputeWorker = &disputeWorker{logger: f.d.Logger, ready: make(map[disputeWorkKey]preparedDisputeWork)}
+			f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
+			f.d.storedDisputeWorker = &disputeWorker{logger: f.d.Logger}
+			f.d.rootSamples = &rootSampleTestRepository{}
 			path := disputePath{app: f.app, epoch: f.epoch, head: f.block}
 			tournament := &model.Tournament{Address: *f.epoch.TournamentAddress, Kind: model.TournamentKindNonLeaf}
 			local, other := common.HexToHash("0x11"), common.HexToHash("0x22")
@@ -240,7 +245,7 @@ func TestPendingDisputeNeedsPreparedBytes(t *testing.T) {
 				f.d.disputePass = &deliveryPass{disputeDeliveries: map[disputeWorkKey]disputePreparation{key: {data: data}}}
 			}
 			tree := &rootDisputeTree{}
-			ready, err := f.d.planDisputeMatches(path, batch, tree, disputeOpening{}, local, nil)
+			ready, err := f.d.planDisputeMatches(t.Context(), path, batch, tree, disputeOpening{}, local, nil)
 			require.NoError(t, err)
 			require.Len(t, ready, 1)
 			require.Equal(t, move, ready[0].Key.Move)
@@ -250,10 +255,10 @@ func TestPendingDisputeNeedsPreparedBytes(t *testing.T) {
 				f.d.disputePass = nil
 			}
 			for _, source := range []disputeTree{tree, nil} {
-				calls, err := f.d.planDisputeMatches(path, batch, source, disputeOpening{}, local, &ready[0].Key)
+				calls, err := f.d.planDisputeMatches(t.Context(), path, batch, source, disputeOpening{}, local, &ready[0].Key)
 				require.ErrorIs(t, err, txsender.ErrInconclusive)
 				require.Empty(t, calls)
-				calls, err = f.d.planDisputeMatches(path, batch, source, disputeOpening{}, local, nil)
+				calls, err = f.d.planDisputeMatches(t.Context(), path, batch, source, disputeOpening{}, local, nil)
 				require.NoError(t, err, "fresh work discovery can continue while the bytes are prepared")
 				require.Empty(t, calls)
 			}
@@ -263,14 +268,14 @@ func TestPendingDisputeNeedsPreparedBytes(t *testing.T) {
 				match.LeafSeal.DeadlineOne, match.LeafSeal.DeadlineTwo = 135, 130
 				own.Snapshot.ClockDeadline, peer.Snapshot.ClockDeadline = 135, 130
 				path.head.Number, match.Snapshot.AsOfBlock = 128, 128
-				calls, err := f.d.planDisputeMatches(path, batch, tree, disputeOpening{}, local, &ready[0].Key)
+				calls, err := f.d.planDisputeMatches(t.Context(), path, batch, tree, disputeOpening{}, local, &ready[0].Key)
 				require.ErrorIs(t, err, txsender.ErrInconclusive)
 				require.Empty(t, calls)
 
 				match.LeafSeal.DeadlineOne, match.LeafSeal.DeadlineTwo = 130, 135
 				own.Snapshot.ClockDeadline, peer.Snapshot.ClockDeadline = 130, 135
 				path.head.Number, match.Snapshot.AsOfBlock = 129, 129 // no block remains before the proof deadline
-				calls, err = f.d.planDisputeMatches(path, batch, tree, disputeOpening{}, local, &ready[0].Key)
+				calls, err = f.d.planDisputeMatches(t.Context(), path, batch, tree, disputeOpening{}, local, &ready[0].Key)
 				require.NoError(t, err)
 				require.Empty(t, calls)
 				records := prtIORRecords(t, &logs, "prt_dispute_budget_missed")
@@ -380,7 +385,8 @@ func requirePendingDisputeKeepsNonce(t *testing.T, f *deliveryFixture, held acti
 	require.Equal(t, deadline, f.d.diagnostics.pendingDeadline(held))
 
 	pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block,
-		candidates: competitors, disputeDeliveries: deliveries}
+		planningPolicy: f.d.observedFacts,
+		candidates:     competitors, disputeDeliveries: deliveries}
 	f.d.disputePass, f.d.defensesScannedAt = pass, f.block
 	defer func() {
 		f.d.disputePass = nil
@@ -391,11 +397,13 @@ func requirePendingDisputeKeepsNonce(t *testing.T, f *deliveryFixture, held acti
 	require.Nil(t, call)
 	require.Equal(t, txsender.ProtocolWait, eligibility)
 	require.ErrorIs(t, err, errDisputeDataUnavailable)
+	pass.pending = &txsender.Current[actionID]{Action: held}
 	eligibility, err = pass.Recheck(ctx, f.block, held)
 	require.Equal(t, txsender.ProtocolWait, eligibility)
 	require.ErrorIs(t, err, errDisputeDataUnavailable)
 
 	for _, candidate := range competitors {
+		pass.selected, pass.selectedPolicy = &candidate, f.d.observedFacts
 		pass.pending, pass.priorityChanged = nil, false
 		eligibility, err = pass.Recheck(ctx, f.block, candidate.Key)
 		require.NoError(t, err)
@@ -408,6 +416,7 @@ func requirePendingDisputeKeepsNonce(t *testing.T, f *deliveryFixture, held acti
 	}
 
 	before := len(f.backend.published)
+	pass.selected = nil
 	report, err := f.d.sender.PublishNext(ctx, pass)
 	require.ErrorIs(t, err, errDisputeDataUnavailable)
 	require.False(t, report.Attempted)

@@ -161,7 +161,7 @@ func TestPRTJoinFundingErrorOnceInPreparationWakePass(t *testing.T) {
 		// Each try passes the minimum funds check, estimates one time and fails the prepared join budget.
 		f.backend.balance = big.NewInt(joinMinimumFundsWei)
 		backend := useBalanceCappedEstimator(t, f, intrinsicGasFloor, false)
-		worker := &disputeWorker{logger: f.d.Logger, ready: make(map[disputeWorkKey]preparedDisputeWork), wake: make(chan struct{}, 1)}
+		worker := &disputeWorker{logger: f.d.Logger, wake: make(chan struct{}, 1)}
 		f.d.disputeWorker = worker
 		// Each pass scans disputes. The hook puts this root, with no match, in the root cache of the
 		// pass, so the scan does not read the root from the chain and finds no move to defend.
@@ -177,7 +177,7 @@ func TestPRTJoinFundingErrorOnceInPreparationWakePass(t *testing.T) {
 		// work for it cancels it; a canceled preparation also wakes the loop when it ends.
 		finish := make(chan struct{})
 		endPreparation := sync.OnceFunc(func() { close(finish) })
-		_, _, err := worker.offer(disputeWorkRequest{key: disputeWorkKey{application: f.app.ID, address: f.app.IApplicationAddress},
+		err := worker.offer(disputeWorkRequest{key: disputeWorkKey{application: f.app.ID, address: f.app.IApplicationAddress},
 			prepare: func(context.Context) (disputePreparation, error) {
 				<-finish
 				return disputePreparation{}, nil

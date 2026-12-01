@@ -389,7 +389,8 @@ func TestPRTDisputePendingPriorityAndInvalidation(t *testing.T) {
 
 			h.f.d.recentDisputeRoots = make(map[recentDisputeRootKey]recentTournament)
 			h.seedRootAtCurrentHead()
-			pass := &deliveryPass{delivery: h.f.d, planned: true, plannedAt: h.f.block, candidates: []plannedAction{*candidate}}
+			pass := &deliveryPass{delivery: h.f.d, planned: true, plannedAt: h.f.block,
+				candidates: []plannedAction{*candidate}, planningPolicy: h.f.d.observedFacts}
 			h.f.d.disputePass, h.f.d.defensesScannedAt = pass, h.f.block
 			defer func() {
 				h.f.d.disputePass = nil
@@ -532,7 +533,8 @@ func TestPRTDisputePendingPriorityAndInvalidation(t *testing.T) {
 			candidate, err := h.f.d.planAction(t.Context(), later, joinTournament, h.f.block, h.f.d.observedFacts)
 			require.NoError(t, err)
 			require.Greater(t, candidate.Deadline, h.deadline)
-			pass := &deliveryPass{delivery: h.f.d, planned: true, plannedAt: h.f.block, candidates: []plannedAction{*candidate}}
+			pass := &deliveryPass{delivery: h.f.d, planned: true, plannedAt: h.f.block,
+				candidates: []plannedAction{*candidate}, planningPolicy: h.f.d.observedFacts}
 			h.f.d.disputePass, h.f.d.defensesScannedAt = pass, h.f.block
 			defer func() {
 				h.f.d.disputePass = nil
@@ -626,7 +628,7 @@ func TestPRTStoredFirstAssemblyPrecedesLessUrgentRemount(t *testing.T) {
 		offer := func(f *storedRootMoveFixture, expiry uint64) {
 			f.path.head = worker.head
 			data, err := f.d.prepareDisputeMove(
-				f.path, f.tournament, f.match, f.match.CommitmentOne, advanceDisputeMatch, expiry, 0, f.tree,
+				t.Context(), f.path, f.tournament, f.match, f.match.CommitmentOne, advanceDisputeMatch, expiry, 0, f.tree,
 			)
 			require.NoError(t, err)
 			require.Empty(t, data, "a new pass needs a new read")

@@ -56,7 +56,7 @@ func TestDisputeStoreChildOperatorCommands(t *testing.T) {
 			publish := func() (*repository.PublishedChildSnapshot, []byte) {
 				t.Helper()
 				collection.ProofSession = progressSession()
-				require.NoError(t, r.StoreChildCollection(ctx, key, collection))
+				require.NoError(t, storeTestChildCollection(ctx, r, key, collection))
 				index := uint64(12)
 				opening, err := r.GetChildOpening(ctx, key)
 				require.NoError(t, err)

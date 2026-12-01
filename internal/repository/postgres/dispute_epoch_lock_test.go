@@ -126,7 +126,7 @@ func TestChildCollectionEpochLock(t *testing.T) {
 		writer, writerPID := childCloseParticipant(ctx, t, r, nil)
 		collection := newChildCollection(repotest.UniqueHash(), repotest.UniqueHash())
 		closed, settled := make(chan error, 1), make(chan error, 1)
-		go func() { closed <- closer.StoreChildCollection(ctx, key, collection) }()
+		go func() { closed <- storeTestChildCollection(ctx, closer, key, collection) }()
 		gate.wait(ctx, t)
 		_, err := r.db.Exec(ctx, "SELECT 1 FROM application WHERE id=$1 FOR UPDATE NOWAIT", key.ApplicationID)
 		require.NoError(t, err, "an independent session can lock application while the closer holds epoch")
@@ -146,7 +146,7 @@ func TestChildCollectionEpochLock(t *testing.T) {
 		deleted, err := r.SweepChildPeriodChunks(ctx)
 		require.NoError(t, err)
 		require.Equal(t, map[int64]int64{key.ApplicationID: int64(len(collection.Chunks)) + 1}, deleted)
-		require.ErrorIs(t, r.StoreChildCollection(ctx, key, collection), repository.ErrChildEpochTerminal)
+		require.ErrorIs(t, storeTestChildCollection(ctx, r, key, collection), repository.ErrChildEpochTerminal)
 		require.Zero(t, childChunkCount(ctx, t, r, key))
 		opening, err := r.GetChildOpening(ctx, key)
 		require.NoError(t, err)
@@ -158,7 +158,7 @@ func TestChildCollectionEpochLock(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		collection := newChildCollection(repotest.UniqueHash(), repotest.UniqueHash())
-		require.NoError(t, r.StoreChildCollection(ctx, key, collection))
+		require.NoError(t, storeTestChildCollection(ctx, r, key, collection))
 		fresh := key
 		cycle, err := model.Uint256FromBig(big.NewInt(1))
 		require.NoError(t, err)
@@ -176,7 +176,7 @@ func TestChildCollectionEpochLock(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, deleted, "the sweep still sees the committed live status")
 		require.Equal(t, len(collection.Chunks), childChunkCount(ctx, t, r, key))
-		go func() { closed <- closer.StoreChildCollection(ctx, fresh, collection) }()
+		go func() { closed <- storeTestChildCollection(ctx, closer, fresh, collection) }()
 		requireChildBackendBlocked(ctx, t, r, closerPID, writerPID, "FOR SHARE")
 
 		close(gate.resume)
@@ -186,7 +186,7 @@ func TestChildCollectionEpochLock(t *testing.T) {
 		deleted, err = r.SweepChildPeriodChunks(ctx)
 		require.NoError(t, err)
 		require.Equal(t, map[int64]int64{key.ApplicationID: int64(len(collection.Chunks)) + 1}, deleted)
-		require.ErrorIs(t, r.StoreChildCollection(ctx, key, collection), repository.ErrChildEpochTerminal)
+		require.ErrorIs(t, storeTestChildCollection(ctx, r, key, collection), repository.ErrChildEpochTerminal)
 		require.Zero(t, childChunkCount(ctx, t, r, key))
 		require.Zero(t, childChunkCount(ctx, t, r, fresh))
 		unpublished, err := r.GetChildOpening(ctx, fresh)
@@ -205,22 +205,22 @@ func TestChildCollectionConcurrentClose(t *testing.T) {
 	want := newChildCollection(repotest.UniqueHash(), repotest.UniqueHash())
 	other := newChildCollection(want.Opening.InitialHash, want.Opening.FinalStateHash)
 	written, conflicting := make(chan error, 1), make(chan error, 1)
-	go func() { written <- first.StoreChildCollection(ctx, key, want) }()
+	go func() { written <- storeTestChildCollection(ctx, first, key, want) }()
 	gate.wait(ctx, t)
 	opening, err := r.GetChildOpening(ctx, key)
 	require.NoError(t, err)
 	require.Nil(t, opening, "the staged header is invisible before commit")
 	require.Zero(t, childChunkCount(ctx, t, r, key))
-	go func() { conflicting <- second.StoreChildCollection(ctx, key, other) }()
+	go func() { conflicting <- storeTestChildCollection(ctx, second, key, other) }()
 	// The epoch SHARE locks coexist. The attempt insert resolves ownership before writing an opening.
 	requireChildBackendBlocked(ctx, t, r, secondPID, firstPID, "INSERT INTO prt_child_attempt")
 
 	close(gate.resume)
 	require.NoError(t, childWriteResult(ctx, t, written))
 	require.ErrorIs(t, childWriteResult(ctx, t, conflicting), repository.ErrChildOpeningConflict)
-	stored, err := r.GetChildCollection(ctx, key)
+	stored, err := r.GetPublishedChild(ctx, key, repository.PublishedChildQuery{})
 	require.NoError(t, err)
-	requireLegacyChildCollection(t, want, stored)
+	requireStoredChildCollection(t, want, stored)
 	requireChildProgressRows(t, r, key, 1, 2, 1, 0, 1)
 }
 
@@ -235,7 +235,7 @@ func TestChildCollectionLockTimeoutAndRetry(t *testing.T) {
 		key.ApplicationID, unsignedText(key.EpochIndex))
 	require.NoError(t, err)
 	collection := newChildCollection(repotest.UniqueHash(), repotest.UniqueHash())
-	err = r.StoreChildCollection(ctx, key, collection)
+	err = storeTestChildCollection(ctx, r, key, collection)
 	require.ErrorIs(t, err, repository.ErrLockTimeout)
 	requireDisputeSchemaError(t, err, "55P03", "")
 	opening, err := r.GetChildOpening(ctx, key)
@@ -244,10 +244,10 @@ func TestChildCollectionLockTimeoutAndRetry(t *testing.T) {
 	require.Zero(t, childChunkCount(ctx, t, r, key))
 
 	require.NoError(t, blocker.Rollback(ctx))
-	require.NoError(t, r.StoreChildCollection(ctx, key, collection))
-	stored, err := r.GetChildCollection(ctx, key)
+	require.NoError(t, storeTestChildCollection(ctx, r, key, collection))
+	stored, err := r.GetPublishedChild(ctx, key, repository.PublishedChildQuery{})
 	require.NoError(t, err)
-	requireLegacyChildCollection(t, collection, stored)
+	requireStoredChildCollection(t, collection, stored)
 }
 
 func TestChildCollectionEpochLockSerializesStageLocator(t *testing.T) {
@@ -262,7 +262,7 @@ func TestChildCollectionEpochLockSerializesStageLocator(t *testing.T) {
 	stage := repository.PRTEpochStage{Index: epoch.Index, Machine: *epoch.MachineHash, Outputs: *epoch.TxBufferDataBlock,
 		Event: repository.EpochEvent{Block: 19, TransactionHash: repotest.UniqueHash()}}
 	closed, staged := make(chan error, 1), make(chan error, 1)
-	go func() { closed <- closer.StoreChildCollection(ctx, key, collection) }()
+	go func() { closed <- storeTestChildCollection(ctx, closer, key, collection) }()
 	gate.wait(ctx, t)
 	require.Nil(t, requireProgressEpoch(t, r, key.EpochIndex).StagedAtBlock)
 	go func() { staged <- writer.StorePRTEpochStage(ctx, key.ApplicationID, stage) }()

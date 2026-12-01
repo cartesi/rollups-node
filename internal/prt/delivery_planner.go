@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -175,6 +176,7 @@ type deliveryPass struct {
 	timedJoinUnresolved bool
 	joinInventoryHead   txsender.BlockRef
 	disputeDeliveries   map[disputeWorkKey]disputePreparation
+	childMetadataChecks map[repository.ChildOpeningKey]error
 }
 
 // The worker hands a result to this pass once. Every decision in the pass
@@ -864,6 +866,10 @@ func (s *delivery) scanDisputeCandidates(
 	defer func() {
 		s.defensesScannedAt, s.freshDefenses = head, slices.Clone(calls)
 		s.defenseInventoryErr = inventoryErr
+		if inventoryErr != nil && ctx.Err() == nil {
+			s.reportUnconfirmedChildProgress(0, inventoryErr)
+		}
+		s.childInventory = nil
 	}()
 	filter := repository.ApplicationFilter{
 		ConsensusType: new(model.Consensus_PRT), Enabled: new(true), HasDisputeCommitment: true,
@@ -872,8 +878,7 @@ func (s *delivery) scanDisputeCandidates(
 	var errs []error
 	checked := make(map[int64]struct{})
 	complete := make(map[int64]bool)
-	s.childInventory = make(map[repository.ChildOpeningKey]bool)
-	defer func() { s.childInventory = nil }()
+	s.childInventory = make(map[repository.ChildOpeningKey]map[repository.ChildFacts]bool)
 	scan := func(app *model.Application) {
 		if _, seen := checked[app.ID]; seen {
 			return
@@ -904,6 +909,9 @@ func (s *delivery) scanDisputeCandidates(
 		if err != nil && err != errProtocolWait && err != errDisputeInactive {
 			scope := actionID{ApplicationID: app.ID, Application: app.IApplicationAddress, Kind: defendDispute}
 			s.reportDisputeEvidence(scope, head, err)
+			if ctx.Err() == nil {
+				s.reportUnconfirmedChildProgress(app.ID, err)
+			}
 			errs = append(errs, fmt.Errorf("planning PRT dispute for %s: %w", app.IApplicationAddress, err))
 		} else if err == nil || err == errDisputeInactive {
 			for key, clock := range s.disputeClocks {
@@ -978,12 +986,30 @@ func (s *delivery) scanDisputeCandidates(
 	}
 	// Drop a collection that no child used after a complete scan of its application,
 	// or when the complete inventory no longer lists the application. A failed read can hide a child that still needs it.
-	for key := range s.childCollections {
-		_, sawApplication := checked[key.ApplicationID]
-		if !s.childInventory[key] && (complete[key.ApplicationID] || inventoryErr == nil && !sawApplication) {
+	settled := func(applicationID int64) bool {
+		_, sawApplication := checked[applicationID]
+		return complete[applicationID] || inventoryErr == nil && !sawApplication
+	}
+	for key, state := range s.childCollections {
+		if !settled(key.ApplicationID) {
+			continue
+		}
+		facts := s.childInventory[key]
+		if len(facts) == 0 {
 			delete(s.childCollections, key)
+			continue
+		}
+		for pair := range state.prepared {
+			if !facts[pair] {
+				delete(state.prepared, pair)
+			}
 		}
 	}
+	unused := func(key repository.ChildOpeningKey) bool {
+		return len(s.childInventory[key]) == 0 && settled(key.ApplicationID)
+	}
+	maps.DeleteFunc(s.childMetadataHolds, func(key repository.ChildOpeningKey, _ childMetadataHold) bool { return unused(key) })
+	maps.DeleteFunc(s.childArtifactWrites, func(key repository.ChildOpeningKey, _ *childArtifactWrite) bool { return unused(key) })
 	if inventoryErr == nil {
 		s.pruneUnlistedLeafWitnesses(ctx, checked)
 	}

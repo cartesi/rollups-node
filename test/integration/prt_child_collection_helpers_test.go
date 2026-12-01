@@ -46,15 +46,24 @@ const (
 
 var terminateCollectionNodeAtSuiteEnd bool
 
+const (
+	childProxyStarted = "proxy_started"
+	childBundleName   = "machine.collect_mcycle_bundle"
+	childWitnessName  = "machine.log_send_cmio_response"
+)
+
 type collectionTraceEvent struct {
-	Kind    string `json:"kind"`
-	PID     int    `json:"pid"`
-	Server  int    `json:"server"`
-	Method  string `json:"method"`
-	Height  *int   `json:"height"`
-	Target  uint64 `json:"target"`
-	Altered bool   `json:"altered"`
-	Nanos   int64  `json:"nanos"`
+	Kind       string  `json:"kind"`
+	PID        int     `json:"pid"`
+	Parent     int     `json:"parent"`
+	Server     int     `json:"server"`
+	Method     string  `json:"method"`
+	Height     *int    `json:"height"`
+	Target     uint64  `json:"target"`
+	StartCycle *uint64 `json:"start_cycle"`
+	Sequence   uint64  `json:"sequence"`
+	Altered    bool    `json:"altered"`
+	Nanos      int64   `json:"nanos"`
 }
 
 type collectionProxy struct {
@@ -74,9 +83,22 @@ func buildCollectionProxy(t *testing.T) collectionProxy {
 	return collectionProxy{path: executable, trace: filepath.Join(dir, "emulator.jsonl")}
 }
 
-func (p collectionProxy) configure(t *testing.T, alterInterior, alterEnd bool) {
+type collectionProxyOptions struct {
+	AlterInterior bool    `json:"alter_interior"`
+	AlterEnd      bool    `json:"alter_end"`
+	HoldAfter     *uint64 `json:"hold_after"`
+	AlterSpliceAt *uint64 `json:"alter_splice_at"`
+}
+
+func (p collectionProxy) configure(t *testing.T, options collectionProxyOptions) {
 	t.Helper()
-	p.write(t, map[string]any{"alter_interior": alterInterior, "alter_end": alterEnd})
+	p.write(t, map[string]any{
+		"alter_interior":  options.AlterInterior,
+		"alter_end":       options.AlterEnd,
+		"hold_after":      options.HoldAfter,
+		"alter_splice_at": options.AlterSpliceAt,
+		"trace_starts":    true,
+	})
 }
 
 // configureBundleHold makes the proxy hold each reply of the root sample
@@ -106,7 +128,7 @@ func (p collectionProxy) write(t *testing.T, settings map[string]any) {
 // startNodeWithProxy restarts the managed node with the proxy as its machine
 // server. When the test ends, it stops that node, requires that every emulator
 // process of the proxy exited, and starts the plain node again.
-func startNodeWithProxy(t *testing.T, proxy collectionProxy) {
+func startNodeWithProxy(t *testing.T, proxy collectionProxy, extraEnv ...string) {
 	t.Helper()
 	terminateCollectionNodeAtSuiteEnd = true
 	t.Cleanup(func() {
@@ -117,7 +139,7 @@ func startNodeWithProxy(t *testing.T, proxy collectionProxy) {
 		startSharedNode(t)
 	})
 	stopCollectionNode(t)
-	startSharedNodeWithEnv(t, "CARTESI_JSONRPC_MACHINE="+proxy.path)
+	startSharedNodeWithEnv(t, append(extraEnv, "CARTESI_JSONRPC_MACHINE="+proxy.path)...)
 }
 
 func (p collectionProxy) events(t *testing.T) []collectionTraceEvent {
@@ -149,7 +171,7 @@ func (p collectionProxy) requireProcessesExited(t *testing.T) {
 	pids := map[int]bool{}
 	for _, e := range p.events(t) {
 		switch e.Kind {
-		case "proxy_started", "upstream_started":
+		case childProxyStarted, "upstream_started":
 			pids[e.PID], pids[e.Server] = true, true
 		case "exec_direct":
 			pids[e.PID] = true
@@ -187,38 +209,104 @@ func (c collectionTournament) closes() uint64 {
 }
 
 type collectionFixture struct {
-	t        *testing.T
-	r        *require.Assertions
-	ctx      context.Context
-	client   *ethclient.Client
-	dsn      string
-	proxy    collectionProxy
-	logs     LogChecker
-	name     string
-	app      *model.Application
-	signer   common.Address
-	actors   [2]*bind.TransactOpts
-	badState common.Hash
-	begin    common.Hash
-	final    common.Hash
-	root     collectionTournament
-	child    collectionTournament
-	local    common.Hash
-	join     *types.Transaction
-	initial  []collectionTraceEvent
+	activeChild bool
+	t           *testing.T
+	r           *require.Assertions
+	ctx         context.Context
+	client      *ethclient.Client
+	dsn         string
+	proxy       collectionProxy
+	logs        *LogChecker
+	name        string
+	app         *model.Application
+	signer      common.Address
+	actors      [2]*bind.TransactOpts
+	badState    common.Hash
+	begin       common.Hash
+	final       common.Hash
+	root        collectionTournament
+	child       collectionTournament
+	local       common.Hash
+	join        *types.Transaction
+	initial     []collectionTraceEvent
 }
 
 func newCollectionFixture(t *testing.T, deadline time.Duration, finalFault bool) *collectionFixture {
 	t.Helper()
+	return newCollectionFixtureWithProxy(t, deadline, collectionProxyOptions{AlterEnd: finalFault})
+}
+
+func newCollectionFixtureWithProxy(t *testing.T, deadline time.Duration, proxyOptions collectionProxyOptions) *collectionFixture {
+	t.Helper()
+	path := envOrDefault("CARTESI_TEST_REPORT_ECHO_DAPP_PATH", "applications/report-echo-dapp")
+	return newCollectionFixtureWithTemplate(t, deadline, proxyOptions, path, false)
+}
+
+func newCollectionFixtureWithTemplate(
+	t *testing.T, deadline time.Duration, proxyOptions collectionProxyOptions, path string, fullyActive bool, extraEnv ...string,
+) *collectionFixture {
+	t.Helper()
+	f, root := prepareCollectionRoot(t, deadline, proxyOptions, path, fullyActive, extraEnv...)
+	return f.openCollectionChild(root, fullyActive)
+}
+
+func (f *collectionFixture) openCollectionChild(root common.Hash, fullyActive bool) *collectionFixture {
+	f.t.Helper()
+	foreignRoot, _ := f.joinEqual(f.root, f.actors[0], f.badState, f.badState)
+	pair := itournament.MatchId{CommitmentOne: root, CommitmentTwo: foreignRoot}
+	frontier := f.advanceEqualToSeal(f.root, pair, f.badState)
+	f.r.Zero(frontier.SegmentStartPosition.Sign())
+	f.r.Equal(model.CommitmentSideTwo, frontier.Responder)
+	receipt := f.receipt(f.root.contract.SealInnerMatchAndCreateInnerTournament(
+		f.actors[0], pair, f.badState, f.badState, f.begin, nil))
+	for _, entry := range receipt.Logs {
+		event, err := f.root.contract.ParseNewInnerTournament(*entry)
+		if err == nil && entry.Address == f.root.address {
+			f.r.Equal(crypto.Keccak256Hash(pair.CommitmentOne[:], pair.CommitmentTwo[:]), common.Hash(event.MatchIdHash))
+			if fullyActive {
+				// A dense Linux input is still running at the end of this child.
+				f.r.NotEqual(f.final, common.Hash(event.ContestedFinalStateOne), "the first child must end before the input")
+				f.final = common.Hash(event.ContestedFinalStateOne)
+				f.activeChild = true
+			} else {
+				f.r.Equal(f.final, common.Hash(event.ContestedFinalStateOne))
+			}
+			f.r.Equal(f.badState, common.Hash(event.ContestedFinalStateTwo))
+			f.child = f.tournament(event.ChildTournament)
+			f.r.Zero(f.child.descriptor.BaseCycle.Sign())
+			f.r.Equal(f.begin, common.Hash(f.child.descriptor.InitialHash))
+			f.r.Equal(model.Log2RootTournamentStride, f.child.descriptor.Height)
+			f.r.Zero(f.child.descriptor.Log2Stride)
+			return f
+		}
+	}
+	f.t.Fatal("parent seal receipt did not contain the child creation")
+	return nil
+}
+
+func prepareCollectionRoot(
+	t *testing.T, deadline time.Duration, proxyOptions collectionProxyOptions, path string, fullyActive bool, extraEnv ...string,
+) (*collectionFixture, common.Hash) {
+	t.Helper()
+	f := startCollectionFixture(t, proxyOptions, fullyActive, extraEnv...)
+	index := f.addCollectionApplication(path, deadline)
+	return f, f.finishCollectionDeployment(index, deadline)
+}
+
+func startCollectionFixture(
+	t *testing.T, proxyOptions collectionProxyOptions, fullyActive bool, extraEnv ...string,
+) *collectionFixture {
+	t.Helper()
 	if !isNodeSelfManaged() {
 		t.Skip("child collection needs a test-managed node")
 	}
-	path := envOrDefault("CARTESI_TEST_REPORT_ECHO_DAPP_PATH", "applications/report-echo-dapp")
-	_, err := os.Stat(path)
-	require.NoError(t, err, "build the report-only echo machine")
-	ctx, cancel := context.WithTimeout(t.Context(), 19*time.Minute)
+	testLimit := 19 * time.Minute
+	if fullyActive {
+		testLimit = 180 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), testLimit)
 	t.Cleanup(cancel)
-	f := &collectionFixture{t: t, r: require.New(t), ctx: ctx, name: uniqueAppName("prt-child-collection")}
+	f := &collectionFixture{t: t, r: require.New(t), ctx: ctx, logs: new(LogChecker)}
 	for _, setting := range []string{config.PRT_AUTH_KIND, config.PRT_AUTH_MNEMONIC_ACCOUNT_INDEX} {
 		if _, defined := os.LookupEnv(setting); defined {
 			continue
@@ -228,8 +316,8 @@ func newCollectionFixture(t *testing.T, deadline time.Duration, finalFault bool)
 		t.Setenv(setting, value)
 	}
 	f.proxy = buildCollectionProxy(t)
-	f.proxy.configure(t, false, finalFault)
-	startNodeWithProxy(t, f.proxy)
+	f.proxy.configure(t, proxyOptions)
+	startNodeWithProxy(t, f.proxy, extraEnv...)
 	f.logs.StartLogCapture()
 	f.logs.SetExpectedLogs(t, anvilBlockOutOfRangeAllowlist)
 	t.Cleanup(func() { f.logs.CheckLogs(t) })
@@ -250,7 +338,21 @@ func newCollectionFixture(t *testing.T, deadline time.Duration, finalFault bool)
 		f.r.NoError(anvilSetBalance(ctx, actor.From.Hex(), "0x3635c9adc5dea00000"))
 		f.actors[i] = actor
 	}
+	return f
+}
 
+func (f *collectionFixture) addCollectionApplication(path string, deadline time.Duration) uint64 {
+	f.t.Helper()
+	f.deployCollectionApplication(path, deadline)
+	return f.sendCollectionInput()
+}
+
+func (f *collectionFixture) deployCollectionApplication(path string, deadline time.Duration) {
+	f.t.Helper()
+	t, ctx := f.t, f.ctx
+	f.name = uniqueAppName("prt-child-collection")
+	_, err := os.Stat(path)
+	f.r.NoError(err, "build the collection fixture machine")
 	deployment := []string{prtFlag, claimStagingPeriodFlag, "5", terminalFixtureSaltFlag, uniqueSalt()}
 	if deadline > 0 {
 		params := model.ExecutionParameters{
@@ -270,7 +372,6 @@ func newCollectionFixture(t *testing.T, deadline time.Duration, finalFault bool)
 		f.r.NoError(os.WriteFile(paramPath, raw, 0600))
 		deployment = append(deployment, "--execution-parameters-file", paramPath)
 	}
-	fixtureStart := time.Now()
 	_, err = deployApplication(ctx, f.name, path, deployment...)
 	f.r.NoError(err)
 	t.Cleanup(func() {
@@ -278,9 +379,50 @@ func newCollectionFixture(t *testing.T, deadline time.Duration, finalFault bool)
 		defer cancel()
 		f.r.NoError(disableApplication(ctx, f.name))
 	})
-	index, _, err := sendInput(ctx, f.name, collectionReportInput)
+}
+
+func (f *collectionFixture) sendCollectionInput() uint64 {
+	f.t.Helper()
+	index, _, err := sendInput(f.ctx, f.name, collectionReportInput)
 	f.r.NoError(err)
 	f.r.Zero(index)
+	return index
+}
+
+func (f *collectionFixture) finishCollectionDeployment(index uint64, deadline time.Duration) common.Hash {
+	f.t.Helper()
+	f.waitForCollectionInput(index, deadline)
+	t, ctx := f.t, f.ctx
+	root := waitForTournamentAndCommitment(ctx, t, f.r, f.name, collectionEpoch)
+	repo, err := factory.NewRepositoryFromConnectionString(ctx, f.dsn)
+	f.r.NoError(err)
+	defer repo.Close()
+	epoch, err := repo.GetEpoch(ctx, f.name, collectionEpoch)
+	f.r.NoError(err)
+	f.r.NotNil(epoch.Commitment)
+	f.r.NotNil(epoch.MachineHash)
+	f.final = *epoch.MachineHash
+	f.r.NotEqual(f.badState, f.final)
+	f.root = f.tournament(root.Address)
+	f.r.Equal(f.begin, common.Hash(f.root.descriptor.InitialHash))
+	f.requireStanding(f.root, *epoch.Commitment, f.final)
+
+	reports, err := readReports(ctx, f.name)
+	f.r.NoError(err)
+	var actual [][]byte
+	for _, report := range reports.Data {
+		if report.EpochIndex == collectionEpoch {
+			actual = append(actual, report.RawData)
+		}
+	}
+	f.r.Equal([][]byte{[]byte(collectionReportInput)}, actual)
+	return *epoch.Commitment
+}
+
+func (f *collectionFixture) waitForCollectionInput(index uint64, deadline time.Duration) {
+	f.t.Helper()
+	t, ctx := f.t, f.ctx
+	fixtureStart := time.Now()
 
 	// Accelerate only the empty deployment epoch. The contested epoch and
 	// all child tournament clocks run with interval mining.
@@ -305,50 +447,6 @@ func newCollectionFixture(t *testing.T, deadline time.Duration, finalFault bool)
 	f.r.NotNil(empty.MachineHash)
 	f.begin = *empty.MachineHash
 	f.badState = f.begin
-	root := waitForTournamentAndCommitment(ctx, t, f.r, f.name, collectionEpoch)
-	epoch, err := repo.GetEpoch(ctx, f.name, collectionEpoch)
-	f.r.NoError(err)
-	f.r.NotNil(epoch.Commitment)
-	f.r.NotNil(epoch.MachineHash)
-	f.final = *epoch.MachineHash
-	f.r.NotEqual(f.badState, f.final)
-	f.root = f.tournament(root.Address)
-	f.r.Equal(f.begin, common.Hash(f.root.descriptor.InitialHash))
-	f.requireStanding(f.root, *epoch.Commitment, f.final)
-
-	reports, err := readReports(ctx, f.name)
-	f.r.NoError(err)
-	var actual [][]byte
-	for _, report := range reports.Data {
-		if report.EpochIndex == collectionEpoch {
-			actual = append(actual, report.RawData)
-		}
-	}
-	f.r.Equal([][]byte{[]byte(collectionReportInput)}, actual)
-
-	foreignRoot, _ := f.joinEqual(f.root, f.actors[0], f.badState, f.badState)
-	pair := itournament.MatchId{CommitmentOne: *epoch.Commitment, CommitmentTwo: foreignRoot}
-	frontier := f.advanceEqualToSeal(f.root, pair, f.badState)
-	f.r.Zero(frontier.SegmentStartPosition.Sign())
-	f.r.Equal(model.CommitmentSideTwo, frontier.Responder)
-	receipt := f.receipt(f.root.contract.SealInnerMatchAndCreateInnerTournament(
-		f.actors[0], pair, f.badState, f.badState, f.begin, nil))
-	for _, entry := range receipt.Logs {
-		event, err := f.root.contract.ParseNewInnerTournament(*entry)
-		if err == nil && entry.Address == f.root.address {
-			f.r.Equal(crypto.Keccak256Hash(pair.CommitmentOne[:], pair.CommitmentTwo[:]), common.Hash(event.MatchIdHash))
-			f.r.Equal(f.final, common.Hash(event.ContestedFinalStateOne))
-			f.r.Equal(f.badState, common.Hash(event.ContestedFinalStateTwo))
-			f.child = f.tournament(event.ChildTournament)
-			f.r.Zero(f.child.descriptor.BaseCycle.Sign())
-			f.r.Equal(f.begin, common.Hash(f.child.descriptor.InitialHash))
-			f.r.Equal(model.Log2RootTournamentStride, f.child.descriptor.Height)
-			f.r.Zero(f.child.descriptor.Log2Stride)
-			return f
-		}
-	}
-	t.Fatal("parent seal receipt did not contain the child creation")
-	return nil
 }
 
 func (f *collectionFixture) tournament(address common.Address) collectionTournament {
@@ -449,9 +547,16 @@ func (f *collectionFixture) advanceEqualToSeal(
 	tournament collectionTournament, id itournament.MatchId, seed common.Hash,
 ) *prt.ReadyToSealMatch {
 	f.t.Helper()
+	return f.advanceEqualToSealWithin(tournament, id, seed, 3*time.Minute)
+}
+
+func (f *collectionFixture) advanceEqualToSealWithin(
+	tournament collectionTournament, id itournament.MatchId, seed common.Hash, timeout time.Duration,
+) *prt.ReadyToSealMatch {
+	f.t.Helper()
 	var ready *prt.ReadyToSealMatch
 	var lastMove uint64
-	f.poll("bisection reaches its final pair", 3*time.Minute, func() (bool, error) {
+	f.poll("bisection reaches its final pair", timeout, func() (bool, error) {
 		if f.head() <= lastMove {
 			return false, nil
 		}
@@ -486,6 +591,11 @@ func (f *collectionFixture) addError(condition string, address common.Address, f
 
 func (f *collectionFixture) scanLog(from int64, conditions ...string) []string {
 	f.t.Helper()
+	return f.scanTournamentLog(from, f.child.address, conditions...)
+}
+
+func (f *collectionFixture) scanTournamentLog(from int64, tournament common.Address, conditions ...string) []string {
+	f.t.Helper()
 	path := os.Getenv("CARTESI_TEST_NODE_LOG_FILE")
 	//nolint:gosec // This is the managed node log set by TestMain.
 	raw, err := os.ReadFile(path)
@@ -494,7 +604,7 @@ func (f *collectionFixture) scanLog(from int64, conditions ...string) []string {
 	var matches []string
 	for _, line := range strings.Split(string(raw[from:]), "\n") {
 		line = stripANSI(line)
-		if !strings.Contains(strings.ToLower(line), strings.ToLower(f.child.address.Hex())) {
+		if !strings.Contains(strings.ToLower(line), strings.ToLower(tournament.Hex())) {
 			continue
 		}
 		all := true
@@ -567,10 +677,13 @@ func (f *collectionFixture) waitNodeTx(
 	return tx, receipt
 }
 
-func (f *collectionFixture) joinLocal() {
+func (f *collectionFixture) waitLocalChildJoin() uint64 {
 	f.t.Helper()
-	started := time.Now()
-	tx, receipt := f.waitNodeTx(f.child, "joinTournament", nil, f.child.descriptor.StartInstant, 8*time.Minute)
+	budget := 8 * time.Minute
+	if f.activeChild {
+		budget = 150 * time.Minute
+	}
+	tx, receipt := f.waitNodeTx(f.child, "joinTournament", nil, f.child.descriptor.StartInstant, budget)
 	f.r.Less(receipt.BlockNumber.Uint64(), f.child.closes())
 	var seen bool
 	for _, entry := range receipt.Logs {
@@ -586,6 +699,13 @@ func (f *collectionFixture) joinLocal() {
 	f.join = tx
 	f.requireStanding(f.child, f.local, f.final)
 	f.requireStoredOpening()
+	return receipt.BlockNumber.Uint64()
+}
+
+func (f *collectionFixture) joinLocal() {
+	f.t.Helper()
+	started := time.Now()
+	block := f.waitLocalChildJoin()
 	trace := f.proxy.events(f.t)
 	f.initial = collectionCalls(trace, "finished")
 	f.r.Greater(len(f.initial), 1, "report echo must span more than one aggregate call")
@@ -597,7 +717,7 @@ func (f *collectionFixture) joinLocal() {
 		f.r.False(e.Altered)
 	}
 	f.t.Logf("child joined in %s with %d aggregate RPCs and %d blocks left",
-		time.Since(started), len(f.initial), f.child.closes()-receipt.BlockNumber.Uint64())
+		time.Since(started), len(f.initial), f.child.closes()-block)
 }
 
 func (f *collectionFixture) countStored() (headers, chunks int) {
@@ -631,7 +751,7 @@ func (f *collectionFixture) requireStoredOpening() {
 		f.app.ID, collectionEpoch, f.child.descriptor.BaseCycle.String()).Scan(&root, &initial, &final, &bytesStored)
 	f.r.NoError(err)
 	f.r.Equal(f.local[:], root)
-	f.r.Equal(f.begin[:], initial)
+	f.r.Equal(f.child.descriptor.InitialHash[:], initial)
 	f.r.Equal(f.final[:], final)
 	periods := 1 << (f.child.descriptor.Height - model.Log2MaxUarchCyclesPerMCycle)
 	f.r.Equal(periods*common.HashLength, bytesStored, "all period roots must be durable when the join is observed")

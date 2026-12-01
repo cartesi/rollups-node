@@ -51,7 +51,9 @@ func TestLeafWitnessSurvivesWithoutLookup(t *testing.T) {
 			worker.observeHead(path.head)
 			worker.beginPass()
 			stale.Snapshot.AsOfBlock = path.head.Number - 1
-			call, err := f.d.disputeMatchCall(path, tournament, &stale, nil, disputeOpening{}, local, one, two, waitForDisputeMove)
+			call, err := f.d.disputeMatchCall(
+				t.Context(), path, tournament, &stale, nil, disputeOpening{}, local, one, two, waitForDisputeMove,
+			)
 			require.ErrorContains(t, err, "differs from action block")
 			require.Nil(t, call)
 			require.Nil(t, worker.best)
@@ -59,7 +61,7 @@ func TestLeafWitnessSurvivesWithoutLookup(t *testing.T) {
 		require.Less(t, path.head.Number+1, one.ClockDeadline)
 		require.Len(t, worker.witnesses, 17)
 		match.Snapshot.AsOfBlock = path.head.Number
-		call, err := f.d.disputeMatchCall(path, tournament, match, nil, disputeOpening{}, local, one, two, waitForDisputeMove)
+		call, err := f.d.disputeMatchCall(t.Context(), path, tournament, match, nil, disputeOpening{}, local, one, two, waitForDisputeMove)
 		require.NoError(t, err)
 		require.NotNil(t, call)
 		require.Equal(t, proveDisputeLeaf, call.Key.Move)
@@ -100,12 +102,14 @@ func TestSealedLeafWithoutLocalRootLeavesWitnessScanIncomplete(t *testing.T) {
 	f.d.disputeWorker.witnesses = map[disputeWorkKey]leafWitness{key: {data: []byte{1}, expiresAt: 130}}
 	path.witnessScan = new(leafWitnessScan)
 
-	call, err := f.d.disputeMatchCall(path, tournament, match, nil, disputeOpening{}, common.Hash{}, one, two, waitForDisputeMove)
+	call, err := f.d.disputeMatchCall(
+		t.Context(), path, tournament, match, nil, disputeOpening{}, common.Hash{}, one, two, waitForDisputeMove,
+	)
 	require.NoError(t, err)
 	require.Nil(t, call)
 	require.True(t, path.witnessScan.incomplete)
 	require.Empty(t, path.witnessScan.seen)
-	call, err = f.d.disputeMatchCall(path, tournament, match, nil, disputeOpening{}, local, one, two, waitForDisputeMove)
+	call, err = f.d.disputeMatchCall(t.Context(), path, tournament, match, nil, disputeOpening{}, local, one, two, waitForDisputeMove)
 	require.NoError(t, err)
 	require.NotNil(t, call)
 	require.Contains(t, path.witnessScan.seen, key)
@@ -231,7 +235,9 @@ func TestLeafWitnessScanPreservesOnErrorAndDiscardsOnSealChange(t *testing.T) {
 				tc.mutate(&path, match)
 				scan := new(leafWitnessScan)
 				path.witnessScan = scan
-				call, err := f.d.disputeMatchCall(path, tournament, match, nil, disputeOpening{}, local, one, two, waitForDisputeMove)
+				call, err := f.d.disputeMatchCall(
+					t.Context(), path, tournament, match, nil, disputeOpening{}, local, one, two, waitForDisputeMove,
+				)
 				require.NoError(t, err)
 				require.Nil(t, call, "witness from different sealed fields must not be used")
 				require.NotNil(t, worker.best, "the new sealed fields must offer a fresh proof")
