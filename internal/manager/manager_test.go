@@ -1651,6 +1651,10 @@ func (m *DummyMachineInstanceMock) ProcessedInputs() uint64 {
 	return m.processedInputs
 }
 
+func (m *DummyMachineInstanceMock) LoadedInputs() uint64 {
+	return 0
+}
+
 func (m *DummyMachineInstanceMock) StateProof(_ context.Context) (*model.StateProof, error) {
 	return nil, nil
 }

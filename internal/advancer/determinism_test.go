@@ -618,6 +618,7 @@ func newDeterminismHarness(
 		machineManager: provider,
 		repository:     repo,
 		snapshots:      &snapshotTestWriter{},
+		inputWindows:   newInputWindows(prtInputWindowLimit),
 	}
 	return &determinismHarness{
 		app: app, instance: instance, service: service, factory: factory, provider: provider,

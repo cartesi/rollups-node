@@ -268,6 +268,7 @@ func (s *MachineInstanceSuite) TestApplicationAndProcessedInputs() {
 	require.NoError(err)
 	require.Same(app, inst.Application())
 	require.Equal(uint64(42), inst.ProcessedInputs())
+	require.Equal(uint64(42), inst.LoadedInputs())
 	inst.Close()
 }
 
@@ -289,6 +290,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 			require.Equal(newHash(2), res.MachineHash)
 			require.True(res.IsComplete())
 			require.Equal(uint64(6), machine.processedInputs.Load())
+			require.Equal(uint64(5), machine.LoadedInputs(), "an advance does not move the load position")
 		})
 
 		s.Run("Reject", func() {
@@ -1185,6 +1187,7 @@ func (s *MachineInstanceSuite) setupAdvance() (*MockRollupsMachine, *MockRollups
 		logger:                slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	machineInst.processedInputs.Store(5)
+	machineInst.loadedInputs = 5
 
 	fork := &MockRollupsMachine{}
 

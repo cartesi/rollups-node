@@ -93,6 +93,144 @@ An Advancer instance keeps the parameters that it loaded. Stop and start
 the Advancer to load new values for an active instance. For a `FAILED`
 application, follow [the recovery procedure](#respond-to-a-limit-failure).
 
+## Warning for long PRT inputs
+
+Dave sizes the dispute clocks for inputs inside its per-input compute
+contract. The contracts do not enforce this contract: the application
+developer must keep each input inside it. A dispute response that needs
+states inside an input loads the last snapshot before that input. It
+replays the inputs from that snapshot to the disputed input. Then it runs
+the disputed input without hash collection to the start of the group of
+states that the response needs, and it collects the hashes of that group.
+Dave halves the 300 s response budget of its canonical tables for
+hardware slack, so this work must fit in 150 s.
+
+For a PRT application, the Advancer adds the advance times of the inputs
+after the last confirmed snapshot, with the input that runs now. When the
+sum is more than 150 s, it logs one WARN with
+`condition=prt_long_input_window`. The WARN can come while the input
+runs. It gives the application name and address, the epoch, the input,
+`input_running`, `window_inputs`, `advance_time`, `limit`,
+`snapshot_gap_inputs` and `sum_partial`. The next confirmed snapshot, at
+the snapshot interval or at the end of an epoch, starts a new sum. The
+limit is fixed in the node. No parameter changes it.
+
+The WARN does not change the application status or the admission of
+inputs, and it does not stop the advance. Authority and Quorum
+applications do not get it.
+
+How to read the WARN:
+
+- `index` is the input at which the sum passed the limit. It is not
+  always the longest input.
+- With `input_running=true`, the WARN came while that input ran, and
+  `advance_time` is only just above `limit`. The node does not log the
+  final sum. The timestamps of the `Processing input` and
+  `Processing input finished` messages give the time of each input.
+- `limit` uses the Go duration format: 150 s prints as `2m30s`.
+
+What the sum measures:
+
+- The advance time of each input on this host, with the hash collection
+  that PRT uses.
+- Only the inputs that this machine instance executed. The node starts a
+  new machine instance after a restart, and when an application becomes
+  executable again, for example when you enable it again. Before the new
+  instance advances an input, it replays the inputs after the last
+  snapshot. The Advancer does not measure this replay. The sum is then
+  partial until the next confirmed snapshot, and the WARN has
+  `sum_partial=true`. If the last snapshot is at the last processed
+  input, the instance replays no input and the sum is complete.
+
+The sum is an estimate of the work of one dispute response. It is not
+exact.
+
+These differences make the dispute work shorter than the sum, so the WARN
+can come early:
+
+- The Advancer collects state hashes during all of each input. The
+  dispute replays the earlier inputs without hash collection. On one Dave
+  stress workload and one host, a run with hash collection took about 1.7
+  to 3.2 times as long as a run without it. The factor depends on the
+  application.
+- The sum includes the time of a rejected input, but the dispute replay
+  does not execute a rejected input again before the disputed input. The
+  time of such a rejected input can make the WARN come early, never late.
+- The time includes the copy of the machine and the state proofs of each
+  input.
+
+These differences make the dispute work longer than the sum, so the WARN
+can come late or not come:
+
+- The snapshot load. `load_deadline` is 300 s by default, so a slow load
+  alone can use more than 150 s.
+- A cold replay in a different emulator process.
+- A missing snapshot directory. The dispute then starts from an earlier
+  snapshot or from the template. A snapshot that does not load or that
+  has a different root stops the preparation.
+- Less CPU and a queue. The dispute runs at the same time as the
+  Advancer. One replay machine does the disputes of all PRT applications
+  of the node, one preparation at a time, so a preparation can wait for
+  another one.
+- A rejected disputed input. Each preparation that positions the machine
+  after its rejection, for a child span or for the leaf step, loads the
+  snapshot and replays the inputs two times.
+- The response that seals a match also needs the last state on which the
+  two sides agree. If the first different state starts a group of 64
+  states, that agreed state is in the previous group. The node then
+  prepares the machine two times in the same response. If the disputed
+  input is the first input after a snapshot, the second preparation
+  starts from the snapshot before it, and it replays the previous window
+  and all of the previous input. The rival can choose this position.
+- A partial sum. The inputs that the instance replayed without a
+  measurement are not in the sum, so the sum can stay below the limit and
+  no WARN comes.
+- A slower host. Another operator that defends the same application can
+  need more time.
+- Blocks that come faster than the block time that the deployment
+  assumed. The contracts keep the response budget in blocks. The Dave
+  deployment assumes 12 s for Ethereum, Sepolia and the devnet chain IDs
+  31337 and 13370. It assumes 2 s for OP Mainnet, Base, OP Sepolia and
+  Base Sepolia. On a devnet that makes one block each second, the budget
+  is 25 s. The limit of the WARN stays 150 s there.
+
+The other 150 s of the response budget are the margin for a slower host.
+The polling interval, the signature and the inclusion of the response
+transaction also use this margin.
+
+Each response has its own budget. In one descent through the two
+tournament levels, these responses of this node can replay the window:
+three or four root responses, one or two inner-match responses (more
+after a restart) and the leaf proof, each with the response budget `G`,
+and the inner join, with the commitment budget `T` plus `G`. Each new
+rival starts a new match. A response that takes more than its budget
+uses the extra time from the reserve `C` of the clock of this node. `C`
+is one reserve for the root dispute of an epoch and all of its inner
+tournaments, and it does not refill. Outages, restarts and censorship
+also use it. `C` is one week on a mainnet (Ethereum, OP Mainnet and
+Base), 8 hours on a testnet and zero on a devnet. The
+`Dispute preparation` INFO messages give the time of each phase
+(`snapshot_load`, `prefix_replay`, `disputed_input`) on this host.
+
+If the WARN comes, measure the inputs, make them faster, or lower
+`snapshot_gap_inputs` so that a dispute replays fewer inputs. If
+`window_inputs` is 1, one input alone passes the limit, and a smaller
+interval does not help. Each snapshot is a full image, so a smaller
+interval uses more disk space (see [Snapshots](snapshots.md)). Lower the
+interval only as much as the measurements require. An epoch keeps the
+interval that the Advancer read when it started the first input of the
+epoch, so a new interval applies to the epochs whose first input the
+Advancer starts after the change. You do not have to restart the
+Advancer. A dispute of an epoch uses the snapshots of that epoch first.
+The Advancer can execute the inputs of an epoch before the epoch seals,
+so in PRT the epoch that is open at the change can keep the old
+interval. That epoch seals at least one root allowance after the
+previous seal, and its tournament continues for at least one root
+allowance after its own seal. So disputes can replay the old windows
+until that tournament ends, which can be more than two weeks after the
+change on Ethereum. The WARN shows the interval of its epoch. Else
+accept the risk that a dispute response exceeds its budget.
+
 ## Stop a long input
 
 The Advancer executes applications in sequence. One long input delays the
