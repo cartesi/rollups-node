@@ -625,7 +625,7 @@ func (f *collectionFixture) requireStoredOpening() {
 		SELECT h.root::bytea, h.initial_hash::bytea, h.final_state_hash::bytea,
 		       sum(octet_length(c.periods))
 		FROM prt_child_opening h
-		JOIN prt_child_period_chunk c USING (application_id,epoch_index,base_cycle)
+		JOIN prt_child_period_chunk c USING (application_id,epoch_index,base_cycle,attempt)
 		WHERE h.application_id=$1 AND h.epoch_index=$2 AND h.base_cycle=$3::text::numeric
 		GROUP BY h.root,h.initial_hash,h.final_state_hash`,
 		f.app.ID, collectionEpoch, f.child.descriptor.BaseCycle.String()).Scan(&root, &initial, &final, &bytesStored)
@@ -645,19 +645,25 @@ func (f *collectionFixture) corruptRow() []byte {
 	tx, err := conn.Begin(f.ctx)
 	f.r.NoError(err)
 	defer func() { _ = tx.Rollback(f.ctx) }()
-	var periods, span []byte
-	args := []any{f.app.ID, collectionEpoch, f.child.descriptor.BaseCycle.String(), nil, nil}
+	var periods, span, endHash []byte
+	var attempt int32
+	var session string
+	args := []any{f.app.ID, collectionEpoch, f.child.descriptor.BaseCycle.String()}
 	err = tx.QueryRow(f.ctx, `
-		DELETE FROM prt_child_period_chunk
-		WHERE application_id=$1 AND epoch_index=$2 AND base_cycle=$3::text::numeric AND chunk_index=0
-		RETURNING periods, span_root::bytea`, args[:3]...).Scan(&periods, &span)
+		DELETE FROM prt_child_period_chunk c USING prt_child_opening h
+		WHERE h.application_id=$1 AND h.epoch_index=$2 AND h.base_cycle=$3::text::numeric
+		  AND (c.application_id,c.epoch_index,c.base_cycle,c.attempt) =
+		      (h.application_id,h.epoch_index,h.base_cycle,h.attempt) AND c.chunk_index=0
+		RETURNING c.attempt,c.session::text,c.periods,c.span_root::bytea,c.end_state_hash::bytea`,
+		args...).Scan(&attempt, &session, &periods, &span, &endHash)
 	f.r.NoError(err)
 	f.r.Greater(len(periods), 3*common.HashLength)
 	periods[common.HashLength] ^= 1
-	args[3], args[4] = periods, span
 	_, err = tx.Exec(f.ctx, `
-		INSERT INTO prt_child_period_chunk (application_id,epoch_index,base_cycle,chunk_index,periods,span_root)
-		VALUES ($1,$2,$3::text::numeric,0,$4,$5::bytea)`, args...)
+		INSERT INTO prt_child_period_chunk
+		    (application_id,epoch_index,base_cycle,attempt,session,chunk_index,periods,span_root,end_state_hash)
+		VALUES ($1,$2,$3::text::numeric,$4,$5::text::uuid,0,$6,$7::bytea,$8::bytea)`,
+		append(args, attempt, session, periods, span, endHash)...)
 	f.r.NoError(err)
 	f.r.NoError(tx.Commit(f.ctx))
 	return periods
@@ -670,8 +676,10 @@ func (f *collectionFixture) requireRow(periods []byte) {
 	f.r.NoError(err)
 	defer conn.Close(f.ctx)
 	var actual []byte
-	err = conn.QueryRow(f.ctx, `SELECT periods FROM prt_child_period_chunk
-		WHERE application_id=$1 AND epoch_index=$2 AND base_cycle=$3::text::numeric AND chunk_index=0`,
+	err = conn.QueryRow(f.ctx, `
+		SELECT c.periods FROM prt_child_opening h
+		JOIN prt_child_period_chunk c USING (application_id,epoch_index,base_cycle,attempt)
+		WHERE h.application_id=$1 AND h.epoch_index=$2 AND h.base_cycle=$3::text::numeric AND c.chunk_index=0`,
 		f.app.ID, collectionEpoch, f.child.descriptor.BaseCycle.String()).Scan(&actual)
 	f.r.NoError(err)
 	f.r.Equal(periods, actual, "replay must leave the damaged durable row unchanged")

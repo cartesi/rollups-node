@@ -145,12 +145,12 @@ func TestChildCollectionEpochLock(t *testing.T) {
 		require.Equal(t, len(collection.Chunks), childChunkCount(ctx, t, r, key))
 		deleted, err := r.SweepChildPeriodChunks(ctx)
 		require.NoError(t, err)
-		require.Equal(t, map[int64]int64{key.ApplicationID: int64(len(collection.Chunks))}, deleted)
+		require.Equal(t, map[int64]int64{key.ApplicationID: int64(len(collection.Chunks)) + 1}, deleted)
 		require.ErrorIs(t, r.StoreChildCollection(ctx, key, collection), repository.ErrChildEpochTerminal)
 		require.Zero(t, childChunkCount(ctx, t, r, key))
 		opening, err := r.GetChildOpening(ctx, key)
 		require.NoError(t, err)
-		require.Equal(t, &collection.Opening, opening)
+		requireChildOpeningResult(t, collection.Opening, opening)
 	})
 
 	t.Run("settlement first", func(t *testing.T) {
@@ -185,7 +185,7 @@ func TestChildCollectionEpochLock(t *testing.T) {
 		require.Equal(t, model.EpochStatus_ClaimNoWinner, requireProgressEpoch(t, r, key.EpochIndex).Status)
 		deleted, err = r.SweepChildPeriodChunks(ctx)
 		require.NoError(t, err)
-		require.Equal(t, map[int64]int64{key.ApplicationID: int64(len(collection.Chunks))}, deleted)
+		require.Equal(t, map[int64]int64{key.ApplicationID: int64(len(collection.Chunks)) + 1}, deleted)
 		require.ErrorIs(t, r.StoreChildCollection(ctx, key, collection), repository.ErrChildEpochTerminal)
 		require.Zero(t, childChunkCount(ctx, t, r, key))
 		require.Zero(t, childChunkCount(ctx, t, r, fresh))
@@ -212,15 +212,16 @@ func TestChildCollectionConcurrentClose(t *testing.T) {
 	require.Nil(t, opening, "the staged header is invisible before commit")
 	require.Zero(t, childChunkCount(ctx, t, r, key))
 	go func() { conflicting <- second.StoreChildCollection(ctx, key, other) }()
-	// The second closer reaches the INSERT because the two epoch SHARE locks coexist.
-	requireChildBackendBlocked(ctx, t, r, secondPID, firstPID, "INSERT INTO prt_child_opening")
+	// The epoch SHARE locks coexist. The attempt insert resolves ownership before writing an opening.
+	requireChildBackendBlocked(ctx, t, r, secondPID, firstPID, "INSERT INTO prt_child_attempt")
 
 	close(gate.resume)
 	require.NoError(t, childWriteResult(ctx, t, written))
 	require.ErrorIs(t, childWriteResult(ctx, t, conflicting), repository.ErrChildOpeningConflict)
 	stored, err := r.GetChildCollection(ctx, key)
 	require.NoError(t, err)
-	require.Equal(t, &want, stored)
+	requireLegacyChildCollection(t, want, stored)
+	requireChildProgressRows(t, r, key, 1, 2, 1, 0, 1)
 }
 
 func TestChildCollectionLockTimeoutAndRetry(t *testing.T) {
@@ -246,7 +247,7 @@ func TestChildCollectionLockTimeoutAndRetry(t *testing.T) {
 	require.NoError(t, r.StoreChildCollection(ctx, key, collection))
 	stored, err := r.GetChildCollection(ctx, key)
 	require.NoError(t, err)
-	require.Equal(t, &collection, stored)
+	requireLegacyChildCollection(t, collection, stored)
 }
 
 func TestChildCollectionEpochLockSerializesStageLocator(t *testing.T) {

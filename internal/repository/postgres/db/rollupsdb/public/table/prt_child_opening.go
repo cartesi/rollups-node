@@ -17,17 +17,20 @@ type prtChildOpeningTable struct {
 	postgres.Table
 
 	// Columns
-	ApplicationID  postgres.ColumnInteger
-	EpochIndex     postgres.ColumnFloat
-	BaseCycle      postgres.ColumnFloat
-	Root           postgres.ColumnBytea
-	LeftNode       postgres.ColumnBytea
-	RightNode      postgres.ColumnBytea
-	InitialHash    postgres.ColumnBytea
-	FinalStateHash postgres.ColumnBytea
-	ServerSha256   postgres.ColumnBytea
-	PristineHash   postgres.ColumnBytea
-	LibraryVersion postgres.ColumnFloat
+	ApplicationID      postgres.ColumnInteger
+	EpochIndex         postgres.ColumnFloat
+	BaseCycle          postgres.ColumnFloat
+	Root               postgres.ColumnBytea
+	LeftNode           postgres.ColumnBytea
+	RightNode          postgres.ColumnBytea
+	InitialHash        postgres.ColumnBytea
+	FinalStateHash     postgres.ColumnBytea
+	ServerSha256       postgres.ColumnBytea
+	PristineHash       postgres.ColumnBytea
+	LibraryVersion     postgres.ColumnFloat
+	Attempt            postgres.ColumnInteger
+	ProofSession       postgres.ColumnString
+	AttemptFailedCheck postgres.ColumnString
 
 	AllColumns     postgres.ColumnList
 	MutableColumns postgres.ColumnList
@@ -69,37 +72,43 @@ func newPrtChildOpeningTable(schemaName, tableName, alias string) *PrtChildOpeni
 
 func newPrtChildOpeningTableImpl(schemaName, tableName, alias string) prtChildOpeningTable {
 	var (
-		ApplicationIDColumn  = postgres.IntegerColumn("application_id")
-		EpochIndexColumn     = postgres.FloatColumn("epoch_index")
-		BaseCycleColumn      = postgres.FloatColumn("base_cycle")
-		RootColumn           = postgres.ByteaColumn("root")
-		LeftNodeColumn       = postgres.ByteaColumn("left_node")
-		RightNodeColumn      = postgres.ByteaColumn("right_node")
-		InitialHashColumn    = postgres.ByteaColumn("initial_hash")
-		FinalStateHashColumn = postgres.ByteaColumn("final_state_hash")
-		ServerSha256Column   = postgres.ByteaColumn("server_sha256")
-		PristineHashColumn   = postgres.ByteaColumn("pristine_hash")
-		LibraryVersionColumn = postgres.FloatColumn("library_version")
-		allColumns           = postgres.ColumnList{ApplicationIDColumn, EpochIndexColumn, BaseCycleColumn, RootColumn, LeftNodeColumn, RightNodeColumn, InitialHashColumn, FinalStateHashColumn, ServerSha256Column, PristineHashColumn, LibraryVersionColumn}
-		mutableColumns       = postgres.ColumnList{RootColumn, LeftNodeColumn, RightNodeColumn, InitialHashColumn, FinalStateHashColumn, ServerSha256Column, PristineHashColumn, LibraryVersionColumn}
-		defaultColumns       = postgres.ColumnList{}
+		ApplicationIDColumn      = postgres.IntegerColumn("application_id")
+		EpochIndexColumn         = postgres.FloatColumn("epoch_index")
+		BaseCycleColumn          = postgres.FloatColumn("base_cycle")
+		RootColumn               = postgres.ByteaColumn("root")
+		LeftNodeColumn           = postgres.ByteaColumn("left_node")
+		RightNodeColumn          = postgres.ByteaColumn("right_node")
+		InitialHashColumn        = postgres.ByteaColumn("initial_hash")
+		FinalStateHashColumn     = postgres.ByteaColumn("final_state_hash")
+		ServerSha256Column       = postgres.ByteaColumn("server_sha256")
+		PristineHashColumn       = postgres.ByteaColumn("pristine_hash")
+		LibraryVersionColumn     = postgres.FloatColumn("library_version")
+		AttemptColumn            = postgres.IntegerColumn("attempt")
+		ProofSessionColumn       = postgres.StringColumn("proof_session")
+		AttemptFailedCheckColumn = postgres.StringColumn("attempt_failed_check")
+		allColumns               = postgres.ColumnList{ApplicationIDColumn, EpochIndexColumn, BaseCycleColumn, RootColumn, LeftNodeColumn, RightNodeColumn, InitialHashColumn, FinalStateHashColumn, ServerSha256Column, PristineHashColumn, LibraryVersionColumn, AttemptColumn, ProofSessionColumn, AttemptFailedCheckColumn}
+		mutableColumns           = postgres.ColumnList{RootColumn, LeftNodeColumn, RightNodeColumn, InitialHashColumn, FinalStateHashColumn, ServerSha256Column, PristineHashColumn, LibraryVersionColumn, AttemptColumn, ProofSessionColumn, AttemptFailedCheckColumn}
+		defaultColumns           = postgres.ColumnList{AttemptFailedCheckColumn}
 	)
 
 	return prtChildOpeningTable{
 		Table: postgres.NewTable(schemaName, tableName, alias, allColumns...),
 
 		//Columns
-		ApplicationID:  ApplicationIDColumn,
-		EpochIndex:     EpochIndexColumn,
-		BaseCycle:      BaseCycleColumn,
-		Root:           RootColumn,
-		LeftNode:       LeftNodeColumn,
-		RightNode:      RightNodeColumn,
-		InitialHash:    InitialHashColumn,
-		FinalStateHash: FinalStateHashColumn,
-		ServerSha256:   ServerSha256Column,
-		PristineHash:   PristineHashColumn,
-		LibraryVersion: LibraryVersionColumn,
+		ApplicationID:      ApplicationIDColumn,
+		EpochIndex:         EpochIndexColumn,
+		BaseCycle:          BaseCycleColumn,
+		Root:               RootColumn,
+		LeftNode:           LeftNodeColumn,
+		RightNode:          RightNodeColumn,
+		InitialHash:        InitialHashColumn,
+		FinalStateHash:     FinalStateHashColumn,
+		ServerSha256:       ServerSha256Column,
+		PristineHash:       PristineHashColumn,
+		LibraryVersion:     LibraryVersionColumn,
+		Attempt:            AttemptColumn,
+		ProofSession:       ProofSessionColumn,
+		AttemptFailedCheck: AttemptFailedCheckColumn,
 
 		AllColumns:     allColumns,
 		MutableColumns: mutableColumns,

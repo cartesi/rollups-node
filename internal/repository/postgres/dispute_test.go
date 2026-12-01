@@ -33,10 +33,32 @@ func newChildCollection(initial, final common.Hash) repository.ChildCollection {
 		Opening: repository.ChildOpening{
 			Root: crypto.Keccak256Hash(left[:], right[:]), Left: left, Right: right, InitialHash: initial, FinalStateHash: final,
 		},
+		ProofSession: progressSession(),
 		Chunks: []repository.ChildPeriodChunk{
 			{Index: 0, Periods: left.Bytes(), SpanRoot: left},
 			{Index: 1, Periods: right.Bytes(), SpanRoot: right},
 		},
+	}
+}
+
+func requireChildOpeningResult(t *testing.T, want repository.ChildOpening, got *repository.ChildOpening) {
+	t.Helper()
+	require.NotNil(t, got)
+	require.Positive(t, got.Attempt)
+	withoutAttempt := *got
+	withoutAttempt.Attempt, withoutAttempt.ProofSession = want.Attempt, want.ProofSession
+	require.Equal(t, want, withoutAttempt)
+}
+
+func requireLegacyChildCollection(t *testing.T, want repository.ChildCollection, got *repository.ChildCollection) {
+	t.Helper()
+	require.NotNil(t, got)
+	requireChildOpeningResult(t, want.Opening, &got.Opening)
+	require.Len(t, got.Chunks, len(want.Chunks))
+	for i, chunk := range want.Chunks {
+		require.Equal(t, chunk.Index, got.Chunks[i].Index)
+		require.Equal(t, chunk.Periods, got.Chunks[i].Periods)
+		require.Equal(t, chunk.SpanRoot, got.Chunks[i].SpanRoot)
 	}
 }
 
@@ -66,11 +88,11 @@ func TestChildCollectionStoresAndRetainsFirstResult(t *testing.T) {
 	require.ErrorIs(t, r.StoreChildCollection(ctx, key, other), repository.ErrChildOpeningConflict)
 	got, err = r.GetChildCollection(ctx, key)
 	require.NoError(t, err)
-	require.Equal(t, &want, got)
+	requireLegacyChildCollection(t, want, got)
 
 	opening, err := r.GetChildOpening(ctx, key)
 	require.NoError(t, err)
-	require.Equal(t, &want.Opening, opening)
+	requireChildOpeningResult(t, want.Opening, opening)
 	for _, statement := range []string{
 		"UPDATE prt_child_opening SET root=root WHERE application_id=$1",
 		"UPDATE prt_child_period_chunk SET periods=periods WHERE application_id=$1",
@@ -84,8 +106,8 @@ func TestChildCollectionStoresAndRetainsFirstResult(t *testing.T) {
 	require.NoError(t, r.StoreChildCollection(ctx, key, retry))
 	got, err = r.GetChildCollection(ctx, key)
 	require.NoError(t, err)
-	require.Equal(t, want.Opening, got.Opening)
-	require.Equal(t, want.Chunks[:1], got.Chunks, "a closure retry does not repair retained chunks")
+	want.Chunks = want.Chunks[:1]
+	requireLegacyChildCollection(t, want, got) // A closure retry does not repair retained chunks.
 
 	require.NoError(t, r.UpdateApplicationEnabled(ctx, app.ID, false))
 	require.NoError(t, r.DeleteApplication(ctx, app.ID))
@@ -94,7 +116,7 @@ func TestChildCollectionStoresAndRetainsFirstResult(t *testing.T) {
 	require.Nil(t, opening)
 	var chunks int
 	require.NoError(t, r.db.QueryRow(ctx, "SELECT count(*) FROM prt_child_period_chunk WHERE application_id=$1", app.ID).Scan(&chunks))
-	require.Zero(t, chunks, "application removal cascades through the opening to its chunks")
+	require.Zero(t, chunks, "application removal cascades through the attempt to its chunks")
 }
 
 func TestChildCollectionRollsBackHeaderAndChunksOnWriteFailure(t *testing.T) {
@@ -118,13 +140,13 @@ func TestChildCollectionRollsBackHeaderAndChunksOnWriteFailure(t *testing.T) {
 			opening, err := r.GetChildOpening(ctx, key)
 			require.NoError(t, err)
 			require.Nil(t, opening)
-			require.Zero(t, childChunkCount(ctx, t, r, key))
+			requireChildProgressRows(t, r, key, 0, 0, 0)
 			_, err = r.db.Exec(ctx, "ALTER TABLE prt_child_period_chunk DROP CONSTRAINT reject_test_chunk")
 			require.NoError(t, err)
 			require.NoError(t, r.StoreChildCollection(ctx, key, want))
 			got, err := r.GetChildCollection(ctx, key)
 			require.NoError(t, err)
-			require.Equal(t, &want, got)
+			requireLegacyChildCollection(t, want, got)
 		})
 	}
 }
@@ -158,7 +180,7 @@ func TestChildCollectionTerminalEpochKeepsOpeningReadable(t *testing.T) {
 			require.Nil(t, got)
 			opening, err := r.GetChildOpening(ctx, key)
 			require.NoError(t, err)
-			require.Equal(t, &want.Opening, opening)
+			requireChildOpeningResult(t, want.Opening, opening)
 		})
 	}
 }
