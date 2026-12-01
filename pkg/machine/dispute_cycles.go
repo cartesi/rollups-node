@@ -28,7 +28,6 @@ func sendDisputeInput(ctx context.Context, m *machineImpl, source disputeCycleBa
 }
 
 // reachDisputeMCycle stops at the requested cycle or the first fixed point.
-// Each run request covers at most advance_inc_cycles and has no time limit.
 func reachDisputeMCycle(
 	ctx context.Context, m *machineImpl, source disputeCycleBackend, distance uint64,
 ) (emulator.BreakReason, error) {
@@ -36,11 +35,19 @@ func reachDisputeMCycle(
 	if err != nil {
 		return 0, err
 	}
+	target := start + min(distance, math.MaxUint64-start)
+	return runDisputeToMCycle(ctx, m, source, start, target)
+}
+
+// runDisputeToMCycle advances toward an absolute native cycle.
+// Each run request covers at most advance_inc_cycles and has no time limit.
+func runDisputeToMCycle(
+	ctx context.Context, m *machineImpl, source disputeCycleBackend, start, target uint64,
+) (emulator.BreakReason, error) {
 	increment := m.params.AdvanceIncCycles
 	if increment == 0 {
 		return 0, fmt.Errorf("advance_inc_cycles must be greater than 0 for dispute positioning")
 	}
-	target := start + min(distance, math.MaxUint64-start)
 	for current := start; current < target; {
 		step := current + min(increment, target-current)
 		reason, err := disputeWork(ctx, m, source, func() (emulator.BreakReason, error) { return source.Run(step) })

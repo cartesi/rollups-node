@@ -111,6 +111,10 @@ func (s *positionSource) ReadReg(emulator.RegID) (uint64, error) {
 	return s.cycle, nil
 }
 
+func (s *positionSource) SendCmioResponse(uint16, []byte, *emulator.Hash) error {
+	return nil
+}
+
 func (s *positionSource) Run(target uint64) (emulator.BreakReason, error) {
 	s.targets = append(s.targets, target)
 	if s.yieldAt != 0 {

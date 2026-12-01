@@ -89,6 +89,41 @@ func TestDisputeRequestLimitsFollowTheMachineState(t *testing.T) {
 			fmt.Sprint("get_root_hash ", noLimit),
 		}, source.requests)
 	})
+	t.Run("position at the input origin leaves a hash debt", func(t *testing.T) {
+		source := &limitRecordingSource{}
+		m := testDisputeMachine(source)
+		_, err := m.Hash(t.Context())
+		require.NoError(t, err)
+		_, err = PositionDisputeInput(t.Context(), m, Hash{}, []byte{1}, 0)
+		require.NoError(t, err)
+		_, err = m.Hash(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{
+			fmt.Sprint("get_root_hash ", testLoadMilliseconds),
+			fmt.Sprint("send_cmio_response ", testFastMilliseconds),
+			fmt.Sprint("read_reg ", testFastMilliseconds),
+			fmt.Sprint("get_root_hash ", noLimit),
+		}, source.requests)
+	})
+	t.Run("splice reads the reached cycle as a control request", func(t *testing.T) {
+		source := &limitRecordingSource{}
+		m := testDisputeMachine(source)
+		_, err := m.Hash(t.Context())
+		require.NoError(t, err)
+		// Four cycles require two run requests with advance_inc_cycles set to three.
+		reached, _, err := ReachDisputeMCycle(t.Context(), m, 4)
+		require.NoError(t, err)
+		require.Equal(t, uint64(4), reached)
+		_, err = m.Hash(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{
+			fmt.Sprint("get_root_hash ", testLoadMilliseconds),
+			fmt.Sprint("read_reg ", testFastMilliseconds),
+			fmt.Sprint("run ", noLimit), fmt.Sprint("run ", noLimit),
+			fmt.Sprint("read_reg ", testFastMilliseconds),
+			fmt.Sprint("get_root_hash ", noLimit),
+		}, source.requests)
+	})
 	t.Run("a microarchitecture run leaves a hash debt", func(t *testing.T) {
 		source := &limitRecordingSource{}
 		m := testDisputeMachine(source)

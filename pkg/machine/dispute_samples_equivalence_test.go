@@ -148,8 +148,11 @@ func storeDisputeSamplingProgram(t *testing.T, start, automaticAt, fixedAt, fixe
 		store20  = uint32(0x0142b023) // sd x20,0(x5)
 		store21  = uint32(0x0152b023) // sd x21,0(x5)
 	)
+	const pageSize = 4096
+	programSize := 4 * (max(automaticAt, fixedAt) + 2)
+	ramLength := pageSize * ((programSize + pageSize - 1) / pageSize)
 	config := fmt.Sprintf(`{"processor":{"registers":{"pc":%d,"htif":{"iyield":3}}},`+
-		`"ram":{"length":4096},"cmio":{"rx_buffer":{},"tx_buffer":{}}}`, ramStart)
+		`"ram":{"length":%d},"cmio":{"rx_buffer":{},"tx_buffer":{}}}`, ramStart, ramLength)
 	vm, err := emulator.CreateMachine(config, "", "")
 	require.NoError(t, err)
 	defer vm.Delete()

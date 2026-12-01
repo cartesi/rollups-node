@@ -122,6 +122,18 @@ func TestCollectDisputePeriodRootsCapsEachRPCAt64Cycles(t *testing.T) {
 	require.Equal(t, []uint64{83, 147, 149}, source.targets)
 }
 
+func TestCollectDisputePeriodChunkBoundsShiftedGrid(t *testing.T) {
+	source := &timedDisputePeriodSource{cycle: 19, automaticAt: 82}
+	const count = 65
+	for range 2 {
+		chunk, err := CollectDisputePeriodChunk(t.Context(), timedDisputeMachine(source), count, 20, Hash{}, nil)
+		require.NoError(t, err)
+		require.Len(t, chunk.Runs, count)
+		require.Nil(t, chunk.FixedRoot)
+	}
+	require.Equal(t, []uint64{83, 84, 148, 149}, source.targets)
+}
+
 // A register read gets fast_deadline. The collection and the root read
 // after it have no limit: the double holds each of them 400 s, longer than
 // any control limit, and both finish.
@@ -198,7 +210,7 @@ type timedDisputePeriodSource struct {
 	// delay applies to each request; collectDelay and rootDelay replace it.
 	delay, collectDelay, rootDelay time.Duration
 	timeout                        time.Duration
-	cycle                          uint64
+	cycle, automaticAt             uint64
 	calls                          []string
 	targets                        []uint64
 	timeouts                       []int64
@@ -227,13 +239,17 @@ func (s *timedDisputePeriodSource) CollectUarchCycleRootHashes(
 	if err := s.run(collectRootsCall, delay); err != nil {
 		return nil, err
 	}
-	periods := target - s.cycle
-	s.cycle = target
 	s.targets = append(s.targets, target)
+	reached, reason := target, testDisputeReachedTarget
+	if s.cycle < s.automaticAt && s.automaticAt <= target {
+		reached, reason = s.automaticAt, "yielded_automatically"
+	}
+	periods := reached - s.cycle
+	s.cycle = reached
 	reply := disputePeriods{
 		Hashes:      make([]string, 2*periods),
 		Offsets:     make([]uint64, periods+1),
-		BreakReason: testDisputeReachedTarget,
+		BreakReason: reason,
 	}
 	for i := range reply.Hashes {
 		reply.Hashes[i] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
