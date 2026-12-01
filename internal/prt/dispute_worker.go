@@ -11,7 +11,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/machine"
@@ -30,27 +29,36 @@ type disputeWorkKey struct {
 }
 
 type disputePreparation struct {
-	rootSamples []rootSampleResult
-	data        []byte
-	tree        *childDisputeTree
-	proof       *merkle.Proof
-	opening     repository.ChildOpening
-	chunks      []repository.ChildPeriodChunk
-	chunkError  error
-	terminal    bool
-	readMiss    bool
-	recovered   bool
+	childJoinProof      repository.ChildJoinProof
+	childCloseRetry     bool
+	childCloseFailure   error
+	rootSamples         []rootSampleResult
+	childArtifact       *childPublishedResult
+	data                []byte
+	opening             repository.ChildOpening
+	chunks              []repository.ChildPeriodChunk
+	childSessions       []repository.ChildSession
+	childProofSession   repository.ChildSession
+	childPrepared       *preparedChildReplay
+	childReplaySelected bool
+	storedOpening       bool
+	terminal            bool
+	readMiss            bool
 }
 
 type disputeWorkRequest struct {
+	childOpeningKey       repository.ChildOpeningKey
+	replayOpening         *repository.ChildOpening
+	replayConsumer        disputeWorkKey
+	metadataError         func(error)
 	key                   disputeWorkKey
 	freeUntil             uint64 // Last inclusion block in the free budget, if known.
 	expiresAt             uint64 // Exclusive chain deadline. Zero means no chain deadline.
 	sendBlocks            uint64 // Estimated blocks from prepared values to inclusion.
 	joinClose             uint64
 	baseCycle             string
-	needsJoin             bool
 	ownCommitmentObserved bool
+	childWriteNotice      *childWriteNotice
 	prepare               func(context.Context) (disputePreparation, error)
 	complete              func(disputePreparation)
 	handoff               bool // Transfer checked publication data to the next pass.
@@ -91,15 +99,9 @@ const disputeApplicationField = "application"
 
 type disputePreparationFailure struct {
 	consecutiveFailures uint8
-	openingConflicts    uint8
 	retryAt             time.Time
 	lastSeen            time.Time
 	warnedAt            time.Time
-}
-
-type preparedDisputeWork struct {
-	data   disputePreparation
-	usedAt time.Time
 }
 
 type disputeWorker struct {
@@ -108,11 +110,11 @@ type disputeWorker struct {
 	prepBlocks uint64
 	runtime    *machine.PrivateReplay
 	active     *activeDisputeWork
-	ready      map[disputeWorkKey]preparedDisputeWork
-	best       *disputeWorkRequest
-	fitting    *disputeWorkRequest
-	handoff    *disputeHandoff
-	witnesses  map[disputeWorkKey]leafWitness
+
+	best      *disputeWorkRequest
+	fitting   *disputeWorkRequest
+	handoff   *disputeHandoff
+	witnesses map[disputeWorkKey]leafWitness
 	// A cancellation for a more urgent job releases the slot for that job
 	// if it is still offered after the active preparation has closed.
 	preemptor        *disputeWorkRequest
@@ -134,11 +136,6 @@ func (w *disputeWorker) beginPass() {
 	if w.orphaned && w.runtime != nil && w.runtime.Available() {
 		w.orphaned = false
 		w.logger.Info("PRT confirmed the replay server exited")
-	}
-	for key, result := range w.ready {
-		if time.Since(result.usedAt) >= 2*publicationWarningInterval {
-			delete(w.ready, key)
-		}
 	}
 	for key, failure := range w.failures {
 		if time.Since(failure.lastSeen) >= 2*publicationWarningInterval {
@@ -169,14 +166,13 @@ func (w *disputeWorker) receive() {
 		if work.superseded {
 			return
 		}
+		if errors.Is(result.err, repository.ErrChildAttemptMetadataMissing) && work.request.metadataError != nil {
+			work.request.metadataError(result.err)
+			return
+		}
 		scope := work.request.key
 		key := scope.preparationKey()
 		if result.err == nil {
-			if result.data.recovered {
-				w.logger.Info("PRT replay confirmed the retained child opening", "condition", "prt_child_opening_confirmed",
-					disputeApplicationField, scope.address, "epoch", scope.epoch,
-					"tournament", scope.tournament, "root", result.data.opening.Root)
-			}
 			delete(w.failures, key)
 			switch {
 			case work.request.witness:
@@ -191,10 +187,11 @@ func (w *disputeWorker) receive() {
 				w.handoff = &disputeHandoff{key: scope, data: result.data}
 			case work.request.complete != nil:
 				work.request.complete(result.data)
-			default:
-				w.remember(key, result.data)
 			}
 		} else if !errors.Is(result.err, context.Canceled) && !w.orphaned {
+			if result.data.childReplaySelected && work.request.complete != nil {
+				work.request.complete(result.data)
+			}
 			if w.failures == nil {
 				w.failures = make(map[disputeWorkKey]disputePreparationFailure)
 			}
@@ -205,22 +202,13 @@ func (w *disputeWorker) receive() {
 			if delay <= 0 {
 				delay = time.Second
 			}
-			var conflict *childOpeningConflictError
-			if errors.As(result.err, &conflict) {
-				delay *= 1 << failure.openingConflicts
-				const maxOpeningBackoffExponent = 3
-				failure.openingConflicts = min(failure.openingConflicts+1, maxOpeningBackoffExponent)
-				if warningDue(failure.warnedAt) {
-					failure.warnedAt = now
-					w.logger.Error("PRT replay differs from the verified child opening", "condition", "prt_child_opening_conflict",
-						disputeApplicationField, scope.address, "epoch", scope.epoch, "tournament", scope.tournament, "match", key.match,
-						"retained_root", conflict.retained, "recalculated_root", conflict.recalculated,
-						"withheld_moves", childOpeningWithheldMoves(work.request.needsJoin), "deadline_block", work.request.expiresAt,
-						"join_close_block", work.request.joinClose,
-						"operator_action", childOpeningOperatorAction, "retry_in", delay)
-				}
-			} else {
-				failure.openingConflicts = 0
+			var write *childWriteFailure
+			switch {
+			case errors.As(result.err, &write):
+				// A database outage uses the material's rate limit. It cannot
+				// suppress the later report of a confirmed chain check.
+				write.report(w.logger, false)
+			default:
 				if warningDue(failure.warnedAt) {
 					failure.warnedAt = now
 					w.reportPreparationFailure(work.request, result.err)
@@ -234,10 +222,10 @@ func (w *disputeWorker) receive() {
 }
 
 func (key disputeWorkKey) preparationKey() disputeWorkKey {
-	if key.childStage != 0 {
-		// The collection and the proof can serve another child at this position.
+	if key.childStage != 0 && key.childStage != proveChildJoin {
+		// A collection can serve another child at this position.
 		// The request retains the current child for eligibility and clock diagnostics.
-		// See scanDisputeCandidates for the cancellation and cache rules for shared work.
+		// scanDisputeCandidates and cancelSupersededPreparation decide when to cancel shared work.
 		key.tournament = common.Address{}
 		key.parentMatch = common.Hash{}
 	}
@@ -260,47 +248,18 @@ func (w *disputeWorker) reportPreparationFailure(request disputeWorkRequest, err
 				"expected", check.expected, "actual", check.actual, "base_cycle", request.baseCycle,
 				"join_close_block", request.joinClose, "own_commitment_observed", request.ownCommitmentObserved,
 				"server_sha256", check.runtime.ServerSHA256, "pristine_hash", check.runtime.PristineHash,
-				"library_version", libraryVersion)...)
+				"attempt", check.attempt, "stored_chunks_retained", check.retained,
+				"failed_check", check.mark, "library_version", libraryVersion)...)
 	case errors.Is(err, errChildCollectionRPCTimeout):
 		w.logger.Error("PRT child collection RPC timed out; retrying with a fresh machine",
 			append(attrs, "condition", "prt_child_collection_rpc_timeout", "join_close_block", request.joinClose,
 				"own_commitment_observed", request.ownCommitmentObserved)...)
-	case key.childStage == closeChildPeriods:
-		w.logger.Error("PRT could not store the verified child collection; it will retry the same collection",
-			append(attrs, "condition", "prt_child_collection_store_failed", "join_close_block", request.joinClose)...)
-	case key.childStage == loadChildPeriods:
-		w.logger.Error("PRT could not read the child period chunks",
-			append(attrs, "condition", "prt_child_period_chunks_read_failed")...)
 	default:
 		w.logger.Error("PRT preparation failed; retrying with a fresh machine", append(attrs, "condition", "prt_replay_failed")...)
 	}
 }
 
-func (w *disputeWorker) remember(key disputeWorkKey, data disputePreparation) {
-	const preparationCacheLimit = publicationCandidateLimit
-	if len(w.ready) >= preparationCacheLimit {
-		var oldest disputeWorkKey
-		var used time.Time
-		for candidate, entry := range w.ready {
-			if used.IsZero() || entry.usedAt.Before(used) {
-				oldest, used = candidate, entry.usedAt
-			}
-		}
-		delete(w.ready, oldest)
-	}
-	w.ready[key] = preparedDisputeWork{data: data, usedAt: time.Now()}
-}
-
-func (w *disputeWorker) prepared(key disputeWorkKey) (disputePreparation, bool) {
-	result, ok := w.ready[key]
-	if ok {
-		result.usedAt = time.Now()
-		w.ready[key] = result
-	}
-	return result.data, ok
-}
-
-func (w *disputeWorker) offer(request disputeWorkRequest) (disputePreparation, bool, error) {
+func (w *disputeWorker) offer(request disputeWorkRequest) error {
 	key := request.key.preparationKey()
 	if w.active != nil && w.active.request.key.preparationKey() == key {
 		if !w.active.offered || w.preferOffer(request, w.active.request) {
@@ -309,14 +268,10 @@ func (w *disputeWorker) offer(request disputeWorkRequest) (disputePreparation, b
 			active := &w.active.request
 			active.key, active.joinClose = request.key, request.joinClose
 			active.freeUntil, active.expiresAt, active.sendBlocks = request.freeUntil, request.expiresAt, request.sendBlocks
-			active.needsJoin, active.ownCommitmentObserved = request.needsJoin, request.ownCommitmentObserved
+			active.ownCommitmentObserved = request.ownCommitmentObserved
+			active.childWriteNotice.updateConsumer(request)
 		}
 		w.active.offered = true
-	}
-	if !request.handoff && !request.witness {
-		if data, ok := w.prepared(key); ok {
-			return data, true, nil
-		}
 	}
 	if w.orphaned {
 		if w.waiting != request.key || warningDue(w.waitLogged) {
@@ -325,17 +280,17 @@ func (w *disputeWorker) offer(request disputeWorkRequest) (disputePreparation, b
 				"condition", "prt_replay_slot_blocked", disputeApplicationField, request.key.address, "epoch", request.key.epoch,
 				"tournament", request.key.tournament, "deadline_block", request.expiresAt, "block", w.head.Number)
 		}
-		return disputePreparation{}, false, machine.ErrOrphanServer
+		return machine.ErrOrphanServer
 	}
 	if failure, failed := w.failures[key]; failed {
 		failure.lastSeen = time.Now()
 		w.failures[key] = failure
 		if failure.lastSeen.Before(failure.retryAt) {
-			return disputePreparation{}, false, nil
+			return nil
 		}
 	}
 	if request.expiresAt != 0 && !canIncludeBefore(w.head.Number, 1, request.expiresAt) {
-		return disputePreparation{}, false, nil
+		return nil
 	}
 	if w.preemptor != nil && w.preemptor.key.preparationKey() == key &&
 		(!w.preemptorOffered || w.preferOffer(request, *w.preemptor)) {
@@ -352,7 +307,7 @@ func (w *disputeWorker) offer(request disputeWorkRequest) (disputePreparation, b
 		}
 	}
 	w.preemptIfNeeded(request)
-	return disputePreparation{}, false, nil
+	return nil
 }
 
 // lastUsefulHead counts preparation and publication once. The contract's
@@ -435,6 +390,7 @@ func (w *disputeWorker) finishPass(ctx context.Context) {
 	w.preemptor, w.preemptorOffered = nil, false
 	done := make(chan disputeWorkResult, 1)
 	w.active = &activeDisputeWork{request: request, startedAt: w.head.Number, cancel: cancel, done: done}
+	request.childWriteNotice.updateConsumer(request)
 	go func() {
 		result, err := request.prepare(ctx)
 		if ctx.Err() != nil {

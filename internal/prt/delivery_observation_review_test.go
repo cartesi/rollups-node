@@ -9,7 +9,10 @@ import (
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
+	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/mock"
@@ -117,4 +120,45 @@ func TestPRTPublisherFinalityContradictionCancelsActiveReplay(t *testing.T) {
 	require.Empty(t, f.backend.published)
 	require.ErrorIs(t, runtime.Err(), context.Canceled, "cancel the machine replay")
 	require.ErrorIs(t, stored.Err(), context.Canceled, "cancel the stored replay")
+}
+
+func TestPRTPendingNeutralKeepsOriginalPolicy(t *testing.T) {
+	t.Run("recovered child bond", func(t *testing.T) {
+		f := newDeliveryFixture(t)
+		live := newLiveChildFixture(t, f, 15)
+		f.repo.storedTournaments = append(f.repo.storedTournaments, live.root, live.child)
+		root, child, parent := live.root.Address, live.child.Address, live.parent.IDHash
+		f.repo.On("GetMatch", mock.Anything, f.app.IApplicationAddress.Hex(), f.epoch.Index, root.Hex(), parent.Hex()).
+			Return(live.parent, nil)
+		rootAdapter, err := f.factory.CreateTournamentAdapter(root)
+		require.NoError(t, err)
+		origin := f.chainRef(live.child.CreationEvent.BlockNumber)
+		rootAdapter.(*tournamentAdapterMock).On("ChildCreatedAt", mock.Anything, origin, parent).
+			Return([]*itournament.ITournamentNewInnerTournament{live.event}, nil)
+		childAdapter, err := f.factory.CreateTournamentAdapter(child)
+		require.NoError(t, err)
+		adapter := childAdapter.(*tournamentAdapterMock)
+		adapter.ExpectedCalls = nil
+		recovery := adapter.On("BondRecovery", mock.Anything).
+			Return(canonicalBondRecovery(model.BondDispositionRecoverable, f.repo.signer, 1), nil)
+		f.d.disputeBonds = neutralChildBond{candidate: repository.ChildBondRecoveryCandidate{EpochIndex: f.epoch.Index, Tournament: child}}
+		f.d.childRecoveryAfter = make(map[int64]*common.Address)
+
+		assertPRTNeutralContinuation(t, f, live.view, child, "tryRecoveringBond", origin.Number, func() {
+			recovery.Return(canonicalBondRecovery(model.BondDispositionRecovered, common.Address{}, 0), nil)
+		})
+	})
+}
+
+type neutralChildBond struct {
+	candidate repository.ChildBondRecoveryCandidate
+}
+
+func (b neutralChildBond) ListRecoverableChildBonds(
+	_ context.Context, _ int64, _ common.Address, after *common.Address, _ uint64,
+) ([]repository.ChildBondRecoveryCandidate, error) {
+	if after != nil {
+		return nil, nil
+	}
+	return []repository.ChildBondRecoveryCandidate{b.candidate}, nil
 }

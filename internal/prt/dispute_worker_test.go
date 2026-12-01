@@ -20,7 +20,7 @@ import (
 )
 
 func TestDisputeWorkerWaitsForCloseBeforeUrgentReplay(t *testing.T) {
-	w := disputeWorker{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), ready: make(map[disputeWorkKey]preparedDisputeWork)}
+	w := disputeWorker{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	t.Cleanup(func() { require.NoError(t, w.stop()) })
 	canceled := make(chan struct{})
 	closed := make(chan struct{})
@@ -37,19 +37,19 @@ func TestDisputeWorkerWaitsForCloseBeforeUrgentReplay(t *testing.T) {
 			<-closed
 			return disputePreparation{}, ctx.Err()
 		}}
-	urgent := disputeWorkRequest{key: disputeWorkKey{application: 2}, expiresAt: 102,
+	urgent := disputeWorkRequest{handoff: true, key: disputeWorkKey{application: 2}, expiresAt: 102,
 		prepare: func(context.Context) (disputePreparation, error) {
 			return disputePreparation{data: []byte("ready")}, nil
 		}}
-	_, ready, err := w.offer(slow)
+	err := w.offer(slow)
 	require.NoError(t, err)
-	require.False(t, ready)
+	require.Nil(t, w.handoff)
 	w.finishPass(t.Context())
 	w.beginPass()
 	w.observeHead(txsender.BlockRef{Number: 99})
-	_, ready, err = w.offer(urgent)
+	err = w.offer(urgent)
 	require.NoError(t, err)
-	require.False(t, ready)
+	require.Nil(t, w.handoff)
 	w.finishPass(t.Context())
 	select {
 	case <-canceled:
@@ -62,28 +62,27 @@ func TestDisputeWorkerWaitsForCloseBeforeUrgentReplay(t *testing.T) {
 	result := <-w.active.done
 	w.active.done <- result
 	w.beginPass()
-	_, _, err = w.offer(slow)
+	err = w.offer(slow)
 	require.NoError(t, err)
-	_, _, err = w.offer(urgent)
+	err = w.offer(urgent)
 	require.NoError(t, err)
 	w.finishPass(t.Context())
 	require.Equal(t, urgent.key, w.active.request.key)
 	result = <-w.active.done
 	w.active.done <- result
 	w.beginPass()
-	prepared, ready, err := w.offer(urgent)
-	require.NoError(t, err)
+	prepared, ready := workerTestHandoff(&w, urgent.key)
 	require.True(t, ready)
 	require.Equal(t, []byte("ready"), prepared.data)
 }
 
 func TestDisputeWorkerDoesNotReuseUnconfirmedSlot(t *testing.T) {
-	w := disputeWorker{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), ready: make(map[disputeWorkKey]preparedDisputeWork)}
+	w := disputeWorker{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	w.active = &activeDisputeWork{cancel: func() {}, done: make(chan disputeWorkResult, 1)}
 	w.active.done <- disputeWorkResult{err: machine.ErrOrphanServer}
 	w.beginPass()
-	_, ready, err := w.offer(disputeWorkRequest{key: disputeWorkKey{application: 2}})
-	require.False(t, ready)
+	err := w.offer(disputeWorkRequest{key: disputeWorkKey{application: 2}})
+	require.Nil(t, w.handoff)
 	require.ErrorIs(t, err, machine.ErrOrphanServer)
 	w.finishPass(t.Context())
 	require.Nil(t, w.active)
@@ -94,7 +93,7 @@ func TestDisputeWorkerClearsQueuedPriorityAtReplacementHead(t *testing.T) {
 	head := observerFacts(100)
 	w.observeHead(head)
 	queued := disputeWorkRequest{expiresAt: 103}
-	_, _, err := w.offer(queued)
+	err := w.offer(queued)
 	require.NoError(t, err)
 	w.observeHead(head)
 	require.Equal(t, &queued, w.best)
@@ -106,21 +105,31 @@ func TestDisputeWorkerClearsQueuedPriorityAtReplacementHead(t *testing.T) {
 func TestDisputeWorkerKeepsSharedChildWorkPastFirstConsumerDeadline(t *testing.T) {
 	cancelled := false
 	key := disputeWorkKey{application: 1, epoch: 2, childStage: replayChildPeriods, tournament: common.Address{1}}
+	var logs bytes.Buffer
+	notice := new(childWriteNotice)
+	request := disputeWorkRequest{key: key, expiresAt: 100, joinClose: 100, childWriteNotice: notice, shared: true}
+	notice.updateConsumer(request)
 	worker := &disputeWorker{
-		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), head: observerFacts(99),
+		logger: slog.New(slog.NewTextHandler(&logs, nil)), head: observerFacts(99),
 		active: &activeDisputeWork{
-			request: disputeWorkRequest{key: key, expiresAt: 100, shared: true},
+			request: request,
 			cancel:  func() { cancelled = true },
 		},
 	}
 	worker.observeHead(observerFacts(100))
 	require.False(t, cancelled, "the previous offer is only the earliest known consumer")
+	d := &delivery{disputeWorker: worker}
+	d.cancelSupersededPreparation(key.application, key.tournament)
+	require.False(t, cancelled, "one tournament cannot cancel collection before the sibling is checked")
 	key.tournament = common.Address{2}
-	_, _, err := worker.offer(disputeWorkRequest{key: key, expiresAt: 110, shared: true})
+	err := worker.offer(disputeWorkRequest{key: key, expiresAt: 110, joinClose: 110, shared: true})
 	require.NoError(t, err)
 	require.True(t, worker.active.offered)
 	require.EqualValues(t, 110, worker.active.request.expiresAt)
-	d := &delivery{disputeWorker: worker}
+	write := childWriteFailure{cause: errors.New("database unavailable"), notice: notice}
+	write.report(worker.logger, true)
+	require.Regexp(t, `condition=prt_child_chunk_write_failed[^\n]*tournament=`+key.tournament.Hex()+` join_close_block=110`, logs.String(),
+		"the active alert must use the tournament and clock from the same current offer")
 	d.cancelSupersededPreparation(key.application, common.Address{})
 	require.False(t, cancelled)
 	worker.active.offered = false
@@ -130,16 +139,16 @@ func TestDisputeWorkerKeepsSharedChildWorkPastFirstConsumerDeadline(t *testing.T
 
 func TestDisputeWorkerKeepsFeasibleHandoffForSharedChild(t *testing.T) {
 	key := disputeWorkKey{application: 1, epoch: 2, childStage: replayChildPeriods, tournament: common.Address{1}}
-	first := disputeWorkRequest{key: key, expiresAt: 110, sendBlocks: 1}
+	first := disputeWorkRequest{key: key, expiresAt: 110, sendBlocks: 1, shared: true}
 	worker := &disputeWorker{head: observerFacts(100), prepBlocks: 5, preemptor: &first}
-	_, _, err := worker.offer(first)
+	err := worker.offer(first)
 	require.NoError(t, err)
 	require.True(t, worker.preemptorOffered)
 
 	second := first
 	second.key.tournament = common.Address{2}
 	second.expiresAt = 104
-	_, _, err = worker.offer(second)
+	err = worker.offer(second)
 	require.NoError(t, err)
 	require.True(t, worker.preemptorOffered)
 	require.Equal(t, first.key, worker.preemptor.key)
@@ -159,14 +168,13 @@ func TestDisputeWorkerRetryAfterIndependentWorkStarts(t *testing.T) {
 				logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 				head:       txsender.BlockRef{Number: 100},
 				prepBlocks: 2,
-				ready:      make(map[disputeWorkKey]preparedDisputeWork),
 				retryDelay: time.Hour,
 				wake:       make(chan struct{}, 1),
 			}
 			t.Cleanup(func() { require.NoError(t, worker.stop()) })
 			prepareErr := errors.New("a verified snapshot is temporarily unavailable")
 			attempts := 0
-			urgent := disputeWorkRequest{
+			urgent := disputeWorkRequest{handoff: true,
 				key: disputeWorkKey{application: 1}, expiresAt: 107, sendBlocks: 3,
 				prepare: func(context.Context) (disputePreparation, error) {
 					attempts++
@@ -192,7 +200,8 @@ func TestDisputeWorkerRetryAfterIndependentWorkStarts(t *testing.T) {
 			}
 			offer := func(request disputeWorkRequest) {
 				t.Helper()
-				_, _, err := worker.offer(request)
+				request.handoff = true
+				err := worker.offer(request)
 				require.NoError(t, err)
 			}
 			waitForCompletion := func() {
@@ -246,7 +255,7 @@ func TestDisputeWorkerRetryAfterIndependentWorkStarts(t *testing.T) {
 			}
 			waitForCompletion()
 			if !test.wantPreempt {
-				prepared, ok := worker.prepared(later.key)
+				prepared, ok := workerTestHandoff(&worker, later.key)
 				require.True(t, ok)
 				require.Equal(t, []byte("independent prepared"), prepared.data)
 			}
@@ -255,7 +264,7 @@ func TestDisputeWorkerRetryAfterIndependentWorkStarts(t *testing.T) {
 			worker.finishPass(t.Context())
 			require.Equal(t, urgent.key, worker.active.request.key)
 			waitForCompletion()
-			prepared, ok := worker.prepared(urgent.key)
+			prepared, ok := workerTestHandoff(&worker, urgent.key)
 			require.True(t, ok)
 			require.Equal(t, []byte("urgent prepared"), prepared.data)
 			require.NotContains(t, worker.failures, urgent.key)
@@ -272,7 +281,6 @@ func TestDisputeWorkerCompletesEarlierRetryAndHealthyWork(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			worker := disputeWorker{
 				logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-				ready:      make(map[disputeWorkKey]preparedDisputeWork),
 				prepBlocks: 3,
 			}
 			t.Cleanup(func() { require.NoError(t, worker.stop()) })
@@ -303,7 +311,8 @@ func TestDisputeWorkerCompletesEarlierRetryAndHealthyWork(t *testing.T) {
 			offer := func(requests ...disputeWorkRequest) {
 				t.Helper()
 				for _, request := range requests {
-					_, _, err := worker.offer(request)
+					request.handoff = true
+					err := worker.offer(request)
 					require.NoError(t, err)
 				}
 			}
@@ -344,14 +353,14 @@ func TestDisputeWorkerCompletesEarlierRetryAndHealthyWork(t *testing.T) {
 			}
 			close(release)
 			require.NoError(t, finish().err)
-			prepared, ok := worker.prepared(retry.key)
+			prepared, ok := workerTestHandoff(&worker, retry.key)
 			require.True(t, ok)
 			require.Equal(t, []byte("retry completed"), prepared.data)
-			offer(requests...)
+			offer(healthy)
 			worker.finishPass(t.Context())
 			require.Equal(t, healthy.key, worker.active.request.key)
 			require.NoError(t, finish().err)
-			prepared, ok = worker.prepared(healthy.key)
+			prepared, ok = workerTestHandoff(&worker, healthy.key)
 			require.True(t, ok)
 			require.Equal(t, []byte("healthy completed"), prepared.data)
 		})
@@ -389,7 +398,6 @@ func TestDisputeWorkerFindsHealthyPreemptorBehindEligibleRetry(t *testing.T) {
 			worker := disputeWorker{
 				logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 				head:   txsender.BlockRef{Number: 100}, prepBlocks: 3,
-				ready: make(map[disputeWorkKey]preparedDisputeWork),
 				failures: map[disputeWorkKey]disputePreparationFailure{retry.key: {
 					consecutiveFailures: disputePreemptionFailureLimit, retryAt: time.Now(), lastSeen: time.Now(),
 				}},
@@ -398,7 +406,8 @@ func TestDisputeWorkerFindsHealthyPreemptorBehindEligibleRetry(t *testing.T) {
 			offer := func(requests ...disputeWorkRequest) {
 				t.Helper()
 				for _, request := range requests {
-					_, _, err := worker.offer(request)
+					request.handoff = true
+					err := worker.offer(request)
 					require.NoError(t, err)
 				}
 			}
@@ -438,7 +447,7 @@ func TestDisputeWorkerFindsHealthyPreemptorBehindEligibleRetry(t *testing.T) {
 			worker.finishPass(t.Context())
 			require.Equal(t, healthy.key, worker.active.request.key, "the job that preempted gets the slot")
 			require.NoError(t, finish().err)
-			result, ok := worker.prepared(healthy.key)
+			result, ok := workerTestHandoff(&worker, healthy.key)
 			require.True(t, ok)
 			require.Equal(t, []byte("healthy completed"), result.data)
 		})
@@ -455,14 +464,14 @@ func TestDisputeWorkerUsesHardExpiryAfterFreeBudget(t *testing.T) {
 		active: &activeDisputeWork{request: near, startedAt: 100, cancel: func() { canceled = true }},
 	}
 	delivery := delivery{disputeWorker: &worker}
-	_, _, err := worker.offer(far)
+	err := worker.offer(far)
 	require.NoError(t, err)
 	require.False(t, canceled)
 	require.False(t, delivery.disputePreparationUrgent(100))
 
 	worker.active.request = far
 	worker.best = nil
-	_, _, err = worker.offer(near)
+	err = worker.offer(near)
 	require.NoError(t, err)
 	require.True(t, canceled)
 	require.Equal(t, uint64(101), worker.lastUsefulHead(near))
@@ -483,7 +492,7 @@ func TestDisputeWorkerDoesNotChargeActiveWorkForPreparationAgain(t *testing.T) {
 	worker.observeHead(txsender.BlockRef{Number: 100})
 	require.False(t, worker.estimatedToFit(active))
 	require.True(t, worker.estimatedToFit(later))
-	_, _, err := worker.offer(later)
+	err := worker.offer(later)
 	require.NoError(t, err)
 	require.False(t, canceled)
 }
@@ -511,58 +520,10 @@ func TestDisputeWorkerUsesRemainingPreparationBudget(t *testing.T) {
 				active: &activeDisputeWork{request: active, startedAt: tc.start, cancel: func() { canceled = true }},
 			}
 			next := disputeWorkRequest{key: disputeWorkKey{application: 2}, expiresAt: tc.nextBy, sendBlocks: 1}
-			_, _, err := worker.offer(next)
+			err := worker.offer(next)
 			require.NoError(t, err)
 			require.Equal(t, tc.preempt, canceled)
 		})
-	}
-}
-
-func TestChildOpeningConflictRetriesUntilReplayMatches(t *testing.T) {
-	var logs bytes.Buffer
-	worker := disputeWorker{logger: slog.New(slog.NewTextHandler(&logs, nil)), retryDelay: time.Second,
-		ready: make(map[disputeWorkKey]preparedDisputeWork)}
-	key := disputeWorkKey{application: 1, tournament: common.HexToAddress("0x10")}
-	retained, recalculated := common.HexToHash("0x12"), common.HexToHash("0x34")
-	request := disputeWorkRequest{key: key, expiresAt: 500, prepare: func(context.Context) (disputePreparation, error) {
-		return disputePreparation{}, &childOpeningConflictError{retained: retained, recalculated: recalculated}
-	}}
-	finish := func() {
-		t.Helper()
-		worker.observeHead(txsender.BlockRef{Number: worker.head.Number + 1})
-		_, _, err := worker.offer(request)
-		require.NoError(t, err)
-		worker.finishPass(t.Context())
-		require.NotNil(t, worker.active)
-		require.Eventually(t, func() bool {
-			worker.receive()
-			return worker.active == nil
-		}, time.Second, time.Millisecond)
-	}
-	for _, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
-		finish()
-		_, ready := worker.prepared(key)
-		require.False(t, ready, "an inconsistent opening cannot suppress a future replay")
-		failure := worker.failures[key]
-		require.Equal(t, want, failure.retryAt.Sub(failure.lastSeen))
-		failure.retryAt = time.Now()
-		worker.failures[key] = failure
-	}
-	request.prepare = func(context.Context) (disputePreparation, error) {
-		var prepared disputePreparation
-		prepared.opening.Root = retained
-		prepared.recovered = true
-		return prepared, nil
-	}
-	finish()
-	prepared, ok := worker.prepared(key)
-	require.True(t, ok)
-	require.Equal(t, retained, prepared.opening.Root)
-	for _, field := range []string{
-		"retained_root=" + retained.Hex(), "recalculated_root=" + recalculated.Hex(),
-		"withheld_moves=", "deadline_block=500", childOpeningOperatorAction, "condition=prt_child_opening_confirmed",
-	} {
-		require.Contains(t, logs.String(), field)
 	}
 }
 
@@ -574,21 +535,21 @@ func TestDisputeWorkerProtectsLateStartUntilItsEstimateEnds(t *testing.T) {
 	// B's last useful start is 116. If B is present at 115, it takes the
 	// empty slot because it cannot wait until A's proven end, 119.
 	free := &disputeWorker{logger: logger, head: observerFacts(115), prepBlocks: 2}
-	_, _, err := free.offer(first)
+	err := free.offer(first)
 	require.NoError(t, err)
-	_, _, err = free.offer(second)
+	err = free.offer(second)
 	require.NoError(t, err)
 	require.Equal(t, second.key, free.freeSlotChoice().key)
 
 	canceled := false
 	busy := &disputeWorker{logger: logger, head: observerFacts(115), prepBlocks: 2}
-	_, _, err = busy.offer(first)
+	err = busy.offer(first)
 	require.NoError(t, err)
 	require.Equal(t, first.key, busy.freeSlotChoice().key)
 	busy.active = &activeDisputeWork{request: first, startedAt: 115, cancel: func() { canceled = true }}
 	for _, block := range []uint64{116, 117} {
 		busy.observeHead(observerFacts(block))
-		_, _, err := busy.offer(second)
+		err := busy.offer(second)
 		require.NoError(t, err)
 		require.False(t, canceled, "block %d", block)
 	}
@@ -617,7 +578,7 @@ func TestDisputeWorkerOverrunRequiresProvenEnd(t *testing.T) {
 				active: &activeDisputeWork{request: active, startedAt: 113, cancel: func() { canceled = true }},
 			}
 			pending := disputeWorkRequest{key: disputeWorkKey{application: 2}, expiresAt: tc.end, sendBlocks: 2}
-			_, _, err := worker.offer(pending)
+			err := worker.offer(pending)
 			require.NoError(t, err)
 			require.Equal(t, tc.preempt, canceled)
 		})
@@ -637,7 +598,7 @@ func TestDisputeWorkerKeepsPreemptorOnlyForPreparationRetry(t *testing.T) {
 				worker.failures = map[disputeWorkKey]disputePreparationFailure{first.key: {consecutiveFailures: 1}}
 			}
 			for _, offer := range []disputeWorkRequest{first, preemptor} {
-				_, _, err := worker.offer(offer)
+				err := worker.offer(offer)
 				require.NoError(t, err)
 			}
 			require.Equal(t, first.key, worker.freeSlotChoice().key, "the fitting offer can wait until block 119")
@@ -649,4 +610,11 @@ func TestDisputeWorkerKeepsPreemptorOnlyForPreparationRetry(t *testing.T) {
 			require.Equal(t, started, worker.active.request.key)
 		})
 	}
+}
+
+func workerTestHandoff(w *disputeWorker, key disputeWorkKey) (disputePreparation, bool) {
+	if w.handoff == nil || w.handoff.key != key {
+		return disputePreparation{}, false
+	}
+	return w.handoff.data, true
 }

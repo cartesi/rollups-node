@@ -107,9 +107,9 @@ func TestPublisherTournamentReadRPCCount(t *testing.T) {
 				require.Empty(t, view.batch.Commitments, "the join above the head must be excluded")
 				if len(tc.children) == 2 {
 					path := disputePath{app: f.app, epoch: f.epoch, head: f.latest, policy: f.policy}
-					view, err := f.publisher.policyChildJoin(ctx, path, view.batch.Tournament, parent.IDHash)
+					view, err := f.publisher.policyChildJoinView(ctx, path, view.batch.Tournament, parent.IDHash)
 					require.NoError(t, err)
-					require.Equal(t, uint64(rpcCountPolicy), view.Snapshot.AsOfBlock)
+					require.Equal(t, uint64(rpcCountPolicy), view.Tournament.Snapshot.AsOfBlock)
 				}
 			}
 

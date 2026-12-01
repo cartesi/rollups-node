@@ -35,9 +35,6 @@ to foreclose.
 | `prt_pending_priority_replaced` | The sender tried a timed replacement on the same nonce. Check the two deadlines and the sender reply. |
 | `prt_defense_pending` or `prt_defense_waiting_for_nonce` | Check the pending transaction and its clock. If a different timed action is waiting, check both deadlines and the provider's reply. |
 | `prt_dispute_inactive` | Planning stopped for an application. The line gives the last checked match clock. Read the current application status and chain state. |
-| `prt_child_opening_conflict` | The stored period chunks are unavailable or invalid, and replay gives a different root. Check the retained and calculated roots and the deadline. Restore the runtime that can reproduce the retained root. |
-| `prt_child_chunk_invalid` | PRT could not verify the stored chunk sequence or its roots. Read the error for the affected data. |
-| `prt_child_opening_replay_pending` or `prt_child_opening_confirmed` | Invalid or missing chunks require a replay. PRT uses the recovered tree only when its root matches the stored opening. Confirmation means the tree is available in memory. |
 | `prt_child_chain_check_failed` | Replay gives a different initial state, final state or last leaf. Compare the two hashes and check the runtime evidence. PRT retries while there is time. Read `join_close_block` for the end of the join window. |
 | `prt_child_collection_rpc_timeout` | During child collection, a register read exceeded `fast_deadline`. The collection has no time limit of its own. PRT closes the machine and retries while there is time. Check the join window. |
 | `prt_child_computation_key_conflict` | The child has a different initial or final state at a position with a stored opening. PRT retains that opening and withholds moves that need its data on the new path. |
@@ -46,7 +43,6 @@ to foreclose.
 | `prt_child_chunks_swept` | PRT reports the `application_id` and the count of confirmed chunk deletions for this tick. |
 | `prt_child_chunk_sweep_budget_exhausted` | The sweep used its polling interval. `removed_chunks` counts confirmed deletions this tick. Zero means the client received no confirmation. PRT tries again at the next tick and logs this warning at most once every 30 seconds. |
 | `prt_child_chunk_sweep_failed` | A database error stopped a sweep. Check the error. Completed batches stay deleted, and PRT retries at the next tick. |
-| `prt_child_collection_store_failed` or `prt_child_period_chunks_read_failed` | The database operation failed. Check the reported deadline and error. PRT keeps a verified candidate across write failures and retries the transaction. |
 | `prt_dispute_publication_refused` | Check the fee and other publication limits in the error, the nonce and the match deadline. When a zero-fee estimate shows that the balance cannot pay a move, the node logs `prt_dispute_insufficient_funds` instead. |
 | `prt_dispute_insufficient_funds` | Check the signer, balance and required amount before the reported deadline. It also follows a refused real-fee gas estimate of a move; the error then names `funding after a refused real-fee gas estimate`. |
 | `prt_commitment_lost` | Read the tournament, `tournament_level`, match, loss cause and event. The error repeats every 30 seconds while the root is undecided and the observer has confirmed neither acceptance nor foreclosure. A confirmed acceptance or foreclosure produces one INFO record with `historical=true`. Check whether a commitment with the same final state still competes. The join close gives a lower bound for acceptance. Read the current chain view before guardian action. |
@@ -119,10 +115,48 @@ dispute schema. The earlier schema can also report version 1. When all
 active disputes end, create a fresh database and ingest the chain
 history again.
 
-Keep the same database while a dispute is active. PRT stores the verified
-child opening and its period chunks together. After a restart, it checks
-the chunks before it uses them for a move. Bisection above the period level
-can use the checked data without starting an emulator.
+Keep the same database while a dispute is active. During a child replay,
+PRT stores each checked chunk of period roots. After a restart it positions
+a private machine at the end of the stored prefix and compares the machine
+state before it collects the first missing chunk. When the database fails,
+PRT keeps the completed chunks in memory and continues in the same session.
+The next successful write stores the delayed range in one transaction.
+A restart loses chunks that PostgreSQL did not commit.
+
+If a check fails on a stored attempt, PRT marks that attempt and keeps
+its chunks as evidence. The next replay starts at the beginning and
+stores the new collection only after it verifies the whole result.
+A marked attempt cannot supply an opening. Bisection above the period
+level can use the checked data from the accepted attempt without
+starting an emulator.
+
+The `prt_child_chunk_write_failed` line gives the join close block
+and, when known, the attempt and unconfirmed chunk range. PRT logs
+the first failure. Subsequent failed calls can repeat the line at
+most once per warning interval while the same material waits. A fresh
+database read can take up to 2 min before it returns a failure.
+A `prt_child_chunks_resumed` line records the confirmed delayed range.
+
+If a mark waits for the database, the write failure line gives the
+phase and the check to record. When `prt_child_chain_check_failed`
+reports `stored_chunks_retained=true`, the recorded failure and chunks
+remain available until cleanup. `prt_child_collection_resumed` reports
+a partial prefix. `prt_child_collection_proving_prefix` reports work on
+the proof from a complete prefix.
+
+While the emulator collects, PRT gives each write a 3 s limit for
+the whole call. At the next boundary, it retries the full pending
+range. The nominal cumulative write wait is at most 12 min 48 s
+for 255 nonfinal chunks and one session registration. Replay time
+and the join clock are separate. PRT checks the final state and
+closes the emulator before it writes the final range.
+
+PRT keeps delayed chunks in memory until it confirms them. A process
+exit, emulator RPC timeout, failure to close the emulator, or job
+cancellation can discard the unconfirmed range. If a final-state
+check fails before the first write is confirmed and the database
+cannot identify the attempt from its session, PRT drops that check
+and the unsaved chunks. The next job selects again.
 
 A child repository call has one client time limit for all phases,
 including connection setup, the transaction and commit. The limit is
@@ -174,14 +208,12 @@ sweep, repeat the command. Foreclosure can leave an epoch in a live state,
 so its chunks can stay until the epoch reaches a terminal state or the
 application is removed.
 
-If PRT cannot use the chunks, it can recompute the tree in memory. It
-retains the stored opening and chunks. A replay that gives a different
-root delays a join, bisection or seal that needs the tree. A step can
-use its separate verified witness, and a timeout win can use the opening
-halves. A valid opening is necessary for both actions. Replay retries
-use increasing delays up to eight polling intervals. A restart or a more
-urgent replay can require a new full calculation. Runtime evidence helps
-diagnose a mismatch after a patch change.
+PRT reads and checks the stored child data for each new assembly. It
+recalculates missing chunks and checks the complete collection against the
+stored opening before it writes. It reads the committed data before it uses
+it. PRT keeps rows that fail verification and withholds moves that need the
+rows. A step uses its separate verified witness. A timeout win can use the
+opening halves. Both actions need a valid opening.
 
 When a read cannot confirm whether a pending defense or root join is still
 eligible, a freshly eligible defense or join can take its nonce only if its
@@ -209,9 +241,10 @@ For epoch evidence and local proof eligibility, see
 
 `CARTESI_PRT_DISPUTE_READ_TIMEOUT` is a positive time in seconds. The default is
 30 seconds and has no measurements from a live RPC provider. It limits each
-defense read and each ordinary join or bond recovery read. The poll interval
-starts the next pass, and a finished dispute preparation can start one earlier.
-One pass can perform several reads.
+defense read and each ordinary join or bond recovery read. It also limits the
+PostgreSQL read of the disputed input at the start of child replay. The poll
+interval starts the next pass, and a finished dispute preparation can start one
+earlier. One pass can perform several reads.
 
 The WARN `PRT root join read timed out` gives the epoch, elapsed time and
 `join_close_block` when the attempt verified the clock. Repeated timeouts can

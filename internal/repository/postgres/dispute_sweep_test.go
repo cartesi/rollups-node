@@ -91,7 +91,7 @@ func TestChildCollectionScopeAndTerminalStatuses(t *testing.T) {
 		}
 		require.NoError(t, r.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: {}}, 100))
 		key := repository.ChildOpeningKey{ApplicationID: app.ID, EpochIndex: epoch.Index}
-		require.NoError(t, r.StoreChildCollection(ctx, key, collection))
+		require.NoError(t, storeTestChildCollection(ctx, r, key, collection))
 		seedChildSweepEpochStatus(t, r, app, epoch, status)
 		if foreclosed {
 			_, err := r.db.Exec(ctx, "UPDATE epoch SET foreclosed=true WHERE application_id=$1 AND index=0", app.ID)
@@ -109,7 +109,7 @@ func TestChildCollectionScopeAndTerminalStatuses(t *testing.T) {
 			// Put a live collection in the successor already created by the accepted
 			// fixture. A sweep scoped only to application ID would delete it too.
 			key.EpochIndex++
-			require.NoError(t, r.StoreChildCollection(ctx, key, collection))
+			require.NoError(t, storeTestChildCollection(ctx, r, key, collection))
 			stored = append(stored, storedChild{key, model.EpochStatus_Closed, true})
 		}
 	}
@@ -127,19 +127,19 @@ func TestChildCollectionScopeAndTerminalStatuses(t *testing.T) {
 	wantCounts := make(map[int64]int64)
 	for _, entry := range stored {
 		absorbing := childEpochStatusIsAbsorbing(t, probe, entry.key, entry.status)
-		got, err := r.GetChildCollection(ctx, entry.key)
+		got, err := r.GetPublishedChild(ctx, entry.key, repository.PublishedChildQuery{})
 		if absorbing {
 			require.ErrorIs(t, err, repository.ErrChildEpochTerminal, entry.status)
 			require.Nil(t, got)
-			require.ErrorIs(t, r.StoreChildCollection(ctx, entry.key, collection), repository.ErrChildEpochTerminal, entry.status)
+			require.ErrorIs(t, storeTestChildCollection(ctx, r, entry.key, collection), repository.ErrChildEpochTerminal, entry.status)
 			if entry.enabled {
 				wantDeleted[entry.key] = true
 				wantCounts[entry.key.ApplicationID] += int64(len(collection.Chunks)) + 1 // The join proof also expires.
 			}
 		} else {
 			require.NoError(t, err, entry.status)
-			requireLegacyChildCollection(t, collection, got)
-			require.NoError(t, r.StoreChildCollection(ctx, entry.key, collection), entry.status)
+			requireStoredChildCollection(t, collection, got)
+			require.NoError(t, storeTestChildCollection(ctx, r, entry.key, collection), entry.status)
 		}
 	}
 	require.NoError(t, probe.Commit(ctx))
@@ -169,8 +169,8 @@ func TestChildCollectionScopeAndTerminalStatuses(t *testing.T) {
 
 	missing := disabled
 	missing.EpochIndex = 100
-	require.ErrorIs(t, r.StoreChildCollection(ctx, missing, collection), repository.ErrNotFound)
-	_, err = r.GetChildCollection(ctx, missing)
+	require.ErrorIs(t, storeTestChildCollection(ctx, r, missing, collection), repository.ErrNotFound)
+	_, err = r.GetPublishedChild(ctx, missing, repository.PublishedChildQuery{})
 	require.ErrorIs(t, err, repository.ErrNotFound)
 }
 
@@ -202,7 +202,7 @@ func TestChildCollectionSweepBatch(t *testing.T) {
 			value.Chunks[i] = collection.Chunks[0]
 			value.Chunks[i].Index = int32(i)
 		}
-		require.NoError(t, r.StoreChildCollection(ctx, key, value))
+		require.NoError(t, storeTestChildCollection(ctx, r, key, value))
 	}
 	// Insert in reverse key order so the batch cannot rely on heap order.
 	store(laterKey, 48)

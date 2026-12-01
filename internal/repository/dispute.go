@@ -188,14 +188,6 @@ type ChildAttemptSnapshot struct {
 type DisputeComputationRepository interface {
 	// GetChildOpening reads the header without loading its period data.
 	GetChildOpening(ctx context.Context, key ChildOpeningKey) (*ChildOpening, error)
-	// GetChildCollection reads the epoch status, header and chunks from one snapshot.
-	// An existing header can have missing chunks. Sessions are not loaded.
-	// A terminal epoch gives ErrChildEpochTerminal.
-	GetChildCollection(ctx context.Context, key ChildOpeningKey) (*ChildCollection, error)
-	// StoreChildCollection writes the header and all chunks in one transaction.
-	// The first stored header and chunks remain in place across identical retries and conflicts.
-	// A terminal epoch gives ErrChildEpochTerminal, including on retry.
-	StoreChildCollection(ctx context.Context, key ChildOpeningKey, collection ChildCollection) error
 }
 
 // ChildAttemptRepository persists incremental computation before its opening.

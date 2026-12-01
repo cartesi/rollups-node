@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"sort"
 
 	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/repository"
@@ -15,7 +16,8 @@ import (
 )
 
 type childChunkLayout struct {
-	width, count uint64
+	width uint64
+	count int32
 }
 
 func childPeriodLayout(height uint64) (childChunkLayout, error) {
@@ -26,10 +28,10 @@ func childPeriodLayout(height uint64) (childChunkLayout, error) {
 	periods := uint64(1) << (height - disputePeriodHeight)
 	width := min(periods, maxPeriodsPerChunk)
 	count := periods / width
-	if count > uint64(math.MaxInt32)+1 {
+	if count > uint64(math.MaxInt32) {
 		return childChunkLayout{}, fmt.Errorf("child height %d exceeds the chunk index limit", height)
 	}
-	return childChunkLayout{width: width, count: count}, nil
+	return childChunkLayout{width: width, count: int32(count)}, nil
 }
 
 func encodeChildChunks(ctx context.Context, runs disputeHashRuns, root common.Hash) ([]repository.ChildPeriodChunk, error) {
@@ -38,25 +40,14 @@ func encodeChildChunks(ctx context.Context, runs disputeHashRuns, root common.Ha
 		return nil, err
 	}
 	chunks := make([]repository.ChildPeriodChunk, 0, layout.count)
-	run := 0
-	for index := uint64(0); index < layout.count; index++ {
-		start := index * layout.width
-		end := start + layout.width
-		span, err := runs.rangeRoot(ctx, start, end, uint32(disputePeriodHeight))
+	for index := int32(0); index < layout.count; index++ {
+		start := uint64(index) * layout.width
+		chunk, err := encodeChildChunk(ctx, runs, start, start+layout.width)
 		if err != nil {
 			return nil, err
 		}
-		payload := make([]byte, 0, layout.width*common.HashLength)
-		for pos := start; pos < end; pos++ {
-			if pos == runs[run].end {
-				run++
-			}
-			payload = append(payload, runs[run].hash[:]...)
-		}
-		chunks = append(chunks, repository.ChildPeriodChunk{
-			Index:   int32(index),
-			Periods: payload, SpanRoot: span,
-		})
+		chunk.Index = index
+		chunks = append(chunks, chunk)
 	}
 	if err := verifyChildChunkRoot(chunks, layout, root); err != nil {
 		return nil, err
@@ -64,38 +55,33 @@ func encodeChildChunks(ctx context.Context, runs disputeHashRuns, root common.Ha
 	return chunks, nil
 }
 
-func decodeChildChunks(ctx context.Context, chunks []repository.ChildPeriodChunk, root common.Hash) (disputeHashRuns, error) {
-	layout, err := childPeriodLayout(childDisputeHeight)
+func encodeChildChunk(ctx context.Context, runs disputeHashRuns, start, end uint64) (repository.ChildPeriodChunk, error) {
+	span, err := runs.rangeRoot(ctx, start, end, uint32(disputePeriodHeight))
 	if err != nil {
-		return nil, err
+		return repository.ChildPeriodChunk{}, err
 	}
-	if uint64(len(chunks)) != layout.count {
-		return nil, fmt.Errorf("expected %d period chunks, got %d", layout.count, len(chunks))
+	payload := make([]byte, 0, (end-start)*common.HashLength)
+	run := sort.Search(len(runs), func(i int) bool { return runs[i].end > start })
+	for pos := start; pos < end; pos++ {
+		if pos == runs[run].end {
+			run++
+		}
+		payload = append(payload, runs[run].hash[:]...)
 	}
+	return repository.ChildPeriodChunk{Periods: payload, SpanRoot: span}, nil
+}
+
+// The caller already checked the durable sequence and each chunk's span root.
+func childRunsFromChunks(chunks []repository.ChildPeriodChunk) disputeHashRuns {
 	var runs disputeHashRuns
-	for index, chunk := range chunks {
-		if int(chunk.Index) != index || uint64(len(chunk.Periods)) != layout.width*common.HashLength {
-			return nil, fmt.Errorf("invalid layout for period chunk %d", index)
-		}
-		start := uint64(index) * layout.width
-		pos := start
+	var period uint64
+	for _, chunk := range chunks {
 		for offset := 0; offset < len(chunk.Periods); offset += common.HashLength {
-			period := common.Hash(chunk.Periods[offset : offset+common.HashLength])
-			pos++
-			runs = runs.appendRoot(period, pos)
-		}
-		span, err := runs.rangeRoot(ctx, start, pos, uint32(disputePeriodHeight))
-		if err != nil {
-			return nil, err
-		}
-		if span != chunk.SpanRoot {
-			return nil, fmt.Errorf("period chunk %d has root %s, expected %s", index, span, chunk.SpanRoot)
+			period++
+			runs = runs.appendRoot(common.Hash(chunk.Periods[offset:offset+common.HashLength]), period)
 		}
 	}
-	if err := verifyChildChunkRoot(chunks, layout, root); err != nil {
-		return nil, err
-	}
-	return runs, nil
+	return runs
 }
 
 func verifyChildChunkRoot(chunks []repository.ChildPeriodChunk, layout childChunkLayout, expected common.Hash) error {

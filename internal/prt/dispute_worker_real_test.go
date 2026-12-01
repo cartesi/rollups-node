@@ -40,7 +40,7 @@ func TestDisputeWorkerTransfersBusyEmulatorToUrgentApplication(t *testing.T) {
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	owner := new(machine.PrivateReplay)
-	w := &disputeWorker{logger: log, runtime: owner, ready: make(map[disputeWorkKey]preparedDisputeWork)}
+	w := &disputeWorker{logger: log, runtime: owner}
 	t.Cleanup(func() { require.NoError(t, w.stop()) })
 	busy := make(chan struct{})
 	slow := disputeWorkRequest{key: disputeWorkKey{application: 1}, expiresAt: 202,
@@ -64,7 +64,7 @@ func TestDisputeWorkerTransfersBusyEmulatorToUrgentApplication(t *testing.T) {
 			hash, err := runtime.Hash(ctx)
 			return disputePreparation{data: hash[:]}, err
 		}}
-	_, _, err = w.offer(slow)
+	err = w.offer(slow)
 	require.NoError(t, err)
 	w.finishPass(t.Context())
 	select {
@@ -81,7 +81,7 @@ func TestDisputeWorkerTransfersBusyEmulatorToUrgentApplication(t *testing.T) {
 	require.False(t, owner.Available())
 	started := time.Now()
 	w.observeHead(txsender.BlockRef{Number: 100})
-	_, _, err = w.offer(urgent)
+	err = w.offer(urgent)
 	require.NoError(t, err)
 	require.Equal(t, slow.key, w.active.request.key)
 	select {
@@ -93,7 +93,7 @@ func TestDisputeWorkerTransfersBusyEmulatorToUrgentApplication(t *testing.T) {
 	}
 	require.True(t, owner.Available(), "the first process has been reaped")
 	w.beginPass()
-	_, _, err = w.offer(urgent)
+	err = w.offer(urgent)
 	require.NoError(t, err)
 	w.finishPass(t.Context())
 	select {

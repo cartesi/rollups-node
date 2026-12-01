@@ -1248,7 +1248,7 @@ type NodeConfig struct {
 	// Estimated blocks to check, sign, publish and include a ready leaf proof. Set this estimate from measurements on the target network.
 	PrtDisputeProofPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS"`
 
-	// Time limit in seconds for each PRT defense read and each application join or bond recovery plan that has a read limit. The value must be positive. The default of 30 seconds has no measurements from a live RPC provider. A pass can perform several reads in sequence.
+	// Time limit in seconds for each PRT defense read and each application join or bond recovery plan that has a read limit. It also limits the PostgreSQL read of the disputed input at the start of child replay. The value must be positive. The default of 30 seconds has no measurements from a live RPC provider. A pass can perform several reads in sequence.
 	PrtDisputeReadTimeout Duration `mapstructure:"CARTESI_PRT_DISPUTE_READ_TIMEOUT"`
 
 	// Estimated blocks from the first legal timeout head through inclusion. Include poll, signing, queue and nonce replacement delays.
@@ -1625,7 +1625,7 @@ type PrtConfig struct {
 	// Estimated blocks to check, sign, publish and include a ready leaf proof. Set this estimate from measurements on the target network.
 	PrtDisputeProofPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS"`
 
-	// Time limit in seconds for each PRT defense read and each application join or bond recovery plan that has a read limit. The value must be positive. The default of 30 seconds has no measurements from a live RPC provider. A pass can perform several reads in sequence.
+	// Time limit in seconds for each PRT defense read and each application join or bond recovery plan that has a read limit. It also limits the PostgreSQL read of the disputed input at the start of child replay. The value must be positive. The default of 30 seconds has no measurements from a live RPC provider. A pass can perform several reads in sequence.
 	PrtDisputeReadTimeout Duration `mapstructure:"CARTESI_PRT_DISPUTE_READ_TIMEOUT"`
 
 	// Estimated blocks from the first legal timeout head through inclusion. Include poll, signing, queue and nonce replacement delays.

@@ -171,7 +171,7 @@ func newStoredRootMoveFixture(t *testing.T, fixed bool) *storedRootMoveFixture {
 
 func (f *storedRootMoveFixture) offer(t *testing.T) ([]byte, error) {
 	t.Helper()
-	return f.d.prepareDisputeMove(f.path, f.tournament, f.match, f.match.CommitmentOne, advanceDisputeMatch, 100, 0, f.tree)
+	return f.d.prepareDisputeMove(t.Context(), f.path, f.tournament, f.match, f.match.CommitmentOne, advanceDisputeMatch, 100, 0, f.tree)
 }
 
 func (f *storedRootMoveFixture) prepare(t *testing.T, worker *disputeWorker) (disputePreparation, error) {

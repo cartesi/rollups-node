@@ -5,62 +5,73 @@ package prt
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/google/uuid"
 )
 
 type childWorkStage uint8
 
 const (
-	loadChildPeriods childWorkStage = iota + 1
-	replayChildPeriods
+	replayChildPeriods childWorkStage = iota + 1
 	closeChildPeriods
 	proveChildJoin
+	replayPublishedChildArtifact
 )
 
 // The planner owns this state. Workers publish their results on its thread.
-// Replay without a header produces a pending candidate with a tree, proof,
-// and chunks. A write failure keeps all four for the next attempt.
-// A successful write sets opening and clears pending and chunks.
-// With an existing opening, a failed chunk check sets chunkError, which
-// remains the reason for recovery. Matching replay restores the tree in
-// memory without creating a new candidate.
+// Prepared bytes live here only until the writer resolves publication. The
+// stored header can guide STEP or timeouts, but tree calls read the rows again.
 type childCollectionState struct {
-	opening    *repository.ChildOpening
-	pending    *repository.ChildOpening
-	tree       *childDisputeTree
-	proof      *merkle.Proof
-	chunks     []repository.ChildPeriodChunk
-	chunkError error
-	terminal   bool
+	joinProof     repository.ChildJoinProof
+	closeFailures uint8
+	closeWarned   time.Time
+	opening       *repository.ChildOpening
+	pending       *repository.ChildOpening
+	chunks        []repository.ChildPeriodChunk
+	sessions      []repository.ChildSession
+	proofSession  repository.ChildSession
+	prepared      map[repository.ChildFacts]*preparedChildReplay
+	terminal      bool
 }
 
 func (s *delivery) childCollection(
 	ctx context.Context, key repository.ChildOpeningKey, initial, final common.Hash,
 ) (*childCollectionState, error) {
+	opening, err := s.childOpenings.GetChildOpening(ctx, key)
+	if err != nil {
+		return nil, err
+	}
 	state := s.childCollections[key]
+	if state != nil && opening != nil {
+		*state = childCollectionState{opening: opening}
+		return state, nil
+	}
 	if state != nil {
+		state.opening = nil
 		// A change in the local root can leave an unpublished candidate
 		// from the old path. An existing durable header is immutable.
 		if state.pending == nil || state.pending.InitialHash == initial && state.pending.FinalStateHash == final {
 			return state, nil
 		}
 	}
-	opening, err := s.childOpenings.GetChildOpening(ctx, key)
-	if err != nil {
-		return nil, err
-	}
 	if s.childCollections == nil {
 		s.childCollections = make(map[repository.ChildOpeningKey]*childCollectionState)
 	}
-	state = &childCollectionState{opening: opening}
+	var prepared map[repository.ChildFacts]*preparedChildReplay
+	if state != nil && opening == nil {
+		prepared = state.prepared
+	}
+	state = &childCollectionState{opening: opening, prepared: prepared}
 	if opening == nil || opening.Valid() {
 		s.childCollections[key] = state
 	}
@@ -74,8 +85,20 @@ type childCollectionWork struct {
 	final                 common.Hash
 	key                   repository.ChildOpeningKey
 	closes, expires       uint64
-	needsJoin             bool
 	ownCommitmentObserved bool
+	writeNotice           *childWriteNotice // Set by replayChildCollection. Nil in other stages.
+}
+
+func (s *delivery) childRequestKey(work childCollectionWork, stage childWorkStage) disputeWorkKey {
+	generation := work.path.generation
+	if stage != proveChildJoin {
+		generation = common.Hash{}
+	}
+	return disputeWorkKey{
+		application: work.key.ApplicationID, address: work.path.app.IApplicationAddress, epoch: work.key.EpochIndex,
+		tournament: work.child.Address, parentMatch: work.path.parentMatch, childStage: stage,
+		facts: crypto.Keccak256Hash(generation[:], work.child.InitialHash[:], work.final[:], work.key.BaseCycle.ToBig().Bytes()),
+	}
 }
 
 func (s *delivery) childWork(
@@ -89,58 +112,19 @@ func (s *delivery) childWork(
 	}
 	base := work.key.BaseCycle.ToBig()
 	request := disputeWorkRequest{
-		key: disputeWorkKey{
-			application: work.key.ApplicationID, address: work.path.app.IApplicationAddress, epoch: work.key.EpochIndex,
-			tournament: work.child.Address, parentMatch: work.path.parentMatch, childStage: stage,
-			facts: crypto.Keccak256Hash(work.child.InitialHash[:], work.final[:], base.Bytes()),
-		},
-		freeUntil: disputeFreeBudgetEnd(work.child.StartInstant, joinMargin),
-		expiresAt: work.expires, sendBlocks: s.disputeBudget.leafTiming(true).proofBlocks,
+		key:             s.childRequestKey(work, stage),
+		childOpeningKey: work.key,
+		metadataError:   func(err error) { s.receiveChildMetadataError(work, err) },
+		freeUntil:       disputeFreeBudgetEnd(work.child.StartInstant, joinMargin),
+		expiresAt:       work.expires, sendBlocks: s.disputeBudget.leafTiming(true).proofBlocks,
 		joinClose: work.closes, baseCycle: base.String(), prepare: prepare, complete: complete,
-		needsJoin: work.needsJoin, ownCommitmentObserved: work.ownCommitmentObserved, shared: true,
+		ownCommitmentObserved: work.ownCommitmentObserved, childWriteNotice: work.writeNotice, shared: true,
 	}
 	worker := s.disputeWorker
-	if (stage == loadChildPeriods || stage == closeChildPeriods) && s.storedDisputeWorker != nil {
+	if stage == closeChildPeriods {
 		worker = s.storedDisputeWorker
 	}
-	_, _, err := worker.offer(request)
-	return err
-}
-
-func (s *delivery) loadChildCollection(work childCollectionWork, state *childCollectionState) error {
-	header := *state.opening
-	return s.childWork(work, loadChildPeriods, func(ctx context.Context) (disputePreparation, error) {
-		saved, err := s.childOpenings.GetChildCollection(ctx, work.key)
-		if errors.Is(err, repository.ErrChildEpochTerminal) {
-			return disputePreparation{terminal: true}, nil
-		}
-		if err != nil {
-			return disputePreparation{}, err
-		}
-		if saved == nil || !sameChildOpening(saved.Opening, header) {
-			return disputePreparation{}, nil
-		}
-		runs, err := decodeChildChunks(ctx, saved.Chunks, header.Root)
-		if err != nil {
-			return disputePreparation{chunkError: err}, ctx.Err()
-		}
-		tree := s.disputeReplay.restoreChildTree(work.path.app, work.path.epoch, work.position, runs)
-		return disputePreparation{tree: tree}, nil
-	}, func(result disputePreparation) {
-		state.terminal = result.terminal
-		state.tree, state.chunkError = result.tree, result.chunkError
-		if result.chunkError != nil {
-			s.Logger.Error("PRT stored child period chunks do not verify", "condition", "prt_child_chunk_invalid",
-				"application", work.path.app.IApplicationAddress, "epoch", work.key.EpochIndex,
-				"tournament", work.child.Address, "base_cycle", work.key.BaseCycle.ToBig(),
-				"root", header.Root, "deadline_block", work.expires, "error", result.chunkError)
-		}
-		if !state.terminal && state.tree == nil && state.chunkError == nil {
-			// The header changed between the cheap read and the snapshot.
-			// Read the current header on the next pass.
-			s.forgetChildCollection(work.key, state)
-		}
-	})
+	return worker.offer(request)
 }
 
 func sameChildOpening(a, b repository.ChildOpening) bool {
@@ -149,63 +133,149 @@ func sameChildOpening(a, b repository.ChildOpening) bool {
 }
 
 func (s *delivery) replayChildCollection(work childCollectionWork, state *childCollectionState) error {
-	retained := state.opening
+	facts := work.facts()
+	prepared := state.prepared[facts]
+	if prepared != nil {
+		work.writeNotice = prepared.notice
+	}
+	if work.writeNotice == nil {
+		work.writeNotice = newChildWriteNotice(work)
+	}
 	return s.childWork(work, replayChildPeriods, func(ctx context.Context) (disputePreparation, error) {
-		tree, err := s.disputeReplay.buildChildTree(ctx, work.path.app, work.path.epoch, work.child, work.final)
-		if err != nil {
-			return disputePreparation{}, err
-		}
-		if retained != nil {
-			root, err := tree.periods.rangeRoot(ctx, 0, disputePeriodsPerChild, uint32(disputePeriodHeight))
-			if err != nil {
-				return disputePreparation{}, err
-			}
-			if root != retained.Root {
-				return disputePreparation{}, &childOpeningConflictError{retained: retained.Root, recalculated: root}
-			}
-			return disputePreparation{tree: tree, opening: *retained, recovered: true}, nil
-		}
-		proof, err := verifiedChildJoinProof(ctx, tree, work.final)
-		if err != nil {
-			return disputePreparation{}, err
-		}
-		left, right, err := proof.BuildRootChildren()
-		if err != nil {
-			return disputePreparation{}, err
-		}
-		opening := repository.ChildOpening{
-			Root: proof.BuildRoot(), Left: left, Right: right, InitialHash: work.child.InitialHash,
-			FinalStateHash: work.final, Runtime: tree.runtime,
-		}
-		chunks, err := encodeChildChunks(ctx, tree.periods, opening.Root)
-		return disputePreparation{tree: tree, proof: proof, opening: opening, chunks: chunks}, err
+		return s.prepareChildReplay(ctx, work, prepared)
 	}, func(result disputePreparation) {
-		state.tree, state.proof = result.tree, result.proof
-		if retained == nil {
-			state.pending, state.chunks = &result.opening, result.chunks
+		if s.childCollections[work.key] != state {
+			return
+		}
+		switch {
+		case result.terminal:
+			*state = childCollectionState{terminal: true}
+		case result.storedOpening:
+			*state = childCollectionState{opening: &result.opening}
+		case result.childPrepared != nil:
+			if state.prepared == nil {
+				state.prepared = make(map[repository.ChildFacts]*preparedChildReplay)
+			}
+			state.prepared[facts] = result.childPrepared
+		default:
+			delete(state.prepared, facts)
+			if !result.opening.Valid() {
+				return
+			}
+			state.pending, state.chunks, state.sessions = &result.opening, result.chunks, result.childSessions
+			state.proofSession, state.joinProof = result.childProofSession, result.childJoinProof
 		}
 	})
 }
 
+func (s *delivery) prepareContinuousChild(
+	ctx context.Context, work childCollectionWork,
+) (disputePreparation, error) {
+	tree, err := s.disputeReplay.buildChildTree(ctx, work.path.app, work.path.epoch, work.child, work.final)
+	if err != nil {
+		return disputePreparation{}, err
+	}
+	var proofRuntime repository.ChildRuntimeEvidence
+	tree.open = func(ctx context.Context, period uint64) (disputeHashRuns, error) {
+		runs, evidence, err := s.disputeReplay.openChildPeriod(ctx, work.path.app, work.path.epoch, work.position, period, nil)
+		proofRuntime = evidence
+		return runs, err
+	}
+	proof, err := verifiedChildJoinProof(ctx, tree, work.final)
+	if err != nil {
+		return disputePreparation{}, err
+	}
+	left, right, err := proof.BuildRootChildren()
+	if err != nil {
+		return disputePreparation{}, err
+	}
+	opening := repository.ChildOpening{
+		Root: proof.BuildRoot(), Left: left, Right: right, InitialHash: work.child.InitialHash,
+		FinalStateHash: work.final, Runtime: tree.runtime,
+	}
+	chunks, err := encodeChildChunks(ctx, tree.periods, opening.Root)
+	if err != nil {
+		return disputePreparation{}, err
+	}
+	result, err := childOpeningCandidate(ctx, tree, proof, opening)
+	if err != nil {
+		return disputePreparation{}, err
+	}
+	result.chunks = chunks
+	collector, err := uuid.NewRandom()
+	if err != nil {
+		return disputePreparation{}, fmt.Errorf("identify continuous child collector: %w", err)
+	}
+	prover, err := uuid.NewRandom()
+	if err != nil {
+		return disputePreparation{}, fmt.Errorf("identify continuous child prover: %w", err)
+	}
+	result.childSessions = []repository.ChildSession{{ID: collector, Runtime: tree.runtime}}
+	result.childProofSession = repository.ChildSession{ID: prover, Runtime: proofRuntime}
+	for i := range chunks {
+		chunks[i].Session = collector
+	}
+	return result, nil
+}
+
 func (s *delivery) closeChildCollection(work childCollectionWork, state *childCollectionState) error {
-	candidate := repository.ChildCollection{Opening: *state.pending, Chunks: state.chunks}
-	if state.proof != nil {
-		copy(candidate.JoinProof[:], state.proof.Siblings)
+	candidate := repository.ChildCollection{
+		Opening: *state.pending, Chunks: state.chunks, Sessions: state.sessions, ProofSession: state.proofSession,
+		JoinProof: state.joinProof,
 	}
 	return s.childWork(work, closeChildPeriods, func(ctx context.Context) (disputePreparation, error) {
-		err := s.childOpenings.StoreChildCollection(ctx, work.key, candidate)
+		opening := candidate.Opening
+		var err error
+		switch {
+		case opening.Attempt != 0:
+			layout, layoutErr := childPeriodLayout(childDisputeHeight)
+			if layoutErr != nil {
+				return disputePreparation{}, layoutErr
+			}
+			opening, err = s.childAttempts.CloseChildAttempt(ctx, work.key, opening, layout.count,
+				candidate.JoinProof, candidate.ProofSession)
+		default:
+			opening, err = s.childAttempts.StoreChildContinuousCollection(ctx, work.key, candidate)
+		}
 		switch {
 		case errors.Is(err, repository.ErrChildEpochTerminal):
 			return disputePreparation{terminal: true}, nil
-		case errors.Is(err, repository.ErrChildOpeningConflict):
+		case errors.Is(err, repository.ErrChildOpeningConflict), errors.Is(err, repository.ErrChildAttemptMarked),
+			errors.Is(err, repository.ErrChildAttemptOutdated), errors.Is(err, repository.ErrChildInvalidPrefix):
 			// An immutable header appeared after the first read. Resolve it
 			// through the same read path as a cold process.
 			return disputePreparation{}, nil
+		case errors.Is(err, repository.ErrLockTimeout), errors.Is(err, repository.ErrChildCommitUncertain):
+			return disputePreparation{childCloseRetry: true}, nil
+		case err != nil && ctx.Err() == nil && !errors.Is(err, repository.ErrChildAttemptMetadataMissing):
+			// Keep the verified material for a database retry. Operational
+			// failures here do not use or penalize the machine slot.
+			return disputePreparation{childCloseRetry: true, childCloseFailure: err}, nil
 		default:
-			return disputePreparation{opening: candidate.Opening}, err
+			return disputePreparation{opening: opening}, err
 		}
 	}, func(result disputePreparation) {
-		state.pending, state.chunks = nil, nil
+		if s.childCollections[work.key] != state ||
+			state.opening != nil && !equalPublishedChild(*state.opening, result.opening) {
+			return
+		}
+		if result.childCloseRetry {
+			if result.childCloseFailure == nil {
+				return // The candidate awaits a conclusive database result.
+			}
+			state.closeFailures = min(state.closeFailures+1, artifactWriteFailureLimit)
+			if state.closeFailures == artifactWriteFailureLimit && warningDue(state.closeWarned) {
+				state.closeWarned = time.Now()
+				s.reportDisputeArtifact("prt_dispute_artifact_store_failed", work.key,
+					"check the database write", work.expires, result.childCloseFailure,
+					"application", work.path.app.IApplicationAddress, "application_id", work.key.ApplicationID,
+					"epoch", work.key.EpochIndex, "base_cycle", work.key.BaseCycle.ToBig(), "tournament", work.child.Address)
+			}
+			return
+		}
+		state.closeFailures = 0
+		state.pending, state.chunks, state.sessions = nil, nil, nil
+		state.joinProof, state.proofSession = repository.ChildJoinProof{}, repository.ChildSession{}
 		switch {
 		case result.terminal:
 			*state = childCollectionState{terminal: true}
@@ -213,6 +283,18 @@ func (s *delivery) closeChildCollection(work childCollectionWork, state *childCo
 			s.forgetChildCollection(work.key, state)
 		default:
 			state.opening = &result.opening
+			if result.opening.ProofSession == candidate.ProofSession.ID {
+				var proof []byte
+				for _, sibling := range candidate.JoinProof {
+					proof = append(proof, sibling[:]...)
+				}
+				receipt := childArtifactWrite{opening: result.opening}
+				if pending := s.childArtifactWrites[work.key]; pending != nil && equalPublishedChild(pending.opening, result.opening) {
+					receipt = *pending
+				}
+				receipt.proof = new(sha256.Sum256(proof))
+				s.keepChildArtifactWrite(work.key, &receipt)
+			}
 		}
 	})
 }
@@ -223,26 +305,33 @@ func (s *delivery) forgetChildCollection(key repository.ChildOpeningKey, state *
 	}
 }
 
-func (s *delivery) prepareChildJoinProof(work childCollectionWork, state *childCollectionState) error {
-	tree, root := state.tree, state.opening.Root
-	return s.childWork(work, proveChildJoin, func(ctx context.Context) (disputePreparation, error) {
-		proof, err := verifiedChildJoinProof(ctx, tree, work.final)
-		if err == nil && proof.BuildRoot() != root {
-			err = fmt.Errorf("child join proof does not match stored root %s", root)
-		}
-		return disputePreparation{proof: proof}, err
-	}, func(result disputePreparation) {
-		state.proof = result.proof
-	})
-}
-
 func verifiedChildJoinProof(ctx context.Context, tree *childDisputeTree, expected common.Hash) (*merkle.Proof, error) {
 	proof, err := tree.proof(ctx, (1<<childDisputeHeight)-1)
 	if err != nil {
 		return nil, err
 	}
 	if proof.Node != expected {
-		return nil, &childChainCheckError{"last_leaf", expected, proof.Node, tree.runtime}
+		return nil, &childChainCheckError{phase: childCheckPhaseLastLeaf, expected: expected, actual: proof.Node, runtime: tree.runtime}
 	}
 	return proof, nil
+}
+
+func childOpeningCandidate(
+	ctx context.Context, tree *childDisputeTree, proof *merkle.Proof, opening repository.ChildOpening,
+) (disputePreparation, error) {
+	result := disputePreparation{opening: opening}
+	if len(proof.Siblings) != int(childDisputeHeight) {
+		return disputePreparation{}, fmt.Errorf("invalid child proof height %d", len(proof.Siblings))
+	}
+	copy(result.childJoinProof[:], proof.Siblings)
+	// Use the same validation that reads the published proof. Only the
+	// lower siblings travel to the writer and survive a write failure.
+	raw := make([]byte, 0, len(result.childJoinProof)*common.HashLength)
+	for _, sibling := range result.childJoinProof {
+		raw = append(raw, sibling[:]...)
+	}
+	if _, err := publishedChildJoinSiblings(ctx, opening, tree.periods, raw); err != nil {
+		return disputePreparation{}, err
+	}
+	return result, nil
 }

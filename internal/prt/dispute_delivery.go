@@ -174,13 +174,14 @@ func (s *delivery) disputeCalls(
 		open: func(ctx context.Context, index, bundle uint64) (*merkle.Tree, error) {
 			return s.disputeReplay.openSampleEntry(ctx, current, epoch, index, bundle)
 		}}
-	calls, err := s.planDisputeMatches(p, recent.batch, tree, opening, local, expected)
+	calls, err := s.planDisputeMatches(rootCtx, p, recent.batch, tree, opening, local, expected)
 	if expected == nil && err == nil {
 		s.cancelSupersededPreparation(p.app.ID, root.Address)
 	}
 	if expected != nil {
 		return calls, err
 	}
+	// planDisputeChildren gives each child its own read budget.
 	childCalls, childErr := s.planDisputeChildren(ctx, p, recent, opening, local, expected)
 	return append(calls, childCalls...), errors.Join(err, childErr)
 }
@@ -201,7 +202,7 @@ func disputeStanding(commitment *model.Commitment) CommitmentStanding {
 }
 
 func (s *delivery) planDisputeMatches(
-	path disputePath, batch *repository.TournamentEventBatch, tree disputeTree,
+	ctx context.Context, path disputePath, batch *repository.TournamentEventBatch, tree disputeTree,
 	opening disputeOpening, local common.Hash, expected *actionID,
 ) ([]plannedAction, error) {
 	if expected != nil && expected.Identity != (common.Hash{}) && expected.Generation != path.generation {
@@ -234,7 +235,7 @@ func (s *delivery) planDisputeMatches(
 		if path.foreclosed && (batch.Tournament.Kind != model.TournamentKindNonLeaf || match.Snapshot.Phase != model.MatchPhaseSealed) {
 			s.warnForeclosedDisputeMatch(path, batch.Tournament, match, one.Snapshot, two.Snapshot, nil)
 		}
-		call, err := s.disputeMatchCall(path, batch.Tournament, match, tree, opening, local,
+		call, err := s.disputeMatchCall(ctx, path, batch.Tournament, match, tree, opening, local,
 			disputeStanding(one), disputeStanding(two), heldMove)
 		if err != nil {
 			errs = append(errs, err)
@@ -254,7 +255,7 @@ func (s *delivery) planDisputeMatches(
 }
 
 func (s *delivery) disputeMatchCall(
-	path disputePath, tournament *model.Tournament, match *model.Match, tree disputeTree,
+	ctx context.Context, path disputePath, tournament *model.Tournament, match *model.Match, tree disputeTree,
 	opening disputeOpening, local common.Hash, one, two CommitmentStanding, heldMove disputeMove,
 ) (*plannedAction, error) {
 	id, err := disputeMatchID(match)
@@ -290,7 +291,7 @@ func (s *delivery) disputeMatchCall(
 				}
 			} else if decision.awaitProof {
 				free := path.budgets[tournament.Level].ResponseBudget
-				_, _, err := s.disputeWorker.offer(disputeWorkRequest{
+				err := s.disputeWorker.offer(disputeWorkRequest{
 					key: key, freeUntil: disputeFreeBudgetEnd(seal.BlockNumber, free),
 					expiresAt:  min(seal.DeadlineOne, seal.DeadlineTwo),
 					sendBlocks: s.disputeBudget.leafTiming(true).proofBlocks,
@@ -337,7 +338,7 @@ func (s *delivery) disputeMatchCall(
 		}
 		// The contract returns the undiscounted allowance of the running clock.
 		due := running.ClockDeadline - min(running.ClockDeadline, running.ClockAllowance)
-		data, err = s.prepareDisputeMove(path, tournament, match, local, decision.move, decision.expiresAt, due, tree)
+		data, err = s.prepareDisputeMove(ctx, path, tournament, match, local, decision.move, decision.expiresAt, due, tree)
 	case eliminateTimedOutMatch:
 		data, err = packDisputeMove("eliminateMatchByTimeout", id)
 	case winDisputeByTimeout:
@@ -365,9 +366,11 @@ func (s *delivery) disputeMatchCall(
 	return call, nil
 }
 
-// Stored preparation uses a separate worker with views that cannot open a machine.
+// prepareDisputeMove builds the calldata of a move from stored rows. A root tree reads its stored
+// samples, and a later preparation replays a missing sample on the replay slot. A child tree reads its
+// published collection.
 func (s *delivery) prepareDisputeMove(
-	path disputePath, tournament *model.Tournament, match *model.Match, local common.Hash,
+	ctx context.Context, path disputePath, tournament *model.Tournament, match *model.Match, local common.Hash,
 	move disputeMove, expires, due uint64, tree disputeTree,
 ) ([]byte, error) {
 	key, err := disputeMoveKey(path, tournament, match, local, move)
@@ -378,43 +381,15 @@ func (s *delivery) prepareDisputeMove(
 		key: key, freeUntil: disputeFreeBudgetEnd(due, path.budgets[tournament.Level].ResponseBudget), expiresAt: expires,
 		sendBlocks: s.disputeBudget.leafTiming(true).proofBlocks,
 		handoff:    true,
-		prepare: func(ctx context.Context) (disputePreparation, error) {
-			data, err := prepareDisputeBisection(ctx, tree, tournament, match, local, move)
-			return disputePreparation{data: data}, err
-		},
 	}
-	if root, ok := tree.(*rootDisputeTree); ok && s.rootSamples != nil {
-		return s.prepareStoredRootMove(request, path, root, match, tournament, local, move)
+	switch source := tree.(type) {
+	case *rootDisputeTree:
+		return s.prepareStoredRootMove(request, path, source, match, tournament, local, move)
+	case *publishedChildTree:
+		return s.preparePublishedTreeMove(ctx, request, source, match, tournament, local, move)
+	default:
+		return nil, fmt.Errorf("unsupported dispute tree %T", tree)
 	}
-	if ready, ok := s.disputeHandoff(key); ok && !ready.readMiss {
-		return ready.data, nil
-	}
-	active := s.disputeWorker.active
-	if prepared, delivered := s.disputeHandoff(key); (!delivered || !prepared.readMiss) &&
-		s.storedDisputeWorker != nil && (active == nil || active.request.key != key) &&
-		!disputeMoveNeedsReplay(tree, match.Snapshot.Bisection, move) {
-		stored := request
-		stored.prepare = func(ctx context.Context) (disputePreparation, error) {
-			var checked disputeTree
-			switch value := tree.(type) {
-			case *rootDisputeTree:
-				checked = &rootDisputeTree{epoch: value.epoch, rows: value.rows}
-			case *childDisputeTree:
-				checked = &childDisputeTree{periods: value.periods}
-			default:
-				return disputePreparation{readMiss: true}, nil
-			}
-			data, err := prepareDisputeBisection(ctx, checked, tournament, match, local, move)
-			if errors.Is(err, errDisputeReplayRequired) {
-				return disputePreparation{readMiss: true}, nil
-			}
-			return disputePreparation{data: data}, err
-		}
-		_, _, err := s.storedDisputeWorker.offer(stored)
-		return nil, err
-	}
-	_, _, err = s.disputeWorker.offer(request)
-	return nil, err
 }
 
 func disputeMoveKey(

@@ -20,7 +20,7 @@ func TestInconclusiveDeploymentRefusalWaitsInScanAndHeldAction(t *testing.T) {
 	f := newDeliveryFixture(t)
 	var logs bytes.Buffer
 	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger, ready: make(map[disputeWorkKey]preparedDisputeWork)}
+	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
 	admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
 	view := resultTestSnapshot(f.epoch, false)
 	view.stage.IsFinished = false
@@ -50,7 +50,7 @@ func TestConclusiveDeploymentRefusalReleasesLeafReservation(t *testing.T) {
 	f := newDeliveryFixture(t)
 	var logs bytes.Buffer
 	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger, ready: make(map[disputeWorkKey]preparedDisputeWork)}
+	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
 	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentGeneration)
 	view := resultTestSnapshot(f.epoch, false)
 	view.stage.IsFinished = false

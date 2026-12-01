@@ -393,7 +393,7 @@ delivery-test: ## Run delivery fixtures with private PostgreSQL and Anvil --slot
 		CARTESI_PRT_RESTART_BINARY="$${CARTESI_PRT_RESTART_BINARY:-$(CURDIR)/cartesi-rollups-prt}" \
 		CARTESI_PRT_CAPACITY_ADMIN_CONNECTION="$${CARTESI_PRT_CAPACITY_ADMIN_CONNECTION:-$$CARTESI_CLAIMER_CAPACITY_ADMIN_CONNECTION}" \
 		go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/prt \
-		-run '^Test(ChildCollectionRetriesAfterRPCTimeout|Anvil(JoinGasAfterPeerJoin|IncludedJoinReplansFromChain|PRT(Defends.*|TimeoutSurvivesColdReplayRestart|UrgentJoinResumesPendingStage)))$$' -count=1 -v
+		-run '^Test(ChildCollectionRetriesAfterRPCTimeout|ChildIncrementalCollection.*|Anvil(JoinGasAfterPeerJoin|IncludedJoinReplansFromChain|PRT(Defends.*|TimeoutSurvivesColdReplayRestart|UrgentJoinResumesPendingStage)))$$' -count=1 -v
 	@go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./pkg/machine \
 		-run '^TestDisputeProxyMatchesRealEmulator$$' -count=1 -v
 
@@ -741,15 +741,16 @@ check-license: ## Verify license headers on Go source files
 # Discovery (integration-test-shard-check) parses Go-selected test files with
 # a plain Go toolchain; native fixture dependencies are not built on the
 # CI setup runner.
-INTEGRATION_SHARDS := basic quorum prt prt-active-disputes prt-collection prt-collection-faults prt-collection-cleanup replay restart withdrawal awskms
+INTEGRATION_SHARDS := basic quorum prt prt-active-disputes prt-collection prt-collection-faults prt-collection-cleanup prt-collection-restart replay restart withdrawal awskms
 
 INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMachineStates|MultiApp|EchoAuthorityStaging|IntegrationCLI|IntegrationLogScanner|TransactionFeeReplacement|NodeTelemetryAddresses|MultiNodePreflightConfiguredAddress|ApplicationNameAddressPrefix)$$
 INTEGRATION_SHARD_quorum     := ^Test(EchoQuorum|SameBlockInputs|StaleInputScanAfterReregistration|InputScanStartsAtApplicationDeployment|InputsBeforeReportedDeployment)$$
 INTEGRATION_SHARD_prt        := ^Test(EchoPrt|RejectExceptionPrt|ForeclosePrt|PrtDisputeReplayIgnoresReducedAdvanceLimits|PrtDisputeWaitsForHeldBundleReply|PrtPassiveDisputeObserver|PrtExactSubmission|PrtRecoveryFixtureConfig|ReaderConfigClearsSignerAndCanRestoreExactSubmittingRecord|RecoveryFixturePreservesFinalizedProfileAndParentLimits|SparseDisputeCommitment(MatchesDenseTrees|CanonicalGeometry|RejectsOutOfRangeRequests)|PassiveObserver(CleanupPreservesRestoreOrder|Config(PreservesOriginalAndUnrelatedFields|RejectsMissingFieldsAndInvalidJSON))|PrtCommitmentMatchesMachineCLI)$$
 INTEGRATION_SHARD_prt-active-disputes := ^TestPrtActiveDisputes$$
-INTEGRATION_SHARD_prt-collection := ^TestPrtChildCollection(RestartsFromStoredTree|KeepsIdleLiveTree|RecoversFromCorruptChunk)$$
+INTEGRATION_SHARD_prt-collection := ^TestPrtChildCollection(RestartsFromStoredTree|RereadsLiveTree|RecoversFromCorruptChunk)$$
 INTEGRATION_SHARD_prt-collection-faults := ^TestPrtChildCollection(WithholdsOnlyTreeMovesOnMismatch|RetriesUnreproducibleFinalState)$$
 INTEGRATION_SHARD_prt-collection-cleanup := ^TestPrtChildCollectionSweepsTerminalEpoch$$
+INTEGRATION_SHARD_prt-collection-restart := ^TestPrtChildCollection(ResumesPartialReplay|RestartsAfterFailedSplice)$$
 INTEGRATION_SHARD_replay     := ^Test(Foreclose|ForecloseReplay|DivergentClaim|IndependentClaimWatch|IndependentClaimObserverCorrectClaims|MachineToolReplayRejectedInput)$$
 INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotCadence|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit|PrtJoinsRootAfterFailedClear|PrtLongInputWindowWarning|PrtDefenseAfterConsensusAddressMismatch)$$
 INTEGRATION_SHARD_withdrawal := ^Test(WithdrawalLifecycle|RefundLifecycle|AccountsDriveStartIndex_MemoryRanges_ReturnsStartIndex)$$

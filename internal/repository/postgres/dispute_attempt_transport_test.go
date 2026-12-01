@@ -265,7 +265,7 @@ func TestStoreChildProgressWireBudget(t *testing.T) {
 		elapsed := time.Since(started)
 		require.Greater(t, elapsed, childIdleTimeout, "the upload must outlast the initial idle timer")
 		t.Logf("8 MiB continuous upload through a 10 Mbit/s link: %s", elapsed)
-		stored, err := r.GetChildCollection(ctx, key)
+		stored, err := r.GetPublishedChild(ctx, key, repository.PublishedChildQuery{})
 		require.NoError(t, err)
 		require.NotNil(t, stored)
 		require.Equal(t, opening, stored.Opening)

@@ -308,8 +308,7 @@ func (s *delivery) prepareStoredRootMove(
 	request.complete = func(result disputePreparation) {
 		s.receiveRootSamples(path.app, request.expiresAt, result.rootSamples)
 	}
-	_, _, err := worker.offer(request)
-	return nil, err
+	return nil, worker.offer(request)
 }
 
 func (s *delivery) writeRootSample(ctx context.Context, key repository.RootSampleKey, write rootSampleWrite) rootSampleResult {

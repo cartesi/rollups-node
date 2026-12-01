@@ -4,8 +4,10 @@
 package postgres
 
 import (
+	"context"
 	"fmt"
 	"math/big"
+	"slices"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -41,6 +43,20 @@ func newChildCollection(initial, final common.Hash) repository.ChildCollection {
 	}
 }
 
+func storeTestChildCollection(
+	ctx context.Context, repo *PostgresRepository, key repository.ChildOpeningKey, collection repository.ChildCollection,
+) error {
+	collector := progressSession()
+	collector.Runtime = collection.Opening.Runtime
+	collection.Sessions = []repository.ChildSession{collector}
+	collection.Chunks = slices.Clone(collection.Chunks)
+	for i := range collection.Chunks {
+		collection.Chunks[i].Session = collector.ID
+	}
+	_, err := repo.StoreChildContinuousCollection(ctx, key, collection)
+	return err
+}
+
 func requireChildOpeningResult(t *testing.T, want repository.ChildOpening, got *repository.ChildOpening) {
 	t.Helper()
 	require.NotNil(t, got)
@@ -50,7 +66,7 @@ func requireChildOpeningResult(t *testing.T, want repository.ChildOpening, got *
 	require.Equal(t, want, withoutAttempt)
 }
 
-func requireLegacyChildCollection(t *testing.T, want repository.ChildCollection, got *repository.ChildCollection) {
+func requireStoredChildCollection(t *testing.T, want repository.ChildCollection, got *repository.PublishedChildSnapshot) {
 	t.Helper()
 	require.NotNil(t, got)
 	requireChildOpeningResult(t, want.Opening, &got.Opening)
@@ -65,7 +81,7 @@ func requireLegacyChildCollection(t *testing.T, want repository.ChildCollection,
 func TestChildCollectionStoresAndRetainsFirstResult(t *testing.T) {
 	r, app, _, key := childCollectionFixture(t)
 	ctx := t.Context()
-	got, err := r.GetChildCollection(ctx, key)
+	got, err := r.GetPublishedChild(ctx, key, repository.PublishedChildQuery{})
 	require.NoError(t, err)
 	require.Nil(t, got)
 
@@ -73,22 +89,22 @@ func TestChildCollectionStoresAndRetainsFirstResult(t *testing.T) {
 	want.Opening.Runtime = repository.ChildRuntimeEvidence{
 		ServerSHA256: new(repotest.UniqueHash()), LibraryVersion: new(uint64(22000)),
 	}
-	require.NoError(t, r.StoreChildCollection(ctx, key, want))
+	require.NoError(t, storeTestChildCollection(ctx, r, key, want))
 	retry := want
 	retry.Opening.Runtime = repository.ChildRuntimeEvidence{PristineHash: new(repotest.UniqueHash())}
-	require.NoError(t, r.StoreChildCollection(ctx, key, retry))
+	require.NoError(t, storeTestChildCollection(ctx, r, key, retry))
 
 	other := newChildCollection(want.Opening.InitialHash, want.Opening.FinalStateHash)
-	require.ErrorIs(t, r.StoreChildCollection(ctx, key, other), repository.ErrChildOpeningConflict)
+	require.ErrorIs(t, storeTestChildCollection(ctx, r, key, other), repository.ErrChildOpeningConflict)
 	other = want
 	other.Opening.FinalStateHash = repotest.UniqueHash()
-	require.ErrorIs(t, r.StoreChildCollection(ctx, key, other), repository.ErrChildOpeningConflict)
+	require.ErrorIs(t, storeTestChildCollection(ctx, r, key, other), repository.ErrChildOpeningConflict)
 	other = want
 	other.Opening.InitialHash = repotest.UniqueHash()
-	require.ErrorIs(t, r.StoreChildCollection(ctx, key, other), repository.ErrChildOpeningConflict)
-	got, err = r.GetChildCollection(ctx, key)
+	require.ErrorIs(t, storeTestChildCollection(ctx, r, key, other), repository.ErrChildOpeningConflict)
+	got, err = r.GetPublishedChild(ctx, key, repository.PublishedChildQuery{})
 	require.NoError(t, err)
-	requireLegacyChildCollection(t, want, got)
+	requireStoredChildCollection(t, want, got)
 
 	opening, err := r.GetChildOpening(ctx, key)
 	require.NoError(t, err)
@@ -103,11 +119,11 @@ func TestChildCollectionStoresAndRetainsFirstResult(t *testing.T) {
 
 	_, err = r.db.Exec(ctx, "DELETE FROM prt_child_period_chunk WHERE application_id=$1 AND chunk_index=1", app.ID)
 	require.NoError(t, err)
-	require.NoError(t, r.StoreChildCollection(ctx, key, retry))
-	got, err = r.GetChildCollection(ctx, key)
+	require.NoError(t, storeTestChildCollection(ctx, r, key, retry))
+	got, err = r.GetPublishedChild(ctx, key, repository.PublishedChildQuery{})
 	require.NoError(t, err)
 	want.Chunks = want.Chunks[:1]
-	requireLegacyChildCollection(t, want, got) // A closure retry does not repair retained chunks.
+	requireStoredChildCollection(t, want, got) // A closure retry does not repair retained chunks.
 
 	require.NoError(t, r.UpdateApplicationEnabled(ctx, app.ID, false))
 	require.NoError(t, r.DeleteApplication(ctx, app.ID))
@@ -134,7 +150,7 @@ func TestChildCollectionRollsBackHeaderAndChunksOnWriteFailure(t *testing.T) {
 			last := want.Chunks[1]
 			last.Index = 2
 			want.Chunks = append(want.Chunks, last)
-			err = r.StoreChildCollection(ctx, key, want)
+			err = storeTestChildCollection(ctx, r, key, want)
 			requireDisputeSchemaError(t, err, "23514", "reject_test_chunk")
 
 			opening, err := r.GetChildOpening(ctx, key)
@@ -143,10 +159,10 @@ func TestChildCollectionRollsBackHeaderAndChunksOnWriteFailure(t *testing.T) {
 			requireChildProgressRows(t, r, key, 0, 0, 0)
 			_, err = r.db.Exec(ctx, "ALTER TABLE prt_child_period_chunk DROP CONSTRAINT reject_test_chunk")
 			require.NoError(t, err)
-			require.NoError(t, r.StoreChildCollection(ctx, key, want))
-			got, err := r.GetChildCollection(ctx, key)
+			require.NoError(t, storeTestChildCollection(ctx, r, key, want))
+			got, err := r.GetPublishedChild(ctx, key, repository.PublishedChildQuery{})
 			require.NoError(t, err)
-			requireLegacyChildCollection(t, want, got)
+			requireStoredChildCollection(t, want, got)
 		})
 	}
 }
@@ -159,7 +175,7 @@ func TestChildCollectionTerminalEpochKeepsOpeningReadable(t *testing.T) {
 			r, app, epoch, key := childCollectionFixture(t)
 			ctx := t.Context()
 			want := newChildCollection(repotest.UniqueHash(), repotest.UniqueHash())
-			require.NoError(t, r.StoreChildCollection(ctx, key, want))
+			require.NoError(t, storeTestChildCollection(ctx, r, key, want))
 			if status == model.EpochStatus_ClaimAccepted {
 				repotest.AdvanceEpochStatus(ctx, t, r, app.Name, epoch, status)
 			} else {
@@ -175,7 +191,7 @@ func TestChildCollectionTerminalEpochKeepsOpeningReadable(t *testing.T) {
 					WHERE application_id=$3 AND index=0`, status, chainMachineHash, app.ID)
 				require.NoError(t, err)
 			}
-			got, err := r.GetChildCollection(ctx, key)
+			got, err := r.GetPublishedChild(ctx, key, repository.PublishedChildQuery{})
 			require.ErrorIs(t, err, repository.ErrChildEpochTerminal)
 			require.Nil(t, got)
 			opening, err := r.GetChildOpening(ctx, key)

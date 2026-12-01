@@ -780,7 +780,7 @@ func checkDaveChildLossEvidence(t *testing.T, side model.CommitmentSide, differe
 	require.NoError(t, err)
 	require.Empty(t, losses, "a child join alone does not identify which tree the node defended")
 	key := repository.ChildOpeningKey{ApplicationID: id, EpochIndex: 0, BaseCycle: child.BaseCycle}
-	require.NoError(t, r.StoreChildCollection(ctx, key, collection))
+	require.NoError(t, storeTestChildCollection(ctx, r, key, collection))
 	losses, err = r.ListPRTDisputeLosses(ctx, id, 100)
 	require.NoError(t, err)
 	if differentInitial {

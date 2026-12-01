@@ -41,7 +41,7 @@ func TestChildDisputeTreeOpensOnlyTheRequestedPeriod(t *testing.T) {
 	require.Equal(t, want, p)
 	require.Equal(t, 1, opens)
 
-	child.cached = nil
+	child = &childDisputeTree{periods: periods, open: child.open}
 	raw[1].Root = machine.Hash(a.RootHash)
 	_, err = child.proof(t.Context(), position)
 	require.ErrorContains(t, err, "differs from the child commitment")

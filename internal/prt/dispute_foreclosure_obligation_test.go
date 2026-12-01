@@ -36,7 +36,7 @@ func newTimeoutDefense(t *testing.T) *timeoutDefense {
 	f := newDeliveryFixture(t)
 	logs := new(bytes.Buffer)
 	f.d.Logger = slog.New(slog.NewTextHandler(logs, nil))
-	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger, ready: make(map[disputeWorkKey]preparedDisputeWork)}
+	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
 	admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
 
 	// Each leaf of the local root tree is the final state of the epoch.

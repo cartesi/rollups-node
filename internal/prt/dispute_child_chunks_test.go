@@ -47,7 +47,16 @@ func TestChildPeriodChunksMatchIndependentRoot(t *testing.T) {
 	require.Equal(t, b[:], chunks[1].Periods[:32])
 	require.Equal(t, bytes.Repeat(c[:], 1023), chunks[1].Periods[32:])
 	require.Equal(t, merkletest.Root([]merkletest.Run{{Hash: a, Count: 1023}, {Hash: b, Count: 1}}, 10), chunks[0].SpanRoot)
-	decompressed, err := decodeChildChunks(t.Context(), chunks, want)
+	layout := childChunkLayout{width: 1024, count: 256}
+	opening := repository.ChildOpening{Root: want,
+		Left: merkletest.Root([]merkletest.Run{
+			{Hash: a, Count: 1023}, {Hash: b, Count: 2}, {Hash: c, Count: 131072 - 1025},
+		}, 17),
+		Right: merkletest.Root([]merkletest.Run{{Hash: c, Count: 131072}}, 17),
+	}
+	checked, err := classifyPublishedChildChunks(t.Context(), chunks, layout)
+	require.NoError(t, err)
+	decompressed, err := checked.verifiedRuns(t.Context(), opening)
 	require.NoError(t, err)
 	require.Equal(t, runs, decompressed)
 
@@ -75,7 +84,10 @@ func TestChildPeriodChunksMatchIndependentRoot(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := decodeChildChunks(t.Context(), test.change(append([]repository.ChildPeriodChunk{}, chunks...)), want)
+			changed := test.change(append([]repository.ChildPeriodChunk{}, chunks...))
+			checked, err := classifyPublishedChildChunks(t.Context(), changed, layout)
+			require.NoError(t, err)
+			_, err = checked.verifiedRuns(t.Context(), opening)
 			require.Error(t, err)
 		})
 	}

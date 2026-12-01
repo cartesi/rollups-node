@@ -4,12 +4,17 @@
 package prt
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
+	"regexp"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/pkg/machine"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
@@ -151,4 +156,66 @@ func TestDisputeReplayReproducesStopBeforeFixedInputs(t *testing.T) {
 			require.ErrorContains(t, err, "does not preserve a verified stop boundary")
 		})
 	}
+}
+
+func TestDisputeReplayKeepsWriteAlertRateLimitAcrossRecoveries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logs, nil))
+		d := &delivery{Service: &Service{Logger: logger}}
+		work := childCollectionWork{path: disputePath{app: &model.Application{}}, child: &model.Tournament{}, closes: 190}
+		pending := preparedChildReplay{attempt: 1, notice: newChildWriteNotice(work)}
+		for range 5 {
+			pending.unwritten = []repository.ChildPeriodChunk{{Index: 1}}
+			pending.writeFailure(repository.ErrChildDatabaseUnavailable).report(logger, true)
+			pending.unwritten = nil
+			d.reportChildWriteRecovered(pending.notice, pending.attempt, 1)
+		}
+		errorsLogged := regexp.MustCompile(`level=ERROR[^\n]*condition=prt_child_chunk_write_failed[^\n]*`).FindAllString(logs.String(), -1)
+		require.Len(t, errorsLogged, 1, "the warning interval spans every recovery of the same material")
+	})
+}
+
+func TestDisputeReplayAppliesReadLimitOnlyAtChildPosition(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const readLimit = 50 * time.Millisecond
+		d := &delivery{Service: &Service{disputeReadTimeout: readLimit}}
+		replay := disputeReplay{inputs: blockingDisputeInputs{}, readContext: d.disputeReadContext}
+		app := &model.Application{ID: 1}
+		epoch := &model.Epoch{ApplicationID: app.ID, InputIndexLowerBound: 4, InputIndexUpperBound: 6}
+
+		job, cancelJob := context.WithCancel(t.Context())
+		defer cancelJob()
+		// Bound the child read even if it gets the job context without a read limit.
+		guard := time.AfterFunc(2*readLimit, cancelJob)
+		_, _, err := replay.inputAtChildPosition(job, app, epoch, disputePosition{inputOffset: 1})
+		guard.Stop()
+		require.NoError(t, job.Err(), "the child input read must end before the job guard cancels it")
+		require.ErrorIs(t, err, context.DeadlineExceeded, "the child input read reports expiry at the dispute read limit")
+		require.NotErrorIs(t, err, context.Canceled)
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := replay.input(job, app, 5)
+			done <- err
+		}()
+		time.Sleep(2 * readLimit)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("the shared input read ended before its job was canceled: %v", err)
+		default:
+		}
+		cancelJob()
+		err = <-done
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, context.DeadlineExceeded)
+	})
+}
+
+type blockingDisputeInputs struct{}
+
+func (blockingDisputeInputs) GetInput(ctx context.Context, _ string, _ uint64) (*model.Input, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
 }

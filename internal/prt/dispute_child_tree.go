@@ -71,17 +71,18 @@ const childDisputeHeight = model.Log2RootTournamentStride
 const disputePeriodHeight = model.Log2MaxUarchCyclesPerMCycle
 const disputePeriodsPerChild = 1 << (childDisputeHeight - disputePeriodHeight)
 
+// A childDisputeTree belongs to one proof or move. Its opened period is local to that assembly.
 type childDisputeTree struct {
-	runtime    repository.ChildRuntimeEvidence
-	periods    disputeHashRuns
-	open       func(context.Context, uint64) (disputeHashRuns, error)
-	cached     disputeHashRuns
-	cachedSlot uint64
+	runtime     repository.ChildRuntimeEvidence
+	periods     disputeHashRuns
+	open        func(context.Context, uint64) (disputeHashRuns, error)
+	opened      disputeHashRuns
+	openedIndex uint64
 }
 
 func (t *childDisputeTree) openPeriod(ctx context.Context, period uint64) (disputeHashRuns, error) {
-	if t.cached != nil && t.cachedSlot == period {
-		return t.cached, nil
+	if t.opened != nil && t.openedIndex == period {
+		return t.opened, nil
 	}
 	if t.open == nil {
 		return nil, errDisputeReplayRequired
@@ -99,9 +100,9 @@ func (t *childDisputeTree) openPeriod(ctx context.Context, period uint64) (dispu
 		return nil, err
 	}
 	if got != expected {
-		return nil, fmt.Errorf("opened dispute period %d differs from the child commitment", period)
+		return nil, &childPeriodRootError{period: period, expected: expected, actual: got}
 	}
-	t.cached, t.cachedSlot = runs, period
+	t.opened, t.openedIndex = runs, period
 	return runs, nil
 }
 
@@ -148,9 +149,7 @@ func (r *disputeReplay) buildChildTree(
 	if err != nil {
 		return nil, err
 	}
-	tree := r.restoreChildTree(app, epoch, position, runs)
-	tree.runtime = evidence
-	return tree, nil
+	return &childDisputeTree{periods: runs, runtime: evidence}, nil
 }
 
 func childDisputePosition(child *model.Tournament) (disputePosition, error) {
@@ -163,35 +162,70 @@ func childDisputePosition(child *model.Tournament) (disputePosition, error) {
 	return decodeDisputeCycle(baseCycle)
 }
 
-func (r *disputeReplay) restoreChildTree(
-	app *model.Application, epoch *model.Epoch, position disputePosition, runs disputeHashRuns,
-) *childDisputeTree {
-	return &childDisputeTree{periods: runs, open: func(ctx context.Context, period uint64) (disputeHashRuns, error) {
-		point := position
-		point.mcycle += period
-		runtime, _, tail, err := r.openChildSpanPosition(ctx, app, epoch, point)
-		if err != nil {
-			return nil, err
+func (r *disputeReplay) openChildPeriod(
+	ctx context.Context, app *model.Application, epoch *model.Epoch, position disputePosition, period uint64,
+	recordSession func(repository.ChildRuntimeEvidence) error,
+) (disputeHashRuns, repository.ChildRuntimeEvidence, error) {
+	point := position
+	point.mcycle += period
+	runtime, _, tail, err := r.openChildSpanPosition(ctx, app, epoch, point)
+	if err != nil {
+		return nil, repository.ChildRuntimeEvidence{}, err
+	}
+	evidence := childRuntimeEvidence(runtime)
+	if recordSession != nil {
+		if err := recordSession(evidence); err != nil {
+			return nil, evidence, errors.Join(err, runtime.Close())
 		}
-		raw, err := machine.OpenDisputePeriod(ctx, runtime, 1<<disputePeriodHeight, tail)
-		if closeErr := runtime.Close(); err != nil || closeErr != nil {
-			return nil, errors.Join(err, closeErr)
-		}
-		return newDisputeHashRuns(raw, 1<<disputePeriodHeight)
-	}}
+	}
+	raw, err := machine.OpenDisputePeriod(ctx, runtime, 1<<disputePeriodHeight, tail)
+	if closeErr := runtime.Close(); err != nil || closeErr != nil {
+		return nil, evidence, errors.Join(err, closeErr)
+	}
+	runs, err := newDisputeHashRuns(raw, 1<<disputePeriodHeight)
+	return runs, evidence, err
 }
 
 var errChildCollectionRPCTimeout = errors.New("child collection RPC deadline exceeded")
+
+type childPeriodRootError struct {
+	period           uint64
+	expected, actual common.Hash
+}
+
+func (e *childPeriodRootError) Error() string {
+	return fmt.Sprintf("opened dispute period %d differs from the child commitment", e.period)
+}
+
+const (
+	childCheckPhaseInitial        = "initial"
+	childCheckPhaseFinal          = "final"
+	childCheckPhasePosition       = "position"
+	childCheckPhaseSplice         = "splice"
+	childCheckPhaseLastPeriodRoot = "last_period_root"
+	childCheckPhaseLastLeaf       = "last_leaf"
+	childCheckPhaseInvalidPrefix  = "invalid_prefix"
+	childCheckPhaseChunkConflict  = "chunk_conflict"
+)
 
 type childChainCheckError struct {
 	phase            string
 	expected, actual common.Hash
 	runtime          repository.ChildRuntimeEvidence
+	cause            error
+	attempt          int32
+	retained         bool
+	mark             repository.ChildAttemptCheck
 }
 
 func (e *childChainCheckError) Error() string {
+	if e.cause != nil {
+		return fmt.Sprintf("child %s: %v", e.phase, e.cause)
+	}
 	return fmt.Sprintf("child %s is %s, expected %s", e.phase, e.actual, e.expected)
 }
+
+func (e *childChainCheckError) Unwrap() error { return e.cause }
 
 func (r *disputeReplay) collectChildSpan(
 	ctx context.Context, app *model.Application, epoch *model.Epoch, child *model.Tournament,
@@ -202,15 +236,7 @@ func (r *disputeReplay) collectChildSpan(
 		return nil, evidence, err
 	}
 	defer func() { err = errors.Join(err, runtime.Close()) }()
-	evidence.ServerSHA256 = machine.ReplayExecutableSHA256(runtime)
-	// Preserve partial identity evidence even if the complete identity is unavailable.
-	identity, _ := machine.LoadedIdentity(runtime)
-	if identity.PristineHash != (common.Hash{}) {
-		evidence.PristineHash = &identity.PristineHash
-	}
-	if identity.Version != 0 {
-		evidence.LibraryVersion = new(uint64(identity.Version))
-	}
+	evidence = childRuntimeEvidence(runtime)
 	initial := before
 	if position.mcycle != 0 {
 		root, err := runtime.Hash(ctx)
@@ -220,7 +246,9 @@ func (r *disputeReplay) collectChildSpan(
 		initial = common.Hash(root)
 	}
 	if initial != child.InitialHash {
-		return nil, evidence, &childChainCheckError{"initial", child.InitialHash, initial, evidence}
+		return nil, evidence, &childChainCheckError{
+			phase: childCheckPhaseInitial, expected: child.InitialHash, actual: initial, runtime: evidence,
+		}
 	}
 	started := time.Now()
 	raw, end, err := machine.CollectDisputePeriodRoots(ctx, runtime, disputePeriodsPerChild, int32(disputePeriodHeight),
@@ -234,10 +262,47 @@ func (r *disputeReplay) collectChildSpan(
 		return nil, evidence, err
 	}
 	if common.Hash(end) != expectedEnd {
-		return nil, evidence, &childChainCheckError{"final", expectedEnd, common.Hash(end), evidence}
+		return nil, evidence, &childChainCheckError{
+			phase: childCheckPhaseFinal, expected: expectedEnd, actual: common.Hash(end), runtime: evidence,
+		}
 	}
 	runs, err := newDisputeHashRuns(raw, disputePeriodsPerChild)
 	return runs, evidence, err
+}
+
+func childRuntimeEvidence(runtime machine.Machine) (evidence repository.ChildRuntimeEvidence) {
+	evidence.ServerSHA256 = machine.ReplayExecutableSHA256(runtime)
+	// Preserve partial identity evidence even if the complete identity is unavailable.
+	identity, _ := machine.LoadedIdentity(runtime)
+	if identity.PristineHash != (common.Hash{}) {
+		evidence.PristineHash = &identity.PristineHash
+	}
+	if identity.Version != 0 {
+		evidence.LibraryVersion = new(uint64(identity.Version))
+	}
+	return evidence
+}
+
+// Read the disputed input under the dispute read limit before opening
+// its machine. A child in epoch padding has no input.
+func (r *disputeReplay) inputAtChildPosition(
+	ctx context.Context, app *model.Application, epoch *model.Epoch, position disputePosition,
+) (uint64, *model.Input, error) {
+	if epoch.InputIndexUpperBound < epoch.InputIndexLowerBound || position.ucycle != 0 {
+		return 0, nil, fmt.Errorf("invalid child position")
+	}
+	inputCount := epoch.InputIndexUpperBound - epoch.InputIndexLowerBound
+	if position.inputOffset >= inputCount {
+		return epoch.InputIndexUpperBound, nil, nil
+	}
+	index := epoch.InputIndexLowerBound + position.inputOffset
+	if r.readContext != nil {
+		readCtx, cancel := r.readContext(ctx)
+		defer cancel()
+		ctx = readCtx
+	}
+	input, err := r.input(ctx, app, index)
+	return index, input, disputeReadError(ctx, err)
 }
 
 // Start from a checked boundary so a localized rejected replay can reopen it
@@ -246,11 +311,10 @@ func (r *disputeReplay) collectChildSpan(
 func (r *disputeReplay) openChildSpanPosition(
 	ctx context.Context, app *model.Application, epoch *model.Epoch, position disputePosition,
 ) (_ machine.Machine, _ common.Hash, _ emulator.RevertUarchTail, err error) {
-	if epoch.InputIndexUpperBound < epoch.InputIndexLowerBound || position.ucycle != 0 {
-		return nil, common.Hash{}, nil, fmt.Errorf("invalid child position")
+	index, input, err := r.inputAtChildPosition(ctx, app, epoch, position)
+	if err != nil {
+		return nil, common.Hash{}, nil, err
 	}
-	inputCount := epoch.InputIndexUpperBound - epoch.InputIndexLowerBound
-	index := epoch.InputIndexLowerBound + min(position.inputOffset, inputCount)
 	runtime, root, err := r.openDisputeBoundary(ctx, app, epoch, index)
 	if err != nil {
 		return nil, common.Hash{}, nil, err
@@ -260,21 +324,13 @@ func (r *disputeReplay) openChildSpanPosition(
 			err = errors.Join(err, runtime.Close())
 		}
 	}()
-	if position.inputOffset >= inputCount {
+	if input == nil {
 		return runtime, root, nil, nil
 	}
-
-	input, err := r.input(ctx, app, index)
-	if err != nil {
+	if err := checkChildReplayInput(app, epoch, input, root); err != nil {
 		return nil, common.Hash{}, nil, err
 	}
-	if input.EpochIndex != epoch.Index {
-		return nil, common.Hash{}, nil, fmt.Errorf("child input %d is outside epoch %d", index, epoch.Index)
-	}
 	if input.Status == model.InputCompletionStatus_NotExecuted {
-		if err := checkDisputeFixedInput(app, input, root); err != nil {
-			return nil, common.Hash{}, nil, err
-		}
 		return runtime, root, nil, nil
 	}
 	tail, err := machine.ReadDisputeRevertTail(ctx, runtime, machine.Hash(root))

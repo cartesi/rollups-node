@@ -55,6 +55,8 @@ func newDelivery(
 	d.disputeRows = c.Repository
 	d.rootSamples = c.Repository
 	d.childOpenings = c.Repository
+	d.childAttempts = c.Repository
+	d.childArtifacts = c.Repository
 	d.disputeBonds = c.Repository
 	d.disputeBudget = disputeBudget{
 		preparation:        c.Config.PrtDisputeProofPreparationBlocks,
@@ -64,13 +66,12 @@ func newDelivery(
 	d.childRecoveryAfter = make(map[int64]*common.Address)
 	d.disputeAttempts = make(chan knownDisputeAttempt, disputeReceiptQueue)
 	replay := new(machine.PrivateReplay)
-	d.disputeReplay = &disputeReplay{inputs: c.Repository,
+	d.disputeReplay = &disputeReplay{inputs: c.Repository, readContext: d.disputeReadContext,
 		loader: snapshot.NewPrivateLoader(c.Repository, c.Config.SnapshotsDir, s.Logger, replay), logger: s.Logger}
 	wake := make(chan struct{}, 1)
 	d.disputeWorker = &disputeWorker{logger: s.Logger, runtime: replay, prepBlocks: d.disputeBudget.preparation,
-		ready: make(map[disputeWorkKey]preparedDisputeWork), wake: wake, retryDelay: s.pollInterval}
-	d.storedDisputeWorker = &disputeWorker{logger: s.Logger, ready: make(map[disputeWorkKey]preparedDisputeWork),
 		wake: wake, retryDelay: s.pollInterval}
+	d.storedDisputeWorker = &disputeWorker{logger: s.Logger, wake: wake, retryDelay: s.pollInterval}
 	d.sender, err = txsender.New[actionID](backend, s.txOptsFactory, chainID.Uint64(), policy, d.guardPublication, s.Logger)
 	if err != nil {
 		return nil, fmt.Errorf("PRT transaction sender: %w", err)

@@ -16,7 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"sync/atomic"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -25,6 +25,9 @@ const (
 	collect = "machine.collect_uarch_cycle_root_hashes"
 	bundle  = "machine.collect_mcycle_bundle"
 	getRoot = "machine.get_root_hash"
+	run     = "machine.run"
+
+	bundledHeight = 20
 
 	privateServerFD = 3
 	ownerPipeFD     = 4
@@ -33,27 +36,40 @@ const (
 )
 
 type config struct {
-	Server         string `json:"server"`
-	Trace          string `json:"trace"`
-	AlterInterior  bool   `json:"alter_interior"`
-	AlterEnd       bool   `json:"alter_end"`
-	HoldCollection bool   `json:"hold_collection"`
+	Server             string  `json:"server"`
+	Trace              string  `json:"trace"`
+	AlterInterior      bool    `json:"alter_interior"`
+	AlterEnd           bool    `json:"alter_end"`
+	HoldRegisterMillis int64   `json:"hold_register_ms"`
+	TraceStarts        bool    `json:"trace_starts"`
+	HoldAfter          *uint64 `json:"hold_after"`
+	AlterSpliceAt      *uint64 `json:"alter_splice_at"`
 	// HoldBundleMillis holds each root sample bundle reply for this time, then
 	// releases it. Zero forwards the reply at once.
 	HoldBundleMillis int64 `json:"hold_bundle_ms"`
 }
 
 type event struct {
-	Kind    string `json:"kind"`
-	PID     int    `json:"pid"`
-	Parent  int    `json:"parent,omitempty"`
-	Server  int    `json:"server,omitempty"`
-	Arg     string `json:"arg,omitempty"`
-	Method  string `json:"method,omitempty"`
-	Height  *int   `json:"height,omitempty"`
-	Target  uint64 `json:"target,omitempty"`
-	Altered bool   `json:"altered,omitempty"`
-	Nanos   int64  `json:"nanos,omitempty"`
+	Kind       string  `json:"kind"`
+	PID        int     `json:"pid"`
+	Parent     int     `json:"parent,omitempty"`
+	Server     int     `json:"server,omitempty"`
+	Arg        string  `json:"arg,omitempty"`
+	Method     string  `json:"method,omitempty"`
+	Height     *int    `json:"height,omitempty"`
+	Target     uint64  `json:"target,omitempty"`
+	StartCycle *uint64 `json:"start_cycle,omitempty"`
+	Sequence   uint64  `json:"sequence,omitempty"`
+	Altered    bool    `json:"altered,omitempty"`
+	Nanos      int64   `json:"nanos,omitempty"`
+}
+
+type replayTrace struct {
+	mu                              sync.Mutex
+	sequence                        uint64
+	origin                          *uint64
+	ran, alterEnd, alteredInterior  bool
+	alteredSplice, collectedPeriods bool
 }
 
 func (c config) record(e event) {
@@ -149,13 +165,12 @@ func runProxy(executable string, c config) error {
 
 	transport := &http.Transport{DisableCompression: true}
 	defer transport.CloseIdleConnections()
-	var alterNextRoot atomic.Bool
-	var alteredInterior atomic.Bool
+	var trace replayTrace
 	const readHeadersWithin = 5 * time.Second
 	server := &http.Server{
 		ReadHeaderTimeout: readHeadersWithin,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			c.forward(transport, address, w, r, &alterNextRoot, &alteredInterior)
+			c.forward(transport, address, w, r, &trace)
 		}),
 	}
 	serveDone := make(chan error, 1)
@@ -225,7 +240,7 @@ type request struct {
 }
 
 func (c config) forward(
-	transport http.RoundTripper, address string, w http.ResponseWriter, r *http.Request, alterNextRoot, alteredInterior *atomic.Bool,
+	transport http.RoundTripper, address string, w http.ResponseWriter, r *http.Request, trace *replayTrace,
 ) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -237,16 +252,35 @@ func (c config) forward(
 		http.Error(w, "invalid test request", http.StatusBadRequest)
 		return
 	}
-	e := event{Kind: "started", Method: q.Method}
+	// Keep the observed native position and the subsequent upstream
+	// collection in the same serialized machine session.
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	trace.sequence++
+	e := event{Kind: "started", Method: q.Method, Sequence: trace.sequence}
+	if q.Method == run && len(q.Params) >= 1 {
+		_ = json.Unmarshal(q.Params[0], &e.Target)
+	}
 	if q.Method == collect && len(q.Params) >= 2 {
 		var h int
 		if json.Unmarshal(q.Params[0], &e.Target) == nil && json.Unmarshal(q.Params[1], &h) == nil {
 			e.Height = &h
 		}
 	}
+	if err := c.observePosition(transport, address, r, &e, trace); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
 	c.record(e)
 	start := time.Now()
-	err = c.forwardRequest(transport, address, w, r, body, &e, alterNextRoot, alteredInterior)
+	if c.holdAtBoundary(&e, trace) {
+		held := e
+		held.Kind = "collection_request_held"
+		c.record(held)
+		<-r.Context().Done()
+		return
+	}
+	err = c.forwardRequest(transport, address, w, r, body, &e, trace)
 	e.Kind, e.Nanos = "finished", time.Since(start).Nanoseconds()
 	if err != nil {
 		e.Kind = "failed"
@@ -255,9 +289,51 @@ func (c config) forward(
 	c.record(e)
 }
 
+func (c config) observePosition(
+	transport http.RoundTripper, address string, in *http.Request, e *event, trace *replayTrace,
+) error {
+	collecting := e.Height != nil && (c.TraceStarts || c.HoldAfter != nil)
+	checkingSplice := e.Method == getRoot && trace.ran && (c.TraceStarts || c.AlterSpliceAt != nil && !trace.alteredSplice)
+	openingOrWitness := c.TraceStarts && (e.Method == bundle || e.Method == "machine.log_send_cmio_response" ||
+		e.Method == "machine.log_step_uarch" || e.Method == "machine.log_reset_uarch")
+	if !collecting && !checkingSplice && !openingOrWitness {
+		return nil
+	}
+	//nolint:gosec // address is the loopback listener created by runProxy.
+	out, err := http.NewRequestWithContext(in.Context(), http.MethodPost, "http://"+address+in.URL.RequestURI(),
+		bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"machine.read_reg","params":["mcycle"]}`))
+	if err != nil {
+		return err
+	}
+	out.Header.Set("Content-Type", "application/json")
+	resp, err := transport.RoundTrip(out)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var reply struct {
+		Result *uint64 `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil {
+		return fmt.Errorf("decode native collection start: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK || reply.Result == nil {
+		return errors.New("cannot read native collection start")
+	}
+	e.StartCycle = reply.Result
+	if e.Height != nil && *e.Height == bundledHeight && trace.origin == nil {
+		trace.origin = e.StartCycle
+	}
+	return nil
+}
+
+func (c config) holdAtBoundary(e *event, trace *replayTrace) bool {
+	return c.HoldAfter != nil && e.Height != nil && *e.Height == bundledHeight &&
+		*e.StartCycle >= *trace.origin && *e.StartCycle-*trace.origin >= *c.HoldAfter
+}
+
 func (c config) forwardRequest(
-	transport http.RoundTripper, address string, w http.ResponseWriter, in *http.Request, body []byte, e *event,
-	alterNextRoot, alteredInterior *atomic.Bool,
+	transport http.RoundTripper, address string, w http.ResponseWriter, in *http.Request, body []byte, e *event, trace *replayTrace,
 ) error {
 	//nolint:gosec // address is the loopback listener created by runProxy.
 	out, err := http.NewRequestWithContext(in.Context(), in.Method, "http://"+address+in.URL.RequestURI(), bytes.NewReader(body))
@@ -275,26 +351,33 @@ func (c config) forwardRequest(
 		return err
 	}
 	switch {
-	case e.Height != nil && *e.Height == 20:
-		if c.HoldCollection {
-			held := *e
-			held.Kind = "collection_reply_held"
-			c.record(held)
-			// The emulator did the work. Withhold the reply until the client's
-			// deadline closes the request or the proxy is shut down.
-			<-in.Context().Done()
-			return in.Context().Err()
-		}
+	case e.Method == run:
+		trace.ran = true
+	case e.Height != nil && *e.Height == bundledHeight:
+		trace.collectedPeriods = true
 		if c.AlterEnd {
 			ended, err := terminalCollection(result)
 			if err != nil {
 				return err
 			}
-			alterNextRoot.Store(ended)
+			trace.alterEnd = ended
 		}
-		if c.AlterInterior && alteredInterior.CompareAndSwap(false, true) {
+		if c.AlterInterior && !trace.alteredInterior {
 			result, err = replaceInteriorRoot(result)
-			e.Altered = true
+			e.Altered, trace.alteredInterior = true, true
+		}
+	case e.Method == "machine.read_reg" && c.HoldRegisterMillis > 0 && trace.collectedPeriods:
+		// Opening and positioning have finished. Hold the register reply that
+		// the collector uses to check progress in its current chunk.
+		held := *e
+		held.Kind = "register_reply_held"
+		c.record(held)
+		timer := time.NewTimer(time.Duration(c.HoldRegisterMillis) * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-in.Context().Done():
+			return in.Context().Err()
 		}
 	case e.Method == bundle && c.HoldBundleMillis > 0:
 		held := *e
@@ -309,9 +392,12 @@ func (c config) forwardRequest(
 		case <-in.Context().Done():
 			return in.Context().Err()
 		}
-	case e.Method == getRoot && alterNextRoot.Swap(false):
+	case e.Method == getRoot && trace.alterEnd:
 		result, err = replaceRoot(result)
-		e.Altered = true
+		e.Altered, trace.alterEnd = true, false
+	case e.Method == getRoot && !trace.alteredSplice && c.AlterSpliceAt != nil && e.StartCycle != nil && *e.StartCycle == *c.AlterSpliceAt:
+		result, err = replaceRoot(result)
+		e.Altered, trace.alteredSplice = true, true
 	}
 	if err != nil {
 		return err

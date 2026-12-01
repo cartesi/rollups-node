@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"math/big"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
@@ -44,7 +46,7 @@ func TestPrtChildCollectionSweepsTerminalEpoch(t *testing.T) {
 	cycle, err := model.Uint256FromBig(f.child.descriptor.BaseCycle)
 	f.r.NoError(err)
 	key := repository.ChildOpeningKey{ApplicationID: f.app.ID, EpochIndex: collectionEpoch, BaseCycle: cycle}
-	saved, err := repo.GetChildCollection(f.ctx, key)
+	saved, err := repo.GetPublishedChild(f.ctx, key, repository.PublishedChildQuery{JoinProof: true})
 	f.r.NoError(err)
 	f.r.NotNil(saved)
 	f.r.Equal(f.local, saved.Opening.Root)
@@ -74,11 +76,25 @@ func TestPrtChildCollectionSweepsTerminalEpoch(t *testing.T) {
 	// A second child dispute is unnecessary for checking the sweep predicate.
 	live := key
 	live.EpochIndex++
-	f.r.NoError(repo.StoreChildCollection(f.ctx, live, *saved))
+	collection := repository.ChildCollection{Opening: saved.Opening, Chunks: slices.Clone(saved.Chunks)}
+	collection.Opening.Attempt = 0
+	collector := repository.ChildSession{ID: uuid.New(), Runtime: saved.Opening.Runtime}
+	collection.Sessions = []repository.ChildSession{collector}
+	collection.ProofSession = repository.ChildSession{ID: uuid.New()}
+	for i := range collection.Chunks {
+		collection.Chunks[i].Session = collector.ID
+	}
+	f.r.Len(saved.JoinProof, len(collection.JoinProof)*common.HashLength)
+	for i := range collection.JoinProof {
+		start := i * common.HashLength
+		collection.JoinProof[i] = common.Hash(saved.JoinProof[start : start+common.HashLength])
+	}
+	_, err = repo.StoreChildContinuousCollection(f.ctx, live, collection)
+	f.r.NoError(err)
 	_, err = runCLI(f.ctx, "app", "status", controlName, "enabled", "--yes")
 	f.r.NoError(err)
 	f.waitForChunkSweep(conn, disabled)
-	retained, err := repo.GetChildCollection(f.ctx, live)
+	retained, err := repo.GetPublishedChild(f.ctx, live, repository.PublishedChildQuery{})
 	f.r.NoError(err)
 	f.r.NotNil(retained)
 	f.r.Equal(saved.Opening, retained.Opening)
@@ -95,7 +111,8 @@ func TestPrtChildCollectionSweepsTerminalEpoch(t *testing.T) {
 	// This direct repository call tests a late close with arguments captured
 	// while the disputed epoch was live. Stop the node so a later sweep cannot hide a write.
 	stopCollectionNode(t)
-	f.r.ErrorIs(repo.StoreChildCollection(f.ctx, key, *saved), repository.ErrChildEpochTerminal)
+	_, err = repo.StoreChildContinuousCollection(f.ctx, key, collection)
+	f.r.ErrorIs(err, repository.ErrChildEpochTerminal)
 	headers, chunks := f.countStored()
 	f.r.Equal(1, headers)
 	f.r.Zero(chunks, "the refused close must leave the swept chunks absent")
@@ -186,11 +203,12 @@ func (f *collectionFixture) seedDisabledCleanupControl(conn *pgx.Conn, id int64,
 		FROM prt_child_opening h JOIN prt_child_attempt a USING (application_id,epoch_index,base_cycle,attempt)`+sourceKey, args...)
 	f.r.NoError(err)
 	f.r.EqualValues(1, attempt.RowsAffected())
-	_, err = tx.Exec(f.ctx, `
+	sessions, err := tx.Exec(f.ctx, `
 		INSERT INTO prt_child_session (application_id,epoch_index,base_cycle,attempt,session,server_sha256,pristine_hash,library_version)
 		SELECT $1,0,h.base_cycle,h.attempt,s.session,s.server_sha256,s.pristine_hash,s.library_version
 		FROM prt_child_opening h JOIN prt_child_session s USING (application_id,epoch_index,base_cycle,attempt)`+sourceKey, args...)
 	f.r.NoError(err)
+	f.r.Positive(sessions.RowsAffected(), "the disabled opening must retain its source session rows")
 	header, err := tx.Exec(f.ctx, `
 		INSERT INTO prt_child_opening (
 			application_id,epoch_index,base_cycle,attempt,root,left_node,right_node,
