@@ -179,19 +179,32 @@ func (f *collectionFixture) seedDisabledCleanupControl(conn *pgx.Conn, id int64,
 	f.r.NoError(err)
 	defer func() { _ = tx.Rollback(f.ctx) }()
 	args := []any{id, source.ApplicationID, strconv.FormatUint(source.EpochIndex, 10), source.BaseCycle.ToBig().String()}
-	const sourceKey = ` WHERE application_id=$2 AND epoch_index=$3::text::uint64 AND base_cycle=$4::text::uint256`
+	const sourceKey = ` WHERE h.application_id=$2 AND h.epoch_index=$3::text::uint64 AND h.base_cycle=$4::text::uint256`
+	attempt, err := tx.Exec(f.ctx, `
+		INSERT INTO prt_child_attempt (application_id,epoch_index,base_cycle,attempt,initial_hash,final_state_hash,mode)
+		SELECT $1,0,h.base_cycle,h.attempt,h.initial_hash,h.final_state_hash,a.mode
+		FROM prt_child_opening h JOIN prt_child_attempt a USING (application_id,epoch_index,base_cycle,attempt)`+sourceKey, args...)
+	f.r.NoError(err)
+	f.r.EqualValues(1, attempt.RowsAffected())
+	_, err = tx.Exec(f.ctx, `
+		INSERT INTO prt_child_session (application_id,epoch_index,base_cycle,attempt,session,server_sha256,pristine_hash,library_version)
+		SELECT $1,0,h.base_cycle,h.attempt,s.session,s.server_sha256,s.pristine_hash,s.library_version
+		FROM prt_child_opening h JOIN prt_child_session s USING (application_id,epoch_index,base_cycle,attempt)`+sourceKey, args...)
+	f.r.NoError(err)
 	header, err := tx.Exec(f.ctx, `
 		INSERT INTO prt_child_opening (
-			application_id, epoch_index, base_cycle, root, left_node, right_node,
-			initial_hash, final_state_hash, server_sha256, pristine_hash, library_version)
-		SELECT $1, 0, base_cycle, root, left_node, right_node,
-			initial_hash, final_state_hash, server_sha256, pristine_hash, library_version
-		FROM prt_child_opening`+sourceKey, args...)
+			application_id,epoch_index,base_cycle,attempt,root,left_node,right_node,
+			initial_hash,final_state_hash,server_sha256,pristine_hash,library_version)
+		SELECT $1,0,h.base_cycle,h.attempt,h.root,h.left_node,h.right_node,
+			h.initial_hash,h.final_state_hash,h.server_sha256,h.pristine_hash,h.library_version
+		FROM prt_child_opening h`+sourceKey, args...)
 	f.r.NoError(err)
 	f.r.EqualValues(1, header.RowsAffected())
 	copied, err := tx.Exec(f.ctx, `
-		INSERT INTO prt_child_period_chunk (application_id, epoch_index, base_cycle, chunk_index, periods, span_root)
-		SELECT $1, 0, base_cycle, chunk_index, periods, span_root FROM prt_child_period_chunk`+sourceKey, args...)
+		INSERT INTO prt_child_period_chunk
+		    (application_id,epoch_index,base_cycle,attempt,session,chunk_index,periods,span_root,end_state_hash)
+		SELECT $1,0,h.base_cycle,h.attempt,c.session,c.chunk_index,c.periods,c.span_root,c.end_state_hash
+		FROM prt_child_opening h JOIN prt_child_period_chunk c USING (application_id,epoch_index,base_cycle,attempt)`+sourceKey, args...)
 	f.r.NoError(err)
 	f.r.EqualValues(chunks, copied.RowsAffected())
 	f.r.NoError(tx.Commit(f.ctx))

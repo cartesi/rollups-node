@@ -27,6 +27,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -179,9 +180,15 @@ func storeAnvilLeafOpening(ctx context.Context, t *testing.T, recorded *anvilDis
 	recorded.openingMu.Unlock()
 	opening := collection.Opening
 	require.True(t, opening.Valid())
+	collection.ProofSession.ID = uuid.New()
 	require.NoError(t, repo.StoreChildCollection(ctx, storageKey, collection))
 	stored, err := repo.GetChildOpening(ctx, storageKey)
 	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.Positive(t, stored.Attempt)
+	// The repository assigns the attempt when it closes the collection.
+	opening.Attempt = stored.Attempt
+	opening.ProofSession = collection.ProofSession.ID
 	require.Equal(t, &opening, stored, "the new process must recover the same verified opening")
 
 	return storageKey, opening

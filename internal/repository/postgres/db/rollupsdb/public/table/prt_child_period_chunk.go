@@ -20,9 +20,12 @@ type prtChildPeriodChunkTable struct {
 	ApplicationID postgres.ColumnInteger
 	EpochIndex    postgres.ColumnFloat
 	BaseCycle     postgres.ColumnFloat
+	Attempt       postgres.ColumnInteger
 	ChunkIndex    postgres.ColumnInteger
 	Periods       postgres.ColumnBytea
 	SpanRoot      postgres.ColumnBytea
+	EndStateHash  postgres.ColumnBytea
+	Session       postgres.ColumnString
 
 	AllColumns     postgres.ColumnList
 	MutableColumns postgres.ColumnList
@@ -67,11 +70,14 @@ func newPrtChildPeriodChunkTableImpl(schemaName, tableName, alias string) prtChi
 		ApplicationIDColumn = postgres.IntegerColumn("application_id")
 		EpochIndexColumn    = postgres.FloatColumn("epoch_index")
 		BaseCycleColumn     = postgres.FloatColumn("base_cycle")
+		AttemptColumn       = postgres.IntegerColumn("attempt")
 		ChunkIndexColumn    = postgres.IntegerColumn("chunk_index")
 		PeriodsColumn       = postgres.ByteaColumn("periods")
 		SpanRootColumn      = postgres.ByteaColumn("span_root")
-		allColumns          = postgres.ColumnList{ApplicationIDColumn, EpochIndexColumn, BaseCycleColumn, ChunkIndexColumn, PeriodsColumn, SpanRootColumn}
-		mutableColumns      = postgres.ColumnList{PeriodsColumn, SpanRootColumn}
+		EndStateHashColumn  = postgres.ByteaColumn("end_state_hash")
+		SessionColumn       = postgres.StringColumn("session")
+		allColumns          = postgres.ColumnList{ApplicationIDColumn, EpochIndexColumn, BaseCycleColumn, AttemptColumn, ChunkIndexColumn, PeriodsColumn, SpanRootColumn, EndStateHashColumn, SessionColumn}
+		mutableColumns      = postgres.ColumnList{PeriodsColumn, SpanRootColumn, EndStateHashColumn, SessionColumn}
 		defaultColumns      = postgres.ColumnList{}
 	)
 
@@ -82,9 +88,12 @@ func newPrtChildPeriodChunkTableImpl(schemaName, tableName, alias string) prtChi
 		ApplicationID: ApplicationIDColumn,
 		EpochIndex:    EpochIndexColumn,
 		BaseCycle:     BaseCycleColumn,
+		Attempt:       AttemptColumn,
 		ChunkIndex:    ChunkIndexColumn,
 		Periods:       PeriodsColumn,
 		SpanRoot:      SpanRootColumn,
+		EndStateHash:  EndStateHashColumn,
+		Session:       SessionColumn,
 
 		AllColumns:     allColumns,
 		MutableColumns: mutableColumns,

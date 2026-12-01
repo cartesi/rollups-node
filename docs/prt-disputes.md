@@ -114,14 +114,40 @@ warnings. Contracts enforce the clocks.
 A defense read that reaches its limit gives the WARN
 `prt_tournament_evidence_incomplete` with `cause=path_timeout`.
 
-A database without the `prt_child_period_chunk` table uses the previous
-PRT dispute schema. Both schemas report version 1. When all active
-disputes end, create a fresh database and ingest the chain history again.
+A database without the `prt_child_attempt` table uses an earlier PRT
+dispute schema. The earlier schema can also report version 1. When all
+active disputes end, create a fresh database and ingest the chain
+history again.
 
 Keep the same database while a dispute is active. PRT stores the verified
 child opening and its period chunks together. After a restart, it checks
 the chunks before it uses them for a move. Bisection above the period level
 can use the checked data without starting an emulator.
+
+A child repository call has one client time limit for all phases,
+including connection setup, the transaction and commit. The limit is
+2 min or the shorter limit that the caller gives the repository.
+Lock waits on the server have a 2 s limit.
+
+Child writes use `synchronous_commit=on`. A commit can wait for a
+synchronous standby even when the database default is `local`.
+Client cancellation can leave the transaction in progress. The pgx
+connection cleanup can keep a pool slot in use for up to 15 s. Other
+calls can wait for a slot during this time.
+
+The server's idle-in-transaction limit starts at 5 s. Before a large
+write or read, the repository can extend it to the remaining client
+time. This limit applies while the server waits for a request. The
+server can wait for a request while the client still reads the end of
+a large result from the socket buffers. A server blocked while it
+sends data can retain locks or a read snapshot until its TCP
+connection ends. When a transaction ends, PostgreSQL releases its
+locks and restores the default connection settings.
+
+Keep the same emulator patch until an active collection completes, when
+possible. An emulator patch can change the period roots that it emits
+for the same machine state. The recorded runtime helps identify that
+difference.
 
 PRT removes period chunks after an enabled application's epoch reaches
 `CLAIM_ACCEPTED`, `CLAIM_LOST` or `CLAIM_NO_WINNER`. It keeps the opening

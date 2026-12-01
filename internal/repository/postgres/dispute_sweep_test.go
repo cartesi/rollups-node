@@ -134,11 +134,11 @@ func TestChildCollectionScopeAndTerminalStatuses(t *testing.T) {
 			require.ErrorIs(t, r.StoreChildCollection(ctx, entry.key, collection), repository.ErrChildEpochTerminal, entry.status)
 			if entry.enabled {
 				wantDeleted[entry.key] = true
-				wantCounts[entry.key.ApplicationID] += int64(len(collection.Chunks))
+				wantCounts[entry.key.ApplicationID] += int64(len(collection.Chunks)) + 1 // The join proof also expires.
 			}
 		} else {
 			require.NoError(t, err, entry.status)
-			require.Equal(t, &collection, got)
+			requireLegacyChildCollection(t, collection, got)
 			require.NoError(t, r.StoreChildCollection(ctx, entry.key, collection), entry.status)
 		}
 	}
@@ -150,7 +150,7 @@ func TestChildCollectionScopeAndTerminalStatuses(t *testing.T) {
 	for _, entry := range stored {
 		opening, err := r.GetChildOpening(ctx, entry.key)
 		require.NoError(t, err)
-		require.Equal(t, &collection.Opening, opening)
+		requireChildOpeningResult(t, collection.Opening, opening)
 		count := childChunkCount(ctx, t, r, entry.key)
 		if wantDeleted[entry.key] {
 			require.Zero(t, count, entry.status)
@@ -164,7 +164,7 @@ func TestChildCollectionScopeAndTerminalStatuses(t *testing.T) {
 	require.NoError(t, r.UpdateApplicationEnabled(ctx, disabled.ApplicationID, true))
 	deleted, err = r.SweepChildPeriodChunks(ctx)
 	require.NoError(t, err)
-	require.Equal(t, map[int64]int64{disabled.ApplicationID: int64(len(collection.Chunks))}, deleted)
+	require.Equal(t, map[int64]int64{disabled.ApplicationID: int64(len(collection.Chunks)) + 1}, deleted)
 	require.Zero(t, childChunkCount(ctx, t, r, disabled))
 
 	missing := disabled
@@ -219,7 +219,7 @@ func TestChildCollectionSweepBatch(t *testing.T) {
 	require.NoError(t, err)
 	// The limit takes 96 from the first app, then 24 and 8 at two positions
 	// in the second app. The first remaining index at the later position is 8.
-	require.Equal(t, map[int64]int64{first.app.ID: 96, second.app.ID: 32}, removed)
+	require.Equal(t, map[int64]int64{first.app.ID: 96 + 1, second.app.ID: 32 + 2}, removed)
 	require.Zero(t, childChunkCount(ctx, t, r, first.key))
 	require.Zero(t, childChunkCount(ctx, t, r, second.key))
 	require.Equal(t, 40, childChunkCount(ctx, t, r, laterKey))
@@ -233,14 +233,14 @@ func TestChildCollectionSweepBatch(t *testing.T) {
 	require.NoError(t, r.UpdateApplicationEnabled(ctx, disabled.app.ID, true))
 	removed, err = r.SweepChildPeriodChunks(ctx)
 	require.NoError(t, err)
-	require.Equal(t, map[int64]int64{disabled.app.ID: 2, second.app.ID: 40}, removed)
+	require.Equal(t, map[int64]int64{disabled.app.ID: 2 + 1, second.app.ID: 40}, removed)
 	require.Zero(t, childChunkCount(ctx, t, r, laterKey))
 	require.Zero(t, childChunkCount(ctx, t, r, disabled.key))
 	require.Equal(t, 2, childChunkCount(ctx, t, r, live.key))
 	for _, key := range []repository.ChildOpeningKey{disabled.key, live.key, first.key, second.key, laterKey} {
 		opening, err := r.GetChildOpening(ctx, key)
 		require.NoError(t, err)
-		require.Equal(t, &collection.Opening, opening)
+		requireChildOpeningResult(t, collection.Opening, opening)
 	}
 	removed, err = r.SweepChildPeriodChunks(ctx)
 	require.NoError(t, err)

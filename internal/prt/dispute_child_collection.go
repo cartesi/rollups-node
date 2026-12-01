@@ -189,6 +189,9 @@ func (s *delivery) replayChildCollection(work childCollectionWork, state *childC
 
 func (s *delivery) closeChildCollection(work childCollectionWork, state *childCollectionState) error {
 	candidate := repository.ChildCollection{Opening: *state.pending, Chunks: state.chunks}
+	if state.proof != nil {
+		copy(candidate.JoinProof[:], state.proof.Siblings)
+	}
 	return s.childWork(work, closeChildPeriods, func(ctx context.Context) (disputePreparation, error) {
 		err := s.childOpenings.StoreChildCollection(ctx, work.key, candidate)
 		switch {
