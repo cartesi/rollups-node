@@ -27,7 +27,7 @@ func TestStoreClaimAndProofsDoesNotLockApplicationAcrossProofBatch(t *testing.T)
 			repo := newEpochPublicationRepository(t)
 			app, epoch := seedEpochPublication(t, repo)
 			proof := repotest.SnapshotStateProof(ctx, t, repo, app.Name, epoch.InputIndexUpperBound)
-			require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, proof,
+			require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, proof,
 				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			epoch, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
 			require.NoError(t, err)

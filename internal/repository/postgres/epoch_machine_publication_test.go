@@ -41,7 +41,7 @@ func TestMachinePublicationGateRetainsAfterLastAcceptedInputUntilIP(t *testing.T
 	unpublished, err := r.HasUnpublishedEpochBeforeBlock(t.Context(), app.ID, 80)
 	require.NoError(t, err)
 	require.True(t, unpublished, "CLOSED -> IP still needs the resident machine")
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	unpublished, err = r.HasUnpublishedEpochBeforeBlock(t.Context(), app.ID, 80)
 	require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestMachinePublicationGateRequiresAuthorizedCompleteAQEpoch(t *testing.T) {
 			case "caller bound before epoch end":
 				bound = 49
 			case "IP", computedCase:
-				require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+				require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 					repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 				if test.name == computedCase {
 					require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
