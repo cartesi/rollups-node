@@ -452,7 +452,7 @@ func lockAdvanceRows(
 	if err := tx.QueryRow(ctx, appSQL, appArgs...).Scan(
 		&processedInputs, &applicationStatus,
 	); errors.Is(err, pgx.ErrNoRows) {
-		return repository.ErrNotFound
+		return fmt.Errorf("%w: no row for application %d", repository.ErrApplicationRemoved, appID)
 	} else if err != nil {
 		return err
 	}
@@ -493,6 +493,7 @@ func lockAdvanceRows(
 	var storedEpochIndex uint64
 	var storedStatus model.InputCompletionStatus
 	if err := tx.QueryRow(ctx, inputSQL, inputArgs...).Scan(&storedEpochIndex, &storedStatus); errors.Is(err, pgx.ErrNoRows) {
+		// The application row is locked, so a missing input is not a removal.
 		return repository.ErrNotFound
 	} else if err != nil {
 		return err

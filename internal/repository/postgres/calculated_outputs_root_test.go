@@ -36,7 +36,7 @@ func TestCalculatedOutputsRootRollsBackWithProofs(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app, epoch := seedEpochPublication(t, r)
 	stateProof := repotest.SnapshotStateProof(t.Context(), t, r, app.Name, epoch.InputIndexUpperBound)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, stateProof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, stateProof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	output, err := r.GetOutput(t.Context(), app.Name, 0)
 	require.NoError(t, err)
@@ -106,7 +106,7 @@ func TestCalculatedOutputsRootRequiredForLocalComputation(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			r := newEpochPublicationRepository(t).(*PostgresRepository)
 			app, epoch, proof := machinePublicationEpoch(t, r, false)
-			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			epoch.CalculatedOutputsRoot = nil
 			called := false
@@ -144,7 +144,7 @@ func TestCalculatedOutputsRootRequiresValidatedEpoch(t *testing.T) {
 			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, 0))
 			if status == model.EpochStatus_InputsProcessed {
 				proof := repotest.SnapshotStateProof(t.Context(), t, r, app.Name, epoch.InputIndexUpperBound)
-				require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+				require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 					repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			}
 			before, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
@@ -165,7 +165,7 @@ func TestCalculatedOutputsRootValidationFlagCannotClear(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app, epoch, proof := machinePublicationEpoch(t, r, false)
 	epoch.CalculatedOutputsRoot = new(common.Hash{})
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
 	before, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
@@ -188,7 +188,7 @@ func TestCalculatedOutputsRootLoadedWithoutReplacingDeclaredRoot(t *testing.T) {
 			app, epoch, proof := machinePublicationEpoch(t, r, false)
 			require.NotEqual(t, proof.TxBufferDataBlock, calculated)
 			epoch.CalculatedOutputsRoot = &calculated
-			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
 			check := func(t *testing.T, got *model.Epoch, err error) {
@@ -234,7 +234,7 @@ func TestCalculatedOutputsRootImmutableAcrossLifecycle(t *testing.T) {
 			app, epoch, proof := machinePublicationEpoch(t, r, false)
 			calculated := common.HexToHash("0xcafe")
 			epoch.CalculatedOutputsRoot = &calculated
-			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
 			if status == model.EpochStatus_ClaimStaged || status == model.EpochStatus_ClaimAccepted {
@@ -283,7 +283,7 @@ func TestCalculatedOutputsRootSurvivesBothForeclosureWriters(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				r := newEpochPublicationRepository(t).(*PostgresRepository)
 				app, epoch, proof := machinePublicationEpoch(t, r, false)
-				require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+				require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 					repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 				var expected *common.Hash
 				if computed {

@@ -16,7 +16,7 @@ import (
 func TestCalculatedOutputsRootInsertRequiresComputedLifecycle(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app, source, proof := machinePublicationEpoch(t, r, false)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, source.Index, proof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, source.Index, proof,
 		repotest.SnapshotBoundary(source.InputIndexUpperBound)))
 	calculated := common.Hash{}
 	tests := []struct {

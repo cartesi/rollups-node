@@ -543,6 +543,7 @@ func (s *ValidatorRepositoryIntegrationSuite) storeAdvanceAndPublishEpoch(
 	}
 	return s.repository.UpdateEpochInputsProcessed(
 		s.ctx,
+		app.ID,
 		app.IApplicationAddress.String(),
 		result.EpochIndex,
 		&result.StateProof,
@@ -596,7 +597,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestPagedDaveCommitments() {
 				StateProof: proof, PeriodicStateHashes: hashes,
 				PaddingRepetitions: model.InputHashCollectionCapacity - uint64(len(hashes))}
 			s.Require().NoError(s.repository.StoreAdvanceResult(s.ctx, app.ID, result))
-			s.Require().NoError(s.repository.UpdateEpochInputsProcessed(s.ctx, app.Name, epoch.Index, &proof,
+			s.Require().NoError(s.repository.UpdateEpochInputsProcessed(s.ctx, app.ID, app.Name, epoch.Index, &proof,
 				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			runs := make([]merkletest.Run, 0, len(hashes)+1)
 			for _, hash := range hashes {

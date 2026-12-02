@@ -69,7 +69,10 @@ func enableSnapshotTest(env testEnv, gap uint64) *snapshotTestWriter {
 	return writer
 }
 
-func (r *MockRepository) SnapshotCadence(context.Context, int64, uint64) (repository.SnapshotCadence, error) {
+func (r *MockRepository) SnapshotCadence(_ context.Context, appID int64, _ uint64) (repository.SnapshotCadence, error) {
+	if err := r.SnapshotCadenceErrors[appID]; err != nil {
+		return repository.SnapshotCadence{}, err
+	}
 	return r.TestSnapshotCadence, nil
 }
 

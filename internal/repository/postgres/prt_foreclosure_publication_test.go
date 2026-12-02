@@ -43,7 +43,7 @@ func TestClaimerForeclosureDrainPreservesConcurrentPublication(t *testing.T) {
 			if wait {
 				publishWhileDrainWaits(ctx, t, r, app, selected, proof)
 			} else {
-				require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.Name, selected.Index, proof,
+				require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, selected.Index, proof,
 					repotest.SnapshotBoundary(selected.InputIndexUpperBound)))
 				require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(ctx, app.ID, selected.Index), repository.ErrNoUpdate)
 			}

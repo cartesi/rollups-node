@@ -868,6 +868,7 @@ func (r *PostgresRepository) UpdateEpochStatus(
 
 func (r *PostgresRepository) UpdateEpochInputsProcessed(
 	ctx context.Context,
+	appID int64,
 	nameOrAddress string,
 	epochIndex uint64,
 	proof *model.StateProof,
@@ -887,9 +888,12 @@ func (r *PostgresRepository) UpdateEpochInputsProcessed(
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	appID, templateHash, err := lockEpochSnapshotApplication(ctx, tx, nameOrAddress)
+	templateHash, status, err := lockEpochSnapshotApplication(ctx, tx, appID, nameOrAddress)
 	if err != nil {
 		return err
+	}
+	if status != model.ApplicationStatus_OK {
+		return fmt.Errorf("%w: application %d has status %q", repository.ErrApplicationNotRunnable, appID, status)
 	}
 
 	// Subquery to check if the previous epoch is not open or closed

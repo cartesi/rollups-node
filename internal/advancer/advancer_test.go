@@ -51,6 +51,17 @@ func (h *advancerLogCapture) Handle(_ context.Context, record slog.Record) error
 func (h *advancerLogCapture) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *advancerLogCapture) WithGroup(string) slog.Handler      { return h }
 
+func (h *advancerLogCapture) hasLevel(level slog.Level) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, record := range h.records {
+		if record.Level == level {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *advancerLogCapture) contains(level slog.Level, message string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1993,6 +2004,7 @@ func (m *MockMachineInstance) Close() error {
 type MockRepository struct {
 	repository.SnapshotRepository
 	TestSnapshotCadence          repository.SnapshotCadence
+	SnapshotCadenceErrors        map[int64]error
 	TestSnapshotReferences       map[uint64]repository.SnapshotReference
 	TestPublishedBoundary        []repository.SnapshotBoundary
 	EpochFilters                 []repository.EpochFilter
@@ -2007,6 +2019,7 @@ type MockRepository struct {
 	GetInputsBlock               bool
 	StoreAdvanceHook             func(context.Context) error
 	StoreAdvanceError            error
+	StoreAdvanceRefusals         map[int64]error
 	StoreAdvanceCommitError      error
 	StoreAdvanceFailCount        int
 	UpdateApplicationStatusError error
@@ -2019,6 +2032,7 @@ type MockRepository struct {
 	LastApplicationStatus       ApplicationStatus
 	LastApplicationStatusReason *string
 	PublishedStateProof         *StateProof
+	PublishedAppIDs             []int64
 	EpochInputsProcessedCount   int
 
 	mu sync.Mutex
@@ -2127,6 +2141,9 @@ func (mock *MockRepository) StoreAdvanceResult(
 	if mock.StoreAdvanceError != nil {
 		return mock.StoreAdvanceError
 	}
+	if err := mock.StoreAdvanceRefusals[appID]; err != nil {
+		return err
+	}
 
 	mock.StoredResults = append(mock.StoredResults, res)
 	mock.StoredAppIDs = append(mock.StoredAppIDs, appID)
@@ -2153,6 +2170,7 @@ func (mock *MockRepository) StoreAdvanceResult(
 
 func (mock *MockRepository) UpdateEpochInputsProcessed(
 	ctx context.Context,
+	appID int64,
 	_ string,
 	_ uint64,
 	proof *StateProof,
@@ -2165,6 +2183,7 @@ func (mock *MockRepository) UpdateEpochInputsProcessed(
 
 	mock.EpochInputsProcessedCount++
 	mock.PublishedStateProof = proof
+	mock.PublishedAppIDs = append(mock.PublishedAppIDs, appID)
 	mock.TestPublishedBoundary = []repository.SnapshotBoundary{boundary}
 	return mock.UpdateEpochsError
 }

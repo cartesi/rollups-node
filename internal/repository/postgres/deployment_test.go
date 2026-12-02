@@ -400,7 +400,7 @@ func TestDeploymentEnablePreservesHealthBoundariesForeclosureAndClaimEvidence(t 
 				r := newEpochPublicationRepository(t).(*PostgresRepository)
 				app, epoch, proof := machinePublicationEpoch(t, r, false)
 				key := deploymentKey(app)
-				require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+				require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 					repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 				require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
 				readDeployment(t, r, key)

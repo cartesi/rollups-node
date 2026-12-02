@@ -60,7 +60,7 @@ func TestEpochPublicationLosesToForeclosureWithoutWrites(t *testing.T) {
 			boundary := repotest.SnapshotBoundary(epoch.InputIndexUpperBound)
 			if claimPublication {
 				proof := repotest.SnapshotStateProof(t.Context(), t, repo, app.Name, boundary.Position)
-				require.NoError(t, repo.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof, boundary))
+				require.NoError(t, repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof, boundary))
 			}
 			// The publisher holds this snapshot before PRT wins the terminal transition.
 			stale, err := repo.GetEpoch(t.Context(), app.Name, epoch.Index)
@@ -90,7 +90,7 @@ func TestEpochPublicationLosesToForeclosureWithoutWrites(t *testing.T) {
 				proof := repotest.DummyStateProof()
 				proof.MachineHash = repotest.UniqueHash()
 				proof.TxBufferDataBlock = repotest.UniqueHash()
-				err = repo.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof, boundary)
+				err = repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof, boundary)
 			}
 			require.ErrorIs(t, err, repository.ErrEpochForeclosed)
 			after, err := repo.GetEpoch(t.Context(), app.Name, epoch.Index)
@@ -99,7 +99,7 @@ func TestEpochPublicationLosesToForeclosureWithoutWrites(t *testing.T) {
 			outputsAfter, _, err := repo.ListOutputs(t.Context(), app.Name, repository.OutputFilter{}, repository.Pagination{}, false)
 			require.NoError(t, err)
 			require.Equal(t, outputsBefore, outputsAfter, "claim rejection must occur before any output-proof write")
-			require.ErrorIs(t, repo.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, &StateProof{}, boundary),
+			require.ErrorIs(t, repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, &StateProof{}, boundary),
 				repository.ErrInvalidStateProof, "foreclosure must not bypass proof completeness checks")
 		})
 	}
@@ -117,22 +117,28 @@ func TestEpochPublicationDoesNotMisclassifyOtherFailures(t *testing.T) {
 		appName   string
 		epoch     uint64
 		proofOnly bool
+		want      error
 	}{
 		{name: "claim closed epoch", appID: app.ID, epoch: epoch.Index},
 		{name: "claim missing epoch", appID: foreclosedApp.ID, epoch: 99},
 		{name: "claim missing application", appID: -1, epoch: epoch.Index},
-		{name: "proof missing epoch", appName: foreclosedApp.Name, epoch: 99, proofOnly: true},
-		{name: "proof missing application", appName: "missing", epoch: epoch.Index, proofOnly: true},
+		{name: "proof missing epoch", appID: foreclosedApp.ID, appName: foreclosedApp.Name, epoch: 99, proofOnly: true},
+		{name: "proof missing application", appID: -1, appName: "missing", epoch: epoch.Index, proofOnly: true,
+			want: repository.ErrApplicationRemoved},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var err error
 			if test.proofOnly {
-				err = repo.UpdateEpochInputsProcessed(t.Context(), test.appName, test.epoch, repotest.DummyStateProof(),
+				err = repo.UpdateEpochInputsProcessed(t.Context(), test.appID, test.appName, test.epoch, repotest.DummyStateProof(),
 					repotest.SnapshotBoundary(epoch.InputIndexUpperBound))
 			} else {
 				err = repo.StoreClaimAndProofs(t.Context(), &Epoch{ApplicationID: test.appID, Index: test.epoch}, nil)
 			}
-			require.ErrorIs(t, err, repository.ErrNoUpdate)
+			want := test.want
+			if want == nil {
+				want = repository.ErrNoUpdate
+			}
+			require.ErrorIs(t, err, want)
 			require.NotErrorIs(t, err, repository.ErrEpochForeclosed)
 		})
 	}
@@ -140,8 +146,8 @@ func TestEpochPublicationDoesNotMisclassifyOtherFailures(t *testing.T) {
 	// Normal publication still works in the presence of another foreclosed app.
 	boundary := repotest.SnapshotBoundary(epoch.InputIndexUpperBound)
 	proof := repotest.SnapshotStateProof(t.Context(), t, repo, app.Name, boundary.Position)
-	require.NoError(t, repo.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof, boundary))
-	err := repo.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof, boundary)
+	require.NoError(t, repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof, boundary))
+	err := repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof, boundary)
 	require.ErrorIs(t, err, repository.ErrNoUpdate, "an already published proof is not foreclosure")
 	computed, err := repo.GetEpoch(t.Context(), app.Name, epoch.Index)
 	require.NoError(t, err)
@@ -157,7 +163,7 @@ func TestEpochPublicationDoesNotMisclassifyOtherFailures(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	for _, err := range []error{
-		repo.UpdateEpochInputsProcessed(canceled, app.Name, epoch.Index, proof, boundary),
+		repo.UpdateEpochInputsProcessed(canceled, app.ID, app.Name, epoch.Index, proof, boundary),
 		repo.StoreClaimAndProofs(canceled, computed, nil),
 	} {
 		require.ErrorIs(t, err, context.Canceled)

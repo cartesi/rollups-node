@@ -40,7 +40,7 @@ func seedProblemEpochs(t *testing.T, r repository.Repository) (*model.Applicatio
 		require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 			EpochIndex: i, InputIndex: i, Status: model.InputCompletionStatus_Accepted, StateProof: *proof,
 		}))
-		require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, i, proof,
+		require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, i, proof,
 			repotest.SnapshotBoundary(i+1)))
 		stored, err := r.GetEpoch(t.Context(), app.Name, i)
 		require.NoError(t, err)
@@ -267,7 +267,7 @@ func TestFinalIORAndOpenSuccessorTerminalKeepSeparateEvidence(t *testing.T) {
 			proof := repotest.DummyStateProof()
 			require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 				EpochIndex: 0, InputIndex: 0, Status: model.InputCompletionStatus_Accepted, StateProof: *proof}))
-			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, 0, proof,
+			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, 0, proof,
 				repotest.SnapshotBoundary(1)))
 			terminal := func() {
 				require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
@@ -320,7 +320,7 @@ func TestFinalIORProofBatchAllowsOpenSuccessorTerminal(t *testing.T) {
 	stateProof := repotest.DummyStateProof()
 	stateProof.MachineHash = *storedInput.MachineHash
 	stateProof.TxBufferDataBlock = *storedInput.TxBufferDataBlock
-	require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, stateProof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, stateProof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	successor := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithStatus(model.EpochStatus_Open).
 		WithBlocks(9, 19).WithInputBounds(1, 2).Build()

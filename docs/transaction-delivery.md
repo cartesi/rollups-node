@@ -767,6 +767,17 @@ that the application is still disabled when it deletes the row. Observation
 transactions preserve their application-row locks and atomic cursor updates.
 Removal cannot revoke transactions already sent or in progress; those may still
 execute. Check outstanding claims and bonds before deliberately abandoning them.
+If the operator removes an application while the Advancer executes one of its
+inputs, the Advancer discards the result of that input, logs an INFO line and
+closes the machine. The node does not stop, unless the machine does not close.
+If the operator also registers another application at the same address before
+the Advancer reads the inputs of the removed one, the Advancer logs the INFO
+`Application was removed before its inputs were read; ending its pass` and runs
+none of those inputs.
+The Advancer handles the applications one after the other. While the deletion
+removes the stored rows of the application, the Advancer can wait for it, and then
+no application advances. If PostgreSQL applies a `lock_timeout` to the node's
+connections, a wait for the result of an input that reaches it stops the node.
 
 Retain any required tournament and payee identities for later operator recovery.
 Anyone can recover a bond to its on-chain payee. Automatic recovery uses only the

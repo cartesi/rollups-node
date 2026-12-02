@@ -36,7 +36,7 @@ func prtForeclosureFixture(t *testing.T, status model.EpochStatus) (*PostgresRep
 	require.NoError(t, err)
 	if status != model.EpochStatus_Closed {
 		proof := repotest.SnapshotStateProof(t.Context(), t, r, app.Name, epoch.InputIndexUpperBound)
-		require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+		require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 			repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	}
 	if status == model.EpochStatus_ClaimComputed {
@@ -605,7 +605,7 @@ func TestPRTForeclosureRootRetiredBeforeLocalValidation(t *testing.T) {
 		Claimer: new(repotest.UniqueAddress()), Payment: new(model.Uint256)}
 	require.NoError(t, r.CreateTournament(t.Context(), app.Name, root))
 	require.ErrorIs(t, r.ForeclosePRTEpoch(t.Context(), app.ID, epoch.Index, 25), repository.ErrNoUpdate)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, &proof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, &proof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	completeDeploymentDrainProofs(t, r, app, epoch)
 	before, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
@@ -744,13 +744,13 @@ func TestPRTMachinePublicationGateWaitsForEveryClosedDuty(t *testing.T) {
 	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
 		map[*model.Epoch][]*model.Input{second: {}}, prtForeclosureHead))
 	firstProof := repotest.SnapshotStateProof(t.Context(), t, r, app.Name, first.InputIndexUpperBound)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, first.Index, firstProof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, first.Index, firstProof,
 		repotest.SnapshotBoundary(first.InputIndexUpperBound)))
 	retained, err := r.HasUnpublishedEpochBeforeBlock(t.Context(), app.ID, prtForeclosureHead)
 	require.NoError(t, err)
 	require.True(t, retained, "a finalized target must not hide a sibling's finalization duty")
 	secondProof := repotest.SnapshotStateProof(t.Context(), t, r, app.Name, second.InputIndexUpperBound)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, second.Index, secondProof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, second.Index, secondProof,
 		repotest.SnapshotBoundary(second.InputIndexUpperBound)))
 	retained, err = r.HasUnpublishedEpochBeforeBlock(t.Context(), app.ID, prtForeclosureHead)
 	require.NoError(t, err)

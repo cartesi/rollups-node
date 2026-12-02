@@ -23,9 +23,14 @@ var (
 	// ErrEpochForeclosed means a stale epoch publication lost to foreclosure.
 	// The stored epoch is CLAIM_FORECLOSED; no new claim or proof was stored.
 	ErrEpochForeclosed = errors.New("epoch publication superseded by foreclosure")
-	// ErrApplicationNotRunnable means an advance result cannot be stored because
-	// the application's durable status does not allow machine execution.
+	// ErrApplicationNotRunnable means an advance result or an epoch state proof
+	// cannot be stored because the application's durable status does not allow
+	// machine execution.
 	ErrApplicationNotRunnable = errors.New("application is not runnable")
+	// ErrApplicationRemoved means that the write found no row of the caller's
+	// application: no application row, or, for a write that selects the
+	// application by name or address, the row of a different application.
+	ErrApplicationRemoved = errors.New("application was removed")
 	// ErrAdvanceCursorMismatch means an advance result does not match the next
 	// unprocessed input selected by the application's durable cursor.
 	ErrAdvanceCursorMismatch = errors.New("advance result does not match application cursor")
@@ -225,8 +230,12 @@ type EpochRepository interface {
 
 	UpdateEpochClaimTransactionHash(ctx context.Context, nameOrAddress string, e *Epoch) error
 	UpdateEpochStatus(ctx context.Context, nameOrAddress string, e *Epoch) error
+	// UpdateEpochInputsProcessed selects the application by name or address.
+	// It returns ErrApplicationRemoved when no row has that name or address,
+	// or when that row is not appID.
 	UpdateEpochInputsProcessed(
-		ctx context.Context, nameOrAddress string, epochIndex uint64, proof *StateProof, boundary SnapshotBoundary,
+		ctx context.Context, appID int64, nameOrAddress string, epochIndex uint64, proof *StateProof,
+		boundary SnapshotBoundary,
 	) error
 
 	ListEpochs(ctx context.Context, nameOrAddress string, f EpochFilter, p Pagination, descending bool) ([]*Epoch, uint64, error)

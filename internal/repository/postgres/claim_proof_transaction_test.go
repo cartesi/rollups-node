@@ -22,7 +22,7 @@ func TestClaimProofWriterIsNotInvokedForComputedEpoch(t *testing.T) {
 	repo := newEpochPublicationRepository(t)
 	app, epoch := seedEpochPublication(t, repo)
 	stateProof := repotest.SnapshotStateProof(t.Context(), t, repo, app.Name, epoch.InputIndexUpperBound)
-	require.NoError(t, repo.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, stateProof,
+	require.NoError(t, repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, stateProof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	setMatchingCalculatedRoot(t, repo, epoch)
 	epoch.Commitment = new(repotest.UniqueHash())
@@ -43,7 +43,7 @@ func TestClaimProofWriterBetweenBatchesDoesNotLockApplication(t *testing.T) {
 	repo := newEpochPublicationRepository(t)
 	app, epoch := seedEpochPublication(t, repo)
 	stateProof := repotest.SnapshotStateProof(ctx, t, repo, app.Name, epoch.InputIndexUpperBound)
-	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, stateProof,
+	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, stateProof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	setMatchingCalculatedRoot(t, repo, epoch)
 	epoch.Commitment = new(repotest.UniqueHash())
@@ -131,7 +131,7 @@ func TestClaimProofWriterUpdatesOnlyItsApplication(t *testing.T) {
 	other, _ := seedEpochPublication(t, r, []byte("other application's output"))
 	require.Equal(t, app.ID+1, other.ID)
 	stateProof := repotest.SnapshotStateProof(t.Context(), t, r, app.Name, epoch.InputIndexUpperBound)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, stateProof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, stateProof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	setMatchingCalculatedRoot(t, r, epoch)
 	epoch.Commitment = new(repotest.UniqueHash())
