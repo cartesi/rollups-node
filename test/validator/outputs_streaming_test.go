@@ -80,7 +80,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestStreamingOutputsAgainstWholeHi
 					Status: model.InputCompletionStatus_Accepted, Outputs: raw[offset:end],
 					StateProof: repotest.KeccakStateProof(declared)}
 				s.Require().NoError(s.repository.StoreAdvanceResult(s.ctx, app.ID, result))
-				s.Require().NoError(s.repository.UpdateEpochInputsProcessed(s.ctx, app.Name, epoch.Index, &result.StateProof,
+				s.Require().NoError(s.repository.UpdateEpochInputsProcessed(s.ctx, app.ID, app.Name, epoch.Index, &result.StateProof,
 					repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 				offset = end
 			}

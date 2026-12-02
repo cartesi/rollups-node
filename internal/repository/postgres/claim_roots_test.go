@@ -27,7 +27,7 @@ func claimValidated(t *testing.T, r *PostgresRepository, appID int64, index uint
 func TestClaimValidationSurvivesBothForeclosureWriters(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	proofApp, proofEpoch, sourceProof := machinePublicationEpoch(t, r, false)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), proofApp.Name, proofEpoch.Index, sourceProof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), proofApp.ID, proofApp.Name, proofEpoch.Index, sourceProof,
 		repotest.SnapshotBoundary(proofEpoch.InputIndexUpperBound)))
 	// These are repository writer/trigger tests, not on-chain exploit fixtures.
 	for _, writer := range []string{"single", "bulk"} {
@@ -46,7 +46,7 @@ func TestClaimValidationSurvivesBothForeclosureWriters(t *testing.T) {
 					require.NoError(t, err)
 				}
 				if state != model.EpochStatus_Closed {
-					require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+					require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 						repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 				}
 				if state == model.EpochStatus_ClaimComputed {
@@ -86,7 +86,7 @@ func TestClaimValidationSurvivesBothForeclosureWriters(t *testing.T) {
 func TestClaimValidationRollbackAndPrefix(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app, epoch, proof := machinePublicationEpoch(t, r, false)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	tx, err := r.db.Begin(t.Context())
 	require.NoError(t, err)
@@ -138,7 +138,7 @@ func TestClaimValidationRollbackAndPrefix(t *testing.T) {
 func TestClaimValidationRequiresEveryPredecessor(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app, epoch, proof := machinePublicationEpoch(t, r, false)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
 	// A complete last epoch does not validate an earlier unfinished predecessor.
@@ -177,7 +177,7 @@ func TestClaimRootsPlansBoundFutureAndValidatedHistory(t *testing.T) {
 		t.Run(history, func(t *testing.T) {
 			r := newEpochPublicationRepository(t).(*PostgresRepository)
 			app, epoch, proof := machinePublicationEpoch(t, r, false)
-			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
 			_, err := r.db.Exec(t.Context(), `INSERT INTO epoch(application_id,index,virtual_index,first_block,last_block,
@@ -226,7 +226,7 @@ func TestClaimRootsPlansBoundFutureAndValidatedHistory(t *testing.T) {
 func TestClaimValidatedProofSurvivesForeclosure(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app, epoch, proof := machinePublicationEpoch(t, r, false)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, proof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
 	require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 80, repotest.UniqueHash(), 80))
@@ -247,7 +247,7 @@ func TestClaimValidatedProofSurvivesForeclosure(t *testing.T) {
 func TestClaimRootsSelectLatestValidatedEpochBeforeCoveredBlock(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app, first, firstProof := machinePublicationEpoch(t, r, false)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, first.Index, firstProof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, first.Index, firstProof,
 		repotest.SnapshotBoundary(first.InputIndexUpperBound)))
 	require.NoError(t, r.StoreClaimAndProofs(t.Context(), first, nil))
 	second := repotest.NewEpochBuilder(app.ID).WithIndex(5).WithBlocks(50, 59).
@@ -259,7 +259,7 @@ func TestClaimRootsSelectLatestValidatedEpochBeforeCoveredBlock(t *testing.T) {
 	require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 		EpochIndex: second.Index, InputIndex: 1, Status: model.InputCompletionStatus_Accepted, StateProof: *secondProof,
 	}))
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, second.Index, secondProof,
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, second.Index, secondProof,
 		repotest.SnapshotBoundary(second.InputIndexUpperBound)))
 	second.CalculatedOutputsRoot = &secondProof.TxBufferDataBlock
 	require.NoError(t, r.StoreClaimAndProofs(t.Context(), second, nil))

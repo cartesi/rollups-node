@@ -59,6 +59,7 @@ type SnapshotReader interface {
 
 type SnapshotRepository interface {
 	SnapshotReader
+	// SnapshotCadence returns ErrApplicationRemoved if the application no longer exists.
 	SnapshotCadence(ctx context.Context, appID int64, epochIndex uint64) (SnapshotCadence, error)
 	// WithSnapshotReferences calls reconcile while it holds the application
 	// lock. reconcile gets the bounded operation context and must stop when

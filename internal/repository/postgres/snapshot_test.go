@@ -19,6 +19,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSnapshotCadenceDistinguishesRemovedApplicationFromMissingEpoch(t *testing.T) {
+	repo := newEpochPublicationRepository(t)
+	ctx := t.Context()
+	app := repotest.NewApplicationBuilder().WithEnabled(false).Create(ctx, t, repo)
+
+	_, err := repo.SnapshotCadence(ctx, app.ID, 0)
+	require.ErrorIs(t, err, pgx.ErrNoRows)
+	require.NotErrorIs(t, err, repository.ErrApplicationRemoved)
+
+	require.NoError(t, repo.DeleteApplication(ctx, app.ID))
+	_, err = repo.SnapshotCadence(ctx, app.ID, 0)
+	require.ErrorIs(t, err, repository.ErrApplicationRemoved)
+}
+
 func TestSnapshotCatalogSelectsRejectedBoundaryAndFreezesCadence(t *testing.T) {
 	repo := newEpochPublicationRepository(t)
 	ctx := t.Context()
@@ -64,15 +78,15 @@ func TestSnapshotCatalogSelectsRejectedBoundaryAndFreezesCadence(t *testing.T) {
 
 	wrongProof := first.StateProof
 	wrongProof.MachineHash[0] ^= 1
-	err = repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, &wrongProof, ref.SnapshotBoundary)
+	err = repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, &wrongProof, ref.SnapshotBoundary)
 	require.ErrorAs(t, err, new(*repository.SnapshotProofRootMismatch))
-	require.ErrorIs(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, &first.StateProof,
+	require.ErrorIs(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, &first.StateProof,
 		repository.SnapshotBoundary{Position: 2, URI: "different/2"}), repository.ErrSnapshotReferenceChanged)
 
 	stillClosed, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
 	require.NoError(t, err)
 	require.Equal(t, model.EpochStatus_Closed, stillClosed.Status)
-	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, &first.StateProof, ref.SnapshotBoundary))
+	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, &first.StateProof, ref.SnapshotBoundary))
 	stored, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
 	require.NoError(t, err)
 	require.Equal(t, model.EpochStatus_InputsProcessed, stored.Status)
@@ -217,9 +231,9 @@ func TestSnapshotRetentionUsesGreatestAcceptedEpoch(t *testing.T) {
 		result := &model.AdvanceResult{EpochIndex: index, InputIndex: index,
 			Status: model.InputCompletionStatus_Accepted, StateProof: *proof}
 		require.NoError(t, repo.StoreAdvanceResult(ctx, app.ID, result))
-		require.ErrorIs(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, index, proof,
+		require.ErrorIs(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, index, proof,
 			repository.SnapshotBoundary{Position: position}), repository.ErrSnapshotBoundaryRequired)
-		require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, index, proof,
+		require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, index, proof,
 			repository.SnapshotBoundary{Position: position, URI: uri}))
 		epoch, err := repo.GetEpoch(ctx, app.Name, index)
 		require.NoError(t, err)
@@ -267,13 +281,13 @@ func TestSnapshotTemplateBoundaryRequiresCanonicalRoot(t *testing.T) {
 	proof := repotest.DummyStateProof()
 	proof.MachineHash = app.TemplateHash
 	proof.MachineHash[0] ^= 1
-	err := repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, proof, boundary)
+	err := repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, proof, boundary)
 	require.ErrorAs(t, err, new(*repository.SnapshotProofRootMismatch))
 	stored, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
 	require.NoError(t, err)
 	require.Equal(t, model.EpochStatus_Closed, stored.Status)
 	proof.MachineHash = app.TemplateHash
-	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, proof, boundary))
+	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, proof, boundary))
 	stored, err = repo.GetEpoch(ctx, app.Name, epoch.Index)
 	require.NoError(t, err)
 	require.Equal(t, model.EpochStatus_InputsProcessed, stored.Status)
