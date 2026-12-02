@@ -626,7 +626,7 @@ func AdvanceEpochStatus(
 			position := epoch.InputIndexUpperBound
 			proof := SnapshotStateProof(ctx, t, repo, nameOrAddress, position)
 			err := repo.UpdateEpochInputsProcessed(
-				ctx, nameOrAddress, epoch.Index, proof, SnapshotBoundary(position),
+				ctx, epoch.ApplicationID, nameOrAddress, epoch.Index, proof, SnapshotBoundary(position),
 			)
 			require.NoError(t, err)
 			persisted, err := repo.GetEpoch(ctx, nameOrAddress, epoch.Index)

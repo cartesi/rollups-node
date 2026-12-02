@@ -24,6 +24,17 @@ var (
 	ErrNoInputs = errors.New("no inputs")
 )
 
+// endedPass wraps a refused write after which the Advancer ends the pass of
+// one application without an error. Another writer changed or removed the
+// application after the pass read it, and that writer reports the change. The
+// next pass reads the applications and their epochs again. finalizeEpoch and
+// processInputs create it after they log the reason; stepApp ends the pass.
+type endedPass struct{ error }
+
+func (e endedPass) Unwrap() error { return e.error }
+
+func isEndedPass(err error) bool { return errors.As(err, new(endedPass)) }
+
 // AdvancerRepository defines the repository interface needed by the Advancer service
 type AdvancerRepository interface {
 	prtprotection.Repository
@@ -36,8 +47,8 @@ type AdvancerRepository interface {
 		ctx context.Context, nameOrAddress string, f repository.InputFilter, p repository.Pagination, descending bool,
 	) ([]*Input, uint64, error)
 	StoreAdvanceResult(ctx context.Context, appID int64, ar *AdvanceResult) error
-	UpdateEpochInputsProcessed(ctx context.Context, nameOrAddress string, epochIndex uint64, proof *StateProof,
-		boundary repository.SnapshotBoundary) error
+	UpdateEpochInputsProcessed(ctx context.Context, appID int64, nameOrAddress string, epochIndex uint64,
+		proof *StateProof, boundary repository.SnapshotBoundary) error
 	UpdateApplicationStatus(ctx context.Context, appID int64, status ApplicationStatus, reason *string) error
 }
 
@@ -149,6 +160,9 @@ func (s *Service) stepApp(ctx context.Context, app *Application) (bool, error) {
 		moreInputs, processed, terminal, err := s.processEpochInputs(
 			ctx, app, epoch.Index, budgetRemaining,
 		)
+		if isEndedPass(err) {
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
@@ -168,8 +182,7 @@ func (s *Service) stepApp(ctx context.Context, app *Application) (bool, error) {
 		// All inputs in this epoch processed. Finalize if closed.
 		if epoch.Status == EpochStatus_Closed {
 			if err := s.finalizeEpoch(ctx, app, epoch); err != nil {
-				if errors.Is(err, repository.ErrEpochForeclosed) {
-					// A fresh pass must reconcile snapshots and select epochs again.
+				if isEndedPass(err) {
 					return false, nil
 				}
 				return false, err
@@ -206,7 +219,7 @@ func (s *Service) finalizeEpoch(ctx context.Context, app *Application, epoch *Ep
 		return fmt.Errorf("preparing snapshot for application %s epoch %d: %w", app.Name, epoch.Index, err)
 	}
 	appAddress := app.IApplicationAddress.String()
-	if err := s.repository.UpdateEpochInputsProcessed(ctx, appAddress, epoch.Index, proof, boundary); err != nil {
+	if err := s.repository.UpdateEpochInputsProcessed(ctx, app.ID, appAddress, epoch.Index, proof, boundary); err != nil {
 		s.snapshots.Invalidate(app.ID)
 		var mismatch *repository.SnapshotProofRootMismatch
 		if errors.As(err, &mismatch) {
@@ -216,10 +229,19 @@ func (s *Service) finalizeEpoch(ctx context.Context, app *Application, epoch *Ep
 			}
 			return s.corruptSnapshot(ctx, app, machine, epoch.Index, boundary.Position, err)
 		}
-		if errors.Is(err, repository.ErrEpochForeclosed) {
+		switch {
+		case errors.Is(err, repository.ErrEpochForeclosed):
 			s.Logger.Info("Epoch was foreclosed before state-proof publication; discarding obsolete publication",
 				"application", app.Name, "epoch_index", epoch.Index)
-			return err
+			return endedPass{err}
+		case errors.Is(err, repository.ErrApplicationRemoved):
+			s.Logger.Info("Application was removed before state-proof publication; discarding obsolete publication",
+				"application", app.Name, "epoch_index", epoch.Index)
+			return endedPass{err}
+		case errors.Is(err, repository.ErrApplicationNotRunnable):
+			s.Logger.Info("Application status changed before state-proof publication; discarding obsolete publication",
+				"application", app.Name, "epoch_index", epoch.Index, "cause", err)
+			return endedPass{err}
 		}
 		return fmt.Errorf(
 			"publishing state proof for application %s epoch %d: %w",
@@ -291,6 +313,15 @@ func (s *Service) processInputs(
 	machine, exists := s.machineManager.GetMachine(app.ID)
 	if !exists {
 		return 0, false, fmt.Errorf("%w: %d", ErrNoApp, app.ID)
+	}
+
+	// The pass reads inputs by the application address. If the operator removed
+	// this application and registered another one at its address after the pass
+	// read the application, the inputs belong to the other one.
+	if owner := inputs[0].EpochApplicationID; owner != app.ID {
+		s.Logger.Info("Application was removed before its inputs were read; ending its pass",
+			"application", app.Name, "address", app.IApplicationAddress, "input_application_id", owner)
+		return 0, false, endedPass{fmt.Errorf("%w: inputs of application %d", repository.ErrApplicationRemoved, owner)}
 	}
 
 	cadence, err := s.repository.SnapshotCadence(ctx, app.ID, inputs[0].EpochIndex)
@@ -372,12 +403,16 @@ func (s *Service) processInputs(
 		}
 
 		// Store the result in the database
-		err = s.repository.StoreAdvanceResult(ctx, input.EpochApplicationID, result)
+		err = s.repository.StoreAdvanceResult(ctx, app.ID, result)
 		if err != nil {
 			s.snapshots.Invalidate(app.ID)
 			stopLogger := s.Logger.With("origin_application", app.Name, "origin_address", app.IApplicationAddress,
 				"origin_epoch", input.EpochIndex)
 			var errCause string
+			// The application changed or went away after this pass read it.
+			// The writer of that change reports it, so the pass ends without an
+			// error.
+			staleApplication := false
 			switch {
 			case errors.Is(ctx.Err(), context.Canceled) && errutil.IsOnlyCancellation(err):
 				errCause = "canceled advance result persistence"
@@ -385,8 +420,19 @@ func (s *Service) processInputs(
 				// Discard that runtime; restart must recover from persisted state.
 				s.Logger.Debug("Advance result persistence canceled during shutdown; closing machine",
 					"application", app.Name, "index", input.Index, "error", err)
+			case errors.Is(err, repository.ErrApplicationRemoved):
+				errCause = "application removal"
+				staleApplication = true
+				// The operator removed the application after this pass read it.
+				// No row is left to receive the result.
+				s.Logger.Info("Application was removed before its advance result was stored; "+
+					"discarding the result and closing the machine",
+					"application", app.Name,
+					"epoch", input.EpochIndex,
+					"index", input.Index)
 			case errors.Is(err, repository.ErrApplicationNotRunnable):
 				errCause = "application status race"
+				staleApplication = true
 				// Another service durably fenced this application after the
 				// machine began its advance. Discard only this stale runtime; the
 				// database already contains the authoritative app-local outcome.
@@ -431,6 +477,9 @@ func (s *Service) processInputs(
 				closeFailure := fmt.Errorf("close machine for %s after %s: %w", app.Name, errCause, closeErr)
 				prtprotection.ReportGlobalUnavailable(stopLogger, closeFailure)
 				s.supervisor.Fatal(closeFailure)
+			}
+			if staleApplication && closeErr == nil {
+				return processed, false, endedPass{err}
 			}
 			return processed, false, errors.Join(err, closeErr)
 		}

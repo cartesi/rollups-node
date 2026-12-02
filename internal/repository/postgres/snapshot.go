@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/table"
 	"github.com/ethereum/go-ethereum/common"
@@ -258,23 +259,34 @@ func classifySnapshotLock(err *error) {
 	}
 }
 
+// lockEpochSnapshotApplication locks the application row for an epoch
+// publication and reads its status. A status writer updates the same row, so
+// the status cannot change before the transaction ends. The lock selects the
+// row by name or address. When no row matches, or the row has an ID other than
+// appID, the caller's application no longer has this name or address, and the
+// function returns ErrApplicationRemoved.
 func lockEpochSnapshotApplication(
 	ctx context.Context,
 	tx pgx.Tx,
+	appID int64,
 	nameOrAddress string,
-) (int64, common.Hash, error) {
+) (common.Hash, model.ApplicationStatus, error) {
 	application := table.Application
-	lock := application.SELECT(application.ID, application.TemplateHash).
+	lock := application.SELECT(application.ID, application.TemplateHash, application.Status).
 		WHERE(getWhereClauseFromNameOrAddress(nameOrAddress)).
 		FOR(postgres.NO_KEY_UPDATE())
 	query, args := lock.Sql()
-	var appID int64
+	var lockedID int64
 	var templateHash common.Hash
-	err := tx.QueryRow(ctx, query, args...).Scan(&appID, &templateHash)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = repository.ErrNoUpdate
+	var status model.ApplicationStatus
+	err := tx.QueryRow(ctx, query, args...).Scan(&lockedID, &templateHash, &status)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		err = fmt.Errorf("%w: %s", repository.ErrApplicationRemoved, nameOrAddress)
+	case err == nil && lockedID != appID:
+		err = fmt.Errorf("%w: %s is application %d, not %d", repository.ErrApplicationRemoved, nameOrAddress, lockedID, appID)
 	}
-	return appID, templateHash, err
+	return templateHash, status, err
 }
 
 func requireEpochSnapshot(

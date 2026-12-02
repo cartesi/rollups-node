@@ -211,7 +211,7 @@ func seedAcceptanceApplication(
 		WithBlocks(deployed, deployed).WithInputBounds(0, 0).Build()
 	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, deployed))
 
-	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, 0, &proof, repotest.SnapshotBoundary(0)))
+	require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, 0, &proof, repotest.SnapshotBoundary(0)))
 	epoch, err = repo.GetEpoch(ctx, app.Name, 0)
 	require.NoError(t, err)
 	repotest.AdvanceEpochStatus(ctx, t, repo, app.Name, epoch, model.EpochStatus_ClaimComputed)
