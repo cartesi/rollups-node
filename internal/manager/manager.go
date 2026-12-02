@@ -338,7 +338,15 @@ func (m *MachineManager) UpdateMachines(ctx context.Context, prepare func(contex
 		if err != nil {
 			var appPersistenceErr error
 			reason, logMessage, shouldFence := classifyReplayFailure(err)
-			appLogger.Error(logMessage, "error", err)
+			if !shouldFence && errors.Is(ctx.Err(), context.Canceled) {
+				// A stop cancels the input that the machine runs, and the replay
+				// reports it as an execution error that the classifier does not
+				// know. The next start replays again. A known failure keeps its
+				// ERROR and its FAILED.
+				appLogger.Debug("Machine replay canceled during shutdown", "error", err)
+			} else {
+				appLogger.Error(logMessage, "error", err)
+			}
 			if shouldFence {
 				if limitReason := AdvanceLimitFailureReason(app, err); limitReason != "" {
 					reason = limitReason + " Replay failure: " + reason
