@@ -131,7 +131,9 @@ func NewMachineInstanceWithFactory(
 		if runtime != nil {
 			err = errors.Join(err, runtime.Close())
 		}
-		return nil, fmt.Errorf("%w: %w", ErrMachineCreation, err)
+		// The load error is the only cause: a load that a stop canceled must
+		// stay a cancellation for the caller.
+		return nil, fmt.Errorf("failed to create machine: %w", err)
 	}
 	if runtime == nil {
 		return nil, fmt.Errorf("%w: runtime factory returned nil runtime", ErrMachineCreation)

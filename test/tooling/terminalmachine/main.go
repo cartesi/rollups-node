@@ -42,7 +42,8 @@ var unexpectedYieldProgram = []uint32{
 func main() {
 	if len(os.Args) < minimumArgumentCount {
 		fatalf("usage: terminalmachine " +
-			"<mcycle-overflow|unexpected-yield|invalid-outputs-root|oversized-automatic-yields|advance-loop|rejected-template> [options]")
+			"<mcycle-overflow|unexpected-yield|invalid-outputs-root|oversized-automatic-yields|" +
+			"advance-loop|finite-loop|rejected-template> [options]")
 	}
 
 	var err error
@@ -59,6 +60,8 @@ func main() {
 		err = runOversizedAutomaticYields(os.Args[2:])
 	case "advance-loop":
 		err = runAdvanceLoop(os.Args[2:])
+	case "finite-loop":
+		err = runFiniteLoop(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown fixture %q", os.Args[1])
 	}

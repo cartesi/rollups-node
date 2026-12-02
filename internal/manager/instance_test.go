@@ -220,7 +220,7 @@ func (s *MachineInstanceSuite) TestNewMachineInstance() {
 		)
 
 		require.Nil(instance)
-		require.ErrorIs(err, ErrMachineCreation)
+		require.ErrorContains(err, "failed to create machine: ")
 		require.ErrorIs(err, factoryErr)
 		require.ErrorIs(err, closeErr)
 		require.Equal(int64(1), partial.CloseCalls.Load())
