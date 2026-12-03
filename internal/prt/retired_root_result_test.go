@@ -5,6 +5,7 @@ package prt
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"math/big"
 	"testing"
@@ -49,6 +50,10 @@ func TestRetiredRootDoesNotHideLaterStaging(t *testing.T) {
 						Return(&types.Header{Number: big.NewInt(100)}, nil).Once()
 				}
 				require.True(t, f.s.tournamentObservationComplete(root, 90, 100))
+				if f.s.submissionEnabled {
+					f.factory.On("CreateTournamentAdapter", root.Address).
+						Return(nil, errors.New("closure descriptor unavailable")).Maybe()
+				}
 				f.repo.storedTournaments = []*model.Tournament{root}
 				f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), root.Address.Hex()).Return(root, nil)
 				f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything,
@@ -59,7 +64,9 @@ func TestRetiredRootDoesNotHideLaterStaging(t *testing.T) {
 				f.consensus.On("GetCurrentSealedEpoch", protectionOpts(observerFacts(100))).Return(snapshot.sealed, nil).Once()
 
 				require.NoError(t, f.s.observeApplication(t.Context(), f.app, observerFacts(100)))
-				f.factory.AssertNotCalled(t, "CreateTournamentAdapter", root.Address)
+				if !f.s.submissionEnabled {
+					f.factory.AssertNotCalled(t, "CreateTournamentAdapter", root.Address)
+				}
 				require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
 				require.Nil(t, epoch.StagedAtBlock)
 				require.Equal(t, uint64(90), root.Snapshot.AsOfBlock, "an immutable root needs no new tournament scan")

@@ -67,6 +67,7 @@ func (s *Service) observe(ctx context.Context) error {
 		if err == nil {
 			s.deployments.removeInactive(nil)
 			s.protectionNotices = nil
+			s.closedRootJoins = nil
 			s.stagedResults = nil
 			s.iorWinners = nil
 		}
@@ -125,6 +126,11 @@ func (s *Service) observe(ctx context.Context) error {
 			delete(s.protectionNotices, id)
 		}
 	}
+	for id := range s.closedRootJoins {
+		if _, ok := active[id]; !ok {
+			delete(s.closedRootJoins, id)
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -132,6 +138,7 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	if !app.Enabled {
 		s.clearTournamentObservationFailure(app.ID)
 		delete(s.protectionNotices, app.ID)
+		delete(s.closedRootJoins, app.ID)
 		delete(s.iorWinners, app.ID)
 		return nil
 	}
@@ -170,6 +177,9 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 			key.kind == protectionFailedRoot && app.IsForeclosed() {
 			delete(s.protectionNotices[app.ID], key)
 		}
+	}
+	if deploymentErr == nil && epochErr == nil && sealErr == nil {
+		s.reportRootJoinClosures(ctx, app, epochs, clocks, protectionConsensus, facts, sealed, deployment)
 	}
 	s.reportProtectionStops(ctx, app, clocks, facts, state, deploymentErr)
 	s.reportIncompatibleBonds(app, stored, facts, deployment)
