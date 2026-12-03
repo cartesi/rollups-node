@@ -194,42 +194,18 @@ func (mn *multiNode) exitedProcessError() error {
 	return nil
 }
 
-// stop interrupts every service subprocess (in reverse start order) and waits
-// for it to exit, then stops the log tail and closes the log file.
+// stop sends SIGTERM in reverse start order before waiting for the services.
 func (mn *multiNode) stop(t testing.TB) {
-	// Stop the tail first so it does not print shutdown noise.
-	if mn.tail != nil && mn.tail.cmd.Process != nil {
-		_ = mn.tail.cmd.Process.Kill()
-		if !mn.tail.wait(time.Second) && t != nil {
-			t.Errorf("log tail did not exit")
-		}
-	}
+	mn.tail.signalTermination(t)
+	mn.tail.waitForTermination(t, logTailStopGrace)
 	if mn.tty != nil {
 		mn.tty.Close()
 	}
 	for i := len(mn.procs) - 1; i >= 0; i-- {
-		proc := mn.procs[i]
-		if proc.cmd.Process == nil || proc.isDone() {
-			continue
-		}
-		if err := proc.cmd.Process.Signal(os.Interrupt); err != nil {
-			if t != nil {
-				t.Logf("    signal %s failed, killing: %v", proc.name, err)
-			}
-			_ = proc.cmd.Process.Kill()
-		}
+		mn.procs[i].signalTermination(t)
 	}
 	for _, proc := range mn.procs {
-		if proc.wait(30 * time.Second) { //nolint:mnd
-			continue
-		}
-		if t != nil {
-			t.Logf("    %s did not exit within 30s, sending SIGKILL", proc.name)
-		}
-		if proc.cmd.Process != nil {
-			_ = proc.cmd.Process.Kill()
-		}
-		<-proc.done
+		proc.waitForTermination(t, nodeStopGrace)
 	}
 	if mn.logFile != nil {
 		mn.logFile.Close()
