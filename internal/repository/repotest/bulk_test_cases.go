@@ -208,7 +208,7 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResult() {
 		input1 := NewInputBuilder().WithIndex(1).WithBlockNumber(6).Build()
 		err := s.Repo.CreateEpochsAndInputs(
 			s.Ctx,
-			app.IApplicationAddress.String(),
+			app,
 			map[*Epoch][]*Input{epoch: {input0, input1}},
 			10,
 		)
@@ -518,7 +518,7 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResult() {
 			NewInputBuilder().WithIndex(0).WithBlockNumber(1).Build(),
 			NewInputBuilder().WithIndex(1).WithBlockNumber(2).Build(),
 		}
-		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app.Name, map[*Epoch][]*Input{epoch: inputs}, 10))
+		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app, map[*Epoch][]*Input{epoch: inputs}, 10))
 		entries := [][][32]byte{
 			{[32]byte(UniqueHash()), [32]byte(UniqueHash())},
 			{[32]byte(UniqueHash())},
@@ -712,7 +712,7 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResultPreflight() {
 		app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
 		epoch := NewEpochBuilder(app.ID).WithIndex(0).WithStatus(EpochStatus_Closed).
 			WithBlocks(0, 9).WithInputBounds(0, 1).Build()
-		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app.Name, map[*Epoch][]*Input{epoch: nil}, 10))
+		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app, map[*Epoch][]*Input{epoch: nil}, 10))
 		cursor, err := s.Repo.GetProcessedInputCount(s.Ctx, app.Name)
 		s.Require().NoError(err)
 		s.Require().Zero(cursor, "the cursor must name input 0")
@@ -859,7 +859,7 @@ func (s *BulkOperationsSuite) TestStoreTournamentEvents() {
 		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input}}, 10)
 		s.Require().NoError(err)
 
@@ -1139,7 +1139,7 @@ func (s *BulkOperationsSuite) TestConcurrentStoreAdvanceResult() {
 						<-start
 						errs[1] = s.Repo.CreateEpochsAndInputs(
 							s.Ctx,
-							seed.App.IApplicationAddress.String(),
+							seed.App,
 							map[*Epoch][]*Input{nextEpoch: {nextInput}},
 							11,
 						)
@@ -1271,7 +1271,7 @@ func (s *BulkOperationsSuite) TestStoreTournamentEventsRollback() {
 		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input}}, 10)
 		s.Require().NoError(err)
 
@@ -1429,7 +1429,7 @@ func (s *BulkOperationsSuite) TestContextCancellation() {
 		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			cancelledCtx, app.IApplicationAddress.String(),
+			cancelledCtx, app,
 			map[*Epoch][]*Input{epoch: {input}}, 10)
 		s.Require().Error(err)
 

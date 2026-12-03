@@ -44,7 +44,7 @@ func TestPostgresReplayVerificationLevels(t *testing.T) {
 	}
 	require.NoError(t, repo.CreateEpochsAndInputs(
 		ctx,
-		app.IApplicationAddress.String(),
+		app,
 		map[*model.Epoch][]*model.Input{epoch: inputs},
 		10,
 	))
@@ -185,7 +185,7 @@ func TestPostgresReplayIncludesNewTerminalStatuses(t *testing.T) {
 			input := repotest.NewInputBuilder().WithIndex(0).Build()
 			require.NoError(t, repo.CreateEpochsAndInputs(
 				ctx,
-				app.IApplicationAddress.String(),
+				app,
 				map[*model.Epoch][]*model.Input{epoch: {input}},
 				10,
 			))
@@ -240,7 +240,7 @@ func TestPostgresReplayRejectsCompletedInputGap(t *testing.T) {
 	}
 	require.NoError(t, repo.CreateEpochsAndInputs(
 		ctx,
-		app.IApplicationAddress.String(),
+		app,
 		map[*model.Epoch][]*model.Input{epoch: inputs},
 		10,
 	))
@@ -296,7 +296,7 @@ func TestPostgresReplayRejectsInvalidStateHashOrdering(t *testing.T) {
 	}
 	require.NoError(t, repo.CreateEpochsAndInputs(
 		ctx,
-		app.IApplicationAddress.String(),
+		app,
 		map[*model.Epoch][]*model.Input{epoch: inputs},
 		10,
 	))

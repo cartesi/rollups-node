@@ -225,7 +225,11 @@ type ApplicationRepository interface {
 
 type EpochRepository interface {
 	// FIXME move to BulkOperationsRepository
-	CreateEpochsAndInputs(ctx context.Context, nameOrAddress string, epochInputMap map[*Epoch][]*Input, blockNumber uint64) error
+	// CreateEpochsAndInputs writes for the application that the input scan
+	// listed. It writes only when one application row has both app.ID and
+	// app.IApplicationAddress. Otherwise it returns ErrNotFound and writes
+	// nothing.
+	CreateEpochsAndInputs(ctx context.Context, app *Application, epochInputMap map[*Epoch][]*Input, blockNumber uint64) error
 
 	GetEpoch(ctx context.Context, nameOrAddress string, index uint64) (*Epoch, error)
 	GetEpochCompletionState(ctx context.Context, nameOrAddress string, index uint64) (*EpochCompletionState, error)
@@ -318,7 +322,12 @@ type OutputRepository interface {
 	// The range must contain between 1 and MaxOutputRangeRows indexes.
 	ScanOutputs(ctx context.Context, appID int64, first, last uint64, fn OutputScanFunc) error
 	GetOutput(ctx context.Context, nameOrAddress string, outputIndex uint64) (*Output, error)
-	UpdateOutputsExecution(ctx context.Context, nameOrAddress string, executedOutputs []*Output, blockNumber uint64) error
+	// UpdateOutputsExecution writes for the application that the output scan
+	// listed. It writes only when one application row has both app.ID and
+	// app.IApplicationAddress. Otherwise it returns ErrNotFound and writes
+	// nothing. A lock wait that passes its bound gives ErrLockTimeout, and the
+	// call writes nothing.
+	UpdateOutputsExecution(ctx context.Context, app *Application, executedOutputs []*Output, blockNumber uint64) error
 	ListOutputs(ctx context.Context, nameOrAddress string, f OutputFilter, p Pagination, descending bool) ([]*Output, uint64, error)
 	GetNumberOfExecutedOutputs(ctx context.Context, nameOrAddress string) (uint64, error)
 	GetNumberOfPendingExecutableOutputs(ctx context.Context, nameOrAddress string) (uint64, error)

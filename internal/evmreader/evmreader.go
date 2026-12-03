@@ -64,7 +64,7 @@ type EvmReaderRepository interface {
 
 	// Input monitor
 	CreateEpochsAndInputs(
-		ctx context.Context, nameOrAddress string,
+		ctx context.Context, app *Application,
 		epochInputMap map[*Epoch][]*Input, blockNumber uint64,
 	) error
 	GetEpoch(ctx context.Context, nameOrAddress string, index uint64) (*Epoch, error)
@@ -77,7 +77,7 @@ type EvmReaderRepository interface {
 
 	// Output execution monitor
 	GetOutput(ctx context.Context, nameOrAddress string, indexKey uint64) (*Output, error)
-	UpdateOutputsExecution(ctx context.Context, nameOrAddress string, executedOutputs []*Output, blockNumber uint64) error
+	UpdateOutputsExecution(ctx context.Context, app *Application, executedOutputs []*Output, blockNumber uint64) error
 	GetNumberOfExecutedOutputs(ctx context.Context, nameOrAddress string) (uint64, error)
 	GetNumberOfPendingExecutableOutputs(ctx context.Context, nameOrAddress string) (uint64, error)
 }

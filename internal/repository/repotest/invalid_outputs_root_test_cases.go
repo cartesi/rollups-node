@@ -24,7 +24,7 @@ func (s *BulkOperationsSuite) TestAcceptedInputWithShortOutputsRoot() {
 			epoch := NewEpochBuilder(app.ID).WithIndex(0).WithStatus(model.EpochStatus_Closed).
 				WithBlocks(0, epochLength-1).WithInputBounds(0, uint64(len(inputs))).Build()
 			s.Require().NoError(s.Repo.CreateEpochsAndInputs(
-				s.Ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: inputs}, epochLength))
+				s.Ctx, app, map[*model.Epoch][]*model.Input{epoch: inputs}, epochLength))
 			proof := DummyStateProof()
 			proof.HtifTohostDataBlock[16] = 31
 			result := &model.AdvanceResult{

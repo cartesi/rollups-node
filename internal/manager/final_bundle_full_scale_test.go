@@ -265,7 +265,8 @@ func seedFullScaleHistory(t *testing.T, store fullScaleDatabase) fullScaleApplic
 		InputIndexLowerBound: 0, InputIndexUpperBound: fullScaleInputs,
 		Status: model.EpochStatus_Closed, TournamentAddress: &tournament,
 	}
-	require.NoError(t, store.repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, 10))
+	app.ID = appID
+	require.NoError(t, store.repo.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: nil}, 10))
 
 	started := time.Now()
 	wal := walSince(t, store.conn)

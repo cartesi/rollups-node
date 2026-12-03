@@ -34,7 +34,7 @@ func seedProblemEpochs(t *testing.T, r repository.Repository) (*model.Applicatio
 		input := repotest.NewInputBuilder().WithIndex(i).WithBlockNumber(i*10 + 5).Build()
 		rows[epochs[i]] = []*model.Input{input}
 	}
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, rows, 30))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, rows, 30))
 	for i := range uint64(2) {
 		proof := repotest.DummyStateProof()
 		require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
@@ -262,7 +262,7 @@ func TestFinalIORAndOpenSuccessorTerminalKeepSeparateEvidence(t *testing.T) {
 			input := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 			nextInput := repotest.NewInputBuilder().WithIndex(1).WithBlockNumber(9).Build()
 			pendingInput := repotest.NewInputBuilder().WithIndex(2).WithBlockNumber(10).Build()
-			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 				map[*model.Epoch][]*model.Input{epoch: {input}, successor: {nextInput, pendingInput}}, 19))
 			proof := repotest.DummyStateProof()
 			require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
@@ -325,7 +325,7 @@ func TestFinalIORProofBatchAllowsOpenSuccessorTerminal(t *testing.T) {
 	successor := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithStatus(model.EpochStatus_Open).
 		WithBlocks(9, 19).WithInputBounds(1, 2).Build()
 	input := repotest.NewInputBuilder().WithIndex(1).WithBlockNumber(9).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{successor: {input}}, 19))
+	require.NoError(t, r.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{successor: {input}}, 19))
 	output, err := r.GetOutput(ctx, app.Name, 0)
 	require.NoError(t, err)
 	pristine := merkle.CreatePostContext()

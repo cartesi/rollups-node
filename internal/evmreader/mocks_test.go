@@ -322,11 +322,13 @@ func (m *MockRepository) LoadNodeConfigRaw(
 	return args.Get(0).([]byte), args.Get(1).(time.Time), args.Get(2).(time.Time), args.Error(3)
 }
 
+// CreateEpochsAndInputs records the address of app: the expectations of these
+// tests name the application by its address.
 func (m *MockRepository) CreateEpochsAndInputs(
-	ctx context.Context, nameOrAddress string,
+	ctx context.Context, app *Application,
 	epochInputMap map[*Epoch][]*Input, blockNumber uint64,
 ) error {
-	args := m.Called(ctx, nameOrAddress, epochInputMap, blockNumber)
+	args := m.Called(ctx, app.IApplicationAddress.Hex(), epochInputMap, blockNumber)
 	return args.Error(0)
 }
 
@@ -399,11 +401,12 @@ func (m *MockRepository) GetNumberOfPendingExecutableOutputs(
 	return args.Get(0).(uint64), args.Error(1)
 }
 
+// UpdateOutputsExecution records the address of app, as CreateEpochsAndInputs.
 func (m *MockRepository) UpdateOutputsExecution(
-	ctx context.Context, nameOrAddress string,
+	ctx context.Context, app *Application,
 	executedOutputs []*Output, blockNumber uint64,
 ) error {
-	args := m.Called(ctx, nameOrAddress, executedOutputs, blockNumber)
+	args := m.Called(ctx, app.IApplicationAddress.Hex(), executedOutputs, blockNumber)
 	return args.Error(0)
 }
 

@@ -35,7 +35,7 @@ func (s *ClaimerSuite) createAppWithClaimComputedEpochForConsensus(c Consensus) 
 	input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 
 	err := s.Repo.CreateEpochsAndInputs(
-		s.Ctx, app.IApplicationAddress.String(),
+		s.Ctx, app,
 		map[*Epoch][]*Input{epoch: {input}}, 10)
 	s.Require().NoError(err)
 
@@ -118,7 +118,7 @@ func (s *ClaimerSuite) TestSelectClaimsToSubmitPages() {
 
 		err := s.Repo.CreateEpochsAndInputs(
 			s.Ctx,
-			app.IApplicationAddress.String(),
+			app,
 			map[*Epoch][]*Input{
 				epoch0: {NewInputBuilder().WithIndex(0).WithBlockNumber(firstInputBlock).Build()},
 				epoch1: {NewInputBuilder().WithIndex(1).WithBlockNumber(secondInputBlock).Build()},
@@ -216,7 +216,7 @@ func (s *ClaimerSuite) TestSelectClaimsToSubmitPages() {
 			WithBlocks(10, 19).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch0: nil, epoch1: nil}, 20)
 		s.Require().NoError(err)
 
@@ -277,7 +277,7 @@ func (s *ClaimerSuite) TestSelectClaimsToSubmitPages() {
 		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input}}, 10)
 		s.Require().NoError(err)
 
@@ -299,7 +299,7 @@ func (s *ClaimerSuite) TestSelectClaimsToSubmitPages() {
 		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input}}, 10)
 		s.Require().NoError(err)
 
@@ -412,7 +412,7 @@ func (s *ClaimerSuite) TestSelectClaimsToStagePages() {
 		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input}}, 10)
 		s.Require().NoError(err)
 
@@ -441,7 +441,7 @@ func (s *ClaimerSuite) TestSelectClaimsToStagePages() {
 		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input}}, 10)
 		s.Require().NoError(err)
 
@@ -476,7 +476,7 @@ func (s *ClaimerSuite) TestSelectClaimsToStagePages() {
 			WithBlocks(10, 19).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch0: nil, epoch1: nil}, 20)
 		s.Require().NoError(err)
 
@@ -571,7 +571,7 @@ func (s *ClaimerSuite) TestOldestClaimFiltersStatusBeforeLimit() {
 				WithBlocks(index*10, index*10+9).Build()
 			inputs[epochs[i]] = nil
 		}
-		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app.Name, inputs, 30))
+		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app, inputs, 30))
 		for _, epoch := range epochs {
 			AdvanceEpochStatus(s.Ctx, s.T(), s.Repo, app.Name, epoch, EpochStatus_ClaimComputed)
 		}
@@ -642,7 +642,7 @@ func (s *ClaimerSuite) TestUpdateEpochWithSubmittedClaim() {
 		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input}}, 10)
 		s.Require().NoError(err)
 
@@ -662,7 +662,7 @@ func (s *ClaimerSuite) TestUpdateEpochWithAcceptedClaim() {
 		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input}}, 10)
 		s.Require().NoError(err)
 
@@ -736,7 +736,7 @@ func (s *ClaimerSuite) TestUpdateEpochWithAcceptedClaim() {
 			WithBlocks(0, 9).WithInputBounds(0, 0).Build()
 		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input}}, 10)
 		s.Require().NoError(err)
 
@@ -874,7 +874,7 @@ func (s *ClaimerSuite) TestRejectEpochAndSetApplicationDiverged() {
 			WithBlocks(0, 9).WithInputBounds(0, 0).Build()
 		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input}}, 10)
 		s.Require().NoError(err)
 

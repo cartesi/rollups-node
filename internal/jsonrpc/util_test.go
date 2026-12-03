@@ -164,6 +164,15 @@ func emptyVoucher() []byte {
 	return raw
 }
 
+// testApplication reads the application of a fixture by its name.
+func (s *Service) testApplication(ctx context.Context, t *testing.T, name string) *model.Application {
+	t.Helper()
+	app, err := s.repository.GetApplication(ctx, name)
+	require.NoError(t, err)
+	require.NotNil(t, app, "application %s", name)
+	return app
+}
+
 // createTestEpoch creates an epoch using production CreateEpochsAndInputs.
 func (s *Service) createTestEpoch(ctx context.Context, t *testing.T, appName string, epoch *model.Epoch) {
 	t.Helper()
@@ -171,7 +180,7 @@ func (s *Service) createTestEpoch(ctx context.Context, t *testing.T, appName str
 	if requiresPublishedProof(targetStatus) {
 		epoch.Status = model.EpochStatus_Closed
 	}
-	err := s.repository.CreateEpochsAndInputs(ctx, appName,
+	err := s.repository.CreateEpochsAndInputs(ctx, s.testApplication(ctx, t, appName),
 		map[*model.Epoch][]*model.Input{epoch: {}}, 10)
 	require.NoError(t, err)
 	if epoch.Status != targetStatus {
@@ -199,7 +208,7 @@ func (s *Service) createTestEpochWithInput(
 			Build())
 	}
 	inputs = append(inputs, input)
-	err := s.repository.CreateEpochsAndInputs(ctx, appName,
+	err := s.repository.CreateEpochsAndInputs(ctx, s.testApplication(ctx, t, appName),
 		map[*model.Epoch][]*model.Input{epoch: inputs}, 10)
 	require.NoError(t, err)
 	for index := uint64(0); index < input.Index; index++ {

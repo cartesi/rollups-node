@@ -33,7 +33,7 @@ func (s *StateHashSuite) seedEpochStateHashes(app *Application, epochIndex, firs
 		NewInputBuilder().WithIndex(firstInput).WithBlockNumber(firstInputBlock).Build(),
 		NewInputBuilder().WithIndex(firstInput + 1).WithBlockNumber(firstInputBlock + 1).Build(),
 	}
-	s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app.Name, map[*Epoch][]*Input{epoch: inputs}, epoch.LastBlock+1))
+	s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app, map[*Epoch][]*Input{epoch: inputs}, epoch.LastBlock+1))
 	expected := make([]EpochStateHash, 0, expectedRows)
 	for offset, input := range inputs {
 		entries := [][32]byte{UniqueHash()}
@@ -67,7 +67,7 @@ func (s *StateHashSuite) TestEpochStateHashPages() {
 	s.Run("EmptyEpoch", func() {
 		app := NewApplicationBuilder().WithConsensus(Consensus_PRT).Create(s.Ctx, s.T(), s.Repo)
 		epoch := NewEpochBuilder(app.ID).WithStatus(EpochStatus_Closed).Build()
-		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app.Name, map[*Epoch][]*Input{epoch: nil}, epoch.LastBlock+1))
+		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app, map[*Epoch][]*Input{epoch: nil}, epoch.LastBlock+1))
 		count, err := s.Repo.CountEpochStateHashes(s.Ctx, app.ID, epoch.Index)
 		s.Require().NoError(err)
 		s.Zero(count)

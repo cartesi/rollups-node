@@ -25,7 +25,7 @@ func storeRecoveryRoot(
 	root := repotest.NewTournamentBuilder(app.ID).WithEpochIndex(index).Build()
 	epoch := repotest.NewEpochBuilder(app.ID).WithIndex(index).WithStatus(model.EpochStatus_Closed).Build()
 	epoch.TournamentAddress = &root.Address
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 		map[*model.Epoch][]*model.Input{epoch: {}}, observedBlock))
 	root.Snapshot.AsOfBlock = observedBlock
 	root.Snapshot.BondRecovery.Disposition = disposition

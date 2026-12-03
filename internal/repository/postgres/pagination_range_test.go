@@ -17,7 +17,7 @@ func TestApplicationAndEpochPaginationIntegerBounds(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
 	epoch := repotest.NewEpochBuilder(app.ID).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*Epoch][]*Input{epoch: {}}, epoch.LastBlock))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*Epoch][]*Input{epoch: {}}, epoch.LastBlock))
 	for _, method := range []struct {
 		name string
 		list func(repository.Pagination) (int, uint64, error)

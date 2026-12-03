@@ -253,7 +253,7 @@ func TestClaimRootsSelectLatestValidatedEpochBeforeCoveredBlock(t *testing.T) {
 	second := repotest.NewEpochBuilder(app.ID).WithIndex(5).WithBlocks(50, 59).
 		WithStatus(model.EpochStatus_Closed).WithInputBounds(1, 2).Build()
 	input := repotest.NewInputBuilder().WithIndex(1).WithBlockNumber(55).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*model.Epoch][]*model.Input{second: {input}}, 80))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{second: {input}}, 80))
 	secondProof := repotest.DummyStateProof()
 	secondProof.MachineHash, secondProof.TxBufferDataBlock = repotest.UniqueHash(), repotest.UniqueHash()
 	require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{

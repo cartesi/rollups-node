@@ -23,7 +23,7 @@ func (s *OutputSuite) TestEpochOutputRanges() {
 	s.Run("EmptyEpoch", func() {
 		app := NewApplicationBuilder().WithConsensus(Consensus_PRT).Create(s.Ctx, s.T(), s.Repo)
 		epoch := NewEpochBuilder(app.ID).WithStatus(EpochStatus_Closed).Build()
-		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app.Name, map[*Epoch][]*Input{epoch: nil}, epoch.LastBlock+1))
+		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app, map[*Epoch][]*Input{epoch: nil}, epoch.LastBlock+1))
 		got, err := s.Repo.GetEpochOutputRange(s.Ctx, app.ID, epoch.Index)
 		s.Require().NoError(err)
 		s.Require().Equal(repository.EpochOutputRange{}, got)
@@ -50,7 +50,7 @@ func (s *OutputSuite) TestEpochOutputRanges() {
 			NewInputBuilder().WithIndex(rejectedInput).WithBlockNumber(target.FirstBlock + rejectedInput).Build(),
 			NewInputBuilder().WithIndex(targetInputUpper - 1).WithBlockNumber(target.FirstBlock + targetInputUpper - 1).Build(),
 		}
-		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app.Name,
+		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app,
 			map[*Epoch][]*Input{before: inputs[:1], target: inputs[1:]}, scanThrough))
 		payloads := [][][]byte{
 			{[]byte("before")}, {[]byte("target0"), []byte("target1")}, nil, {[]byte("target2")},
@@ -74,7 +74,7 @@ func (s *OutputSuite) TestEpochOutputRanges() {
 		otherTarget := NewEpochBuilder(other.ID).WithIndex(targetEpoch).WithBlocks(targetFirstBlock, targetLastBlock).
 			WithStatus(EpochStatus_Closed).WithInputBounds(0, 1).Build()
 		otherInput := NewInputBuilder().WithIndex(0).WithBlockNumber(otherTarget.FirstBlock + 1).Build()
-		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, other.Name,
+		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, other,
 			map[*Epoch][]*Input{otherBefore: nil, otherTarget: {otherInput}}, scanThrough))
 		s.storeAdvanceResult(other.ID, targetEpoch, 0,
 			[][]byte{[]byte("other0"), []byte("other1"), []byte("other2"), []byte("other3"), []byte("other4")}, nil)
@@ -252,7 +252,7 @@ func (s *OutputSuite) TestListOutputs() {
 		input2 := NewInputBuilder().WithIndex(2).WithBlockNumber(90).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1, input2}}, 100)
 		s.Require().NoError(err)
 
@@ -302,7 +302,7 @@ func (s *OutputSuite) TestListOutputs() {
 		inputBefore := NewInputBuilder().WithIndex(0).WithEpochIndex(1).WithBlockNumber(sealBlock).Build()
 		inputAfter := NewInputBuilder().WithIndex(1).WithEpochIndex(2).WithBlockNumber(sealBlock).Build()
 
-		err := s.Repo.CreateEpochsAndInputs(s.Ctx, addr,
+		err := s.Repo.CreateEpochsAndInputs(s.Ctx, app,
 			map[*Epoch][]*Input{
 				sealedEpoch: {inputBefore},
 				openEpoch:   {inputAfter},
@@ -411,7 +411,7 @@ func (s *OutputSuite) TestListOutputs() {
 		txHash := UniqueHash()
 		err := s.Repo.UpdateOutputsExecution(
 			s.Ctx,
-			seed.App.IApplicationAddress.String(),
+			seed.App,
 			[]*Output{{
 				InputEpochApplicationID:  seed.App.ID,
 				Index:                    3,
@@ -564,7 +564,7 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 				ExecutionTransactionHash: &txHash,
 			}
 			err = s.Repo.UpdateOutputsExecution(
-				s.Ctx, seed.App.IApplicationAddress.String(), []*Output{out}, test.requestedBlock)
+				s.Ctx, seed.App, []*Output{out}, test.requestedBlock)
 			s.Require().NoError(err)
 
 			got, err := s.Repo.GetOutput(s.Ctx, seed.App.IApplicationAddress.String(), 0)
@@ -598,7 +598,7 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 		}
 
 		err := s.Repo.UpdateOutputsExecution(
-			s.Ctx, seed.App.IApplicationAddress.String(), outputs, 200)
+			s.Ctx, seed.App, outputs, 200)
 		s.Require().NoError(err)
 
 		// Verify all 3 were updated
@@ -631,7 +631,7 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 		}
 
 		err := s.Repo.UpdateOutputsExecution(
-			s.Ctx, seed.App.IApplicationAddress.String(), outputs, scanBlock)
+			s.Ctx, seed.App, outputs, scanBlock)
 		s.Require().NoError(err)
 
 		// Verify all 3 were updated
@@ -657,7 +657,7 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 			Index:                   0,
 		}
 		err := s.Repo.UpdateOutputsExecution(
-			s.Ctx, seed.App.IApplicationAddress.String(),
+			s.Ctx, seed.App,
 			[]*Output{badOutput}, 100)
 		s.Require().Error(err)
 	})
@@ -695,7 +695,7 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 		}
 
 		err = s.Repo.UpdateOutputsExecution(
-			s.Ctx, seed.App.IApplicationAddress.String(), outputs, 200)
+			s.Ctx, seed.App, outputs, 200)
 		s.Require().Error(err)
 
 		// Verify that the first two outputs were NOT updated (rolled back)
@@ -744,7 +744,7 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 		}
 
 		err = s.Repo.UpdateOutputsExecution(
-			s.Ctx, seed.App.IApplicationAddress.String(), outputs, 200)
+			s.Ctx, seed.App, outputs, 200)
 		s.Require().Error(err)
 
 		// First output should NOT have been updated (rolled back)
@@ -786,7 +786,7 @@ func (s *OutputSuite) TestGetNumberOfExecutedOutputs() {
 			ExecutionTransactionHash: &txHash,
 		}
 		err := s.Repo.UpdateOutputsExecution(
-			s.Ctx, seed.App.IApplicationAddress.String(),
+			s.Ctx, seed.App,
 			[]*Output{out0, out1}, 200)
 		s.Require().NoError(err)
 
@@ -815,7 +815,7 @@ func (s *OutputSuite) TestGetNumberOfPendingExecutableOutputs() {
 		txHash := UniqueHash()
 		err = s.Repo.UpdateOutputsExecution(
 			s.Ctx,
-			seed.App.IApplicationAddress.String(),
+			seed.App,
 			[]*Output{{
 				InputEpochApplicationID:  seed.App.ID,
 				Index:                    0,

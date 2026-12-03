@@ -375,7 +375,7 @@ func (r *Service) readAndStoreApplicationInputs(
 
 	// This transaction stores inputs, closes epochs, and advances the cursor.
 	// An epoch closure with no new inputs must use the same atomic write.
-	err = r.repository.CreateEpochsAndInputs(ctx, address.String(), epochInputMap, mostRecentBlockNumber)
+	err = r.repository.CreateEpochsAndInputs(ctx, app.application, epochInputMap, mostRecentBlockNumber)
 	if err != nil {
 		if errors.Is(err, repository.ErrInputLogIdentityConflict) {
 			return r.recordInputCorruption(ctx, app.application,

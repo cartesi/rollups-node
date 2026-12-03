@@ -55,7 +55,7 @@ func TestOutputsExecutionLocksInIndexOrder(t *testing.T) {
 	require.NoError(t, err)
 	eventOrder := []*model.Output{outputs[2], outputs[0]}
 	done := make(chan error, 1)
-	go func() { done <- repo.UpdateOutputsExecution(ctx, app.Name, eventOrder, 200) }()
+	go func() { done <- repo.UpdateOutputsExecution(ctx, app, eventOrder, 200) }()
 	require.Eventually(t, func() bool {
 		var waiting bool
 		err := locker.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
@@ -104,7 +104,7 @@ func TestOutputsExecutionBoundsLockWait(t *testing.T) {
 			}
 			_, err = locker.Exec(ctx, query, app.ID)
 			require.NoError(t, err)
-			err = repo.UpdateOutputsExecution(ctx, app.Name, outputs[:1], 200)
+			err = repo.UpdateOutputsExecution(ctx, app, outputs[:1], 200)
 			require.ErrorIs(t, err, repository.ErrLockTimeout)
 			var pgError *pgconn.PgError
 			require.True(t, errors.As(err, &pgError))
@@ -120,7 +120,7 @@ func TestOutputsExecutionBoundsLockWait(t *testing.T) {
 			require.NoError(t, repo.db.QueryRow(ctx, "SHOW lock_timeout").Scan(&after))
 			require.Equal(t, before, after, "transaction-local timeout must not leak into the pool")
 			require.NoError(t, locker.Rollback(ctx))
-			require.NoError(t, repo.UpdateOutputsExecution(ctx, app.Name, outputs[:1], 200))
+			require.NoError(t, repo.UpdateOutputsExecution(ctx, app, outputs[:1], 200))
 			stored, err = repo.GetOutput(ctx, app.Name, 0)
 			require.NoError(t, err)
 			require.Equal(t, outputs[0].ExecutionTransactionHash, stored.ExecutionTransactionHash)

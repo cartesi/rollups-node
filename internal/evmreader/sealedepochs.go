@@ -444,7 +444,7 @@ func (r *Service) processSealedEpochEvent(
 
 	err = r.repository.CreateEpochsAndInputs(
 		ctx,
-		app.application.IApplicationAddress.String(),
+		app.application,
 		epochInputMap,
 		event.Raw.BlockNumber-1,
 	)
@@ -562,7 +562,7 @@ func (r *Service) processApplicationOpenEpoch(
 
 	err = r.repository.CreateEpochsAndInputs(
 		ctx,
-		app.application.IApplicationAddress.String(),
+		app.application,
 		epochInputMap,
 		mostRecentBlockNumber,
 	)
