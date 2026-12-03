@@ -94,6 +94,7 @@ func playReplayedPrefixDispute(t *testing.T, change func(*replayedPrefixDispute)
 
 	// 1. Epoch 0 is accepted; epoch 1 holds the accepted inputs 0 and 1.
 	d, app, inputs := prepareActiveDisputeInputs(ctx, t, client, envOrDefault("CARTESI_TEST_DAPP_PATH", "applications/echo-dapp"),
+		model.DefaultBlock_Latest,
 		"replayed prefix input zero", "replayed prefix input one")
 	d.r.Zero(d.epoch.InputIndexLowerBound)
 	d.r.Equal(uint64(2), d.epoch.InputIndexUpperBound, "epoch 1 must hold inputs 0 and 1")

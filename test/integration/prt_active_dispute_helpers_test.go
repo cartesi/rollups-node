@@ -219,7 +219,9 @@ type activeDispute struct {
 // newActiveFixture is the passive dispute fixture with localWins true: the node
 // commits the correct tree. It deploys the application at dappPath, waits for
 // the computed empty epoch, and builds the root layer.
-func newActiveFixture(ctx context.Context, t *testing.T, client *ethclient.Client, dappPath string) *passiveDisputeFixture {
+func newActiveFixture(ctx context.Context, t *testing.T, client *ethclient.Client, dappPath string,
+	policy model.DefaultBlock,
+) *passiveDisputeFixture {
 	t.Helper()
 	f := &passiveDisputeFixture{t: t, r: require.New(t), ctx: ctx, client: client,
 		rpc:     jsonrpcclient.NewClient(envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc")),
@@ -232,6 +234,11 @@ func newActiveFixture(ctx context.Context, t *testing.T, client *ethclient.Clien
 	_, err := deployApplication(ctx, f.appName, dappPath,
 		prtFlag, claimStagingPeriodFlag, "5", "--salt", uniqueSalt())
 	f.r.NoError(err)
+	if policy == model.DefaultBlock_Finalized {
+		deployment, err := client.BlockNumber(ctx)
+		f.r.NoError(err)
+		f.r.NoError(advancePrtFixturePolicyThrough(ctx, client, policy, deployment))
+	}
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cleanupCancel()
@@ -296,14 +303,25 @@ func prepareActiveDisputeInput(
 	ctx context.Context, t *testing.T, client *ethclient.Client, dappPath string,
 ) (*activeDispute, *model.Application, *model.Input) {
 	t.Helper()
-	d, app, inputs := prepareActiveDisputeInputs(ctx, t, client, dappPath, activeDisputePayload)
+	return prepareActiveDisputeInputAtPolicy(ctx, t, client, dappPath, model.DefaultBlock_Latest)
+}
+
+// prepareActiveDisputeInputAtPolicy is prepareActiveDisputeInput under the given block policy.
+func prepareActiveDisputeInputAtPolicy(
+	ctx context.Context, t *testing.T, client *ethclient.Client, dappPath string, policy model.DefaultBlock,
+) (*activeDispute, *model.Application, *model.Input) {
+	t.Helper()
+	d, app, inputs := prepareActiveDisputeInputs(ctx, t, client, dappPath, policy, activeDisputePayload)
 	return d, app, inputs[0]
 }
 
 // prepareActiveDisputeInputs settles epoch zero and leaves one input for each
-// payload, in order, in sealed epoch one. It returns those inputs.
+// payload, in order, in sealed epoch one. It returns those inputs. A finalized
+// fixture advances the policy explicitly when the next phase depends on a seal,
+// a stage or an accepted epoch.
 func prepareActiveDisputeInputs(
-	ctx context.Context, t *testing.T, client *ethclient.Client, dappPath string, payloads ...string,
+	ctx context.Context, t *testing.T, client *ethclient.Client, dappPath string, policy model.DefaultBlock,
+	payloads ...string,
 ) (*activeDispute, *model.Application, []*model.Input) {
 	t.Helper()
 	d := &activeDispute{}
@@ -315,7 +333,7 @@ func prepareActiveDisputeInputs(
 	})
 	setAnvilIntervalMining(ctx, t, 0)
 	setAnvilAutomine(ctx, t, true)
-	f := newActiveFixture(ctx, t, client, dappPath)
+	f := newActiveFixture(ctx, t, client, dappPath, policy)
 	d.passiveDisputeFixture = f
 	epoch0 := f.epoch
 	d.epoch0 = epoch0
@@ -337,13 +355,31 @@ func prepareActiveDisputeInputs(
 		}
 		return standing.Joined, nil
 	}), "the playing node must join the epoch 0 root tournament")
-	f.mineTo(f.layers[0].descriptor.StartInstant + f.layers[0].descriptor.Allowance)
-	_, stageBlock, err := waitForPRTStage(ctx, f.appName, 0, f.consensus)
+	closeBlock := f.layers[0].descriptor.StartInstant + f.layers[0].descriptor.Allowance
+	f.mineTo(closeBlock)
+	if policy == model.DefaultBlock_Finalized {
+		d.r.NoError(advancePrtFixturePolicyThrough(ctx, client, policy, closeBlock))
+	}
+	stageBlock, err := waitForPRTStageBlock(ctx, 0, f.consensus)
 	d.r.NoError(err, "the playing node must stage epoch 0")
+	if policy == model.DefaultBlock_Finalized {
+		d.r.NoError(advancePrtFixturePolicyThrough(ctx, client, policy, stageBlock))
+	}
+	_, err = waitForObservedPRTStage(ctx, f.appName, 0, stageBlock, f.consensus)
+	d.r.NoError(err, "the observer must store the stage of epoch 0")
 	period, err := f.consensus.GetClaimStagingPeriod(&bind.CallOpts{Context: ctx})
 	d.r.NoError(err)
 	d.r.True(period.IsUint64())
 	f.mineTo(stageBlock + period.Uint64())
+	if policy == model.DefaultBlock_Finalized {
+		d.r.NoError(pollUntil(ctx, passiveObserverPoll, func() (bool, error) {
+			sealed, err := f.consensus.GetCurrentSealedEpoch(&bind.CallOpts{Context: ctx})
+			return err == nil && sealed.EpochNumber.Uint64() == 1, err
+		}), "the node must accept epoch 0 on chain")
+		acceptance, err := client.BlockNumber(ctx)
+		d.r.NoError(err)
+		d.r.NoError(advancePrtFixturePolicyThrough(ctx, client, policy, acceptance))
+	}
 	_, err = waitForEpochStatus(ctx, t, f.appName, 0, model.EpochStatus_ClaimAccepted)
 	d.r.NoError(err, "the playing node must accept epoch 0")
 	epoch1, err := waitForEpoch(ctx, t, f.appName, 1, func(e *model.Epoch) bool {
