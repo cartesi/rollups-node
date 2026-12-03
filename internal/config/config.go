@@ -247,6 +247,12 @@ func ToApplicationNameFromString(s string) (string, error) {
 	if s == "" {
 		return "", fmt.Errorf("application name cannot be empty")
 	}
+	// The CLI reads an argument that starts with 0x or 0X as an application
+	// address, so it cannot name such an application. The database has the
+	// same rule: application_name_address_prefix_check.
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		return "", fmt.Errorf("invalid application name '%s': must not start with 0x or 0X, the prefix of an application address", s)
+	}
 	validNamePattern := regexp.MustCompile(`^[a-z0-9_-]+$`)
 	if !validNamePattern.MatchString(s) {
 		return "", fmt.Errorf("invalid application name '%s': must contain only lowercase letters, numbers, underscores, and hyphens", s)

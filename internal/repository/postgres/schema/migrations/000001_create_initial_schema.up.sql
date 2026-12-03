@@ -78,6 +78,11 @@ CREATE TABLE "application"
 (
     "id" INT GENERATED ALWAYS AS IDENTITY,
     "name" VARCHAR(4096) UNIQUE NOT NULL CHECK ("name" ~ '^[a-z0-9_-]+$'),
+    -- The CLI reads an argument that starts with 0x or 0X as an application
+    -- address, so it cannot name such an application. CHECK constraints run
+    -- in name order: this one runs before application_name_check and gives
+    -- the reason also for a 0X name.
+    CONSTRAINT "application_name_address_prefix_check" CHECK ("name" !~ '^0[xX]'),
     "iapplication_address" ethereum_address UNIQUE NOT NULL,
     "iconsensus_address" ethereum_address NOT NULL,
     "iinputbox_address" ethereum_address NOT NULL,
