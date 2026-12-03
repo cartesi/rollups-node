@@ -31,6 +31,7 @@ const (
 	protectionEpochAdmission
 	protectionVerificationRefresh
 	protectionApplicationLinks
+	protectionRootJoinCheck
 )
 
 type protectionNoticeKey struct {

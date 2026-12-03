@@ -448,6 +448,12 @@ read block and the stored cursor. It reads the remaining window and compares
 each of the six event counts with its contract counter at the read block hash.
 It checks that hash again after the read.
 
+The observer reports a closed root join window when the policy view shows
+that the exact eligible local commitment is absent. The record gives the
+exclusive close block and the policy block. A verified foreclosure before
+the close is an exception. The observer does not wait for the EVM Reader's
+cursor. See [PRT disputes](prt-disputes.md) for the read limit and closure alerts.
+
 PRT finds event blocks with six cumulative contract counters and FindTransitions.
 It fetches all monitored topics once for each tournament address and discovered
 block. Standing and refund events accompany counted actions. A separate search
@@ -855,7 +861,7 @@ It is ignored; there is no cumulative application revert breaker.
 
 Alert on sustained publication-deferred, could-not-publish, waiting-for-funding,
 stalled-nonce or frozen-head warnings, and on join-deadline or cannot-join warnings.
-Monitor `prt_rival_without_node_join` and read timeouts
+Monitor `prt_rival_without_node_join`, read timeouts and confirmed join closures
 as described in [Epoch settlement monitoring](epoch-settlement.md#monitoring).
 A single recovered read failure or normal shutdown cancellation does not need an
 operator alert. Readiness alone does not detect every persistent publication

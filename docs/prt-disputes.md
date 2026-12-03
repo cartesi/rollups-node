@@ -1,5 +1,7 @@
 # PRT dispute monitoring
 
+For a dispute storage ERROR, see [PRT dispute storage operations](prt-dispute-store-operations.md).
+
 The PRT service can join and defend a Dave tournament when transaction
 submission is enabled. It reads the epoch from the configured observation
 policy. Before a send, it checks the tournament at the current action block.
@@ -134,4 +136,17 @@ The WARN `PRT root join read timed out` gives the epoch, elapsed time and
 `join_close_block` when the attempt verified the clock. Repeated timeouts can
 leave a join unresolved until its clock closes.
 
-For a dispute storage ERROR, see [PRT dispute storage operations](prt-dispute-store-operations.md).
+The observer logs `prt_root_join_window_closed` at ERROR level when the
+policy view at or after the exclusive close proves the exact eligible local
+commitment absent. It checks the epoch that is sealed in its policy view.
+If the observer has no view at or after the close and before that epoch's
+acceptance, it gives no closure ERROR for the epoch. A different accepted
+result then gives `epoch_claim_lost`. A confirmed foreclosure before the
+close is an exception.
+A false foreclosure predicate is sufficient under the premise that application
+execution preserves the foreclosure state. If the predicate is true, the
+observer verifies the recorded event before it decides its order relative to
+the close. A restart can report the same closure again. If a read fails or
+the foreclosure evidence conflicts with the policy view, the observer logs
+`prt_root_join_window_unknown` at WARN level, at most one time in 30 seconds
+for the epoch.

@@ -38,6 +38,9 @@ func TestFailedRootAlertRepeatsAcrossTicksRestartAndForeclosure(t *testing.T) {
 					Standing:     model.TournamentStandingRootFailed,
 					BondRecovery: model.TournamentBondRecovery{Disposition: model.BondDispositionNoWinner}}}
 			f.repo.storedTournaments = []*model.Tournament{root}
+			// An independent closure read may fail without hiding a verified outcome.
+			f.factory.On("CreateTournamentAdapter", root.Address).
+				Return(nil, errors.New("closure descriptor unavailable")).Maybe()
 			f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
 				repository.Pagination{}, false).Return([]*model.Epoch{f.epoch}, uint64(1), nil)
 			f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything,
@@ -113,8 +116,7 @@ func TestFailedRootAlertRepeatsAcrossTicksRestartAndForeclosure(t *testing.T) {
 				require.Equal(t, beforeRoot, *root)
 				require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 			}
-			f.factory.AssertNotCalled(t, "CreateTournamentAdapter", mock.Anything)
-			require.Empty(t, f.repo.windows, "a retired root must not be observed again")
+			require.Empty(t, f.repo.windows, "a retired root must not be projected again")
 			require.Empty(t, f.backend.published)
 			f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 			f.repo.AssertExpectations(t)
