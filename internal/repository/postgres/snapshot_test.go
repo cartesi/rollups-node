@@ -35,7 +35,7 @@ func TestSnapshotCatalogSelectsRejectedBoundaryAndFreezesCadence(t *testing.T) {
 		repotest.NewInputBuilder().Build(),
 		repotest.NewInputBuilder().WithIndex(1).Build(),
 	}
-	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: inputs}, 10))
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: inputs}, 10))
 
 	cadence, err := repo.SnapshotCadence(ctx, app.ID, epoch.Index)
 	require.NoError(t, err)
@@ -211,7 +211,7 @@ func TestSnapshotRetentionUsesGreatestAcceptedEpoch(t *testing.T) {
 		epoch := repotest.NewEpochBuilder(app.ID).WithIndex(index).
 			WithBlocks(10*index, 10*index+9).WithStatus(model.EpochStatus_Closed).WithInputBounds(index, position).Build()
 		input := repotest.NewInputBuilder().WithEpochIndex(index).WithIndex(index).WithBlockNumber(10*index + 1).Build()
-		require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: {input}}, 10*position))
+		require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: {input}}, 10*position))
 		proof := repotest.DummyStateProof()
 		uri := fmt.Sprintf("registered/%d", position)
 		result := &model.AdvanceResult{EpochIndex: index, InputIndex: index,
@@ -286,7 +286,7 @@ func TestSnapshotTemplateBoundaryRequiresCanonicalRoot(t *testing.T) {
 	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(ctx, t, repo)
 	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).Build()
 	require.Zero(t, epoch.InputIndexUpperBound)
-	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, 10))
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: nil}, 10))
 	boundary := repository.SnapshotBoundary{Position: 0}
 	proof := repotest.DummyStateProof()
 	proof.MachineHash = app.TemplateHash
@@ -336,7 +336,7 @@ func TestSnapshotCadenceFreezesAtFirstInputOfLaterEpoch(t *testing.T) {
 		WithStatus(model.EpochStatus_Closed).WithBlocks(10, 19).WithInputBounds(first, second+1).Build()
 	input := repotest.NewInputBuilder().WithEpochIndex(later.Index).WithIndex(first).WithBlockNumber(11).Build()
 	nextInput := repotest.NewInputBuilder().WithEpochIndex(later.Index).WithIndex(second).WithBlockNumber(12).Build()
-	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{later: {input, nextInput}}, 20))
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{later: {input, nextInput}}, 20))
 
 	cadence, err := repo.SnapshotCadence(ctx, app.ID, later.Index)
 	require.NoError(t, err)
@@ -357,7 +357,7 @@ func TestSnapshotCadenceFreezesAtFirstInputOfLaterEpoch(t *testing.T) {
 	next := repotest.NewEpochBuilder(app.ID).WithIndex(later.Index+1).
 		WithStatus(model.EpochStatus_Open).WithBlocks(20, 29).WithInputBounds(second+1, second+2).Build()
 	input = repotest.NewInputBuilder().WithEpochIndex(next.Index).WithIndex(second + 1).WithBlockNumber(21).Build()
-	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{next: {input}}, 21))
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{next: {input}}, 21))
 	cadence, err = repo.SnapshotCadence(ctx, app.ID, next.Index)
 	require.NoError(t, err)
 	require.Equal(t, repository.SnapshotCadence{EpochStart: second + 1, Gap: 2}, cadence)

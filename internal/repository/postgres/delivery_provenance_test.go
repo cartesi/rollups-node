@@ -50,7 +50,7 @@ func TestDeliveryTerminalClaimsRequireExistingProvenance(t *testing.T) {
 			require.NoError(t, err)
 			app := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
 			epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).Build()
-			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*model.Epoch][]*model.Input{epoch: {}}, 10))
+			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{epoch: {}}, 10))
 			repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epoch, status)
 			_, err = r.RegisterSubmitter(t.Context(), deliveryClaimerKey, config.PersistentSubmitterConfig{
 				DefaultBlock: model.DefaultBlock_Finalized, ChainID: 1,

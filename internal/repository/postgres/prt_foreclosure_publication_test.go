@@ -32,7 +32,7 @@ func TestClaimerForeclosureDrainPreservesConcurrentPublication(t *testing.T) {
 			selected := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
 				WithBlocks(0, 9).WithInputBounds(0, 1).Build()
 			input := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
-			require.NoError(t, r.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{selected: {input}}, 10))
+			require.NoError(t, r.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{selected: {input}}, 10))
 			require.NoError(t, r.StoreAdvanceResult(ctx, app.ID, &model.AdvanceResult{
 				EpochIndex: selected.Index, InputIndex: input.Index, Status: model.InputCompletionStatus_Accepted,
 				StateProof: *repotest.DummyStateProof(), Outputs: [][]byte{[]byte("output")},

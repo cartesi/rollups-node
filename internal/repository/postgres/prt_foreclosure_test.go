@@ -132,7 +132,7 @@ func TestPRTForeclosureRequiresExactCoveredTerminalRoot(t *testing.T) {
 				other := repotest.NewEpochBuilder(rootApp.ID).WithIndex(otherIndex).
 					WithStatus(model.EpochStatus_Closed).WithBlocks(9, 19).WithInputBounds(1, 1).Build()
 				other.TournamentAddress = &root.Address
-				require.NoError(t, r.CreateEpochsAndInputs(t.Context(), rootApp.Name,
+				require.NoError(t, r.CreateEpochsAndInputs(t.Context(), rootApp,
 					map[*model.Epoch][]*model.Input{other: {}}, prtForeclosureHead))
 				root.ApplicationID, root.EpochIndex = rootApp.ID, otherIndex
 			}
@@ -350,7 +350,7 @@ func TestPRTForeclosureOpenBoundaryRequiresNoPendingExecutableInput(t *testing.T
 			if pending {
 				inputs = []*model.Input{repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(prtForeclosureHead).Build()}
 			}
-			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 				map[*model.Epoch][]*model.Input{epoch: inputs}, prtForeclosureHead))
 			require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID,
 				prtForeclosureHead, repotest.UniqueHash(), prtForeclosureHead))
@@ -381,7 +381,7 @@ func prtInputStopFixture(t *testing.T, status model.InputCompletionStatus) (
 	epoch.TournamentAddress = new(repotest.UniqueAddress())
 	first := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
 	second := repotest.NewInputBuilder().WithIndex(1).WithBlockNumber(6).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 		map[*model.Epoch][]*model.Input{epoch: {first, second}}, prtForeclosureHead))
 	result := &model.AdvanceResult{EpochIndex: epoch.Index, InputIndex: 0, Status: status,
 		StateProof: *repotest.DummyStateProof()}
@@ -440,7 +440,7 @@ func TestPRTForeclosureInputStopPreservesBoundaryWithoutInventedValidation(t *te
 						epoch = repotest.NewEpochBuilder(app.ID).WithIndex(1).WithStatus(model.EpochStatus_Closed).
 							WithBlocks(10, 19).WithInputBounds(2, 2).Build()
 						epoch.TournamentAddress = new(repotest.UniqueAddress())
-						require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+						require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 							map[*model.Epoch][]*model.Input{epoch: {}}, prtForeclosureHead))
 					}
 					before, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
@@ -487,7 +487,7 @@ func TestPRTForeclosureRefusesHealthyPrefixBelowInputStop(t *testing.T) {
 					WithBlocks(10, 19).WithInputBounds(1, 2).Build()
 				later.TournamentAddress = new(repotest.UniqueAddress())
 				input := repotest.NewInputBuilder().WithIndex(1).WithBlockNumber(15).Build()
-				require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+				require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 					map[*model.Epoch][]*model.Input{later: {input}}, prtForeclosureHead))
 				require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 					EpochIndex: later.Index, InputIndex: input.Index, Status: model.InputCompletionStatus_MachineHalted,
@@ -626,7 +626,7 @@ func TestPRTForeclosureInputStopClosesOpenSuffix(t *testing.T) {
 			r, app, _, _ := prtInputStopFixture(t, model.InputCompletionStatus_MachineHalted)
 			suffix := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithBlocks(10, 30).Build()
 			pending := repotest.NewInputBuilder().WithIndex(2).WithBlockNumber(15).Build()
-			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 				map[*model.Epoch][]*model.Input{suffix: {pending}}, prtForeclosureHead))
 			before, err := r.GetEpoch(t.Context(), app.Name, suffix.Index)
 			require.NoError(t, err)
@@ -740,7 +740,7 @@ func TestPRTMachinePublicationGateWaitsForEveryClosedDuty(t *testing.T) {
 	second := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithStatus(model.EpochStatus_Closed).
 		WithBlocks(9, 9).WithInputBounds(1, 1).Build()
 	second.TournamentAddress = new(repotest.UniqueAddress())
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 		map[*model.Epoch][]*model.Input{second: {}}, prtForeclosureHead))
 	firstProof := repotest.SnapshotStateProof(t.Context(), t, r, app.Name, first.InputIndexUpperBound)
 	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, first.Index, firstProof,
@@ -770,7 +770,7 @@ func TestPRTForeclosureIntegrityStopRetainsInputBoundary(t *testing.T) {
 					WithBlocks(0, 9).WithInputBounds(0, 1).Build()
 				epoch.TournamentAddress = new(repotest.UniqueAddress())
 				input := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
-				require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+				require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 					map[*model.Epoch][]*model.Input{epoch: {input}}, prtForeclosureHead))
 				require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 					EpochIndex: epoch.Index, InputIndex: input.Index, Status: model.InputCompletionStatus_MachineHalted,

@@ -141,7 +141,7 @@ func TestCalculatedOutputsRootRequiresValidatedEpoch(t *testing.T) {
 				initial = model.EpochStatus_Closed
 			}
 			epoch := repotest.NewEpochBuilder(app.ID).WithStatus(initial).WithBlocks(0, 0).WithInputBounds(0, 0).Build()
-			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, 0))
+			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{epoch: nil}, 0))
 			if status == model.EpochStatus_InputsProcessed {
 				proof := repotest.SnapshotStateProof(t.Context(), t, r, app.Name, epoch.InputIndexUpperBound)
 				require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,

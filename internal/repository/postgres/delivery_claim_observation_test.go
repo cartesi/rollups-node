@@ -21,7 +21,7 @@ func TestDeliveryClaimPagesObserveEnabledApplicationsAtEveryStatus(t *testing.T)
 				r := newEpochPublicationRepository(t).(*PostgresRepository)
 				app := repotest.NewApplicationBuilder().WithEnabled(enabled).Create(t.Context(), t, r)
 				epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).Build()
-				require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*model.Epoch][]*model.Input{epoch: {}}, 10))
+				require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{epoch: {}}, 10))
 				repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epoch, model.EpochStatus_ClaimComputed)
 				if status != model.ApplicationStatus_OK {
 					reason := "execution stopped"
@@ -29,7 +29,7 @@ func TestDeliveryClaimPagesObserveEnabledApplicationsAtEveryStatus(t *testing.T)
 				}
 				later := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
 				laterEpoch := repotest.NewEpochBuilder(later.ID).WithStatus(model.EpochStatus_Closed).Build()
-				require.NoError(t, r.CreateEpochsAndInputs(t.Context(), later.Name, map[*model.Epoch][]*model.Input{laterEpoch: {}}, 10))
+				require.NoError(t, r.CreateEpochsAndInputs(t.Context(), later, map[*model.Epoch][]*model.Input{laterEpoch: {}}, 10))
 				repotest.AdvanceEpochStatus(t.Context(), t, r, later.Name, laterEpoch, model.EpochStatus_ClaimComputed)
 				candidates, apps, err := claimPageMaps(r.SelectClaimsToSubmitPage)(t.Context(), 0, 1)
 				require.NoError(t, err)

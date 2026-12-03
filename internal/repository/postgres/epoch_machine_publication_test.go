@@ -20,7 +20,7 @@ func machinePublicationEpoch(t *testing.T, r *PostgresRepository,
 	epoch := repotest.NewEpochBuilder(app.ID).WithIndex(4).WithBlocks(40, 49).
 		WithStatus(model.EpochStatus_Closed).WithInputBounds(0, 1).Build()
 	input := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(45).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*model.Epoch][]*model.Input{epoch: {input}}, 80))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{epoch: {input}}, 80))
 	proof := repotest.DummyStateProof()
 	epoch.CalculatedOutputsRoot = &proof.TxBufferDataBlock
 	require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
