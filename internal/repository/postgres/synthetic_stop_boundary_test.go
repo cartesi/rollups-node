@@ -37,7 +37,9 @@ func TestSyntheticClaimWriterBoundary(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newEpochPublicationRepository(t).(*PostgresRepository)
 			app, epoch := seedEpochPublication(t, r)
-			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, repotest.DummyStateProof()))
+			stateProof := repotest.SnapshotStateProof(t.Context(), t, r, app.Name, epoch.InputIndexUpperBound)
+			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, stateProof,
+				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			before, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
 			require.NoError(t, err)
 			outputBefore, err := r.GetOutput(t.Context(), app.Name, 0)

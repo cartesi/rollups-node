@@ -834,7 +834,9 @@ func (r *PostgresRepository) UpdateEpochStatus(
 	nameOrAddress string,
 	e *model.Epoch,
 ) error {
-
+	if e.Status == model.EpochStatus_InputsProcessed {
+		return repository.ErrSnapshotBoundaryRequired
+	}
 	whereClause := getWhereClauseFromNameOrAddress(nameOrAddress)
 
 	updStmt := table.Epoch.
@@ -866,15 +868,33 @@ func (r *PostgresRepository) UpdateEpochStatus(
 
 func (r *PostgresRepository) UpdateEpochInputsProcessed(
 	ctx context.Context,
+	appID int64,
 	nameOrAddress string,
 	epochIndex uint64,
 	proof *model.StateProof,
+	boundary repository.SnapshotBoundary,
 ) error {
 	if !proof.IsComplete() {
 		return repository.ErrInvalidStateProof
 	}
 
 	whereClause := getWhereClauseFromNameOrAddress(nameOrAddress)
+	// Check eligibility and register the verified boundary in the same
+	// transaction as the proof. Lock the application before its epoch.
+	ctx, cancel := beginDatabaseOperation(ctx)
+	defer cancel()
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	templateHash, status, err := lockEpochSnapshotApplication(ctx, tx, appID, nameOrAddress)
+	if err != nil {
+		return err
+	}
+	if status != model.ApplicationStatus_OK {
+		return fmt.Errorf("%w: application %d has status %q", repository.ErrApplicationNotRunnable, appID, status)
+	}
 
 	// Subquery to check if the previous epoch is not open or closed
 	prevTable := table.Epoch.AS("prev")
@@ -945,27 +965,26 @@ func (r *PostgresRepository) UpdateEpochInputsProcessed(
 			prevCondition,
 			inputsCondition,
 		)).
-		RETURNING(table.Epoch.Index)
+		RETURNING(table.Epoch.InputIndexUpperBound)
 
-	// Execute the update and capture the returned indexes
+	// Check the boundary only after this guarded update succeeded.
 	sqlStr, args := updateStmt.Sql()
 
-	var index uint64
-	err := r.db.QueryRow(ctx, sqlStr, args...).Scan(&index)
+	var position uint64
+	err = tx.QueryRow(ctx, sqlStr, args...).Scan(&position)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			statusQuery := table.Epoch.SELECT(table.Epoch.Status).FROM(
 				table.Epoch.INNER_JOIN(table.Application, table.Epoch.ApplicationID.EQ(table.Application.ID)),
 			).WHERE(postgres.AND(whereClause, table.Epoch.Index.EQ(uint64Expr(epochIndex))))
-			return classifyEpochPublicationMiss(ctx, r.db, statusQuery)
+			return classifyEpochPublicationMiss(ctx, tx, statusQuery)
 		}
 		return err
 	}
-	if index != epochIndex {
-		// should not happen
-		return fmt.Errorf("updated epoch index mismatch: expected %d, got %d", epochIndex, index)
+	if err := requireEpochSnapshot(ctx, tx, appID, position, boundary, proof.MachineHash, templateHash); err != nil {
+		return err
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 // classifyEpochPublicationMiss distinguishes a completed foreclosure from a

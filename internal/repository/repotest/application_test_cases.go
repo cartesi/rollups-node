@@ -22,14 +22,14 @@ func NewApplicationSuite(factory RepositoryFactory) *ApplicationSuite {
 func (s *ApplicationSuite) TestCreateApplication() {
 	s.Run("ReturnsGeneratedID", func() {
 		app := NewApplicationBuilder().Build()
-		id, err := s.Repo.CreateApplication(s.Ctx, app, false)
+		id, err := s.Repo.CreateApplication(s.Ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().NoError(err)
 		s.Greater(id, int64(0))
 	})
 
 	s.Run("WithExecutionParameters", func() {
 		ep := ExecutionParameters{
-			SnapshotPolicy:        SnapshotPolicy_EveryEpoch,
+			SnapshotGapInputs:     0,
 			AdvanceIncCycles:      1000,
 			AdvanceMaxCycles:      1500, //nolint:mnd
 			InspectIncCycles:      2000,
@@ -50,7 +50,7 @@ func (s *ApplicationSuite) TestCreateApplication() {
 
 		got, err := s.Repo.GetExecutionParameters(s.Ctx, app.ID)
 		s.Require().NoError(err)
-		s.Equal(ep.SnapshotPolicy, got.SnapshotPolicy)
+		s.Equal(ep.SnapshotGapInputs, got.SnapshotGapInputs)
 		s.Equal(ep.AdvanceIncCycles, got.AdvanceIncCycles)
 		s.Equal(ep.AdvanceMaxCycles, got.AdvanceMaxCycles)
 		s.Equal(ep.InspectIncCycles, got.InspectIncCycles)
@@ -848,7 +848,7 @@ func (s *ApplicationSuite) TestGetExecutionParameters() {
 func (s *ApplicationSuite) TestUpdateExecutionParameters() {
 	s.Run("UpdatesValues", func() {
 		ep := ExecutionParameters{
-			SnapshotPolicy:        SnapshotPolicy_EveryInput,
+			SnapshotGapInputs:     1,
 			AdvanceIncCycles:      2000,
 			AdvanceMaxCycles:      2500, //nolint:mnd
 			InspectIncCycles:      3000,
@@ -1363,41 +1363,5 @@ func (s *ApplicationSuite) TestUpdateAccountsDriveProved() {
 		err := s.Repo.UpdateAccountsDriveProved(
 			s.Ctx, int64(99_999_999), 1, UniqueHash(), UniqueHash(), 2)
 		s.Require().ErrorIs(err, repository.ErrNotFound)
-	})
-}
-
-func (s *ApplicationSuite) TestGetLastSnapshot() {
-	s.Run("NotFound", func() {
-		app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
-		got, err := s.Repo.GetLastSnapshot(s.Ctx, app.IApplicationAddress.String())
-		s.Require().NoError(err)
-		s.Nil(got)
-	})
-
-	s.Run("ReturnsInputWithSnapshot", func() {
-		seed := Seed(s.Ctx, s.T(), s.Repo)
-
-		// GetLastSnapshot requires Status == Accepted AND SnapshotURI IS NOT NULL.
-		// Use StoreAdvanceResult to set the input to Accepted first.
-		result := &AdvanceResult{
-			EpochIndex: 0,
-			InputIndex: 0,
-			Status:     InputCompletionStatus_Accepted,
-			StateProof: *DummyStateProof(),
-		}
-		err := s.Repo.StoreAdvanceResult(s.Ctx, seed.App.ID, result)
-		s.Require().NoError(err)
-
-		uri := "/snapshots/epoch-0-input-0"
-		err = s.Repo.UpdateInputSnapshotURI(s.Ctx, seed.App.ID, 0, uri)
-		s.Require().NoError(err)
-
-		got, err := s.Repo.GetLastSnapshot(
-			s.Ctx, seed.App.IApplicationAddress.String())
-		s.Require().NoError(err)
-		s.Require().NotNil(got)
-		s.Require().NotNil(got.SnapshotURI)
-		s.Equal(uri, *got.SnapshotURI)
-		s.Equal(uint64(0), got.Index)
 	})
 }

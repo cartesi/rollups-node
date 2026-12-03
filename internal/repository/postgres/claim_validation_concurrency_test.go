@@ -24,7 +24,8 @@ func TestClaimValidationConcurrentForeclosure(t *testing.T) {
 			defer cancel()
 			r := newEpochPublicationRepository(t).(*PostgresRepository)
 			app, epoch, proof := machinePublicationEpoch(t, r, false)
-			require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, proof))
+			require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, proof,
+				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			require.NoError(t, r.UpdateApplicationForeclosure(ctx, app.ID, 49, repotest.UniqueHash(), 80))
 			endpoint, err := db.GetTestDatabaseEndpoint()
 			require.NoError(t, err)

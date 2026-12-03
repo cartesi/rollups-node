@@ -43,10 +43,6 @@ func (r *foreclosureLifetimeRepository) HasUnpublishedEpochBeforeBlock(context.C
 	return r.pendingPublications > 0, nil
 }
 
-func (*foreclosureLifetimeRepository) GetLastSnapshot(context.Context, string) (*model.Input, error) {
-	return nil, nil
-}
-
 type foreclosureLifetimeInstances struct {
 	created []*DummyMachineInstanceMock
 	replays []replay.Options
@@ -68,8 +64,8 @@ func newForeclosureLifetimeManager(
 		) (replay.Result, error) {
 			observed.replays = append(observed.replays, options)
 			instance := executor.(*DummyMachineInstanceMock)
-			instance.processedInputs = options.ToInputExclusive
-			return replay.Result{ReplayedInputs: options.ToInputExclusive - options.FromInput}, nil
+			instance.processedInputs = repo.application.ProcessedInputs
+			return replay.Result{ReplayedInputs: instance.processedInputs - options.FromInput}, nil
 		}))
 	t.Cleanup(m.Close)
 	return m, observed
@@ -89,26 +85,26 @@ func TestForeclosedPRTRetainsAllMachineDuties(t *testing.T) {
 	m, observed := newForeclosureLifetimeManager(t, repo)
 	app := repo.application
 
-	require.NoError(t, m.UpdateMachines(t.Context()))
+	require.NoError(t, m.UpdateMachines(t.Context(), nil))
 	require.True(t, m.HasMachine(app.ID))
 	require.Len(t, observed.created, 1)
 	instance := observed.created[0]
 
 	// Completing one CLOSED target cannot release a second CLOSED target.
 	repo.pendingPublications--
-	require.NoError(t, m.UpdateMachines(t.Context()))
+	require.NoError(t, m.UpdateMachines(t.Context(), nil))
 	require.True(t, m.HasMachine(app.ID))
 	require.Zero(t, instance.closeCalls)
 
 	// IP itself needs no machine, but bounded OPEN inputs still do.
 	repo.pendingPublications = 0
 	repo.pendingInputs = true
-	require.NoError(t, m.UpdateMachines(t.Context()))
+	require.NoError(t, m.UpdateMachines(t.Context(), nil))
 	require.True(t, m.HasMachine(app.ID))
 	require.Zero(t, instance.closeCalls)
 
 	repo.pendingInputs = false
-	require.NoError(t, m.UpdateMachines(t.Context()))
+	require.NoError(t, m.UpdateMachines(t.Context(), nil))
 	require.False(t, m.HasMachine(app.ID))
 	require.Equal(t, 1, instance.closeCalls)
 	require.Len(t, observed.created, 1, "keep one runtime through all eligible duties")
@@ -126,7 +122,7 @@ func TestForeclosedPRTReaderSealAfterReleaseRecreatesAndReplays(t *testing.T) {
 			old := &DummyMachineInstanceMock{application: repo.application, processedInputs: 2}
 			before.addMachine(repo.application.ID, old)
 			// Manager sees only a drained OPEN epoch. The reader has not sealed it yet.
-			require.NoError(t, before.UpdateMachines(t.Context()))
+			require.NoError(t, before.UpdateMachines(t.Context(), nil))
 			require.False(t, before.HasMachine(repo.application.ID))
 			require.Equal(t, 1, old.closeCalls)
 
@@ -136,18 +132,18 @@ func TestForeclosedPRTReaderSealAfterReleaseRecreatesAndReplays(t *testing.T) {
 			if restart {
 				after, observed = newForeclosureLifetimeManager(t, repo)
 			}
-			require.NoError(t, after.UpdateMachines(t.Context()))
+			require.NoError(t, after.UpdateMachines(t.Context(), nil))
 			require.True(t, after.HasMachine(repo.application.ID))
 			require.Len(t, observed.created, 1)
 			require.NotSame(t, old, observed.created[0])
 			require.Len(t, observed.replays, 1)
 			require.Equal(t, uint64(0), observed.replays[0].FromInput)
-			require.Equal(t, uint64(2), observed.replays[0].ToInputExclusive)
+			require.True(t, observed.replays[0].ToHead)
 			require.Equal(t, repository.ReplayVerificationCanonical, observed.replays[0].Verification)
 			require.Equal(t, uint64(2), observed.created[0].ProcessedInputs())
 
 			repo.pendingPublications = 0
-			require.NoError(t, after.UpdateMachines(t.Context()))
+			require.NoError(t, after.UpdateMachines(t.Context(), nil))
 			require.False(t, after.HasMachine(repo.application.ID))
 			require.Equal(t, 1, observed.created[0].closeCalls)
 		})
@@ -160,32 +156,32 @@ func TestForeclosedPRTFailureRequiresOperatorRepairBeforeReplay(t *testing.T) {
 	m, observed := newForeclosureLifetimeManager(t, repo)
 	old := &DummyMachineInstanceMock{application: repo.application, processedInputs: 2}
 	m.addMachine(repo.application.ID, old)
-	require.NoError(t, m.UpdateMachines(t.Context()))
+	require.NoError(t, m.UpdateMachines(t.Context(), nil))
 	require.True(t, m.HasMachine(repo.application.ID))
 
 	// A durable failure suspends the duty; it does not discharge it.
 	repo.application.Status = model.ApplicationStatus_Failed
-	require.NoError(t, m.UpdateMachines(t.Context()))
+	require.NoError(t, m.UpdateMachines(t.Context(), nil))
 	require.False(t, m.HasMachine(repo.application.ID))
 	require.Equal(t, 1, old.closeCalls)
 	require.Empty(t, observed.created)
 	require.Equal(t, 1, repo.pendingPublications)
-	require.NoError(t, m.UpdateMachines(t.Context()))
+	require.NoError(t, m.UpdateMachines(t.Context(), nil))
 	require.Empty(t, observed.created, "ordinary turns cannot repair FAILED")
 
 	// The operator has repaired the cause and restored OK. Create, do not revive.
 	repo.application.Status = model.ApplicationStatus_OK
-	require.NoError(t, m.UpdateMachines(t.Context()))
+	require.NoError(t, m.UpdateMachines(t.Context(), nil))
 	require.True(t, m.HasMachine(repo.application.ID))
 	require.Len(t, observed.created, 1)
 	require.NotSame(t, old, observed.created[0])
 	require.Len(t, observed.replays, 1)
 	require.Equal(t, uint64(0), observed.replays[0].FromInput)
-	require.Equal(t, repo.application.ProcessedInputs, observed.replays[0].ToInputExclusive)
+	require.True(t, observed.replays[0].ToHead)
 	require.Equal(t, repository.ReplayVerificationCanonical, observed.replays[0].Verification)
 
 	repo.pendingPublications = 0
-	require.NoError(t, m.UpdateMachines(t.Context()))
+	require.NoError(t, m.UpdateMachines(t.Context(), nil))
 	require.False(t, m.HasMachine(repo.application.ID))
 	require.Equal(t, 1, old.closeCalls)
 	require.Equal(t, 1, observed.created[0].closeCalls)

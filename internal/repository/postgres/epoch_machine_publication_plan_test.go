@@ -58,7 +58,8 @@ func requireBoundedEpochPlan(t *testing.T, tx pgx.Tx, execute string) {
 func TestMachinePublicationGateWithSharedEpochBacklogs(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	published, epoch, proof := machinePublicationEpoch(t, r, false)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), published.Name, epoch.Index, proof))
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), published.ID, published.Name, epoch.Index, proof,
+		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	terminal := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
 	closed := repotest.NewApplicationBuilder().Create(t.Context(), t, r)
 	for _, app := range []*model.Application{published, terminal, closed} {
