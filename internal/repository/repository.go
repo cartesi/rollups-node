@@ -371,11 +371,11 @@ type TournamentRepository interface {
 	ListTournaments(ctx context.Context, nameOrAddress string, f TournamentFilter,
 		p Pagination, descending bool) ([]*Tournament, uint64, error)
 	// ListRecoverableRootBonds lists owned RECOVERABLE roots in ascending epoch order,
-	// regardless of local claim status or join history. observedBlock must not exceed
-	// the configured observation head. Each row certifies its own observation.
+	// regardless of local claim status or join history. Each candidate has
+	// its own observation. The chain read decides whether to send.
 	// afterEpoch is exclusive (nil includes epoch zero); throughEpoch is inclusive.
 	// limit must be positive and fit in a PostgreSQL signed integer. No count is read.
-	ListRecoverableRootBonds(ctx context.Context, appID int64, claimer common.Address, observedBlock uint64,
+	ListRecoverableRootBonds(ctx context.Context, appID int64, claimer common.Address,
 		afterEpoch *uint64, throughEpoch uint64, limit uint64) ([]RootBondRecoveryCandidate, error)
 }
 

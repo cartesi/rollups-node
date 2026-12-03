@@ -238,7 +238,7 @@ func (r *deliveryRepoFake) ListApplicationsByID(
 	return result, nil
 }
 func (r *deliveryRepoFake) ListRecoverableRootBonds(
-	_ context.Context, _ int64, _ common.Address, _ uint64, after *uint64, through, limit uint64,
+	_ context.Context, _ int64, _ common.Address, after *uint64, through, limit uint64,
 ) ([]repository.RootBondRecoveryCandidate, error) {
 	var result []repository.RootBondRecoveryCandidate
 	for _, candidate := range r.recoveries {
@@ -416,7 +416,7 @@ func TestDeliveryRecoveryNeedsRecoverableConfiguredCodeFreeRecipient(t *testing.
 			adapter.On("BondRecovery", mock.Anything).Return(recovery, nil).Once()
 			f.factory.On("CreateTournamentAdapter", target).Return(adapter, nil).Once()
 			call, err := f.d.recoveryCall(withLiveBlock(t.Context(), f.block.Number, f.block.Hash),
-				f.app, 2, target, f.block, txsender.BlockRef{Number: 100})
+				f.app, 2, target, f.block)
 			require.Nil(t, call)
 			if caseName == recipientCodeCase {
 				require.ErrorContains(t, err, "unsupported code")
@@ -429,16 +429,19 @@ func TestDeliveryRecoveryNeedsRecoverableConfiguredCodeFreeRecipient(t *testing.
 }
 
 func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
-	cases := []string{"valid", "deadline next block", largerContractBondCase, "wrong geometry", "missing target code", alreadyJoinedCase}
+	cases := []string{"valid", "deadline next block", largerContractBondCase, "wrong geometry", "wrong kind", "wrong base",
+		"wrong start", "zero bond", "missing target code", alreadyJoinedCase}
 	for _, caseName := range cases {
 		t.Run(caseName, func(t *testing.T) {
 			f := newDeliveryFixture(t)
+			f.epoch.LastBlock = 100
 			target := *f.epoch.TournamentAddress
 			adapter := &tournamentAdapterMock{}
 			standing := CommitmentStanding{}
 			descriptor := TournamentDescriptor{Level: 0, Height: model.Log2EpochComputationHashLeafCount,
 				Log2Stride:   model.Log2RootTournamentStride,
-				StartInstant: 100, Allowance: 20}
+				StartInstant: f.epoch.LastBlock, Allowance: 20,
+				Kind: model.TournamentKindNonLeaf, BaseCycle: new(big.Int)}
 			bond := big.NewInt(50)
 			switch caseName {
 			case "deadline next block":
@@ -447,6 +450,14 @@ func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
 				bond = big.NewInt(51)
 			case "wrong geometry":
 				descriptor.Height--
+			case "wrong kind":
+				descriptor.Kind = model.TournamentKindLeaf
+			case "wrong base":
+				descriptor.BaseCycle = big.NewInt(1)
+			case "wrong start":
+				descriptor.StartInstant--
+			case "zero bond":
+				bond = new(big.Int)
 			case "missing target code":
 				f.backend.code[target] = nil
 			case alreadyJoinedCase:

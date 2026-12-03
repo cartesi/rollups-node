@@ -81,7 +81,7 @@ func TestPRTOnlyJoinEstimatesWithoutFees(t *testing.T) {
 	}
 }
 
-func TestPRTZeroBondJoinStillEstimatesWithoutFees(t *testing.T) {
+func TestPRTRejectsZeroBondBeforeEstimating(t *testing.T) {
 	f, _, _ := preparePRTAction(t, joinTournament)
 	adapter, err := f.factory.CreateTournamentAdapter(*f.epoch.TournamentAddress)
 	require.NoError(t, err)
@@ -91,9 +91,7 @@ func TestPRTZeroBondJoinStillEstimatesWithoutFees(t *testing.T) {
 		}
 	}
 	backend := useBalanceCappedEstimator(t, f, intrinsicGasFloor, false)
-	require.NoError(t, f.d.tick(t.Context()))
-	require.NotEmpty(t, backend.estimates)
-	require.Zero(t, backend.estimates[0].GasFeeCap.Sign())
-	require.Len(t, f.backend.published, 1)
-	require.Zero(t, f.backend.published[0].Value().Sign())
+	require.ErrorContains(t, f.d.tick(t.Context()), "tournament join bond must be positive")
+	require.Empty(t, backend.estimates)
+	require.Empty(t, f.backend.published)
 }

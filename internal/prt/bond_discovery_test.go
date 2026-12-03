@@ -19,9 +19,9 @@ import (
 )
 
 type recoveryQueryPort struct {
-	app                      int64
-	observed, through, limit uint64
-	after                    *uint64
+	app            int64
+	through, limit uint64
+	after          *uint64
 }
 type recoveryRepositoryPort struct {
 	*deliveryRepoFake
@@ -31,16 +31,16 @@ type recoveryRepositoryPort struct {
 }
 
 func (r *recoveryRepositoryPort) ListRecoverableRootBonds(
-	ctx context.Context, app int64, claimer common.Address, observed uint64, after *uint64, through, limit uint64,
+	ctx context.Context, app int64, claimer common.Address, after *uint64, through, limit uint64,
 ) ([]repository.RootBondRecoveryCandidate, error) {
-	r.queries = append(r.queries, recoveryQueryPort{app, observed, through, limit, after})
+	r.queries = append(r.queries, recoveryQueryPort{app, through, limit, after})
 	if r.beforeQuery != nil {
 		r.beforeQuery()
 	}
 	if r.err != nil {
 		return nil, r.err
 	}
-	return r.deliveryRepoFake.ListRecoverableRootBonds(ctx, app, claimer, observed, after, through, limit)
+	return r.deliveryRepoFake.ListRecoverableRootBonds(ctx, app, claimer, after, through, limit)
 }
 func bondCandidate(epoch uint64) repository.RootBondRecoveryCandidate {
 	return repository.RootBondRecoveryCandidate{EpochIndex: epoch, Tournament: common.BigToAddress(new(big.Int).SetUint64(epoch + 1))}
@@ -58,7 +58,7 @@ func planRecoveryPagePort(t *testing.T, f *deliveryFixture, facts uint64) (*plan
 	return f.d.planAction(t.Context(), f.app, recoverBond, f.block, txsender.BlockRef{Number: facts})
 }
 
-func TestPublishedRecoveryRediscoversAcceptedEpochWithoutLocalCommitment(t *testing.T) {
+func TestRootBondRecoveryRediscoversAcceptedEpochWithoutLocalCommitment(t *testing.T) {
 	for _, foreclosed := range []bool{false, true} {
 		f := newRecoveryPortFixture(t)
 		f.epoch.Status = model.EpochStatus_ClaimAccepted
@@ -75,7 +75,7 @@ func TestPublishedRecoveryRediscoversAcceptedEpochWithoutLocalCommitment(t *test
 	}
 }
 
-func TestPublishedRecoveryBoundsPagesAndWrapsFiniteSweep(t *testing.T) {
+func TestRootBondRecoveryBoundsPagesAndWrapsFiniteSweep(t *testing.T) {
 	f := newDeliveryFixture(t)
 	f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, f.app.IApplicationAddress.Hex()).Return(new(uint64(16)), nil)
 	for epoch := uint64(0); epoch <= 16; epoch++ {
@@ -100,7 +100,7 @@ func TestPublishedRecoveryBoundsPagesAndWrapsFiniteSweep(t *testing.T) {
 	require.Len(t, f.factory.Calls, 33, "a later finite sweep can revisit previous live verdicts")
 }
 
-func TestPublishedRecoverySkipsSuppressedPageWithoutStarvingLaterRoot(t *testing.T) {
+func TestRootBondRecoverySkipsSuppressedPageWithoutStarvingLaterRoot(t *testing.T) {
 	f := newDeliveryFixture(t)
 	f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, f.app.IApplicationAddress.Hex()).Return(new(uint64(16)), nil)
 	for epoch := uint64(0); epoch <= 16; epoch++ {
@@ -122,7 +122,7 @@ func TestPublishedRecoverySkipsSuppressedPageWithoutStarvingLaterRoot(t *testing
 	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 }
 
-func TestPublishedRecoveryTemporaryPreflightFailureDefersOnlyThatRoot(t *testing.T) {
+func TestRootBondRecoveryTemporaryPreflightFailureDefersOnlyThatRoot(t *testing.T) {
 	f := newDeliveryFixture(t)
 	f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, f.app.IApplicationAddress.Hex()).Return(new(uint64(1)), nil)
 	first, second := bondCandidate(0), bondCandidate(1)
@@ -143,24 +143,23 @@ func TestPublishedRecoveryTemporaryPreflightFailureDefersOnlyThatRoot(t *testing
 	require.Equal(t, first.Tournament, call.To)
 }
 
-func TestPublishedRecoveryUsesLowerObservationBoundAndRetriesQueryErrors(t *testing.T) {
+func TestRootBondRecoveryNeedsNoPolicySampleAndRetriesQueryErrors(t *testing.T) {
 	f := newRecoveryPortFixture(t)
 	repository := &recoveryRepositoryPort{deliveryRepoFake: f.repo, err: errors.New("database unavailable")}
 	f.d.repository = repository
-	call, err := f.d.planAction(t.Context(), f.app, recoverBond, f.block, txsender.BlockRef{Number: 80})
+	call, err := f.d.planAction(t.Context(), f.app, recoverBond, f.block, txsender.BlockRef{})
 	require.ErrorIs(t, err, repository.err)
 	require.Nil(t, call)
 	require.Nil(t, f.d.rootBondRecoveryScans[f.app.ID].AfterEpoch)
 	repository.err = nil
-	call, err = f.d.planAction(t.Context(), f.app, recoverBond, f.block, txsender.BlockRef{Number: 70})
+	call, err = f.d.planAction(t.Context(), f.app, recoverBond, f.block, txsender.BlockRef{})
 	require.NoError(t, err)
 	require.NotNil(t, call)
-	require.Equal(t, uint64(80), repository.queries[0].observed)
-	require.Equal(t, uint64(70), repository.queries[1].observed)
+	require.Len(t, repository.queries, 2)
 	require.Equal(t, uint64(16), repository.queries[1].limit)
 }
 
-func TestPublishedRecoveryEmptyOrUnavailableSweepBoundary(t *testing.T) {
+func TestRootBondRecoveryEmptyOrUnavailableSweepBoundary(t *testing.T) {
 	for _, failure := range []error{nil, errors.New("epoch read failed")} {
 		f := newDeliveryFixture(t)
 		f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, f.app.IApplicationAddress.Hex()).Return((*uint64)(nil), failure).Once()
@@ -176,7 +175,7 @@ func TestPublishedRecoveryEmptyOrUnavailableSweepBoundary(t *testing.T) {
 	}
 }
 
-func TestPublishedRecoverySuppressionIsApplicationScoped(t *testing.T) {
+func TestRootBondRecoverySuppressionIsApplicationScoped(t *testing.T) {
 	f := newRecoveryPortFixture(t)
 	f.d.candidateCooldown[actionID{ApplicationID: f.app.ID + 1, Kind: recoverBond}] = time.Now().Add(time.Hour)
 	call, err := f.plan(t.Context())
@@ -185,19 +184,7 @@ func TestPublishedRecoverySuppressionIsApplicationScoped(t *testing.T) {
 	require.Equal(t, f.app.ID, call.Key.ApplicationID)
 }
 
-func TestPublishedRecoverySkipsDiscoveryWithoutPublishedEvidence(t *testing.T) {
-	for _, bound := range []struct{ facts, cursor uint64 }{{0, 100}} {
-		f := newDeliveryFixture(t)
-		f.app.LastTournamentCheckBlock = bound.cursor
-		call, err := planRecoveryPagePort(t, f, bound.facts)
-		require.NoError(t, err)
-		require.Nil(t, call)
-		require.Empty(t, f.factory.Calls)
-		f.repo.AssertNotCalled(t, "GetLastNonOpenEpochIndex", mock.Anything, mock.Anything)
-	}
-}
-
-func TestPublishedRecoveryHealthAndSubmissionGates(t *testing.T) {
+func TestRootBondRecoveryHealthAndSubmissionGates(t *testing.T) {
 	for _, status := range model.ApplicationStatusAllValues {
 		for _, enabled := range []bool{false, true} {
 			t.Run(status.String()+"/enabled="+fmt.Sprint(enabled), func(t *testing.T) {

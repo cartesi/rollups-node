@@ -14,6 +14,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/prtprotection"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
@@ -148,7 +149,7 @@ func (s *delivery) planEpochAction(
 ) (*plannedAction, error) {
 	ctx = withLiveBlock(ctx, snap.Number, snap.Hash)
 	if kind == recoverBond {
-		return s.planRecovery(ctx, app, snap, facts)
+		return s.planRecovery(ctx, app, snap)
 	}
 	revalidating := expected != nil
 	retained := revalidating
@@ -238,19 +239,8 @@ func (s *delivery) planEpochAction(
 	if err := checkEpochOutputsRoot(epoch, kind); err != nil {
 		return nil, err
 	}
-	if revalidating {
-		if facts.Number > snap.Number {
-			return nil, txsender.ErrInconclusive
-		}
-		if epoch.TournamentAddress != nil {
-			root, loadErr := s.repository.GetTournament(ctx, app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex())
-			if loadErr != nil {
-				return nil, loadErr
-			}
-			if root != nil && root.Snapshot.AsOfBlock > snap.Number {
-				return nil, txsender.ErrInconclusive
-			}
-		}
+	if revalidating && facts.Number > snap.Number {
+		return nil, checkPublicationPair(facts, snap)
 	}
 	if err = matchConsensusSnapshotToEpoch(epoch, view); err != nil {
 		if revalidating {
@@ -264,11 +254,6 @@ func (s *delivery) planEpochAction(
 	}
 	if view.sealed.Tournament != *epoch.TournamentAddress {
 		return nil, txsender.ErrIneligible
-	}
-	if !revalidating {
-		if err = s.requirePublishedRoot(ctx, app, epoch, facts); err != nil {
-			return nil, err
-		}
 	}
 	switch kind {
 	case joinTournament:
@@ -356,26 +341,6 @@ func (s *delivery) planEpochAction(
 		return nil, errors.Join(txsender.ErrInconclusive, err)
 	}
 	return &call, nil
-}
-
-// Fresh work requires the root's own committed observation, independently of siblings.
-func (s *delivery) requirePublishedRoot(
-	ctx context.Context, app *model.Application, epoch *model.Epoch, facts txsender.BlockRef,
-) error {
-	root, err := s.repository.GetTournament(ctx, app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex())
-	if errors.Is(err, repository.ErrNotFound) {
-		return txsender.ErrInconclusive
-	}
-	if err != nil {
-		return err
-	}
-	if root == nil || root.ApplicationID != app.ID || root.EpochIndex != epoch.Index ||
-		root.Address != *epoch.TournamentAddress || root.Level != uint64(RootLevel) || root.ParentTournamentAddress != nil ||
-		root.Snapshot.AsOfBlock == 0 || root.Snapshot.AsOfBlock < root.StartInstant || root.Snapshot.AsOfBlock < epoch.LastBlock ||
-		root.Snapshot.AsOfBlock > facts.Number {
-		return txsender.ErrInconclusive
-	}
-	return nil
 }
 
 func (s *delivery) call(
@@ -507,20 +472,19 @@ func (s *delivery) joinCall(
 	if err != nil {
 		return plannedAction{}, err
 	}
-	var deadline uint64
-	if descriptor.Allowance <= math.MaxUint64-descriptor.StartInstant {
-		deadline = descriptor.StartInstant + descriptor.Allowance
-	}
-	if descriptor.Level != 0 || descriptor.Height != model.Log2EpochComputationHashLeafCount ||
-		descriptor.Log2Stride != model.Log2RootTournamentStride {
-		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target, deadline: deadline,
-			reason: fmt.Sprintf("unsupported root geometry: level=%d height=%d stride=%d; expected level=0 height=%d stride=%d",
-				descriptor.Level, descriptor.Height, descriptor.Log2Stride,
+	// Ordinary joins require the deployment with the canonical two-level table.
+	if !hasCanonicalRootGeometry(descriptor.Level, descriptor.Height, descriptor.Log2Stride, descriptor.Kind, descriptor.BaseCycle) {
+		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target,
+			reason: fmt.Sprintf("unsupported root geometry: level=%d height=%d stride=%d kind=%s base_cycle=%v "+
+				"(expected level=0 height=%d stride=%d with a non-leaf root and base cycle zero)",
+				descriptor.Level, descriptor.Height, descriptor.Log2Stride, descriptor.Kind, descriptor.BaseCycle,
 				model.Log2EpochComputationHashLeafCount, model.Log2RootTournamentStride)}
 	}
-	if descriptor.StartInstant > snap.Number || descriptor.Allowance > math.MaxUint64-descriptor.StartInstant {
+	deadline, clockErr := prtprotection.ClosingBlock(descriptor.StartInstant, descriptor.Allowance)
+	if clockErr != nil || descriptor.StartInstant != epoch.LastBlock {
 		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target,
-			reason: fmt.Sprintf("invalid tournament clock: start=%d allowance=%d", descriptor.StartInstant, descriptor.Allowance)}
+			reason: fmt.Sprintf("invalid tournament clock: start=%d seal=%d allowance=%d",
+				descriptor.StartInstant, epoch.LastBlock, descriptor.Allowance)}
 	}
 	if snap.Number == math.MaxUint64 || snap.Number+1 >= deadline {
 		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target, deadline: deadline,
@@ -538,8 +502,8 @@ func (s *delivery) joinCall(
 	if err != nil {
 		return plannedAction{}, err
 	}
-	if bond == nil || bond.Sign() < 0 {
-		return plannedAction{}, fmt.Errorf("tournament join bond is not a non-negative amount")
+	if bond == nil || bond.Sign() <= 0 {
+		return plannedAction{}, fmt.Errorf("tournament join bond must be positive")
 	}
 	data, err := joinData(epoch)
 	if err != nil {
@@ -585,14 +549,9 @@ func consensusActionData(epoch *model.Epoch, kind actionKind) ([]byte, error) {
 }
 
 func (s *delivery) planRecovery(
-	ctx context.Context, app *model.Application, snap txsender.BlockRef, facts txsender.BlockRef,
+	ctx context.Context, app *model.Application, snap txsender.BlockRef,
 ) (*plannedAction, error) {
 	if !app.Enabled {
-		return nil, nil
-	}
-	r := s.repository
-	observed := facts.Number
-	if observed == 0 {
 		return nil, nil
 	}
 	scan := s.rootBondRecoveryScans[app.ID]
@@ -607,15 +566,15 @@ func (s *delivery) planRecovery(
 		scan = &rootBondRecoveryScan{ThroughEpoch: *last}
 		s.rootBondRecoveryScans[app.ID] = scan
 	}
-	candidates, err := r.ListRecoverableRootBonds(
-		ctx, app.ID, s.txOptsFactory.From(), observed, scan.AfterEpoch, scan.ThroughEpoch, rootBondRecoveryPageSize,
+	candidates, err := s.repository.ListRecoverableRootBonds(
+		ctx, app.ID, s.txOptsFactory.From(), scan.AfterEpoch, scan.ThroughEpoch, rootBondRecoveryPageSize,
 	)
 	if err != nil {
 		return nil, err
 	}
 	for _, candidate := range candidates {
 		scan.AfterEpoch = new(candidate.EpochIndex)
-		call, e := s.recoveryCall(ctx, app, candidate.EpochIndex, candidate.Tournament, snap, facts)
+		call, e := s.recoveryCall(ctx, app, candidate.EpochIndex, candidate.Tournament, snap)
 		if e != nil {
 			if txsender.PassInvalid(e) || ctx.Err() != nil {
 				return nil, errors.Join(e, ctx.Err())
@@ -636,7 +595,7 @@ func (s *delivery) planRecovery(
 
 func (s *delivery) recoveryCall(
 	ctx context.Context, app *model.Application, epoch uint64, target common.Address,
-	snap txsender.BlockRef, _ txsender.BlockRef,
+	snap txsender.BlockRef,
 ) (*plannedAction, error) {
 	if !app.Enabled {
 		return nil, txsender.ErrIneligible

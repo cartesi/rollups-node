@@ -123,9 +123,9 @@ func (r *PostgresRepository) ListTournaments(
 }
 
 // ListRecoverableRootBonds searches the configured recipient
-// within a finite epoch sweep and the published observation cursor.
+// within a finite epoch sweep. The chain read decides whether to send.
 func (r *PostgresRepository) ListRecoverableRootBonds(
-	ctx context.Context, appID int64, claimer common.Address, observedBlock uint64,
+	ctx context.Context, appID int64, claimer common.Address,
 	afterEpoch *uint64, throughEpoch, limit uint64,
 ) ([]repository.RootBondRecoveryCandidate, error) {
 	ctx, cancel := beginDatabaseOperation(ctx)
@@ -145,7 +145,6 @@ func (r *PostgresRepository) ListRecoverableRootBonds(
 		table.Tournaments.Level.EQ(postgres.Int(0)),
 		table.Tournaments.BondDisposition.EQ(enum.BondDisposition.Recoverable),
 		table.Tournaments.BondClaimer.EQ(postgres.Bytea(claimer.Bytes())),
-		table.Tournaments.AsOfBlock.LT_EQ(uint64Expr(observedBlock)),
 		table.Tournaments.EpochIndex.LT_EQ(uint64Expr(throughEpoch)),
 	}
 	if afterEpoch != nil {

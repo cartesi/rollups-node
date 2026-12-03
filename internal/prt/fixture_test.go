@@ -209,10 +209,10 @@ func (m *prtRepositoryMock) GetLastNonOpenEpochIndex(ctx context.Context, nameOr
 }
 
 func (m *prtRepositoryMock) ListRecoverableRootBonds(
-	ctx context.Context, appID int64, claimer common.Address, observedBlock uint64,
+	ctx context.Context, appID int64, claimer common.Address,
 	afterEpoch *uint64, throughEpoch, limit uint64,
 ) ([]repository.RootBondRecoveryCandidate, error) {
-	args := m.Called(ctx, appID, claimer, observedBlock, afterEpoch, throughEpoch, limit)
+	args := m.Called(ctx, appID, claimer, afterEpoch, throughEpoch, limit)
 	values, _ := args.Get(0).([]repository.RootBondRecoveryCandidate)
 	return values, args.Error(1)
 }

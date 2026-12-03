@@ -256,7 +256,7 @@ func (s *delivery) decide(ctx context.Context, block txsender.BlockRef, action a
 	}
 	var call *plannedAction
 	if action.Kind == recoverBond {
-		call, err = s.recoveryCall(withLiveBlock(ctx, block.Number, block.Hash), app, action.Epoch, action.Target, block, facts)
+		call, err = s.recoveryCall(withLiveBlock(ctx, block.Number, block.Hash), app, action.Epoch, action.Target, block)
 	} else {
 		call, err = s.planEpochAction(ctx, app, action.Kind, block, facts, &action)
 	}
