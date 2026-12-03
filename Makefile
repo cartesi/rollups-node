@@ -336,6 +336,29 @@ unit-test: $(COVER_DEPS) ## Execute go unit tests
 		CGO_ENABLED=0 go test -p 1 $(PURE_GO_BUILD_PARAMS) $(PURE_GO_TEST_FLAGS) $$packages
 	@$(if $(COVER_REPORT),$(MAKE) $(COVER_REPORT))
 
+# Each ending resets the schema of the test database and writes 2^24 input rows
+# and 2^24 + 1 state hash rows: about 9 GB of tables and 23 GB of WAL. One
+# ending takes 4 to 13 minutes on one arm64 macOS host; the time changes with
+# the load of the host.
+# FINAL_BUNDLE_ENDINGS is a list of endings separated by |. The recipe refuses
+# any other token, also an empty one: it selects no subtest, and go test passes
+# with no test.
+FINAL_BUNDLE_ENDINGS ?= OVERFLOW|ACCEPTED|REJECTED
+final-bundle-test: ## Run the full-scale final bundle proof test on an isolated PostgreSQL/Anvil (FINAL_BUNDLE_ENDINGS=)
+	@endings='$(FINAL_BUNDLE_ENDINGS)'; rest="$$endings|"; \
+	while [ -n "$$rest" ]; do \
+		ending="$${rest%%|*}"; rest="$${rest#*|}"; \
+		case "$$ending" in \
+		OVERFLOW|ACCEPTED|REJECTED) ;; \
+		*) echo "FINAL_BUNDLE_ENDINGS='$$endings' is not valid: give one or more of OVERFLOW, ACCEPTED and REJECTED," \
+			'separated by |.' >&2; exit 1;; \
+		esac; \
+	done
+	@test -n "$$CARTESI_TEST_DATABASE_CONNECTION" || \
+		(echo 'Set CARTESI_TEST_DATABASE_CONNECTION to an isolated test database with at least 15 GB free.' >&2; exit 1)
+	@CARTESI_FINAL_BUNDLE_TEST=1 go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/manager \
+		-run '^TestFinalBundleFullScale$$/^($(FINAL_BUNDLE_ENDINGS))$$' -count=1 -timeout 60m -v
+
 GOTESTSUM_FORMAT ?= testdox
 ifeq ($(VERBOSE),true)
 	GOTESTSUM_FORMAT = standard-verbose
@@ -971,6 +994,7 @@ build-debian-package: install
 	build build-go $(GO_ARTIFACTS) cartesi-rollups-machine-tool \
 	clean clean-go clean-contracts clean-docs clean-devnet-files clean-dapps clean-test-dependencies clean-test-logs clean-integration-compose clean-debian-packages \
 	test unit-test unit-test-with-compose integration-test integration-test-with-compose integration-test-local test-with-compose ci-test coverage-report \
+	final-bundle-test \
 	integration-test-shard-check list-integration-shards list-integration-cells \
 	generate generate-contracts generate-config generate-inspect check-generate generate-db THIRD_PARTY_LICENSES.md \
 	docs generate-cli-docs generate-config-docs \
