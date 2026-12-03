@@ -7,12 +7,14 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -222,51 +224,56 @@ func (n *nodeProcess) waitForHealth(ctx context.Context, t testing.TB) error {
 	})
 }
 
-// stop sends an interrupt signal to the node process and waits for it to exit.
-// On Unix this is SIGINT (same as Ctrl+C), triggering the node's graceful
-// shutdown. Also kills the tail process if running.
+const (
+	nodeStopGrace    = 30 * time.Second
+	logTailStopGrace = time.Second
+)
+
+func (p *nodeSubprocess) signalTermination(t testing.TB) {
+	if p == nil || p.cmd.Process == nil || p.isDone() {
+		return
+	}
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		reportNodeStopError(t, "send SIGTERM to %s: %v", p.name, err)
+	}
+}
+
+func (p *nodeSubprocess) waitForTermination(t testing.TB, grace time.Duration) {
+	if p == nil || p.cmd.Process == nil {
+		return
+	}
+	if !p.wait(grace) {
+		reportNodeStopError(t, "%s (pid %d) still running %s after SIGTERM", p.name, p.cmd.Process.Pid, grace)
+	}
+}
+
+func reportNodeStopError(t testing.TB, format string, args ...any) {
+	if t != nil {
+		t.Helper()
+		t.Errorf(format, args...)
+		return
+	}
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}
+
+// stop terminates the node and its log tail with SIGTERM and waits for exit.
 func (n *nodeProcess) stop(t testing.TB) {
 	if n.cmd.Process == nil {
 		return
 	}
-
 	pid := n.cmd.Process.Pid
 	if t != nil {
 		t.Logf("    stopping node (pid=%d)...", pid)
 	}
-
-	// Stop the tail process first so it doesn't print shutdown logs.
-	if n.tail != nil && n.tail.cmd.Process != nil {
-		_ = n.tail.cmd.Process.Kill()
-		if !n.tail.wait(time.Second) && t != nil {
-			t.Errorf("log tail did not exit")
-		}
-	}
+	n.tail.signalTermination(t)
+	n.tail.waitForTermination(t, logTailStopGrace)
 	if n.tty != nil {
 		n.tty.Close()
 	}
-
-	// Send interrupt for graceful shutdown.
-	if !n.isDone() {
-		if err := n.cmd.Process.Signal(os.Interrupt); err != nil {
-			if t != nil {
-				t.Logf("    signal failed, killing: %v", err)
-			}
-			_ = n.cmd.Process.Kill()
-		}
-	}
-
-	// Wait for exit with a timeout — if the node hangs during shutdown,
-	// fall back to SIGKILL so the test suite doesn't hang indefinitely.
-	if !n.wait(30 * time.Second) {
-		if t != nil {
-			t.Log("    node did not exit within 30s, sending SIGKILL")
-		}
-		_ = n.cmd.Process.Kill()
-		<-n.done
-	}
+	n.signalTermination(t)
+	n.waitForTermination(t, nodeStopGrace)
 	n.logFile.Close()
-	if t != nil {
+	if t != nil && n.isDone() {
 		t.Logf("    node stopped (pid=%d)", pid)
 	}
 }

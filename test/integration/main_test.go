@@ -76,6 +76,16 @@ func TestMain(m *testing.M) {
 	// the test container — so the lifecycle tests can restart them too.
 	nodeTopology = envOrDefault("NODE_TOPOLOGY", "standalone")
 	healthTimeout := 2 * time.Minute
+	var nodeEnv []string
+	var closeSentryInventoryProxy func()
+	if run := flag.Lookup("test.run"); run != nil && isSentryInventoryRun(run.Value.String()) {
+		var err error
+		nodeEnv, closeSentryInventoryProxy, err = prepareSentryInventoryNode()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to prepare the sentry inventory node: %v\n", err)
+			os.Exit(1)
+		}
+	}
 
 	mustPrepareRuntime := func() string {
 		logPath, err := prepareNodeRuntime()
@@ -107,12 +117,12 @@ func TestMain(m *testing.M) {
 	case "multiprocess":
 		logPath := mustPrepareRuntime()
 		fmt.Fprintf(os.Stderr, "Starting multiprocess node (log: %s)...\n", logPath)
-		bringUp(startMultiNode(logPath))
+		bringUp(startMultiNode(logPath, nodeEnv...))
 	case "standalone":
 		if nodePortAvailable() {
 			logPath := mustPrepareRuntime()
 			fmt.Fprintf(os.Stderr, "Starting node (log: %s)...\n", logPath)
-			bringUp(startNodeWithLog(logPath))
+			bringUp(startNodeWithLog(logPath, nodeEnv...))
 		} else {
 			fmt.Fprintf(os.Stderr,
 				"Node already running on %s (external). Restart tests will be skipped.\n", nodeTelemetryAddress())
@@ -156,6 +166,9 @@ func TestMain(m *testing.M) {
 		}
 	}
 
+	if closeSentryInventoryProxy != nil {
+		closeSentryInventoryProxy()
+	}
 	os.Exit(code)
 }
 
