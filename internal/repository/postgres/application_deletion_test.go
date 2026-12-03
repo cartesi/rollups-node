@@ -59,7 +59,7 @@ func TestApplicationDeletionRollsBackCancelledCascade(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app := repotest.NewApplicationBuilder().WithEnabled(false).Create(t.Context(), t, r)
 	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*model.Epoch][]*model.Input{epoch: {}}, 10))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{epoch: {}}, 10))
 	blocker, err := r.db.Begin(t.Context())
 	require.NoError(t, err)
 	defer rollbackDeliveryTx(blocker)

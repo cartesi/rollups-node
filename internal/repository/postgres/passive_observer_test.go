@@ -35,7 +35,7 @@ func newPassiveObserverWindow(t *testing.T) (*PostgresRepository, *Application, 
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app := repotest.NewApplicationBuilder().WithConsensus(Consensus_PRT).Create(t.Context(), t, r)
 	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(EpochStatus_Closed).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*Epoch][]*Input{epoch: {}}, observerCheckpoint))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*Epoch][]*Input{epoch: {}}, observerCheckpoint))
 	root := repotest.NewTournamentBuilder(app.ID).Build()
 	root.MaxLevel = 2
 	root.StartInstant = epoch.LastBlock
@@ -460,7 +460,7 @@ func TestPassiveObserverEpochFilterIncludesTerminalEpochs(t *testing.T) {
 	closed := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithStatus(EpochStatus_Closed).Build()
 	open := repotest.NewEpochBuilder(app.ID).WithIndex(2).WithStatus(EpochStatus_Open).Build()
 	closed.TournamentAddress, accepted.TournamentAddress = new(repotest.UniqueAddress()), new(repotest.UniqueAddress())
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 		map[*Epoch][]*Input{closed: {}, accepted: {}, open: {}}, observerCheckpoint))
 	repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, accepted, EpochStatus_ClaimAccepted)
 	epochs, total, err := r.ListEpochs(t.Context(), app.Name,

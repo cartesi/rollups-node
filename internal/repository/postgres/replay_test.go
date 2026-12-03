@@ -141,7 +141,7 @@ func TestInsertStateHashesQualifiesPublicSchema(t *testing.T) {
 	input := repotest.NewInputBuilder().WithIndex(0).Build()
 	require.NoError(t, repo.CreateEpochsAndInputs(
 		ctx,
-		app.IApplicationAddress.String(),
+		app,
 		map[*model.Epoch][]*model.Input{epoch: {input}},
 		1,
 	))

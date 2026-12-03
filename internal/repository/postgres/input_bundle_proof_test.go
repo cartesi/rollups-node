@@ -23,7 +23,7 @@ func seedBundleProofInput(t *testing.T, repo repository.Repository, consensus mo
 	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
 		WithBlocks(0, 9).WithInputBounds(0, 1).Build()
 	input := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
-	require.NoError(t, repo.CreateEpochsAndInputs(t.Context(), app.Name, map[*model.Epoch][]*model.Input{epoch: {input}}, 10))
+	require.NoError(t, repo.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{epoch: {input}}, 10))
 	return &repotest.SeedResult{App: app, Epoch: epoch, Input: input}
 }
 

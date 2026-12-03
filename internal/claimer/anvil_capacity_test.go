@@ -214,7 +214,7 @@ func seedCapacityApplications(
 		require.NoError(t, err)
 		epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
 			WithBlocks(lastDeployment, lastDeployment).WithInputBounds(0, 0).Build()
-		require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, lastDeployment))
+		require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: nil}, lastDeployment))
 
 		require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, 0, &proof, repotest.SnapshotBoundary(0)))
 		epoch, err = repo.GetEpoch(ctx, app.Name, 0)

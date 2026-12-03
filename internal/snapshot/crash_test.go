@@ -45,7 +45,7 @@ func TestSnapshotCrashRecovery(t *testing.T) {
 			app, err := repo.GetApplication(ctx, app.Name)
 			require.NoError(t, err)
 			epoch := repotest.NewEpochBuilder(app.ID).WithInputBounds(0, 1).Build()
-			require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name,
+			require.NoError(t, repo.CreateEpochsAndInputs(ctx, app,
 				map[*model.Epoch][]*model.Input{epoch: {repotest.NewInputBuilder().Build()}}, 10))
 
 			binary, err := os.Executable()

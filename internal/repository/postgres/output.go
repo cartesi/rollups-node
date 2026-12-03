@@ -177,7 +177,7 @@ func (r *PostgresRepository) GetOutput(
 
 func (r *PostgresRepository) UpdateOutputsExecution(
 	ctx context.Context,
-	nameOrAddress string,
+	app *model.Application,
 	outputs []*model.Output,
 	lastOutputCheckBlock uint64,
 ) (err error) {
@@ -189,8 +189,6 @@ func (r *PostgresRepository) UpdateOutputsExecution(
 		}
 	}()
 
-	whereClause := getWhereClauseFromNameOrAddress(nameOrAddress)
-
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -200,6 +198,9 @@ func (r *PostgresRepository) UpdateOutputsExecution(
 	if err := setLocalLockTimeout(ctx, tx); err != nil {
 		return fmt.Errorf("setting output execution lock timeout: %w", err)
 	}
+	if err := lockScannedApplication(ctx, tx, app); err != nil {
+		return err
+	}
 	orderedOutputs := slices.Clone(outputs)
 	slices.SortFunc(orderedOutputs, func(a, b *model.Output) int {
 		return cmp.Compare(a.Index, b.Index)
@@ -208,7 +209,7 @@ func (r *PostgresRepository) UpdateOutputsExecution(
 		if o.ExecutionTransactionHash == nil {
 			return fmt.Errorf(
 				"output ExecutionTransactionHash must be not nil when updating app %s output %d",
-				nameOrAddress, o.Index,
+				app.Name, o.Index,
 			)
 		}
 		updStmt := table.Output.
@@ -218,12 +219,8 @@ func (r *PostgresRepository) UpdateOutputsExecution(
 			SET(
 				postgres.Bytea(o.ExecutionTransactionHash.Bytes()),
 			).
-			FROM(
-				table.Application,
-			).
 			WHERE(
-				whereClause.
-					AND(table.Output.InputEpochApplicationID.EQ(table.Application.ID)).
+				table.Output.InputEpochApplicationID.EQ(postgres.Int64(app.ID)).
 					AND(table.Output.Index.EQ(uint64Expr(o.Index))),
 			)
 
@@ -233,7 +230,7 @@ func (r *PostgresRepository) UpdateOutputsExecution(
 			return err
 		}
 		if cmd.RowsAffected() != 1 {
-			return fmt.Errorf("no row affected when updating app %s output %d", nameOrAddress, o.Index)
+			return fmt.Errorf("no row affected when updating app %s output %d", app.Name, o.Index)
 		}
 	}
 
@@ -246,7 +243,8 @@ func (r *PostgresRepository) UpdateOutputsExecution(
 			uint64Expr(lastOutputCheckBlock),
 		).
 		WHERE(
-			whereClause.AND(table.Application.LastOutputCheckBlock.LT(uint64Expr(lastOutputCheckBlock))),
+			table.Application.ID.EQ(postgres.Int64(app.ID)).
+				AND(table.Application.LastOutputCheckBlock.LT(uint64Expr(lastOutputCheckBlock))),
 		)
 
 	sqlStr, args := appUpdateStmt.Sql()

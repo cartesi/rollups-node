@@ -31,7 +31,7 @@ func terminalDrainFixture(t *testing.T, consensus model.Consensus) (*PostgresRep
 			WithBlocks(i*10, i*10+9).WithInputBounds(i, i+1).Build()
 		rows[epoch] = []*model.Input{repotest.NewInputBuilder().WithIndex(i).WithBlockNumber(i*10 + 5).Build()}
 	}
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, rows, 40))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, rows, 40))
 	for i := range uint64(2) {
 		proof := repotest.DummyStateProof()
 		require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{

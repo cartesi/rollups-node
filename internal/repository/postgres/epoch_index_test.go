@@ -31,7 +31,7 @@ func TestGetLastNonOpenEpochIndex(t *testing.T) {
 			initialStatus = model.EpochStatus_Closed
 		}
 		epoch := repotest.NewEpochBuilder(app.ID).WithIndex(index).WithStatus(initialStatus).Build()
-		require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+		require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 			map[*model.Epoch][]*model.Input{epoch: {}}, 100))
 		if status == model.EpochStatus_ClaimStaged {
 			repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epoch, model.EpochStatus_ClaimComputed)

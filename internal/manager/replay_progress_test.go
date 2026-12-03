@@ -56,7 +56,7 @@ func checkManagerReplayDuringLoad(t *testing.T, status model.InputCompletionStat
 		repotest.NewInputBuilder().WithIndex(1).WithRawData([]byte("second")).Build(),
 	}
 	require.NoError(t, writer.CreateEpochsAndInputs(
-		ctx, app.IApplicationAddress.Hex(), map[*model.Epoch][]*model.Input{epoch: inputs}, 2,
+		ctx, app, map[*model.Epoch][]*model.Input{epoch: inputs}, 2,
 	))
 
 	results := []model.AdvanceResult{
