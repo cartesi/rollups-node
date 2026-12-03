@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/emulator"
 	"github.com/cartesi/rollups-node/pkg/machine"
@@ -22,12 +23,24 @@ const (
 	finalBundleTailCycles = uint64(1) << model.Log2MCyclesPerStateHashEntry
 	finalBundleJumpCycles = finalBundleCycleLimit - finalBundleTailCycles
 	lastBundleSampleStep  = uint64(1) << model.Log2MCycleComputationHashPeriod
+
+	manualYieldWord   = emulator.HtifDeviceYield<<emulator.HtifDeviceShift | uint64(emulator.YieldManual)<<emulator.HtifCommandShift
+	acceptedYieldWord = manualYieldWord | uint64(emulator.ManualYieldReasonAccepted)<<emulator.HtifReasonShift | machine.HashSize
+	rejectedYieldWord = manualYieldWord | uint64(emulator.ManualYieldReasonRejected)<<emulator.HtifReasonShift
+
+	// A guest that stops at lastCycleBeforeLimit fills the last bundle with
+	// 63 samples and the final state. One that stops at midBundleCycles has
+	// 35 samples and the final state, and the emulator pads the bundle.
+	lastCycleBeforeLimit = finalBundleTailCycles - 1
+	midBundleCycles      = 35*lastBundleSampleStep + 1
 )
 
 type finalBundleJumpBackend struct {
 	machine.Backend
 	address string
 	jumped  bool
+	// onJump, if set, receives the backend after the jump and before the run.
+	onJump func(jumped machine.Backend, timeout time.Duration) error
 }
 
 func (b *finalBundleJumpBackend) ForkServer(timeout time.Duration) (machine.Backend, string, uint32, error) {
@@ -35,7 +48,7 @@ func (b *finalBundleJumpBackend) ForkServer(timeout time.Duration) (machine.Back
 	if err != nil {
 		return fork, address, pid, err
 	}
-	return &finalBundleJumpBackend{Backend: fork, address: address}, address, pid, nil
+	return &finalBundleJumpBackend{Backend: fork, address: address, onJump: b.onJump}, address, pid, nil
 }
 
 func (b *finalBundleJumpBackend) RunAndCollectRootHashes(end uint64, state *machine.HashCollectorState,
@@ -59,6 +72,11 @@ func (b *finalBundleJumpBackend) RunAndCollectRootHashes(end uint64, state *mach
 	if err := remote.WriteReg(emulator.REG_MCYCLE, start+finalBundleJumpCycles); err != nil {
 		return machine.Failed, err
 	}
+	if b.onJump != nil {
+		if err := b.onJump(b.Backend, timeout); err != nil {
+			return machine.Failed, err
+		}
+	}
 
 	// Reserve two slots for the last mixed bundle and the pure fixed-point
 	// bundle. The skipped entries only stand for the length of the prefix.
@@ -68,7 +86,9 @@ func (b *finalBundleJumpBackend) RunAndCollectRootHashes(end uint64, state *mach
 	return machine.ReachedTargetMcycle, nil
 }
 
-// storeFinalBundleGuest saves a machine at an accepted manual yield. Its guest
+// storeFinalBundleGuest saves a machine at an accepted manual yield. Its
+// tx_buffer declares the outputs root of an empty outputs tree, so an accepted
+// or a rejected input leaves an epoch that the node can settle. Its guest
 // loops forever if cycles is zero. Otherwise its last instruction at cycles
 // writes a halt or a manual yield word to HTIF tohost.
 func storeFinalBundleGuest(t *testing.T, cycles, tohost uint64) string {
@@ -112,6 +132,8 @@ func storeFinalBundleGuest(t *testing.T, cycles, tohost uint64) string {
 		binary.LittleEndian.PutUint32(program[4*i:], word)
 	}
 	require.NoError(t, local.WriteMemory(ramStart, program))
+	emptyOutputsRoot := merkle.CreatePostContext()[merkle.TREE_DEPTH]
+	require.NoError(t, local.WriteMemory(emulator.CmioTxBufferStart, emptyOutputsRoot[:]))
 	for _, reg := range []struct {
 		id    emulator.RegID
 		value uint64
@@ -136,19 +158,19 @@ func storeFinalBundleGuest(t *testing.T, cycles, tohost uint64) string {
 // real terminal root and rightmost opening when the last sampled bundle is
 // the last retained input entry. It jumps the mcycle counter after input
 // delivery, substitutes zero roots for the skipped entries, and executes the
-// last part with the real emulator. It does not execute the full 2^48-cycle
-// span, feed a native no-padding proof from the database to the validator, or
-// run a whole node on the no-padding path.
+// last part with the real emulator. Its expected root is model.FinalBundleRoot,
+// the fold that the manager uses, so it shows that the emulator and the node
+// agree, not an independent value. It does not execute the full 2^48-cycle
+// span or run a whole node on the no-padding path. TestFinalBundleFullScale
+// (make final-bundle-test) checks three of these endings against dense samples
+// and takes them through the database, the Validator and the release contract.
 func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
 	const (
 		firstRetainedMixedBundle = lastBundleSampleStep + 1
 		haltExitZero             = 1
 		unsupportedManualReason  = 3
-		manualYield              = emulator.HtifDeviceYield<<emulator.HtifDeviceShift |
-			uint64(emulator.YieldManual)<<emulator.HtifCommandShift
-		acceptedWord   = manualYield | uint64(emulator.ManualYieldReasonAccepted)<<emulator.HtifReasonShift | machine.HashSize
-		exceptionWord  = manualYield | uint64(emulator.ManualYieldReasonException)<<emulator.HtifReasonShift
-		unexpectedWord = manualYield | unsupportedManualReason<<emulator.HtifReasonShift
+		exceptionWord            = manualYieldWord | uint64(emulator.ManualYieldReasonException)<<emulator.HtifReasonShift
+		unexpectedWord           = manualYieldWord | unsupportedManualReason<<emulator.HtifReasonShift
 	)
 	for _, test := range []struct {
 		name   string
@@ -159,15 +181,19 @@ func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
 	}{
 		// A loop reaches overflow with the accepted tohost word left by the
 		// predecessor. Input delivery cleared Y.
-		{"overflow at the final mcycle", 0, acceptedWord, 0, model.InputCompletionStatus_Overflow},
+		{"overflow at the final mcycle", 0, acceptedYieldWord, 0, model.InputCompletionStatus_Overflow},
 		{"halt at first no-padding cycle", firstRetainedMixedBundle, haltExitZero, 0, model.InputCompletionStatus_MachineHalted},
-		{"exception at imcyclemax", finalBundleTailCycles - 1, exceptionWord, 1, model.InputCompletionStatus_Exception},
+		{"exception at imcyclemax", lastCycleBeforeLimit, exceptionWord, 1, model.InputCompletionStatus_Exception},
 		{"unexpected manual yield after retained samples", firstRetainedMixedBundle + 3*lastBundleSampleStep,
 			unexpectedWord, 1, model.InputCompletionStatus_UnexpectedYield},
+		{"accepted yield at imcyclemax", lastCycleBeforeLimit, acceptedYieldWord, 1, model.InputCompletionStatus_Accepted},
+		{"rejected yield in the middle of the last bundle", midBundleCycles, rejectedYieldWord, 1,
+			model.InputCompletionStatus_Rejected},
 	} {
 		s.Run(test.name, func() {
 			_, _, instance := s.setupAdvance()
 			check := s.Require()
+			ctx := s.T().Context()
 			config := machine.DefaultConfig(storeFinalBundleGuest(s.T(), test.cycles, test.tohost))
 			config.BackendFactoryFn = func(address string, timeout time.Duration) (machine.Backend, string, uint32, error) {
 				backend, bound, pid, err := machine.NewLibCartesiBackend(address, timeout)
@@ -176,32 +202,58 @@ func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
 				}
 				return &finalBundleJumpBackend{Backend: backend, address: bound}, bound, pid, nil
 			}
-			rt, err := machine.Load(s.T().Context(), instance.logger, config)
+			rt, err := machine.Load(ctx, instance.logger, config)
 			check.NoError(err)
 			s.T().Cleanup(func() { check.NoError(rt.Close()) })
 			instance.runtime = rt
+			s.T().Cleanup(func() { check.NoError(instance.Close()) })
 			instance.application.ExecutionParameters = config.ExecutionParameters
-			before, err := rt.Hash(s.T().Context())
+			before, err := rt.Hash(ctx)
 			check.NoError(err)
 
 			input := instance.ProcessedInputs()
-			result, err := instance.Advance(s.T().Context(), []byte("input"), 2, input, true)
+			result, err := instance.Advance(ctx, []byte("input"), 2, input, true)
 			check.NoError(err)
 			check.Equal(test.status, result.Status)
 			const (
 				iflagsYOffset = 8
 				tohostOffset  = 16
 			)
+			wantTohost := test.tohost
+			if test.status == model.InputCompletionStatus_Rejected {
+				// A rejected input keeps the predecessor's accepted state.
+				wantTohost = acceptedYieldWord
+			}
 			check.Equal(test.flagsY, binary.LittleEndian.Uint64(result.IflagsYDataBlock[iflagsYOffset:]))
-			check.Equal(test.tohost, binary.LittleEndian.Uint64(result.HtifTohostDataBlock[tohostOffset:]))
-			check.NotEqual(common.Hash(before), result.MachineHash)
+			check.Equal(wantTohost, binary.LittleEndian.Uint64(result.HtifTohostDataBlock[tohostOffset:]))
 			check.Zero(result.PaddingRepetitions)
 			check.Len(result.PeriodicStateHashes, int(model.InputHashCollectionCapacity))
 			check.NotNil(result.FinalBundleSiblingHashes)
 			last := common.Hash(result.PeriodicStateHashes[len(result.PeriodicStateHashes)-1])
 			check.Equal(last, model.FinalBundleRoot(result.MachineHash, *result.FinalBundleSiblingHashes))
-			check.Nil(instance.runtime)
 			check.Equal(input+1, instance.ProcessedInputs())
+			switch test.status {
+			case model.InputCompletionStatus_Accepted:
+				// The instance adopts the machine after the input.
+				check.NotEqual(common.Hash(before), result.MachineHash)
+				current, err := instance.Hash(ctx)
+				check.NoError(err)
+				check.Equal(result.MachineHash, common.Hash(current))
+			case model.InputCompletionStatus_Rejected:
+				// The result and the instance keep the machine before the input.
+				// The emulator uses that state as the final leaf of the bundle.
+				check.Equal(common.Hash(before), result.MachineHash)
+				current, err := instance.Hash(ctx)
+				check.NoError(err)
+				check.Equal(before, current)
+			case model.InputCompletionStatus_Exception, model.InputCompletionStatus_MachineHalted,
+				model.InputCompletionStatus_Overflow, model.InputCompletionStatus_UnexpectedYield:
+				// A terminal input closes the runtime of the instance.
+				check.NotEqual(common.Hash(before), result.MachineHash)
+				check.Nil(instance.runtime)
+			case model.InputCompletionStatus_None:
+				s.FailNow("a completed input has no NONE status")
+			}
 		})
 	}
 }
