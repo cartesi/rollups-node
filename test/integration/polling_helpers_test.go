@@ -120,6 +120,14 @@ func waitForEpochStatus(
 	epochIndex uint64,
 	status model.EpochStatus,
 ) (*model.Epoch, error) {
+	return waitForEpoch(ctx, t, appName, epochIndex, func(epoch *model.Epoch) bool {
+		return epoch.Status == status
+	})
+}
+
+func waitForEpoch(ctx context.Context, t testing.TB, appName string, epochIndex uint64,
+	matches func(*model.Epoch) bool,
+) (*model.Epoch, error) {
 	var lastErr error
 	var result *model.Epoch
 	err := pollUntil(ctx, 3*time.Second, func() (bool, error) {
@@ -132,7 +140,7 @@ func waitForEpochStatus(
 			}
 			return false, fmt.Errorf("poll epoch %d: %w", epochIndex, err)
 		}
-		if epoch.Status == status {
+		if matches(epoch) {
 			result = epoch
 			return true, nil
 		}
