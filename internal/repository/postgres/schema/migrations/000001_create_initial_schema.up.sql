@@ -630,6 +630,31 @@ CREATE TRIGGER "input_completion_immutability_check"
 CREATE TRIGGER "input_set_updated_at" BEFORE UPDATE ON "input"
 FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
+-- The stored input indexes of an application are 0 to n - 1. With the primary
+-- key, a new row with an index that is not above MAX(index) + 1 keeps that
+-- rule, and a replay of a stored row passes. The probe is MAX and not "row
+-- index - 1 exists": the first scan of a new database inserts many inputs in
+-- one transaction, before statistics exist. The equality probe can then use
+-- another index on epoch_application_id and read all the inputs of the
+-- application for each row. MAX uses a backward scan of input_pkey also
+-- without statistics.
+CREATE FUNCTION enforce_input_index_contiguity() RETURNS trigger AS $$
+DECLARE next_index numeric;
+BEGIN
+    SELECT COALESCE(MAX(p."index") + 1, 0) INTO next_index FROM "input" p
+    WHERE p."epoch_application_id" = NEW."epoch_application_id";
+    IF NEW."index" > next_index THEN
+        RAISE EXCEPTION 'input % of application % is after the next input %',
+            NEW."index", NEW."epoch_application_id", next_index
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'input_index_contiguous';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "input_index_contiguity_check" BEFORE INSERT ON "input"
+    FOR EACH ROW WHEN (NEW."index" > 0) EXECUTE FUNCTION enforce_input_index_contiguity();
+
 CREATE TABLE "output"
 (
     "input_epoch_application_id" int4 NOT NULL,
