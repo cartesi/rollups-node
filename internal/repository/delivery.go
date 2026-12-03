@@ -51,7 +51,7 @@ type DeliveryRepository interface {
 	) ([]*model.Application, error)
 	GetApplicationIDBoundary(ctx context.Context, filter ApplicationFilter) (int64, error)
 	ListRecoverableRootBonds(
-		ctx context.Context, applicationID int64, claimer common.Address, observedBlock uint64,
+		ctx context.Context, applicationID int64, claimer common.Address,
 		afterEpoch *uint64, throughEpoch, limit uint64,
 	) ([]RootBondRecoveryCandidate, error)
 }

@@ -35,12 +35,16 @@ func addDeliveryJoinCandidate(f *deliveryFixture, id int64, allowance uint64) *m
 }
 
 func deliveryJoinAdapter(f *deliveryFixture, epoch *model.Epoch, allowance uint64) {
+	if epoch.LastBlock == 0 {
+		epoch.LastBlock = 100
+	}
 	adapter := &tournamentAdapterMock{}
 	adapter.On("CommitmentStanding", mock.Anything, [32]byte(*epoch.Commitment)).Return(CommitmentStanding{}, nil)
 	adapter.On("Descriptor", mock.Anything).Return(TournamentDescriptor{
 		Level: 0, Height: model.Log2EpochComputationHashLeafCount,
 		Log2Stride:   model.Log2RootTournamentStride,
-		StartInstant: 100, Allowance: allowance,
+		StartInstant: epoch.LastBlock, Allowance: allowance,
+		Kind: model.TournamentKindNonLeaf, BaseCycle: new(big.Int),
 	}, nil)
 	adapter.On("Standing", mock.Anything).Return(TournamentStanding{AcceptsJoins: true}, nil)
 	adapter.On("BondValue", mock.Anything).Return(big.NewInt(50), nil)

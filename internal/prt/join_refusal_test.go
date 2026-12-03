@@ -37,7 +37,8 @@ func TestJoinPlanningRefusalsWarnWithApplicationAndTournamentContext(t *testing.
 			descriptor := TournamentDescriptor{
 				Height:       model.Log2EpochComputationHashLeafCount,
 				Log2Stride:   model.Log2RootTournamentStride,
-				StartInstant: 100, Allowance: 30,
+				StartInstant: f.epoch.LastBlock, Allowance: 30,
+				Kind: model.TournamentKindNonLeaf, BaseCycle: big.NewInt(0),
 			}
 			if refusal == "geometry" {
 				descriptor.Height++

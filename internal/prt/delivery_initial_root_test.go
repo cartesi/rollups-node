@@ -40,7 +40,7 @@ func TestDeliveryFirstRootDiscoveredAfterEmptyObserveDoesNotNeedAnotherBlock(t *
 	f.epoch.CalculatedOutputsRoot = nil
 	f.epoch.LastBlock = f.facts.Number
 	f.checkpoint.epochs(f.epoch)
-	f.levels(1)
+	f.levels(2)
 	address := *f.epoch.TournamentAddress
 	f.repo.targets = []testTournamentScan{{
 		EpochIndex: f.epoch.Index, Address: address, FromBlock: f.facts.Number, ThroughBlock: f.facts.Number,
@@ -53,7 +53,7 @@ func TestDeliveryFirstRootDiscoveredAfterEmptyObserveDoesNotNeedAnotherBlock(t *
 	f.factory.On("CreateTournamentAdapter", address).Return(adapter, nil)
 	opts := mock.MatchedBy(resultCallOptsAtBlock(f.facts.Number))
 	descriptor := TournamentDescriptor{
-		BaseCycle: big.NewInt(0), Kind: model.TournamentKindLeaf, Level: 0,
+		BaseCycle: big.NewInt(0), Kind: model.TournamentKindNonLeaf, Level: 0,
 		Height:       model.Log2EpochComputationHashLeafCount,
 		Log2Stride:   model.Log2RootTournamentStride,
 		StartInstant: f.facts.Number, Allowance: 300,
@@ -79,8 +79,7 @@ func TestDeliveryFirstRootDiscoveredAfterEmptyObserveDoesNotNeedAnotherBlock(t *
 	require.Equal(t, f.facts.Number, f.app.LastTournamentCheckBlock)
 	require.Equal(t, model.EpochStatus_Closed, f.epoch.Status)
 
-	// Local computation can finish at this same head. The published root now
-	// supplies the prerequisite for an eligible join, without cursor repair.
+	// Local computation can finish at this same head and join the sealed root.
 	f.epoch.Status = model.EpochStatus_ClaimComputed
 	f.epoch.CalculatedOutputsRoot = f.epoch.TxBufferDataBlock
 	adapter.On("CommitmentStanding", opts, [32]byte(*f.epoch.Commitment)).Return(CommitmentStanding{}, nil).Once()

@@ -264,6 +264,7 @@ func TestJoinChecksSupportedRootGeometry(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newDeliveryFixture(t)
+			f.epoch.LastBlock = 100
 			view := resultTestSnapshot(f.epoch, false)
 			view.stage.IsFinished = false
 			view.stage.WinnerCommitment = common.Hash{}
@@ -275,9 +276,10 @@ func TestJoinChecksSupportedRootGeometry(t *testing.T) {
 			adapter.On("CommitmentStanding", opts, [32]byte(*f.epoch.Commitment)).Return(CommitmentStanding{}, nil).Once()
 			adapter.On("Descriptor", opts).Return(TournamentDescriptor{
 				Level: test.level, Height: test.height, Log2Stride: test.stride, StartInstant: 100, Allowance: 20,
+				Kind: model.TournamentKindNonLeaf, BaseCycle: big.NewInt(0),
 			}, nil).Once()
 			adapter.On("Standing", opts).Return(TournamentStanding{AcceptsJoins: true}, nil).Maybe()
-			adapter.On("BondValue", opts).Return(big.NewInt(0), nil).Maybe()
+			adapter.On("BondValue", opts).Return(big.NewInt(1), nil).Maybe()
 			call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, observerFacts(100))
 			if test.allowed {
 				require.NoError(t, err)

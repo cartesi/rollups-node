@@ -118,7 +118,7 @@ func TestUnknownHeldJoinYieldsToAuthorizedZeroDeadlineActions(t *testing.T) {
 				target := common.HexToAddress("0x9870")
 				f.factory.On("CreateTournamentAdapter", target).Return(&recoveryPortAdapter{
 					recovery: canonicalBondRecovery(model.BondDispositionRecoverable, f.repo.signer, 1)}, nil)
-				call, err = f.d.recoveryCall(t.Context(), sibling, f.epoch.Index, target, f.block, observerFacts(100))
+				call, err = f.d.recoveryCall(t.Context(), sibling, f.epoch.Index, target, f.block)
 			} else {
 				call, err = f.d.planAction(t.Context(), sibling, kind, f.block, observerFacts(100))
 			}
