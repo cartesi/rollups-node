@@ -55,6 +55,7 @@ DROP INDEX IF EXISTS "output_raw_data_type_idx";
 DROP TABLE IF EXISTS "output";
 DROP FUNCTION IF EXISTS "enforce_output_immutability";
 
+DROP TRIGGER IF EXISTS "input_index_contiguity_check" ON "input";
 DROP TRIGGER IF EXISTS "input_set_updated_at" ON "input";
 DROP TRIGGER IF EXISTS "input_completion_immutability_check" ON "input";
 DROP INDEX IF EXISTS "input_sender_idx";
@@ -62,6 +63,7 @@ DROP INDEX IF EXISTS "input_unprocessed_idx";
 DROP INDEX IF EXISTS "input_status_idx";
 DROP INDEX IF EXISTS "input_block_number_idx";
 DROP TABLE IF EXISTS "input";
+DROP FUNCTION IF EXISTS "enforce_input_index_contiguity";
 DROP FUNCTION IF EXISTS "enforce_input_completion_immutability";
 
 DROP TRIGGER IF EXISTS "epoch_status_transition_check" ON "epoch";
