@@ -41,13 +41,15 @@ func TestFailedRootAlertRepeatsAcrossTicksRestartAndForeclosure(t *testing.T) {
 			view := resultTestSnapshot(f.epoch, false)
 			view.stage.IsTournamentFailed = true
 			view.stage.WinnerCommitment, view.stage.WinnerPostEpochMachineStateHash = common.Hash{}, common.Hash{}
-			f.block = observerFacts(100)
 			f.snapshot(view)
 			var output bytes.Buffer
 			f.d.Logger = slog.New(slog.NewTextHandler(&output, nil))
 			observer := f.d.Service
 			beforeApp, beforeEpoch, beforeRoot := *f.app, *f.epoch, *root
 			for turn := range 4 {
+				// A head past the saved snapshot exercises retirement of the failed root.
+				head := root.Snapshot.AsOfBlock + uint64(turn)
+				f.block = observerFacts(head)
 				if turn == 2 {
 					observer, _ = newPRTServiceMock()
 					observer.repository, observer.adapterFactory, observer.client = f.repo, f.factory, client
@@ -55,12 +57,12 @@ func TestFailedRootAlertRepeatsAcrossTicksRestartAndForeclosure(t *testing.T) {
 					observer.Logger = f.d.Logger
 				}
 				if turn == 3 {
-					f.app.ForecloseBlock, f.app.LastInputCheckBlock, f.app.LastEpochCheckBlock = 100, 100, 100
-					f.repo.On("HasUndrainedEpochsBeforeBlock", mock.Anything, f.app.ID, uint64(100)).Return(false, nil).Once()
-					f.repo.On("HasUnreconciledClaimsBeforeBlock", mock.Anything, f.app.ID, uint64(100)).Return(false, nil).Once()
+					f.app.ForecloseBlock, f.app.LastInputCheckBlock, f.app.LastEpochCheckBlock = head, head, head
+					f.repo.On("HasUndrainedEpochsBeforeBlock", mock.Anything, f.app.ID, head).Return(false, nil).Once()
+					f.repo.On("HasUnreconciledClaimsBeforeBlock", mock.Anything, f.app.ID, head).Return(false, nil).Once()
 				}
 				output.Reset()
-				tickHead(client, 100)
+				tickHead(client, head)
 				reschedule, err := observer.Tick(t.Context())
 				require.NoError(t, err)
 				require.False(t, reschedule)
