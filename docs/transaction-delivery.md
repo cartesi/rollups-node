@@ -617,10 +617,9 @@ of earlier accepted epochs.
 ## Execution stops and integrity findings
 
 An execution stop (`GUEST_EXCEPTION`, `MACHINE_HALTED`, `MCYCLE_OVERFLOW` or
-`UNEXPECTED_YIELD`) or `INVALID_OUTPUTS_ROOT` at epoch P stops further execution.
+`UNEXPECTED_YIELD`) at epoch P stops further execution.
 An enabled application can still validate and complete a valid, complete epoch
 before P: Authority/Quorum submit or accept, and PRT join, stage or accept.
-An invalid root found in an earlier epoch moves P back, including after restart.
 The earlier work still needs valid proofs, signer authorization, time for
 inclusion, and all foreclosure and protocol checks. This does not provide active
 dispute defense or discovery of every other party's claim.
@@ -649,16 +648,8 @@ do not change the stored result or application status.
 If the declared outputs root includes an output missing from the stored outputs,
 the validator detects the mismatch when it validates the epoch.
 
-During advance, an accepted manual yield with an outputs-root length other
-than 32 bytes stops execution at that input with `INVALID_OUTPUTS_ROOT`.
-While the advancer is active, a known automatic output or report with a declared
-length above the TX buffer capacity makes the application `FAILED`. The raw
-input remains stored. The node does not store its advance result, including
-new outputs, reports and proofs. `FAILED` prevents useful claim publication for
-all epochs, including earlier healthy epochs. A transaction already sent can
-still execute. Enabled PRT bond recovery is an exception, as described under
-[Disable and remove an application](#disable-and-remove-an-application).
-If you enable the application again, the same oversized request fails again.
+See [automatic output and report payloads](invalid-outputs-root.md#automatic-output-and-report-payloads)
+for yields with a declared length above the TX buffer capacity.
 An error while reading HTIF or a known payload also makes the application
 `FAILED` during active advance. During inspect, these errors fail only that
 request.
@@ -688,7 +679,7 @@ If it sees the contradiction then, a healthy application becomes `FAILED`.
 Restore a coherent endpoint for the registered chain before re-enabling. If the
 persisted history no longer matches that chain, rebuild and re-ingest into a
 fresh database; do not edit individual saved facts to force progress.
-An application already stopped by execution or an invalid root becomes
+An application already stopped by execution becomes
 `CORRUPTED`, which also stops foreclosure drain. Re-enabling cannot clear
 `CORRUPTED`: correct the cause and re-ingest into a fresh database.
 Recorded foreclosure can instead terminalize the claim as `CLAIM_FORECLOSED`
@@ -813,6 +804,7 @@ It is ignored; there is no cumulative application revert breaker.
 | PRT cannot join a tournament | Check the named geometry, registration link or missed join window; protection for that epoch is unavailable |
 | `ior_settlement_withheld` | Inspect the declared and calculated roots, join evidence from the normal observers and guardian foreclosure options. See [invalid outputs root handling](invalid-outputs-root.md) |
 | `ior_result_staged` | An observed IOR result is staged. Check the source block, staging period and guardian options; the observation policy does not guarantee time to act |
+| `prt_failed_result_staged` | A pending epoch of a PRT application in `FAILED` is staged. Read the staged pair and `local_result`. Check the acceptance clock and the guardian's options on chain |
 | `ior_result_accepted` | A matching IOR result was accepted. The local finding and publication veto remain; check the stored-proof and consumed-index limits |
 | `output_execution_mismatch` | Compare the named output index, sizes and hashes. Local bytes stay unexecuted even when the chain consumed the index; the event alone does not establish divergence |
 | Recorded submission or provisional staging is absent from the current chain | Check provider consistency or a provisional reorg; same-claim delivery can recover, but invalidated inputs require a rebuild |

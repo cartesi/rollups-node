@@ -34,7 +34,6 @@ func TestDiscoverySchemaExecutionOutcomeContract(t *testing.T) {
 		"MACHINE_HALTED",
 		"OVERFLOW",
 		"UNEXPECTED_YIELD",
-		"INVALID_OUTPUTS_ROOT",
 	}, completionStatus.Enum)
 	require.Len(t, completionStatus.Enum, len(model.InputCompletionStatusAllValues))
 	for _, status := range model.InputCompletionStatusAllValues {
@@ -54,7 +53,6 @@ func TestDiscoverySchemaExecutionOutcomeContract(t *testing.T) {
 		"MACHINE_HALTED",
 		"MCYCLE_OVERFLOW",
 		"UNEXPECTED_YIELD",
-		"INVALID_OUTPUTS_ROOT",
 	}, applicationStatus.Enum)
 	require.Len(t, applicationStatus.Enum, len(model.ApplicationStatusAllValues))
 	for _, status := range model.ApplicationStatusAllValues {

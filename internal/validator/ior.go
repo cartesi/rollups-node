@@ -11,13 +11,33 @@ import (
 )
 
 func (s *Service) reportWithheldSettlement(app *model.Application, epoch *model.Epoch, observation ...any) {
-	attrs := make([]any, 0, 18+len(observation))
+	cause := epoch.InvalidOutputsRootCause()
+	if cause == "" {
+		return
+	}
+	length, _ := epoch.DeclaredOutputsRootLength()
+	message := "This node withholds local settlement for an invalid outputs root. " +
+		"The application or this node can be wrong. Check this node first."
+	const laterAcceptance = " A later accepted claim can finalize these inputs and make their refunds unavailable, " +
+		"even if this epoch has no staged claim."
+	switch app.ConsensusType {
+	case model.Consensus_Authority:
+		message += " This node withholds its Authority claim and accept for this epoch." + laterAcceptance
+	case model.Consensus_Quorum:
+		message += " This node withholds its Quorum vote and accept for this epoch." + laterAcceptance
+	case model.Consensus_PRT:
+		message += " The next PRT tournament requires acceptance of this epoch by another party."
+	}
+	if !app.IsForeclosed() && epoch.Status != model.EpochStatus_ClaimAccepted && epoch.Status != model.EpochStatus_ClaimForeclosed {
+		message += " Ask the guardian to review foreclosure."
+	}
+
+	attrs := make([]any, 0, 24+len(observation))
 	attrs = append(attrs, "condition", "ior_settlement_withheld", "application", app.Name, "address", app.IApplicationAddress,
-		"epoch_index", epoch.Index, "declared_outputs_root", epoch.TxBufferDataBlock,
-		"calculated_outputs_root", epoch.CalculatedOutputsRoot, "epoch_status", epoch.Status,
-		"application_status", app.Status, "foreclose_block", app.ForecloseBlock)
-	attrs = append(attrs, observation...)
-	s.Logger.Warn("Local publication is prohibited for invalid outputs root", attrs...)
+		"epoch_index", epoch.Index, "consensus", app.ConsensusType, "cause", cause, "declared_length", length,
+		"declared_outputs_root", epoch.TxBufferDataBlock, "calculated_outputs_root", epoch.CalculatedOutputsRoot,
+		"epoch_status", epoch.Status, "application_status", app.Status, "foreclose_block", app.ForecloseBlock)
+	s.Logger.Error(message, append(attrs, observation...)...)
 }
 
 // Recover stored conditions once per application in this service instance.
@@ -30,7 +50,7 @@ func (s *Service) recoverWithheldSettlements(ctx context.Context, app *model.App
 		repository.EpochFilter{InvalidOutputsRoot: true}, repository.Pagination{}, false)
 	if err != nil {
 		if ctx.Err() == nil {
-			s.Logger.Warn("Unable to inspect stored outputs-root mismatches",
+			s.Logger.Warn("Unable to inspect stored invalid outputs roots",
 				"application", app.Name, "address", app.IApplicationAddress, "error", err)
 		}
 		return
@@ -42,18 +62,12 @@ func (s *Service) recoverWithheldSettlements(ctx context.Context, app *model.App
 		if ctx.Err() != nil {
 			return
 		}
-		if !epoch.HasInvalidOutputsRoot() {
-			continue
-		}
+		observation := []any{"observation_source", "stored", "join_state", "not_checked",
+			"commitment", epoch.Commitment, "root_tournament", epoch.TournamentAddress}
 		if epoch.Status == model.EpochStatus_ClaimStaged && epoch.StagedAtBlock != nil {
-			s.Logger.Error("Stored epoch with invalid outputs root is staged", "condition", "ior_result_staged",
-				"application", app.Name, "address", app.IApplicationAddress, "epoch_index", epoch.Index,
-				"declared_outputs_root", epoch.TxBufferDataBlock, "calculated_outputs_root", epoch.CalculatedOutputsRoot,
-				"staged_at_block", *epoch.StagedAtBlock, "staging_period", app.ClaimStagingPeriod,
-				"observation_source", "stored", "application_status", app.Status, "foreclose_block", app.ForecloseBlock)
+			observation = append(observation, "staged_at_block", *epoch.StagedAtBlock, "staging_period", app.ClaimStagingPeriod)
 		}
-		s.reportWithheldSettlement(app, epoch, "observation_source", "stored", "join_state", "not_checked",
-			"commitment", epoch.Commitment, "root_tournament", epoch.TournamentAddress)
+		s.reportWithheldSettlement(app, epoch, observation...)
 	}
 	if ctx.Err() != nil {
 		return

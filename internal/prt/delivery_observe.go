@@ -58,7 +58,7 @@ func (s *Service) observe(ctx context.Context) error {
 	if err != nil || through == 0 {
 		if err == nil {
 			s.protectionNotices = nil
-			s.iorStages = nil
+			s.stagedResults = nil
 			s.iorWinners = nil
 		}
 		return err
@@ -98,9 +98,9 @@ func (s *Service) observe(ctx context.Context) error {
 			}
 		}
 	}
-	for key := range s.iorStages {
+	for key := range s.stagedResults {
 		if _, ok := active[key.applicationID]; !ok {
-			delete(s.iorStages, key)
+			delete(s.stagedResults, key)
 		}
 	}
 	for id := range s.iorWinners {
@@ -190,6 +190,9 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	}
 	if ctx.Err() != nil {
 		return errors.Join(observeErr, ctx.Err())
+	}
+	if app.Status == model.ApplicationStatus_Failed && deploymentErr == nil && deploymentAllowsVerdict(state) {
+		return errors.Join(observeErr, s.observeFailedStage(ctx, app, epochs, consensus, facts))
 	}
 	// Existing committed roots remain independently usable even if another root
 	// failed. Reconciliation uses each owning root's durable endpoint below.
@@ -380,11 +383,11 @@ func (s *Service) validateObservationBlock(ctx context.Context, facts txsender.B
 }
 
 func completionStatusAllowed(status model.ApplicationStatus) bool {
-	return status == model.ApplicationStatus_OK || status.IsExecutionTerminal() || status == model.ApplicationStatus_InvalidOutputsRoot
+	return status == model.ApplicationStatus_OK || status.IsExecutionTerminal()
 }
 
 // Healthy observation retains its existing reconciliation path. Continuing it
-// after ET/IOR requires positive, coherent evidence that this epoch precedes the
+// after an execution stop requires positive, coherent evidence that this epoch precedes the
 // stop. Tournament interval observation itself remains independent of that gate.
 func (s *Service) observerCompletionEpoch(ctx context.Context, app *model.Application, epoch *model.Epoch) (*model.Epoch, error) {
 	if !completionStatusAllowed(app.Status) {

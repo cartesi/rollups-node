@@ -65,6 +65,42 @@ func TestIORStagedScanFollowsPolicyAndAcceptsFirstUnreadEvent(t *testing.T) {
 	}
 }
 
+func TestIORProvisionalReplayReopensCoveredStage(t *testing.T) {
+	s, repo, chain, app, epoch, logs := newIORScanFixture(t, claimAcceptPage)
+	s.defaultBlock, s.submissionEnabled = model.DefaultBlock_Latest, false
+	covering := makeAcceptedEvent(app, makeComputedEpoch(app, epoch.Index+1))
+	covering.Raw.BlockNumber = chain.head
+	chain.covering = covering
+
+	require.NoError(t, runIORScan(t.Context(), s, claimAcceptPage, app, epoch, chain.head).err)
+	require.Len(t, claimerIORRecords(t, logs, claimerIORInputsFinalized), 1)
+	require.Empty(t, claimerIORRecords(t, logs, claimerIORStage))
+
+	// The replacement branch keeps the stage and loses the later acceptance.
+	chain.branchChanged = true
+	chain.covering = nil
+	require.NoError(t, runIORScan(t.Context(), s, claimAcceptPage, app, epoch, chain.head).err)
+	stages := claimerIORRecords(t, logs, claimerIORStage)
+	require.Len(t, stages, 1)
+	require.Equal(t, float64(iorScanTestStage), stages[0]["staged_at_block"])
+	require.Len(t, claimerIORRecords(t, logs, claimerIORInputsFinalized), 1)
+
+	chain.head++
+	covering.Raw.BlockNumber = chain.head
+	chain.covering = covering
+	require.NoError(t, runIORScan(t.Context(), s, claimAcceptPage, app, epoch, chain.head).err)
+	finalized := claimerIORRecords(t, logs, claimerIORInputsFinalized)
+	require.Len(t, finalized, 2)
+	require.Equal(t, float64(chain.head), finalized[1]["event_block"])
+	require.Len(t, claimerIORRecords(t, logs, claimerIORStage), 1)
+	require.Equal(t, []iorScanWindow{
+		{iorAcceptedStream, epoch.LastBlock + 1, chain.head - 1},
+		{iorAcceptedStream, epoch.LastBlock + 1, chain.head - 1},
+		{iorAcceptedStream, epoch.LastBlock + 1, chain.head},
+	}, chain.windows)
+	require.Empty(t, repo.Calls, "acceptance of a later window changes the notice for the staged epoch")
+}
+
 func newIORStagedAuditFixture(t *testing.T, policy model.DefaultBlock) (
 	*Service, *claimerRepositoryMock, *iorScanTestChain, *model.Application, *model.Epoch, *bytes.Buffer,
 ) {

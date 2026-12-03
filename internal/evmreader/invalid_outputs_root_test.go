@@ -32,7 +32,7 @@ func TestInvalidOutputsRootOutputObservation(t *testing.T) {
 			reader := &Service{repository: repo}
 			reader.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 			app := &model.Application{
-				ID: 1, Name: "invalid-root", Enabled: true, Status: model.ApplicationStatus_InvalidOutputsRoot,
+				ID: 1, Name: "invalid-root", Enabled: true, Status: model.ApplicationStatus_OK,
 				Reason: new("epoch 12: root rule failed"), ForecloseBlock: 0x12, LastOutputCheckBlock: 0x12,
 			}
 			// An output originating before P can be executed against a later
@@ -64,14 +64,14 @@ func TestInvalidOutputsRootOutputObservation(t *testing.T) {
 			}, 0x13)
 
 			require.True(t, ok, "terminal mismatch is handled under the existing event cursor policy")
-			require.Equal(t, model.ApplicationStatus_InvalidOutputsRoot, app.Status)
+			require.Equal(t, model.ApplicationStatus_OK, app.Status)
 			require.Equal(t, "epoch 12: root rule failed", *app.Reason)
 			if tc.mismatched {
 				require.Nil(t, output.ExecutionTransactionHash)
 				require.Contains(t, logs.String(), "OutputExecuted bytes differ from local output; accepted-root provenance is unavailable")
 				require.Contains(t, logs.String(), "application=invalid-root")
 				require.Contains(t, logs.String(), "index=0")
-				require.Contains(t, logs.String(), "status=INVALID_OUTPUTS_ROOT")
+				require.Contains(t, logs.String(), "status=OK")
 				require.NotContains(t, logs.String(), "unknown status")
 			} else {
 				require.Equal(t, outputExecution0.Raw.TxHash, *output.ExecutionTransactionHash)

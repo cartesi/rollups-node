@@ -89,7 +89,7 @@ func (s *MachineInstanceSuite) TestFinalEntryUsesCanonicalCompletionProof() {
 					s.Equal(int64(1), inner.CloseCalls.Load())
 					s.Equal(int64(1), fork.CloseCalls.Load())
 				case machine.CompletionStatusUnknown, machine.CompletionStatusException,
-					machine.CompletionStatusOverflow, machine.CompletionStatusUnexpectedYield, machine.CompletionStatusInvalidOutputsRoot:
+					machine.CompletionStatusOverflow, machine.CompletionStatusUnexpectedYield:
 					s.FailNow("unexpected completion status in final-entry fixture")
 				}
 				wantProofCalls := 2

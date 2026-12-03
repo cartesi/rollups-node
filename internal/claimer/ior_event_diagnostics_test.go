@@ -21,17 +21,14 @@ import (
 func TestIORAcceptedEventDiagnosticsRequireCommittedIOR(t *testing.T) {
 	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
 		for _, computed := range []bool{false, true} {
-			for _, invalid := range []bool{false, true} {
+			for _, cause := range []string{claimerHealthyRootState, "value", "length"} {
+				invalid := cause != claimerHealthyRootState
 				for _, writeFails := range []bool{false, true} {
 					name := consensus.String() + "/staged"
 					if computed {
 						name = consensus.String() + "/computed"
 					}
-					if invalid {
-						name += "/" + claimerIORRootState
-					} else {
-						name += "/healthy"
-					}
+					name += "/" + cause
 					if writeFails {
 						name += "/write fails"
 					}
@@ -49,8 +46,11 @@ func TestIORAcceptedEventDiagnosticsRequireCommittedIOR(t *testing.T) {
 							chain.On("getConsensusAddress", mock.Anything, app, mock.Anything).
 								Return(app.IConsensusAddress, nil).Once()
 						}
-						if invalid {
+						switch cause {
+						case "value":
 							epoch.CalculatedOutputsRoot = new(common.HexToHash("0xdecaf"))
+						case "length":
+							epoch.HtifTohostDataBlock[16] = 31
 						}
 						if invalid && !computed {
 							ref := txsender.BlockRef{Number: claimerIORObservedBlock, Hash: deliveryHeader(claimerIORObservedBlock).Hash()}
@@ -77,7 +77,7 @@ func TestIORAcceptedEventDiagnosticsRequireCommittedIOR(t *testing.T) {
 						var result claimStepResult
 						if computed {
 							var done bool
-							result, done = s.reconcileComputedAcceptedEvent(t.Context(), work, block)
+							result, done = s.reconcileUnstagedClaimAcceptance(t.Context(), work, block)
 							require.True(t, done)
 						} else {
 							result = s.processAcceptedClaimEvent(t.Context(), work, block)

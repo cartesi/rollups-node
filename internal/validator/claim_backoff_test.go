@@ -474,14 +474,12 @@ func TestClaimBackoffErrorNamesTheRetry(t *testing.T) {
 }
 
 func TestClaimBackoffPreservedHealthIsNotRecordedFailure(t *testing.T) {
-	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot} {
+	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_UnexpectedYield} {
 		t.Run(status.String(), func(t *testing.T) {
 			s, repo, _, _ := newClaimBackoffFixture(t, time.Minute)
 			repo.apps[0].Status = status
 			repo.problems[73] = &model.ApplicationProblem{EpochIndex: 9, Kind: status}
-			if status.IsExecutionTerminal() || status == model.ApplicationStatus_InvalidOutputsRoot {
-				repo.problems[73].InputIndex = new(uint64(4))
-			}
+			repo.problems[73].InputIndex = new(uint64(4))
 			failure := errors.New("operational error before the stop boundary")
 			repo.rangeRead = func(k claimRetryKey) error {
 				if k.applicationID == 73 {
@@ -508,7 +506,6 @@ func TestClaimBackoffClassifiesActualStatusWrite(t *testing.T) {
 		{"FAILED write failed", model.ApplicationStatus_OK, errors.New("status failed"), true},
 		{"FAILED write canceled while live", model.ApplicationStatus_OK, context.Canceled, true},
 		{"execution terminal preserved", model.ApplicationStatus_MachineHalted, nil, true},
-		{"root stop preserved", model.ApplicationStatus_InvalidOutputsRoot, nil, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s, repo, _, _ := newClaimBackoffFixture(t, time.Minute)

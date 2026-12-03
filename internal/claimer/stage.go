@@ -51,6 +51,9 @@ func (s *Service) processSubmittedClaim(
 		if err != nil {
 			return s.fallbackIORObservation(ctx, work, defaultBlockNumber, err)
 		}
+		if result, done := s.reconcileUnstagedClaimAcceptance(ctx, work, defaultBlockNumber); done {
+			return result
+		}
 	}
 	var currEvent *iconsensus.IConsensusClaimStaged
 	if !work.scanCovered() {

@@ -10,18 +10,18 @@ import (
 	"testing"
 )
 
-func TestInvalidOutputsRootAllowsOnlyIntegrityEscalation(t *testing.T) {
+func TestUnexpectedYieldAllowsOnlyIntegrityEscalation(t *testing.T) {
 	for _, requested := range []model.ApplicationStatus{model.ApplicationStatus_Failed,
 		model.ApplicationStatus_Diverged, model.ApplicationStatus_Corrupted} {
 		t.Run(requested.String(), func(t *testing.T) {
 			app := newTestApp()
-			app.Status = model.ApplicationStatus_InvalidOutputsRoot
-			app.Reason = new("original root mismatch")
+			app.Status = model.ApplicationStatus_UnexpectedYield
+			app.Reason = new("original unexpected yield")
 			repo := &mockRepo{}
 			if requested == model.ApplicationStatus_Failed {
 				require.NoError(t, SetFailed(t.Context(), slog.Default(), repo, app, "later failure"))
 				require.Zero(t, repo.callCount)
-				require.Equal(t, model.ApplicationStatus_InvalidOutputsRoot, app.Status)
+				require.Equal(t, model.ApplicationStatus_UnexpectedYield, app.Status)
 			} else {
 				require.Error(t, setTerminalStatus(t.Context(), slog.Default(), repo, app, requested, "integrity finding"))
 				require.Equal(t, 1, repo.callCount)

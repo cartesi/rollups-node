@@ -173,8 +173,7 @@ func (e *acceptedOnlyExecutor) advanceInput(
 		machine.CompletionStatusException,
 		machine.CompletionStatusHalted,
 		machine.CompletionStatusOverflow,
-		machine.CompletionStatusUnexpectedYield,
-		machine.CompletionStatusInvalidOutputsRoot:
+		machine.CompletionStatusUnexpectedYield:
 		return nil, fmt.Errorf(
 			"input %d: machine completed with %v, database records %s",
 			inputIndex, resp.Status, expectedStatus,

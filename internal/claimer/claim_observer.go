@@ -86,15 +86,16 @@ type claimVisitProgress struct {
 }
 
 type independentClaimObserver struct {
-	repository        claimObservationRepository
-	blockchain        claimObservationBlockchain
-	logger            *slog.Logger
-	policy            model.DefaultBlock
-	maxRange          uint64
-	budget            time.Duration
-	after             int64
-	apps              map[int64]*claimObservation
-	selectionWarnedAt time.Time
+	repository          claimObservationRepository
+	blockchain          claimObservationBlockchain
+	logger              *slog.Logger
+	policy              model.DefaultBlock
+	maxRange            uint64
+	budget              time.Duration
+	after               int64
+	apps                map[int64]*claimObservation
+	zeroStagingWarnings map[int64]struct{}
+	selectionWarnedAt   time.Time
 }
 
 var errClaimObservationInactive = errors.New("claim observation application is inactive")
@@ -141,6 +142,7 @@ func (o *independentClaimObserver) observe(ctx context.Context, head uint64) (bo
 			break
 		}
 		visited[app.ID] = true
+		o.warnZeroStagingPeriod(app)
 		o.after = app.ID
 		state := o.apps[app.ID]
 		if state == nil {
@@ -197,6 +199,24 @@ func (o *independentClaimObserver) observe(ctx context.Context, head uint64) (bo
 			progressed.completed && len(state.pending) > 0
 	}
 	return reschedule, nil
+}
+
+func (o *independentClaimObserver) warnZeroStagingPeriod(app *model.Application) {
+	if app.ClaimStagingPeriod != 0 {
+		return
+	}
+	if _, warned := o.zeroStagingWarnings[app.ID]; warned {
+		return
+	}
+	if o.zeroStagingWarnings == nil {
+		o.zeroStagingWarnings = make(map[int64]struct{})
+	}
+	o.zeroStagingWarnings[app.ID] = struct{}{}
+	o.logger.Warn("The claim staging period is zero. A claim can be accepted in its staging block. "+
+		"The guardian has no guaranteed time to foreclose in response to a wrong result, including one caused by a defect in this node. "+
+		"With finalized observation, the node can first see the stage after accept.",
+		"condition", "zero_claim_staging_period", "application", app.Name, "address", app.IApplicationAddress,
+		"consensus", app.ConsensusType, "claim_staging_period", app.ClaimStagingPeriod)
 }
 
 // Admission is soft and applies between app visits. Complete this finite unit

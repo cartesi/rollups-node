@@ -394,7 +394,7 @@ func TestDeploymentEnablePreservesHealthBoundariesForeclosureAndClaimEvidence(t 
 	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_OK, model.ApplicationStatus_Failed,
 		model.ApplicationStatus_Corrupted, model.ApplicationStatus_Diverged,
 		model.ApplicationStatus_GuestException, model.ApplicationStatus_MachineHalted,
-		model.ApplicationStatus_McycleOverflow, model.ApplicationStatus_UnexpectedYield, model.ApplicationStatus_InvalidOutputsRoot} {
+		model.ApplicationStatus_McycleOverflow, model.ApplicationStatus_UnexpectedYield} {
 		for _, clearFailed := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/recovery=%t", status, clearFailed), func(t *testing.T) {
 				r := newEpochPublicationRepository(t).(*PostgresRepository)
@@ -408,9 +408,6 @@ func TestDeploymentEnablePreservesHealthBoundariesForeclosureAndClaimEvidence(t 
 				require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 100, repotest.UniqueHash(), 100))
 				kind := model.ApplicationStatus_MachineHalted
 				input := uint64(2)
-				if status == model.ApplicationStatus_InvalidOutputsRoot {
-					kind = status
-				}
 				_, err := r.db.Exec(t.Context(), `UPDATE application SET enabled=false,status=$2,reason='retained health',
 				problem_epoch_index=3,problem_kind=$3,problem_input_index=$4,
 				last_input_check_block=120,last_output_check_block=130,last_claim_check_block=50,processed_inputs=2 WHERE id=$1`,

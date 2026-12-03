@@ -14,6 +14,7 @@ import (
 	. "github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/prtprotection"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 var (
@@ -482,6 +483,15 @@ func (s *Service) processInputs(
 				return processed, false, endedPass{err}
 			}
 			return processed, false, errors.Join(err, closeErr)
+		}
+		if result.Status == InputCompletionStatus_Accepted {
+			length := result.DeclaredOutputsRootLength()
+			if length != common.HashLength {
+				s.Logger.Warn("Accepted input declared an outputs root with the wrong length",
+					"condition", "outputs_root_length", "application", app.Name, "address", app.IApplicationAddress,
+					"epoch_index", input.EpochIndex, "input_index", input.Index,
+					"declared_length", length, "expected_length", common.HashLength)
+			}
 		}
 		processed++
 		if result.Status.IsTerminal() {

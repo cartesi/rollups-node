@@ -13,7 +13,8 @@ import (
 	"github.com/cartesi/rollups-node/internal/txsender"
 )
 
-// The observer owns these notices. Each application retains only its current stopped roots.
+// The observer owns these notices. This pass prunes only the stopped-root
+// and backlog notices. Stage notices follow acceptance and foreclosure.
 func (s *Service) reportProtectionStops(ctx context.Context, app *model.Application, clocks []prtprotection.Clock,
 	facts txsender.BlockRef, state deploymentState, generation int64, deploymentErr error,
 ) {
@@ -67,7 +68,7 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 		current[key] = struct{}{}
 	}
 	for key := range s.protectionNotices[app.ID] {
-		if key.kind == protectionClockDiscovery || key.kind == protectionBoundaryDiscovery || isForeclosureNotice(key.kind) {
+		if key.kind != protectionRootStop && key.kind != protectionBacklog {
 			continue
 		}
 		if _, present := current[key]; !present {
