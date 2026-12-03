@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 (see LICENSE)
 
 // Command terminalmachine creates machine snapshots that deterministically
-// reach terminal execution outcomes during integration tests.
+// exercise terminal execution and advance limits in integration tests.
 package main
 
 import (
@@ -41,7 +41,8 @@ var unexpectedYieldProgram = []uint32{
 
 func main() {
 	if len(os.Args) < minimumArgumentCount {
-		fatalf("usage: terminalmachine <mcycle-overflow|unexpected-yield|invalid-outputs-root|oversized-automatic-yields> [options]")
+		fatalf("usage: terminalmachine " +
+			"<mcycle-overflow|unexpected-yield|invalid-outputs-root|oversized-automatic-yields|advance-loop> [options]")
 	}
 
 	var err error
@@ -54,6 +55,8 @@ func main() {
 		err = runInvalidOutputsRoot(os.Args[2:])
 	case "oversized-automatic-yields":
 		err = runOversizedAutomaticYields(os.Args[2:])
+	case "advance-loop":
+		err = runAdvanceLoop(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown fixture %q", os.Args[1])
 	}
@@ -121,23 +124,9 @@ func runUnexpectedYield(args []string) error {
 		return err
 	}
 
-	config, err := json.Marshal(map[string]any{
-		"processor": map[string]any{
-			"registers": map[string]any{"pc": ramStart},
-		},
-		"ram": map[string]any{"length": unexpectedYieldRAMSize},
-		"cmio": map[string]any{
-			"rx_buffer": map[string]any{},
-			"tx_buffer": map[string]any{},
-		},
-	})
+	machine, err := createMinimalCMIOMachine()
 	if err != nil {
-		return fmt.Errorf("encode machine config: %w", err)
-	}
-
-	machine, err := emulator.CreateMachine(string(config), "", "")
-	if err != nil {
-		return fmt.Errorf("create machine: %w", err)
+		return err
 	}
 	defer machine.Delete()
 	defer func() { _ = machine.Destroy() }()
@@ -191,6 +180,28 @@ func runUnexpectedYield(args []string) error {
 			unexpectedYieldReason, command, reason)
 	}
 	return nil
+}
+
+func createMinimalCMIOMachine() (*emulator.Machine, error) {
+	config, err := json.Marshal(map[string]any{
+		"processor": map[string]any{
+			"registers": map[string]any{"pc": ramStart},
+		},
+		"ram": map[string]any{"length": unexpectedYieldRAMSize},
+		"cmio": map[string]any{
+			"rx_buffer": map[string]any{},
+			"tx_buffer": map[string]any{},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode machine config: %w", err)
+	}
+
+	machine, err := emulator.CreateMachine(string(config), "", "")
+	if err != nil {
+		return nil, fmt.Errorf("create machine: %w", err)
+	}
+	return machine, nil
 }
 
 func sendAdvanceAndRun(machine *emulator.Machine, expected emulator.BreakReason) error {

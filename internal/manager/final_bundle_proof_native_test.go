@@ -1,0 +1,207 @@
+// (c) Cartesi and individual authors (see AUTHORS)
+// SPDX-License-Identifier: Apache-2.0 (see LICENSE)
+
+package manager
+
+import (
+	"encoding/binary"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/pkg/emulator"
+	"github.com/cartesi/rollups-node/pkg/machine"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	finalBundleCycleLimit = uint64(1) << model.Log2MaxExecutionCycles
+	finalBundleTailCycles = uint64(1) << model.Log2MCyclesPerStateHashEntry
+	finalBundleJumpCycles = finalBundleCycleLimit - finalBundleTailCycles
+	lastBundleSampleStep  = uint64(1) << model.Log2MCycleComputationHashPeriod
+)
+
+type finalBundleJumpBackend struct {
+	machine.Backend
+	address string
+	jumped  bool
+}
+
+func (b *finalBundleJumpBackend) ForkServer(timeout time.Duration) (machine.Backend, string, uint32, error) {
+	fork, address, pid, err := b.Backend.ForkServer(timeout)
+	if err != nil {
+		return fork, address, pid, err
+	}
+	return &finalBundleJumpBackend{Backend: fork, address: address}, address, pid, nil
+}
+
+func (b *finalBundleJumpBackend) RunAndCollectRootHashes(end uint64, state *machine.HashCollectorState,
+	timeout time.Duration,
+) (machine.BreakReason, error) {
+	if b.jumped {
+		return b.Backend.RunAndCollectRootHashes(end, state, timeout)
+	}
+	if len(state.Hashes) != 0 || state.MCyclePhase != 0 || len(state.PartialBundle) != 0 {
+		return machine.Failed, errors.New("clock jump requires a fresh collection")
+	}
+	remote, err := emulator.ConnectServer(b.address, timeout)
+	if err != nil {
+		return machine.Failed, err
+	}
+	defer remote.Delete()
+	start, err := remote.ReadReg(emulator.REG_MCYCLE)
+	if err != nil {
+		return machine.Failed, err
+	}
+	if err := remote.WriteReg(emulator.REG_MCYCLE, start+finalBundleJumpCycles); err != nil {
+		return machine.Failed, err
+	}
+
+	// Reserve two slots for the last mixed bundle and the pure fixed-point
+	// bundle. The skipped entries only stand for the length of the prefix.
+	const entries = model.InputHashCollectionCapacity - 1
+	state.Hashes = make([]machine.Hash, entries, entries+2)
+	b.jumped = true
+	return machine.ReachedTargetMcycle, nil
+}
+
+// storeFinalBundleGuest saves a machine at an accepted manual yield. Its guest
+// loops forever if cycles is zero. Otherwise its last instruction at cycles
+// writes a halt or a manual yield word to HTIF tohost.
+func storeFinalBundleGuest(t *testing.T, cycles, tohost uint64) string {
+	t.Helper()
+	const ramStart = uint64(0x80000000)
+	const config = `{
+		"processor":{"registers":{"pc":2147483648}},
+		"ram":{"length":4096},
+		"cmio":{"rx_buffer":{},"tx_buffer":{}}
+	}`
+	local, err := emulator.CreateMachine(config, "", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, local.Destroy()); local.Delete() })
+
+	words := []uint32{0x0000006f} // jal zero,0
+	if cycles != 0 {
+		// Five instructions outside the loop, two per iteration, and
+		// one optional nop to select an odd or even stopping cycle.
+		odd := (cycles - 5) % 2
+		iterations := (cycles - 5 - odd) / 2
+		upper := uint32(((iterations + 0x800) >> 12) & 0xfffff)
+		lower := uint32(iterations & 0xfff)
+		words = []uint32{
+			0x400082b7,          // lui t0,0x40008: HTIF MMIO
+			0x0002b423,          // sd zero,8(t0): clear fromhost
+			upper<<12 | 0x3b7,   // lui t2,upper
+			lower<<20 | 0x38393, // addi t2,t2,lower
+		}
+		if odd != 0 {
+			words = append(words, 0x00000013) // nop
+		}
+		words = append(words,
+			0xfff38393, // addi t2,t2,-1
+			0xfe039ee3, // bne t2,zero,-4
+			0x0132b023, // sd x19,0(t0): write tohost
+			0x0000006f, // jal zero,0 (unreachable after the terminal write)
+		)
+	}
+	program := make([]byte, 4*len(words))
+	for i, word := range words {
+		binary.LittleEndian.PutUint32(program[4*i:], word)
+	}
+	require.NoError(t, local.WriteMemory(ramStart, program))
+	for _, reg := range []struct {
+		id    emulator.RegID
+		value uint64
+	}{
+		{emulator.REG_X19, tohost},
+		{emulator.REG_IFLAGS_Y, 1},
+		{emulator.REG_HTIF_TOHOST_DEV, emulator.HtifDeviceYield},
+		{emulator.REG_HTIF_TOHOST_CMD, uint64(emulator.YieldManual)},
+		{emulator.REG_HTIF_TOHOST_REASON, uint64(emulator.ManualYieldReasonAccepted)},
+		{emulator.REG_HTIF_TOHOST_DATA, machine.HashSize},
+	} {
+		require.NoError(t, local.WriteReg(reg.id, reg.value))
+	}
+	_, err = local.GetRootHash()
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "machine")
+	require.NoError(t, local.Store(path))
+	return path
+}
+
+// TestAdvanceNativeFinalBundleWithoutPadding checks that Advance uses the
+// real terminal root and rightmost opening when the last sampled bundle is
+// the last retained input entry. It jumps the mcycle counter after input
+// delivery, substitutes zero roots for the skipped entries, and executes the
+// last part with the real emulator. It does not execute the full 2^48-cycle
+// span, feed a native no-padding proof from the database to the validator, or
+// run a whole node on the no-padding path.
+func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
+	const (
+		firstRetainedMixedBundle = lastBundleSampleStep + 1
+		haltExitZero             = 1
+		unsupportedManualReason  = 3
+		manualYield              = emulator.HtifDeviceYield<<emulator.HtifDeviceShift |
+			uint64(emulator.YieldManual)<<emulator.HtifCommandShift
+		acceptedWord   = manualYield | uint64(emulator.ManualYieldReasonAccepted)<<emulator.HtifReasonShift | machine.HashSize
+		exceptionWord  = manualYield | uint64(emulator.ManualYieldReasonException)<<emulator.HtifReasonShift
+		unexpectedWord = manualYield | unsupportedManualReason<<emulator.HtifReasonShift
+	)
+	for _, test := range []struct {
+		name   string
+		cycles uint64
+		tohost uint64
+		flagsY uint64
+		status model.InputCompletionStatus
+	}{
+		// A loop reaches overflow with the accepted tohost word left by the
+		// predecessor. Input delivery cleared Y.
+		{"overflow at the final mcycle", 0, acceptedWord, 0, model.InputCompletionStatus_Overflow},
+		{"halt at first no-padding cycle", firstRetainedMixedBundle, haltExitZero, 0, model.InputCompletionStatus_MachineHalted},
+		{"exception at imcyclemax", finalBundleTailCycles - 1, exceptionWord, 1, model.InputCompletionStatus_Exception},
+		{"unexpected manual yield after retained samples", firstRetainedMixedBundle + 3*lastBundleSampleStep,
+			unexpectedWord, 1, model.InputCompletionStatus_UnexpectedYield},
+	} {
+		s.Run(test.name, func() {
+			_, _, instance := s.setupAdvance()
+			check := s.Require()
+			config := machine.DefaultConfig(storeFinalBundleGuest(s.T(), test.cycles, test.tohost))
+			config.BackendFactoryFn = func(address string, timeout time.Duration) (machine.Backend, string, uint32, error) {
+				backend, bound, pid, err := machine.NewLibCartesiBackend(address, timeout)
+				if err != nil {
+					return backend, bound, pid, err
+				}
+				return &finalBundleJumpBackend{Backend: backend, address: bound}, bound, pid, nil
+			}
+			rt, err := machine.Load(s.T().Context(), instance.logger, config)
+			check.NoError(err)
+			s.T().Cleanup(func() { check.NoError(rt.Close()) })
+			instance.runtime = rt
+			instance.application.ExecutionParameters = config.ExecutionParameters
+			before, err := rt.Hash(s.T().Context())
+			check.NoError(err)
+
+			input := instance.ProcessedInputs()
+			result, err := instance.Advance(s.T().Context(), []byte("input"), 2, input, true)
+			check.NoError(err)
+			check.Equal(test.status, result.Status)
+			const (
+				iflagsYOffset = 8
+				tohostOffset  = 16
+			)
+			check.Equal(test.flagsY, binary.LittleEndian.Uint64(result.IflagsYDataBlock[iflagsYOffset:]))
+			check.Equal(test.tohost, binary.LittleEndian.Uint64(result.HtifTohostDataBlock[tohostOffset:]))
+			check.NotEqual(common.Hash(before), result.MachineHash)
+			check.Zero(result.PaddingRepetitions)
+			check.Len(result.PeriodicStateHashes, int(model.InputHashCollectionCapacity))
+			check.NotNil(result.FinalBundleSiblingHashes)
+			last := common.Hash(result.PeriodicStateHashes[len(result.PeriodicStateHashes)-1])
+			check.Equal(last, model.FinalBundleRoot(result.MachineHash, *result.FinalBundleSiblingHashes))
+			check.Nil(instance.runtime)
+			check.Equal(input+1, instance.ProcessedInputs())
+		})
+	}
+}

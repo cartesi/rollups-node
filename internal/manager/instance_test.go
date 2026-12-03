@@ -5,6 +5,7 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -587,8 +588,6 @@ func (s *MachineInstanceSuite) TestAdvance() {
 		require := s.Require()
 		inner, fork, instance := s.setupAdvance()
 
-		fork.AdvanceRemainingReturn = machine.InputEntryCapacity
-
 		res, err := instance.Advance(context.Background(), []byte{}, 0, 5, true)
 		require.Nil(err)
 		require.NotNil(res)
@@ -1159,7 +1158,6 @@ func (s *MachineInstanceSuite) setupAdvance() (*MockRollupsMachine, *MockRollups
 	machineInst := &MachineInstanceImpl{
 		application:           app,
 		runtime:               inner,
-		advanceTimeout:        decisecond,
 		inspectTimeout:        centisecond,
 		maxConcurrentInspects: 3,
 		closeTimeout:          defaultCloseTimeout,
@@ -1218,7 +1216,6 @@ func (s *MachineInstanceSuite) setupInspect() (*MockRollupsMachine, *MockRollups
 	machineInst := &MachineInstanceImpl{
 		application:           app,
 		runtime:               inner,
-		advanceTimeout:        decisecond,
 		inspectTimeout:        centisecond,
 		maxConcurrentInspects: 3,
 		closeTimeout:          defaultCloseTimeout,
@@ -1265,7 +1262,6 @@ func (s *MachineInstanceSuite) setupStateProof() (*MockRollupsMachine, *MachineI
 	machineInst := &MachineInstanceImpl{
 		application:           app,
 		runtime:               inner,
-		advanceTimeout:        decisecond,
 		inspectTimeout:        centisecond,
 		maxConcurrentInspects: 3,
 		closeTimeout:          defaultCloseTimeout,
@@ -1345,23 +1341,24 @@ type MockRollupsMachine struct {
 	HashError  error
 	HashCalls  atomic.Int64
 
-	CompletionStatusReturn       machine.CompletionStatus
-	ExceptionDataReturn          []byte
-	ExceptionDataDeclaredLength  uint64
-	AdvanceOutputsReturn         []machine.Output
-	AdvanceReportsReturn         []machine.Report
-	AdvanceLeafsReturn           []machine.Hash
-	AdvanceRemainingReturn       uint64
-	AdvanceIgnoredYieldsReturn   []machine.IgnoredAutomaticYield
-	AdvanceTruncatedYieldsReturn machine.AutomaticYieldTruncation
-	AdvanceFinalStateEntryReturn *machine.Hash
-	StateProofReturn             *machine.StateProof
-	StateProofError              error
-	StateProofFunc               func(context.Context) (*machine.StateProof, error)
-	GetProofReturn               *machine.MemoryProof
-	GetProofError                error
-	AdvanceError                 error
-	LastAdvanceComputeHashes     bool
+	CompletionStatusReturn                machine.CompletionStatus
+	ExceptionDataReturn                   []byte
+	ExceptionDataDeclaredLength           uint64
+	AdvanceOutputsReturn                  []machine.Output
+	AdvanceReportsReturn                  []machine.Report
+	AdvanceLeafsReturn                    []machine.Hash
+	AdvanceFillsInputSpan                 bool
+	AdvanceIgnoredYieldsReturn            []machine.IgnoredAutomaticYield
+	AdvanceTruncatedYieldsReturn          machine.AutomaticYieldTruncation
+	AdvanceFinalStateEntryReturn          *machine.Hash
+	AdvanceFinalBundleSiblingHashesReturn json.RawMessage
+	StateProofReturn                      *machine.StateProof
+	StateProofError                       error
+	StateProofFunc                        func(context.Context) (*machine.StateProof, error)
+	GetProofReturn                        *machine.MemoryProof
+	GetProofError                         error
+	AdvanceError                          error
+	LastAdvanceComputeHashes              bool
 
 	InspectResponseReturn *machine.InspectResponse
 	InspectError          error
@@ -1404,7 +1401,11 @@ func (m *MockRollupsMachine) Advance(
 		return nil, m.AdvanceError
 	}
 	var finalEntry machine.Hash
+	var padding uint64
 	if computeHashes {
+		if !m.AdvanceFillsInputSpan {
+			padding = model.InputHashCollectionCapacity - uint64(len(m.AdvanceLeafsReturn))
+		}
 		switch {
 		case m.AdvanceFinalStateEntryReturn != nil:
 			finalEntry = *m.AdvanceFinalStateEntryReturn
@@ -1416,13 +1417,14 @@ func (m *MockRollupsMachine) Advance(
 	}
 	return &machine.AdvanceResponse{
 		FinalStateEntry:             finalEntry,
+		FinalBundleSiblingHashes:    m.AdvanceFinalBundleSiblingHashesReturn,
 		Status:                      m.CompletionStatusReturn,
 		ExceptionData:               m.ExceptionDataReturn,
 		ExceptionDataDeclaredLength: m.ExceptionDataDeclaredLength,
 		Outputs:                     m.AdvanceOutputsReturn,
 		Reports:                     m.AdvanceReportsReturn,
 		PeriodicStateHashes:         m.AdvanceLeafsReturn,
-		PaddingRepetitions:          m.AdvanceRemainingReturn,
+		PaddingRepetitions:          padding,
 		IgnoredAutomaticYields:      m.AdvanceIgnoredYieldsReturn,
 		TruncatedAutomaticYields:    m.AdvanceTruncatedYieldsReturn,
 	}, nil

@@ -292,6 +292,7 @@ type EpochRepository interface {
 
 type InputRepository interface {
 	GetInput(ctx context.Context, nameOrAddress string, inputIndex uint64) (*Input, error)
+	// GetLastInput includes the input's stored final bundle proof, when present.
 	GetLastInput(ctx context.Context, appAddress string, epochIndex uint64) (*Input, error)
 	GetLastProcessedInput(ctx context.Context, appAddress string) (*Input, error)
 	ListInputs(ctx context.Context, nameOrAddress string, f InputFilter, p Pagination, descending bool) ([]*Input, uint64, error)

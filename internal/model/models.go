@@ -433,11 +433,8 @@ func (e Consensus) DefaultSnapshotGapInputs() uint64 {
 	return 0
 }
 
-// PRT uses longer advance deadlines for the 2^18-mcycle sampling period.
-const (
-	PrtAdvanceIncDeadline = 60 * time.Second
-	PrtAdvanceMaxDeadline = 3600 * time.Second
-)
+// PRT allows more time per advance increment for the 2^18-mcycle sampling period.
+const PrtAdvanceIncDeadline = 60 * time.Second
 
 type ExecutionParameters struct {
 	ApplicationID         int64         `sql:"primary_key" json:"-"`
@@ -676,8 +673,8 @@ func (e *ExecutionParameters) Validate() error {
 		return fmt.Errorf("advance_inc_deadline must be between 0 and 24h")
 	}
 
-	if e.AdvanceMaxDeadline < 0 || e.AdvanceMaxDeadline > maxDuration {
-		return fmt.Errorf("advance_max_deadline must be between 0 and 24h")
+	if e.AdvanceMaxDeadline < 0 {
+		return errors.New("advance_max_deadline cannot be negative")
 	}
 
 	if e.InspectIncDeadline < 0 || e.InspectIncDeadline > maxDuration {
@@ -979,6 +976,8 @@ type Input struct {
 	SnapshotURI        *string               `json:"-"`
 	CreatedAt          time.Time             `json:"created_at"`
 	UpdatedAt          time.Time             `json:"updated_at"`
+	// FinalBundleSiblingHashes opens the last sampled bundle from MachineHash.
+	FinalBundleSiblingHashes *[Log2StateHashesPerEntry]common.Hash `json:"-"`
 }
 
 func (i *Input) MarshalJSON() ([]byte, error) {
@@ -1458,6 +1457,8 @@ type AdvanceResult struct {
 	// PaddingRepetitions counts final-state entries; see input_hash_collection.go.
 	PaddingRepetitions uint64
 	IsDaveConsensus    bool
+	// FinalBundleSiblingHashes opens the last sampled entry of an input with no padding.
+	FinalBundleSiblingHashes *[Log2StateHashesPerEntry]common.Hash
 }
 
 // ReplaySummary identifies the immutable completed-input prefix selected for

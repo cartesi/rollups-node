@@ -26,7 +26,9 @@ type HashCollectorState struct {
 	Log2BundleMCycleCount int32
 	Hashes                []Hash
 	PartialBundle         json.RawMessage
-	ConsoleIOError        string
+	// FinalBundleSiblingHashes belongs to the most recent response only.
+	FinalBundleSiblingHashes json.RawMessage
+	ConsoleIOError           string
 }
 
 // MemoryProof is the complete Merkle proof returned by the emulator for an

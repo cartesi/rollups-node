@@ -35,7 +35,7 @@ func TestBuildCommitmentMemoryIsBounded(t *testing.T) {
 			peak = max(peak, current.HeapAlloc-baseline.HeapAlloc)
 		}
 	}
-	commitment, proof, err := s.buildCommitment(t.Context(), app, epoch)
+	commitment, proof, err := s.buildCommitment(t.Context(), app, epoch, nil)
 	require.NoError(t, err)
 	require.NotNil(t, commitment)
 	require.True(t, proof.VerifyRoot(*commitment))
