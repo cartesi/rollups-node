@@ -237,7 +237,7 @@ func seedPRTCapacityApplications(
 	t.Helper()
 	factoryAddress := os.Getenv("CARTESI_CONTRACTS_DAVE_APP_FACTORY_ADDRESS")
 	if factoryAddress == "" {
-		factoryAddress = "0xf3E815d248480D47980aFA45508aF617Ffb2d5d6"
+		factoryAddress = anvilDaveAppFactoryFallback
 	}
 	factory, err := idaveappfactory.NewIDaveAppFactory(common.HexToAddress(factoryAddress), client)
 	require.NoError(t, err)
