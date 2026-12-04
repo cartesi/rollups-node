@@ -110,7 +110,7 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 		}
 		if err := s.snapshots.Release(ctx, app); err != nil {
 			if errors.Is(ctx.Err(), context.Canceled) {
-				return false, errors.Join(append(errs, ctx.Err())...)
+				return false, errors.Join(append(errs, ctx.Err(), err)...)
 			}
 			s.Logger.Error("Snapshot retention deferred", "application", app.Name,
 				"address", app.IApplicationAddress, "phase", "retention", "error", err)

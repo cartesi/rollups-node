@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 	"testing/synctest"
@@ -17,10 +18,11 @@ import (
 
 func (s *AdvancerSuite) TestRetentionCancellationLogging() {
 	const (
-		shutdown = "shutdown"
-		deadline = "deadline"
+		shutdown       = "shutdown"
+		deadline       = "deadline"
+		failedShutdown = "retention failure during shutdown"
 	)
-	for _, name := range []string{shutdown, deadline, "retention failure"} {
+	for _, name := range []string{shutdown, failedShutdown, deadline, "retention failure"} {
 		s.Run(name, func() {
 			env := s.setupOneApp()
 			synctest.Test(s.T(), func(t *testing.T) {
@@ -34,12 +36,16 @@ func (s *AdvancerSuite) TestRetentionCancellationLogging() {
 
 				var logs bytes.Buffer
 				env.service.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+				retireErr := errors.New("retire snapshot: I/O error")
 				writer := enableSnapshotTest(env, 1)
 				writer.release = func(int64) error {
 					switch name {
 					case shutdown:
 						cancel()
-						return errors.New("verify replacement: context canceled")
+						return fmt.Errorf("verify replacement: %w", context.Canceled)
+					case failedShutdown:
+						cancel()
+						return errors.Join(context.Canceled, retireErr)
 					case deadline:
 						<-ctx.Done()
 						return ctx.Err()
@@ -52,6 +58,9 @@ func (s *AdvancerSuite) TestRetentionCancellationLogging() {
 				if name == shutdown {
 					require.NotContains(t, logs.String(), "level=ERROR")
 					require.NoError(t, err, "shutdown must also be quiet at the service tick")
+				} else if name == failedShutdown {
+					require.ErrorIs(t, err, context.Canceled)
+					require.ErrorIs(t, err, retireErr)
 				} else {
 					require.Contains(t, logs.String(), "level=ERROR msg=\"Snapshot retention deferred\"")
 				}
