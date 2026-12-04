@@ -101,7 +101,7 @@ func registerSnapshot(ctx context.Context, tx pgx.Tx, appID int64, position uint
 }
 
 func (r *PostgresRepository) WithSnapshotReferences(
-	ctx context.Context, appID int64, reconcile func(map[uint64]string) error,
+	ctx context.Context, appID int64, reconcile func(context.Context, map[uint64]string) error,
 ) (err error) {
 	defer classifySnapshotLock(&err)
 	ctx, cancel := beginDatabaseOperation(ctx)
@@ -137,7 +137,7 @@ func (r *PostgresRepository) WithSnapshotReferences(
 	if err != nil {
 		return err
 	}
-	if err := reconcile(references); err != nil {
+	if err := reconcile(ctx, references); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

@@ -60,7 +60,7 @@ type SnapshotReader interface {
 type SnapshotRepository interface {
 	SnapshotReader
 	SnapshotCadence(ctx context.Context, appID int64, epochIndex uint64) (SnapshotCadence, error)
-	WithSnapshotReferences(ctx context.Context, appID int64, reconcile func(map[uint64]string) error) error
+	WithSnapshotReferences(ctx context.Context, appID int64, reconcile func(context.Context, map[uint64]string) error) error
 	SnapshotReleaseReference(ctx context.Context, appID int64) (*SnapshotReference, error)
 	ReleaseSnapshots(ctx context.Context, appID int64, reference SnapshotReference) ([]SnapshotBoundary, error)
 }

@@ -60,9 +60,9 @@ func (w *Writer) Prepare(ctx context.Context, app *model.Application) error {
 	}
 	defer area.Close()
 	var trash []string
-	err = w.repository.WithSnapshotReferences(ctx, app.ID, func(references map[uint64]string) error {
+	err = w.repository.WithSnapshotReferences(ctx, app.ID, func(ctx context.Context, references map[uint64]string) error {
 		var reconcileErr error
-		trash, reconcileErr = area.Reconcile(references, func(name string) {
+		trash, reconcileErr = area.Reconcile(ctx, references, func(name string) {
 			w.logger.Warn("Ignoring unexpected snapshot entry", "application", app.Name, "entry", name)
 		})
 		return reconcileErr

@@ -271,8 +271,14 @@ func (a *Area) Publish(
 // Reconcile sets aside files that do not have a durable registry reference.
 // The caller holds the application lock through this operation. The returned
 // private names can be removed after it releases the lock.
-func (a *Area) Reconcile(references map[uint64]string, reportUnknown func(string)) ([]string, error) {
+func (a *Area) Reconcile(ctx context.Context, references map[uint64]string, reportUnknown func(string)) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	for position, uri := range references {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if position == 0 || uri != a.URI(position) {
 			return nil, fmt.Errorf("snapshot catalog has an unexpected URI %q for position %d", uri, position)
 		}
@@ -287,6 +293,9 @@ func (a *Area) Reconcile(references map[uint64]string, reportUnknown func(string
 	}
 	var trash []string
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return trash, err
+		}
 		name := entry.Name()
 		if !entry.IsDir() {
 			reportUnknown(name)
@@ -310,6 +319,9 @@ func (a *Area) Reconcile(references map[uint64]string, reportUnknown func(string
 			return trash, err
 		}
 		trash = append(trash, dest)
+	}
+	if err := ctx.Err(); err != nil {
+		return trash, err
 	}
 	if len(trash) != 0 {
 		// A previous rename may have succeeded before its directory sync failed.

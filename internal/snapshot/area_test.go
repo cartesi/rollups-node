@@ -61,7 +61,7 @@ func TestReconcilePreservesReferencesAndUnknownEntries(t *testing.T) {
 	}
 
 	var ignored []string
-	trash, err := a.Reconcile(map[uint64]string{4: a.URI(4)}, func(name string) {
+	trash, err := a.Reconcile(t.Context(), map[uint64]string{4: a.URI(4)}, func(name string) {
 		ignored = append(ignored, name)
 	})
 	require.NoError(t, err)
@@ -118,4 +118,23 @@ func TestPublicationVerificationReturnsShutdownCancellation(t *testing.T) {
 			require.Empty(t, uri)
 		})
 	}
+}
+
+func TestReconcileStopsBetweenEntriesOnCancellation(t *testing.T) {
+	a, err := OpenArea(t.TempDir(), testDatabaseID, &model.Application{ID: 7}, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, a.Close()) })
+	for _, name := range []string{"unknown-a", "unknown-b"} {
+		require.NoError(t, a.root.Mkdir(name, 0o750))
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var visited []string
+	_, err = a.Reconcile(ctx, nil, func(name string) {
+		visited = append(visited, name)
+		cancel()
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Len(t, visited, 1)
 }

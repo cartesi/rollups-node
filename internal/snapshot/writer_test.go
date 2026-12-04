@@ -41,13 +41,13 @@ func (*retentionCatalog) SnapshotCadence(context.Context, int64, uint64) (reposi
 	return repository.SnapshotCadence{}, errors.New("unexpected cadence query")
 }
 
-func (c *retentionCatalog) WithSnapshotReferences(_ context.Context, _ int64, reconcile func(map[uint64]string) error) error {
+func (c *retentionCatalog) WithSnapshotReferences(ctx context.Context, _ int64, reconcile func(context.Context, map[uint64]string) error) error {
 	c.prepares++
 	references := make(map[uint64]string, len(c.references))
 	for position, ref := range c.references {
 		references[position] = ref.URI
 	}
-	return reconcile(references)
+	return reconcile(ctx, references)
 }
 
 func (c *retentionCatalog) SnapshotReleaseReference(context.Context, int64) (*repository.SnapshotReference, error) {

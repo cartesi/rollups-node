@@ -94,7 +94,7 @@ func TestSnapshotSweepReadsAfterInflightCommit(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		done <- repo.WithSnapshotReferences(ctx, app.ID, func(references map[uint64]string) error {
+		done <- repo.WithSnapshotReferences(ctx, app.ID, func(ctx context.Context, references map[uint64]string) error {
 			if references[1] != uri {
 				return fmt.Errorf("in-flight snapshot reference was absent after acquiring the lock")
 			}
@@ -136,7 +136,7 @@ func TestSnapshotSweepDefersWhenAnApplicationLockCannotBeAcquired(t *testing.T) 
 	require.NoError(t, writer.QueryRow(ctx, `SELECT id FROM application WHERE id = $1 FOR NO KEY UPDATE`, app.ID).Scan(&locked))
 
 	reconciled := false
-	err = repo.WithSnapshotReferences(ctx, app.ID, func(map[uint64]string) error {
+	err = repo.WithSnapshotReferences(ctx, app.ID, func(context.Context, map[uint64]string) error {
 		reconciled = true
 		return nil
 	})
