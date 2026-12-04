@@ -751,7 +751,7 @@ INTEGRATION_SHARD_prt-collection := ^TestPrtChildCollection(RestartsFromStoredTr
 INTEGRATION_SHARD_prt-collection-faults := ^TestPrtChildCollection(WithholdsOnlyTreeMovesOnMismatch|RetriesUnreproducibleFinalState)$$
 INTEGRATION_SHARD_prt-collection-cleanup := ^TestPrtChildCollectionSweepsTerminalEpoch$$
 INTEGRATION_SHARD_replay     := ^Test(Foreclose|ForecloseReplay|DivergentClaim|IndependentClaimWatch|IndependentClaimObserverCorrectClaims|MachineToolReplayRejectedInput)$$
-INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotCadence|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit|PrtJoinsRootAfterFailedClear|PrtLongInputWindowWarning)$$
+INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotCadence|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit|PrtJoinsRootAfterFailedClear|PrtLongInputWindowWarning|PrtDefenseAfterConsensusAddressMismatch)$$
 INTEGRATION_SHARD_withdrawal := ^Test(WithdrawalLifecycle|RefundLifecycle|AccountsDriveStartIndex_MemoryRanges_ReturnsStartIndex)$$
 INTEGRATION_SHARD_awskms     := ^TestLocalStackAWSIntegration$$
 
