@@ -362,7 +362,7 @@ final-bundle-test: ## Run the full-scale final bundle proof test on an isolated 
 # Runs the full release-table dense child replay test (~80 min on arm64) on an
 # isolated PostgreSQL and Anvil without raising the 55-minute global shard limit.
 # Run explicitly against a prepared database/devnet (make start && eval $$(make env),
-# or isolated endpoints).
+# or isolated endpoints with CARTESI_TEST_NODE_BASE_PORT).
 prt-store-active-test: build cartesi-rollups-machine-tool ## Run the release-table dense child replay test (NODE_TOPOLOGY=standalone|multiprocess)
 	@test -n "$$CARTESI_DATABASE_CONNECTION" || \
 		(echo 'Set CARTESI_DATABASE_CONNECTION and CARTESI_BLOCKCHAIN_HTTP_ENDPOINT to an isolated test database and devnet.' >&2; exit 1)
@@ -850,11 +850,13 @@ $(foreach s,$(SHARD),$(if $(filter $(s),$(INTEGRATION_MANUAL_SHARDS)),$(error sh
 $(foreach s,$(SHARD),$(if $(filter $(s),$(INTEGRATION_SHARDS) $(INTEGRATION_FINALIZED_PROFILES)),,$(error unknown shard '$(s)'. Known shards: $(INTEGRATION_SHARDS) $(INTEGRATION_FINALIZED_PROFILES))))
 endif
 
-# PARALLEL is compose-only: the host node binds fixed ports. Fail at parse time,
-# before the (slow) build prerequisites of integration-test-local.
+# PARALLEL is compose-only: the cells of integration-test-local share the
+# database and the devnet of `make start`. Another host run at the same time
+# needs its own database, devnet and CARTESI_TEST_NODE_BASE_PORT. Fail at parse
+# time, before the (slow) build prerequisites of integration-test-local.
 ifneq ($(filter integration-test-local,$(MAKECMDGOALS)),)
 ifeq ($(PARALLEL),true)
-$(error PARALLEL is not supported for integration-test-local (the host node binds fixed ports 10000/10011/10012). Use 'integration-test-with-compose PARALLEL=true')
+$(error PARALLEL is not supported for integration-test-local (its cells share the database and the devnet of 'make start'). Use 'integration-test-with-compose PARALLEL=true')
 endif
 endif
 
@@ -947,7 +949,7 @@ _local-topology-%:
 			export LOCALSTACK_KMS_REQUIRED=true; \
 		fi; \
 		cartesi-rollups-cli db init; \
-		test_ports="10000 10001 10002 10003 10004 10005 10006 10011 10012"; \
+		test_ports="$$(go run ./test/tooling/nodeports/listports)" || exit 1; \
 		busy_pids="$$(for p in $$test_ports; do lsof -tiTCP:$$p -sTCP:LISTEN 2>/dev/null || true; done | sort -u | tr '\n' ' ')"; \
 		if [ -n "$$busy_pids" ]; then \
 			if [ "$(CLEAN_STALE_LOCAL_NODE)" = "true" ]; then \

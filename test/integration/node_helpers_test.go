@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cartesi/rollups-node/test/tooling/nodeports"
 )
 
 const nodeBinary = "cartesi-rollups-node"
@@ -106,9 +108,10 @@ func startSharedNodeWithEnv(t testing.TB, extraEnv ...string) {
 	sharedNode = h
 }
 
-// nodeTelemetryAddress also lets an isolated test run use another telemetry port.
+// nodeTelemetryAddress follows the base port of the test node. An explicit
+// CARTESI_NODE_TELEMETRY_ADDRESS keeps its meaning.
 func nodeTelemetryAddress() string {
-	address := envOrDefault("CARTESI_NODE_TELEMETRY_ADDRESS", ":10000")
+	address := envOrDefault("CARTESI_NODE_TELEMETRY_ADDRESS", nodeListenAddress(nodeports.NodeTelemetry))
 	if strings.HasPrefix(address, ":") {
 		return "localhost" + address
 	}
@@ -170,7 +173,7 @@ func startNodeWithLog(logPath string, extraEnv ...string) (*nodeProcess, error) 
 		"CARTESI_CLAIMER_POLLING_INTERVAL=1",
 		"CARTESI_PRT_POLLING_INTERVAL=1",
 	)
-	cmd.Env = append(append(cmd.Env, developmentDeliveryEnv()...), extraEnv...)
+	cmd.Env = append(append(append(cmd.Env, standaloneNodeListenEnv()...), developmentDeliveryEnv()...), extraEnv...)
 
 	proc, err := startNodeSubprocess(nodeBinary, cmd)
 	if err != nil {

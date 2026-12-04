@@ -96,7 +96,7 @@ func (s *MultiAppSuite) TestMultiAppIsolation() {
 
 	client := newIntegrationEthClient(s.ctx, s.T())
 	defer client.Close()
-	rpc := jsonrpcclient.NewClient(envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"))
+	rpc := jsonrpcclient.NewClient(jsonrpcAPIURL())
 	for _, app := range []struct{ name, address string }{
 		{s.app1Name, s.app1Addr},
 		{s.app2Name, s.app2Addr},
