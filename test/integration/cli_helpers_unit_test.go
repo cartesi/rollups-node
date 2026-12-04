@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cartesi/rollups-node/pkg/ethutil"
+	"github.com/cartesi/rollups-node/test/tooling/nodeports"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 )
@@ -70,6 +71,20 @@ exit 1`)
 				require.Equal(t, before, os.Environ(), "CLI execution must not change the node environment")
 			})
 		}
+	})
+
+	t.Run("node API URLs", func(t *testing.T) {
+		installTestCLI(t, `printf '%s\n' "$CARTESI_JSONRPC_API_URL" "$CARTESI_INSPECT_URL"`)
+		t.Setenv("CARTESI_JSONRPC_API_URL", "")
+		t.Setenv("CARTESI_INSPECT_URL", "")
+		t.Setenv(nodeports.BaseEnv, "20000")
+		out, err := runCLI(t.Context(), "read", "epochs", "app")
+		require.NoError(t, err)
+		require.Equal(t, "http://localhost:20011/rpc\nhttp://localhost:20012\n", out, "the CLI reaches the node of this run")
+		t.Setenv("CARTESI_JSONRPC_API_URL", "http://127.0.0.1:19011/rpc")
+		out, err = runCLI(t.Context(), "read", "epochs", "app")
+		require.NoError(t, err)
+		require.Equal(t, "http://127.0.0.1:19011/rpc\nhttp://localhost:20012\n", out, "an explicit URL keeps its meaning")
 	})
 
 	t.Run("delivery profile", func(t *testing.T) {
