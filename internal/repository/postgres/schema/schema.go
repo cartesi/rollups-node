@@ -21,7 +21,10 @@ import (
 //go:embed migrations/*
 var content embed.FS
 
-const ExpectedVersion uint = 1
+const (
+	initialVersion  uint = 2
+	ExpectedVersion      = initialVersion
+)
 
 type Schema struct {
 	migrate *migrate.Migrate
@@ -85,6 +88,14 @@ func (s *Schema) Version() (uint, bool, error) {
 }
 
 func (s *Schema) Upgrade() error {
+	version, _, err := s.Version()
+	if err != nil && !errors.Is(err, ErrNoValidDatabaseSchema) {
+		return err
+	}
+	if err == nil && version < initialVersion {
+		return fmt.Errorf("initialize a fresh database and re-ingest the chain: %w",
+			&VersionMismatchError{Expected: ExpectedVersion, Actual: version})
+	}
 	if err := s.migrate.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		return err
 	}

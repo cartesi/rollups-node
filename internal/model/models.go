@@ -944,7 +944,7 @@ var EpochStatusAllValues = []EpochStatus{
 // NonTerminalEpochStatuses returns the states that still require epoch or claim
 // work. Each caller owns the returned slice.
 // Keep this set equal to the epoch_unreconciled_idx predicate in the initial
-// PostgreSQL migration (000001_create_initial_schema.up.sql).
+// PostgreSQL migration (000002_create_initial_schema.up.sql).
 func NonTerminalEpochStatuses() []EpochStatus {
 	return []EpochStatus{
 		EpochStatus_Open,
