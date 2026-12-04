@@ -303,11 +303,7 @@ func TestIORScanFailureStillProjectsPointEvidence(t *testing.T) {
 				result := runIORScan(t.Context(), s, phase, app, epoch, chain.head)
 				require.ErrorIs(t, result.err, scanErr)
 				require.Equal(t, 1, result.progress)
-				wantOrder := []string{iorPointRead, stream}
-				if phase == claimStagePage {
-					wantOrder = []string{iorPointRead, iorAcceptedStream, stream}
-				}
-				require.Equal(t, wantOrder, chain.order)
+				require.Equal(t, []string{iorPointRead, stream}, chain.order)
 				require.Len(t, claimerIORRecords(t, logs, condition), 1)
 				require.Empty(t, s.iorScans)
 				require.Equal(t, model.ApplicationStatus_OK, app.Status)
@@ -690,8 +686,8 @@ func TestIORSubmittedProvisionalAuditReplaysAndFindsEarlierLocalVote(t *testing.
 				require.NoError(t, runIORScan(t.Context(), s, claimStagePage, app, epoch, chain.head).err)
 				initial := append([]iorScanWindow(nil), chain.windows...)
 				require.Equal(t, []iorScanWindow{
-					{iorAcceptedStream, epoch.LastBlock + 1, chain.head},
 					{iorStagedStream, epoch.LastBlock + 1, chain.head},
+					{iorAcceptedStream, epoch.LastBlock + 1, chain.head},
 					{iorSubmittedStream, epoch.LastBlock + 1, chain.head},
 				}, initial)
 				require.NoError(t, runIORScan(t.Context(), s, claimStagePage, app, epoch, chain.head).err)
@@ -951,4 +947,57 @@ func TestIORDivergentAcceptanceUsesIndependentScanEvidence(t *testing.T) {
 			repo.AssertExpectations(t)
 		})
 	}
+}
+
+func TestIORSubmittedAcceptanceRequiresProvisionalAgreement(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       uint8
+		referenceErr error
+		wantErr      error
+	}{
+		{"point still staged", claimStatusStaged, nil, txsender.ErrInconclusive},
+		{"point orphaned", claimStatusAccepted, txsender.ErrNonCanonical, txsender.ErrNonCanonical},
+		{"point confirmed", claimStatusAccepted, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, repo, chain, app, epoch, _ := newIORScanFixture(t, claimStagePage)
+			s.defaultBlock = model.DefaultBlock_Latest
+			chain.pointStatus = tc.status
+			chain.referenceError = func(txsender.BlockRef) error { return tc.referenceErr }
+			event := makeAcceptedEvent(app, epoch)
+			event.Raw.BlockNumber = chain.head
+			chain.accepted = event
+
+			if tc.wantErr == nil {
+				repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, epoch.Index, &event.Raw.TxHash).
+					Return(nil).Once()
+			}
+			result := runIORScan(t.Context(), s, claimStagePage, app, epoch, chain.head)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, result.err, tc.wantErr)
+				require.Zero(t, result.progress)
+				require.Empty(t, repo.Calls)
+				return
+			}
+			require.NoError(t, result.err)
+			require.Equal(t, 1, result.progress)
+			repo.AssertExpectations(t)
+		})
+	}
+}
+
+func TestIORSubmittedCatchupPersistsStageBeforeAcceptance(t *testing.T) {
+	s, repo, chain, app, epoch, _ := newIORScanFixture(t, claimStagePage)
+	chain.staged = makeStagedEvent(app, epoch)
+	chain.staged.Raw.BlockNumber = iorScanTestStage
+	chain.accepted = makeAcceptedEvent(app, epoch)
+	chain.accepted.Raw.BlockNumber = chain.head
+	chain.pointStatus = claimStatusAccepted
+
+	repo.On("UpdateEpochToStaged", mock.Anything, app.ID, epoch.Index, iorScanTestStage).Return(nil).Once()
+	result := runIORScan(t.Context(), s, claimStagePage, app, epoch, chain.head)
+	require.NoError(t, result.err)
+	require.Equal(t, 1, result.progress)
+	repo.AssertExpectations(t)
 }

@@ -9,6 +9,7 @@ import (
 	"math/big"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/iconsensus"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -259,6 +260,18 @@ func (s *Service) reconcileUnstagedClaimAcceptance(
 	if !matches {
 		s.reportCoveredIOR(app, currEpoch, accepted, defaultBlockNumber.Uint64())
 		return claimDropped(s.markAcceptedDivergence(ctx, app, currEpoch, accepted, "reconcileUnstagedClaimAcceptance")), true
+	}
+	if work.ior != nil && s.defaultBlock.Provisional() {
+		if work.ior.readErr != nil {
+			return claimRetryLater(work.ior.readErr), true
+		}
+		claim := work.ior.claim
+		if claim.Status != claimStatusAccepted || claim.StagedOutputsMerkleRoot != accepted.OutputsMerkleRoot {
+			return claimRetryLater(txsender.ErrInconclusive), true
+		}
+		if err := s.validateIORPointReference(ctx, work); err != nil {
+			return claimRetryLater(err), true
+		}
 	}
 	acceptedTxHash := accepted.Raw.TxHash
 	if err := s.repository.UpdateEpochWithAcceptedClaim(

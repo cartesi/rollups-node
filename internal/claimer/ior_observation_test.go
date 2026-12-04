@@ -60,9 +60,6 @@ func TestIORSubmittedClaimObservationReportsVerifiedStage(t *testing.T) {
 					Return(makeClaimStatus(claimStatusUnstaged, epoch, 0), nil).Once()
 				ref := txsender.BlockRef{Number: claimerIORObservedBlock, Hash: deliveryHeader(claimerIORObservedBlock).Hash()}
 				chain.On("claimReference", mock.Anything, claimerIORObservedBlock).Return(ref, nil).Once()
-				var absent *iconsensus.IConsensusClaimAccepted
-				chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, epoch, epoch.LastBlock+1, claimerIORObservedBlock).
-					Return(&iconsensus.IConsensus{}, absent, absent, nil).Once()
 			}
 			event := makeStagedEvent(app, epoch)
 			chain.On("getConsensusAddress", mock.Anything, app, mock.Anything).Return(app.IConsensusAddress, nil).Once()
