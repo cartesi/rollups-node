@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"time"
 
@@ -95,6 +96,13 @@ func (w *Writer) Publish(
 		return "", fmt.Errorf("snapshot area for %s needs reconciliation before publication", app.Name)
 	}
 	area, err := w.openArea(ctx, app, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		w.Invalidate(app.ID)
+		if err := w.Prepare(ctx, app); err != nil {
+			return "", err
+		}
+		area, err = w.openArea(ctx, app, false)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -111,6 +119,9 @@ func (w *Writer) Publish(
 
 func (w *Writer) Verify(ctx context.Context, app *model.Application, reference repository.SnapshotReference) error {
 	area, err := w.openArea(ctx, app, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %w", ErrMissingDirectory, err)
+	}
 	if err != nil {
 		return err
 	}

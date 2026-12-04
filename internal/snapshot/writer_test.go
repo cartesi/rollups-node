@@ -71,6 +71,34 @@ func (c *retentionCatalog) ReleaseSnapshots(
 	return released, c.releaseErr
 }
 
+func TestWriterRepublishesAfterApplicationAreaDisappears(t *testing.T) {
+	ctx := t.Context()
+	directory := t.TempDir()
+	app := &model.Application{ID: 1, ExecutionParameters: machine.DefaultConfig("").ExecutionParameters}
+	source := yieldingSnapshotMachine(t)
+	root, err := source.GetRootHash()
+	require.NoError(t, err)
+	catalog := &retentionCatalog{catalogStub: catalogStub{references: make(map[uint64]repository.SnapshotReference)}}
+	writer := NewWriter(catalog, directory, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, writer.Prepare(ctx, app))
+	store := func(_ context.Context, path string) error { return source.Store(path) }
+	uri, err := writer.Publish(ctx, app, 1, root, store)
+	require.NoError(t, err)
+	ref := repository.SnapshotReference{
+		SnapshotBoundary: repository.SnapshotBoundary{Position: 1, URI: uri},
+		MachineHash:      root,
+	}
+	catalog.references[1] = ref
+	require.NoError(t, os.RemoveAll(filepath.Dir(filepath.Join(directory, uri))))
+	require.ErrorIs(t, writer.Verify(ctx, app, ref), ErrMissingDirectory)
+
+	republished, err := writer.Publish(ctx, app, 1, root, store)
+	require.NoError(t, err)
+	require.Equal(t, uri, republished)
+	require.Equal(t, 2, catalog.prepares)
+	require.NoError(t, writer.Verify(ctx, app, ref))
+}
+
 func TestSnapshotVolumeRejectsOverlappingWriters(t *testing.T) {
 	directory := t.TempDir()
 	lock, err := LockWriter(directory)
