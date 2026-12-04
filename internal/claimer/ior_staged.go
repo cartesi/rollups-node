@@ -66,7 +66,7 @@ func (s *Service) fallbackStagedIORObservation(
 			result.err = errors.Join(observationErr, result.err)
 			return result
 		}
-		s.reportStoredStageIOR(work, block.Uint64())
+		s.reportStoredStageIOR(ctx, work, block.Uint64())
 	}
 	return claimDropped(observationErr)
 }

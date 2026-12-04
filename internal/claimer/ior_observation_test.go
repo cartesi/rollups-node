@@ -468,3 +468,29 @@ func TestIORProvisionalUnstagedReadSuppressesStoredStageReminder(t *testing.T) {
 		}
 	}
 }
+
+func TestIORProvisionalRestageReminderUsesCanonicalClock(t *testing.T) {
+	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
+		t.Run(string(consensus), func(t *testing.T) {
+			s, repo, chain, app, epoch, logs := newIORScanFixture(t, claimAcceptPage)
+			s.defaultBlock, s.submissionEnabled = model.DefaultBlock_Latest, false
+			app.ConsensusType, app.ClaimStagingPeriod = consensus, 30
+			chain.pointBlock = iorScanTestStage + 5
+
+			chain.referenceError = func(txsender.BlockRef) error { return txsender.ErrNonCanonical }
+			result := runIORScan(t.Context(), s, claimAcceptPage, app, epoch, chain.head)
+			require.NoError(t, result.err)
+			require.Empty(t, claimerIORRecords(t, logs, claimerIORStage))
+
+			chain.referenceError = nil
+			result = runIORScan(t.Context(), s, claimAcceptPage, app, epoch, chain.head)
+			require.NoError(t, result.err)
+			records := claimerIORRecords(t, logs, claimerIORStage)
+			require.Len(t, records, 1)
+			require.Equal(t, float64(chain.pointBlock), records[0]["staged_at_block"])
+			require.Equal(t, "115", records[0]["acceptance_from_contract_block"])
+			require.Equal(t, "claim_status", records[0]["observation_source"])
+			require.Empty(t, repo.Calls)
+		})
+	}
+}

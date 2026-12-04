@@ -212,7 +212,7 @@ func (s *Service) stagedClaimReadyForAccept(
 	if err := requireObservedStaging(currEpoch, currentBlock); err != nil {
 		return currentBlock, claimRetryLater(err), true
 	}
-	s.reportStoredStageIOR(work, currentBlock)
+	s.reportStoredStageIOR(ctx, work, currentBlock)
 	if app.ForecloseBlock != 0 {
 		return currentBlock, claimNoProgress(), false
 	}

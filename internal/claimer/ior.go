@@ -4,6 +4,7 @@
 package claimer
 
 import (
+	"context"
 	"math/big"
 	"time"
 
@@ -52,14 +53,31 @@ func (s *Service) reportStagedIOR(
 	s.iorStages[key] = iorStageNotice{block: stagedAt, reportedAt: time.Now()}
 }
 
-func (s *Service) reportStoredStageIOR(work claimWork, observedBlock uint64) {
+func (s *Service) reportStoredStageIOR(ctx context.Context, work claimWork, observedBlock uint64) {
 	if work.epoch.StagedAtBlock == nil {
 		return
 	}
-	if s.defaultBlock.Provisional() && work.ior != nil && work.ior.readErr == nil && work.ior.claim.Status == claimStatusUnstaged {
+	if !s.defaultBlock.Provisional() {
+		s.reportStagedIOR(work.app, work.epoch, *work.epoch.StagedAtBlock, "stored", observedBlock)
 		return
 	}
-	s.reportStagedIOR(work.app, work.epoch, *work.epoch.StagedAtBlock, "stored", observedBlock)
+
+	// A retained stage may have been orphaned. Confirm the live clock before
+	// advertising a guardian deadline, including while running as a reader.
+	if work.ior == nil || work.ior.readErr != nil {
+		return
+	}
+	claim := work.ior.claim
+	if claim.Status != claimStatusStaged || work.epoch.TxBufferDataBlock == nil ||
+		claim.StagedOutputsMerkleRoot != *work.epoch.TxBufferDataBlock ||
+		claim.StagingBlockNumber == nil || !claim.StagingBlockNumber.IsUint64() {
+		return
+	}
+	stagedAt := claim.StagingBlockNumber.Uint64()
+	if stagedAt > observedBlock || s.validateIORPointReference(ctx, work) != nil {
+		return
+	}
+	s.reportStagedIOR(work.app, work.epoch, stagedAt, "claim_status", observedBlock)
 }
 
 func (s *Service) reportAcceptedIOR(
