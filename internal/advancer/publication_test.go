@@ -68,6 +68,7 @@ func (s *AdvancerSuite) TestApplicationChangeEndsStalePassWithoutError() {
 	for _, test := range []struct {
 		name       string
 		publishErr error
+		cadenceErr error
 		storeErr   error
 		inputOwner int64 // another application registered at the address
 		level      slog.Level
@@ -83,6 +84,8 @@ func (s *AdvancerSuite) TestApplicationChangeEndsStalePassWithoutError() {
 		{name: "removed before the advance result", storeErr: fmt.Errorf("%w: application 1", repository.ErrApplicationRemoved),
 			level: slog.LevelInfo, advances: 1,
 			message: "Application was removed before its advance result was stored; discarding the result and closing the machine"},
+		{name: "removed after inputs were read", cadenceErr: repository.ErrApplicationRemoved, level: slog.LevelInfo,
+			message: "Application was removed before its snapshot cadence was read; ending its pass"},
 		{name: "removed and replaced at its address before the inputs were read", inputOwner: 99, level: slog.LevelInfo,
 			message: "Application was removed before its inputs were read; ending its pass"},
 	} {
@@ -111,13 +114,14 @@ func (s *AdvancerSuite) TestApplicationChangeEndsStalePassWithoutError() {
 				},
 				sibling.Application.IApplicationAddress: {newInput(sibling.Application.ID, 0, 0, marshal(randomAdvanceResult(0)))},
 			}
+			env.repo.SnapshotCadenceErrors = map[int64]error{app.ID: test.cadenceErr}
 			if test.inputOwner != 0 {
 				for _, input := range env.repo.GetInputsReturn[app.IApplicationAddress] {
 					input.EpochApplicationID = test.inputOwner
 				}
 				// The removed application has no cadence row, so the guard
 				// must come before the cadence read.
-				env.repo.SnapshotCadenceErrors = map[int64]error{app.ID: errors.New("no cadence row")}
+				env.repo.SnapshotCadenceErrors[app.ID] = errors.New("no cadence row")
 			}
 			env.repo.UpdateEpochsError = test.publishErr
 			env.repo.StoreAdvanceRefusals = map[int64]error{app.ID: test.storeErr}

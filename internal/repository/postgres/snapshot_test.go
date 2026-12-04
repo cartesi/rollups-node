@@ -15,6 +15,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSnapshotCadenceDistinguishesRemovedApplicationFromMissingEpoch(t *testing.T) {
+	repo := newEpochPublicationRepository(t)
+	ctx := t.Context()
+	app := repotest.NewApplicationBuilder().WithEnabled(false).Create(ctx, t, repo)
+
+	_, err := repo.SnapshotCadence(ctx, app.ID, 99)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, repository.ErrApplicationRemoved)
+
+	require.NoError(t, repo.DeleteApplication(ctx, app.ID))
+	_, err = repo.SnapshotCadence(ctx, app.ID, 99)
+	require.ErrorIs(t, err, repository.ErrApplicationRemoved)
+}
+
 func TestSnapshotCatalogSelectsRejectedBoundaryAndFreezesCadence(t *testing.T) {
 	repo := newEpochPublicationRepository(t)
 	ctx := t.Context()

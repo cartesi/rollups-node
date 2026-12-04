@@ -24,7 +24,7 @@ var (
 	ErrNoInputs = errors.New("no inputs")
 )
 
-// endedPass wraps a refused write after which the Advancer ends the pass of
+// endedPass wraps a stale application operation after which the Advancer ends the pass of
 // one application without an error. Another writer changed or removed the
 // application after the pass read it, and that writer reports the change. The
 // next pass reads the applications and their epochs again. finalizeEpoch and
@@ -325,6 +325,11 @@ func (s *Service) processInputs(
 	}
 
 	cadence, err := s.repository.SnapshotCadence(ctx, app.ID, inputs[0].EpochIndex)
+	if errors.Is(err, repository.ErrApplicationRemoved) {
+		s.Logger.Info("Application was removed before its snapshot cadence was read; ending its pass",
+			"application", app.Name, "address", app.IApplicationAddress)
+		return 0, false, endedPass{err}
+	}
 	if err != nil {
 		return 0, false, fmt.Errorf("read epoch snapshot cadence: %w", err)
 	}

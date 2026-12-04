@@ -60,6 +60,15 @@ func (r *PostgresRepository) SnapshotCadence(ctx context.Context, appID int64, e
 		FROM epoch e JOIN execution_parameters p ON p.application_id = e.application_id
 		WHERE e.application_id = $1 AND e.index = $2::text::uint64
 	`, appID, unsignedText(epochIndex)).Scan(&cadence.EpochStart, &cadence.Gap, &cadence.Frozen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var exists bool
+		if checkErr := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT FROM application WHERE id = $1)`, appID).Scan(&exists); checkErr != nil {
+			return cadence, checkErr
+		}
+		if !exists {
+			return cadence, fmt.Errorf("%w: no row for application %d", repository.ErrApplicationRemoved, appID)
+		}
+	}
 	return cadence, err
 }
 
