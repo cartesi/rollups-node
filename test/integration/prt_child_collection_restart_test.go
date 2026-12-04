@@ -36,6 +36,7 @@ func TestPrtChildCollectionResumesPartialReplay(t *testing.T) {
 	f.r.NotEqual(paused.parent, pid, "the former PRT process must have exited")
 	f.waitLocalChildJoin()
 	f.r.Equal(proof.root, f.local)
+	f.requireReferencePeriodRows(proof.periods)
 
 	events := f.proxy.events(t)[first:]
 	collection := f.requireRestartCollection(events, pid, paused.cut, paused.origin, proof.fixedCycle)
@@ -116,6 +117,7 @@ func TestPrtChildCollectionRestartsAfterFailedSplice(t *testing.T) {
 	f.r.NotEqual(faultParent, pid)
 	f.waitLocalChildJoin()
 	f.r.Equal(proof.root, f.local)
+	f.requireReferencePeriodRows(proof.periods)
 	events := f.proxy.events(t)[first:]
 	restarted := f.requireRestartCollection(events, pid, proof.origin, proof.origin, proof.fixedCycle)
 	for _, e := range events {

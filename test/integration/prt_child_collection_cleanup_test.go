@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"math/big"
+	"regexp"
 	"slices"
 	"strconv"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -97,7 +99,10 @@ func TestPrtChildCollectionSweepsTerminalEpoch(t *testing.T) {
 	retained, err := repo.GetPublishedChild(f.ctx, live, repository.PublishedChildQuery{})
 	f.r.NoError(err)
 	f.r.NotNil(retained)
-	f.r.Equal(saved.Opening, retained.Opening)
+	expectedOpening := saved.Opening
+	f.r.NotEqual(expectedOpening.ProofSession, retained.Opening.ProofSession, "the successor has its own publication session")
+	expectedOpening.ProofSession = retained.Opening.ProofSession
+	f.r.Equal(expectedOpening, retained.Opening)
 	f.r.Len(retained.Chunks, len(saved.Chunks), "a sweep must preserve chunks of the live successor")
 	for i, chunk := range saved.Chunks {
 		f.r.Equal(chunk.Index, retained.Chunks[i].Index)
@@ -111,11 +116,118 @@ func TestPrtChildCollectionSweepsTerminalEpoch(t *testing.T) {
 	// This direct repository call tests a late close with arguments captured
 	// while the disputed epoch was live. Stop the node so a later sweep cannot hide a write.
 	stopCollectionNode(t)
+	_, err = conn.Exec(f.ctx, `
+		CREATE SEQUENCE prt_test_late_chunk_attempt;
+		CREATE FUNCTION prt_test_record_late_chunk_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM nextval('prt_test_late_chunk_attempt');
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER prt_test_record_late_chunk_attempt BEFORE INSERT ON prt_child_period_chunk
+			FOR EACH ROW EXECUTE FUNCTION prt_test_record_late_chunk_attempt()`)
+	f.r.NoError(err)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_, cleanupErr := conn.Exec(ctx, `
+			DROP TRIGGER prt_test_record_late_chunk_attempt ON prt_child_period_chunk;
+			DROP FUNCTION prt_test_record_late_chunk_attempt();
+			DROP SEQUENCE prt_test_late_chunk_attempt`)
+		f.r.NoError(cleanupErr)
+	}()
+
 	_, err = repo.StoreChildContinuousCollection(f.ctx, key, collection)
 	f.r.ErrorIs(err, repository.ErrChildEpochTerminal)
+	var reachedInsert bool
+	f.r.NoError(conn.QueryRow(f.ctx, "SELECT is_called FROM prt_test_late_chunk_attempt").Scan(&reachedInsert))
+	f.r.False(reachedInsert, "the gate must refuse before INSERT, including an INSERT later rolled back")
 	headers, chunks := f.countStored()
 	f.r.Equal(1, headers)
 	f.r.Zero(chunks, "the refused close must leave the swept chunks absent")
+}
+
+func TestPrtSweepFailureDoesNotStopDefense(t *testing.T) {
+	if !isNodeSelfManaged() {
+		t.Skip("child collection needs a test-managed node")
+	}
+	controlName := prepareDisabledCleanupControl(t)
+	f := newCollectionFixture(t, 0, false)
+	f.joinLocal()
+	repo, err := factory.NewRepositoryFromConnectionString(f.ctx, f.dsn)
+	f.r.NoError(err)
+	defer repo.Close()
+	conn, err := pgx.Connect(f.ctx, f.dsn)
+	f.r.NoError(err)
+	defer conn.Close(f.ctx)
+
+	cycle, err := model.Uint256FromBig(f.child.descriptor.BaseCycle)
+	f.r.NoError(err)
+	live := repository.ChildOpeningKey{ApplicationID: f.app.ID, EpochIndex: collectionEpoch, BaseCycle: cycle}
+	saved, err := repo.GetPublishedChild(f.ctx, live, repository.PublishedChildQuery{})
+	f.r.NoError(err)
+	f.r.NotNil(saved)
+	control, err := repo.GetApplication(f.ctx, controlName)
+	f.r.NoError(err)
+	f.r.NotNil(control)
+	f.r.False(control.Enabled)
+	terminal := repository.ChildOpeningKey{ApplicationID: control.ID, EpochIndex: 0, BaseCycle: cycle}
+	f.seedDisabledCleanupControl(conn, control.ID, live, len(saved.Chunks))
+	f.r.Greater(len(saved.Chunks), 128)
+
+	const condition = "prt_child_chunk_sweep_failed"
+	const injected = "test failure in later child sweep batch"
+	f.logs.SetExpectedLogs(t, append(f.logs.expectedLogs, ExpectedLog{
+		Pattern: regexp.MustCompile(condition + ".*" + injected + "|" + injected + ".*" + condition),
+		Level:   LevelError, Required: true, Reason: "the next batch must fail while defense continues",
+	})...)
+	_, err = conn.Exec(f.ctx, `
+		CREATE SEQUENCE test_sweep_calls;
+		CREATE FUNCTION test_fail_later_sweep() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF EXISTS (SELECT FROM removed_chunks) AND nextval('test_sweep_calls') > 1 THEN
+				RAISE EXCEPTION 'test failure in later child sweep batch' USING ERRCODE = 'XX001';
+			END IF;
+			RETURN NULL;
+		END;
+		$$;
+		CREATE TRIGGER test_fail_later_sweep AFTER DELETE ON prt_child_period_chunk
+			REFERENCING OLD TABLE AS removed_chunks
+			FOR EACH STATEMENT EXECUTE FUNCTION test_fail_later_sweep();
+	`)
+	f.r.NoError(err)
+	release := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := conn.Exec(ctx, `DROP TRIGGER IF EXISTS test_fail_later_sweep ON prt_child_period_chunk;
+			DROP FUNCTION IF EXISTS test_fail_later_sweep(); DROP SEQUENCE IF EXISTS test_sweep_calls;`)
+		f.r.NoError(err)
+	}
+	defer release()
+	_, err = runCLI(f.ctx, "app", "status", controlName, "enabled", "--yes")
+	f.r.NoError(err)
+	const batchLimit = 128
+	remainingAfterFirst := len(saved.Chunks) - batchLimit
+	f.poll("the first sweep commits and a subsequent DELETE fails", time.Minute, func() (bool, error) {
+		var calls int64
+		if err := conn.QueryRow(f.ctx, "SELECT last_value FROM test_sweep_calls").Scan(&calls); err != nil {
+			return false, err
+		}
+		n, err := countCleanupChunks(f.ctx, conn, terminal)
+		return calls >= 2 && n == remainingAfterFirst, err
+	})
+
+	peer, joined := f.joinEqual(f.child, f.actors[0], f.badState, f.badState)
+	id := itournament.MatchId{CommitmentOne: f.local, CommitmentTwo: peer}
+	_, defended := f.waitNodeTx(f.child, "advanceMatch", &id, joined.BlockNumber.Uint64(), time.Minute)
+	f.r.Greater(defended.BlockNumber.Uint64(), joined.BlockNumber.Uint64())
+	n, err := countCleanupChunks(f.ctx, conn, terminal)
+	f.r.NoError(err)
+	f.r.Equal(remainingAfterFirst, n, "the later batch still rolls back while the defense receipt succeeds")
+	n, err = countCleanupChunks(f.ctx, conn, live)
+	f.r.NoError(err)
+	f.r.Equal(len(saved.Chunks), n, "the live collection stays intact")
+	release()
+	f.waitForChunkSweep(conn, terminal)
 }
 
 func prepareDisabledCleanupControl(t *testing.T) string {
@@ -212,12 +324,18 @@ func (f *collectionFixture) seedDisabledCleanupControl(conn *pgx.Conn, id int64,
 	header, err := tx.Exec(f.ctx, `
 		INSERT INTO prt_child_opening (
 			application_id,epoch_index,base_cycle,attempt,root,left_node,right_node,
-			initial_hash,final_state_hash,server_sha256,pristine_hash,library_version)
+			initial_hash,final_state_hash,server_sha256,pristine_hash,library_version,proof_session)
 		SELECT $1,0,h.base_cycle,h.attempt,h.root,h.left_node,h.right_node,
-			h.initial_hash,h.final_state_hash,h.server_sha256,h.pristine_hash,h.library_version
+			h.initial_hash,h.final_state_hash,h.server_sha256,h.pristine_hash,h.library_version,h.proof_session
 		FROM prt_child_opening h`+sourceKey, args...)
 	f.r.NoError(err)
 	f.r.EqualValues(1, header.RowsAffected())
+	proof, err := tx.Exec(f.ctx, `
+		INSERT INTO prt_child_join_proof (application_id,epoch_index,base_cycle,payload)
+		SELECT $1,0,h.base_cycle,p.payload
+		FROM prt_child_opening h JOIN prt_child_join_proof p USING (application_id,epoch_index,base_cycle)`+sourceKey, args...)
+	f.r.NoError(err)
+	f.r.EqualValues(1, proof.RowsAffected())
 	copied, err := tx.Exec(f.ctx, `
 		INSERT INTO prt_child_period_chunk
 		    (application_id,epoch_index,base_cycle,attempt,session,chunk_index,periods,span_root,end_state_hash)
