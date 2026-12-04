@@ -20,6 +20,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/emulator"
+	"golang.org/x/sys/unix"
 )
 
 const boundaries = "boundaries"
@@ -63,6 +64,26 @@ func OpenArea(directory, databaseID string, app *model.Application, create bool)
 		root = next
 	}
 	return &Area{root: root, uri: path.Join(boundaries, databaseID, application)}, nil
+}
+
+// LockWriter reserves the snapshot volume until the returned file is closed.
+// Keep the reservation through the last database commit and worker shutdown.
+func LockWriter(directory string) (*os.File, error) {
+	absolute, err := filepath.Abs(directory)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureMount(absolute); err != nil {
+		return nil, err
+	}
+	volume, err := os.Open(absolute) //nolint:gosec // Operator-configured directory.
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(volume.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return nil, errors.Join(fmt.Errorf("lock snapshot volume %q for Advancer: %w", absolute, err), volume.Close())
+	}
+	return volume, nil
 }
 
 // ensureMount makes each newly created ancestor durable before using it.

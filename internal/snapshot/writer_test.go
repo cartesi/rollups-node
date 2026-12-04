@@ -71,6 +71,22 @@ func (c *retentionCatalog) ReleaseSnapshots(
 	return released, c.releaseErr
 }
 
+func TestSnapshotVolumeRejectsOverlappingWriters(t *testing.T) {
+	directory := t.TempDir()
+	lock, err := LockWriter(directory)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = lock.Close() })
+
+	overlap, err := LockWriter(directory)
+	require.Error(t, err)
+	require.Nil(t, overlap)
+
+	require.NoError(t, lock.Close())
+	replacement, err := LockWriter(directory)
+	require.NoError(t, err)
+	require.NoError(t, replacement.Close())
+}
+
 func TestWriterOnlyReleasesAfterVerifyingReplacementBytes(t *testing.T) {
 	for _, scenario := range []string{missingReplacement, changedRAM, "verified replacement", privateRemovalFails, uncertainCommit} {
 		t.Run(scenario, func(t *testing.T) {

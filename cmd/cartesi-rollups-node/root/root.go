@@ -166,6 +166,12 @@ func run(cmd *cobra.Command, args []string) (runErr error) {
 	// create Machine Manager using the same logger used by Advancer
 	advCfg := cfg.ToAdvancerConfig()
 	advLogger := service.NewLogger(config.ServiceAdvancer, advCfg.LogLevel, advCfg.LogColor)
+	snapshotVolume, err := snapshot.LockWriter(cfg.SnapshotsDir)
+	if err != nil {
+		return err
+	}
+	defer snapshotVolume.Close()
+
 	boundaries := snapshot.NewWriter(repo, cfg.SnapshotsDir, advLogger)
 	machineManager := manager.NewMachineManager(
 		repo,

@@ -95,6 +95,12 @@ func run(cmd *cobra.Command, args []string) (runErr error) {
 	}
 	defer repo.Close()
 
+	snapshotVolume, err := snapshot.LockWriter(cfg.SnapshotsDir)
+	if err != nil {
+		return err
+	}
+	defer snapshotVolume.Close()
+
 	boundaries := snapshot.NewWriter(repo, cfg.SnapshotsDir, logger)
 	machineManager := manager.NewMachineManager(
 		repo,

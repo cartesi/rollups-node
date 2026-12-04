@@ -64,7 +64,10 @@ before you clear `FAILED`. In an existing area, the same cause can also appear
 under `Snapshot startup reconciliation deferred`, `Snapshot reconciliation deferred`
 or `Snapshot retention deferred`.
 
-Only the Advancer can write the snapshot area.
+The Advancer takes an exclusive lock on the snapshot volume at startup and
+holds it through shutdown. Run one Advancer per volume, including when the
+Advancer runs inside the node. Stop the old process before starting its
+replacement, and keep the configured volume mounted while the Advancer runs.
 Keep the root and its ancestors under trusted administration. Give reader
 processes a read-only mount. Keep submounts and bind mounts out of
 `boundaries`. Use a separate snapshot area for each copy of a restored
