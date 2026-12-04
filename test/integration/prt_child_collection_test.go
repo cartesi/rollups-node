@@ -67,12 +67,16 @@ func TestPrtChildCollectionRestartsFromStoredTree(t *testing.T) {
 	next := f.waitCollectionFrontier(id, model.CommitmentSideOne, front.CurrentHeight-1)
 	f.r.GreaterOrEqual(next.CurrentHeight, uint64(shallowAdvanceHeight))
 	before := len(collectionCalls(f.proxy.events(t), "started"))
+	events := len(f.proxy.events(t))
 	restart := time.Now()
 	startSharedNodeWithEnv(t, "CARTESI_JSONRPC_MACHINE="+f.proxy.path)
 	_, resumed := f.waitNodeTx(f.child, "advanceMatch", &id, move.BlockNumber.Uint64(), 4*time.Minute)
 	f.r.Greater(resumed.BlockNumber.Uint64(), first.BlockNumber.Uint64())
 	f.r.Len(collectionCalls(f.proxy.events(t), "started"), before,
 		"the authenticated shallow move ends the zero-collection observation window")
+	f.r.False(slices.ContainsFunc(f.proxy.events(t)[events:], func(e collectionTraceEvent) bool {
+		return e.Kind == childProxyStarted
+	}), "a cold process answers the shallow move from the stored tree without any machine session")
 	t.Logf("restart to shallow advance in %s", time.Since(restart))
 }
 
