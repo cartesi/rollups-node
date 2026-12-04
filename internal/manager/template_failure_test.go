@@ -225,7 +225,7 @@ func TestTemplateFailureCancellation(t *testing.T) {
 	}
 }
 
-func TestTemplateBoundaryFailureExplainsGuardianAction(t *testing.T) {
+func TestTemplateBoundaryFailureReportsLocalLoad(t *testing.T) {
 	for _, boundary := range []error{
 		machine.ErrNotAtManualYield, machine.ErrRejected, machine.ErrException, machine.ErrUnexpectedYield,
 	} {
@@ -255,14 +255,14 @@ func TestTemplateBoundaryFailureExplainsGuardianAction(t *testing.T) {
 			require.Equal(t, reason, app.Reason)
 			require.Contains(t, output.String(), "level=ERROR")
 			for _, message := range []string{
-				"template must wait at a manual RX_ACCEPTED yield",
-				"No true epoch result can be accepted",
-				"The guardian must foreclose before a false result is accepted",
+				"local machine template must wait at a manual RX_ACCEPTED yield",
 				boundary.Error(),
 			} {
 				require.Contains(t, *reason, message)
 				require.Contains(t, output.String(), message)
 			}
+			require.NotContains(t, *reason, "foreclose")
+			require.NotContains(t, output.String(), "foreclose")
 			repo.AssertExpectations(t)
 		})
 	}
