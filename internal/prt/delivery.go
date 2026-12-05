@@ -434,6 +434,9 @@ func (s *delivery) call(
 	request := txsender.Request{To: to, Data: data, Value: value,
 		// Dave 3.0.0-alpha.6 join does not use the price-dependent refund path.
 		EstimateWithZeroFees: kind == joinTournament,
+		// The operator of an action with a deadline needs the funding ERROR, with
+		// the missing amount, also when the provider refuses the estimate.
+		CheckFundsAfterRefusedEstimate: deadline != 0,
 		Logger: s.Logger.With("application", app.Name, "address", app.IApplicationAddress,
 			"action", actionName(kind), "epoch", epoch)}
 	if kind == recoverBond {

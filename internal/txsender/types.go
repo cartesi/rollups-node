@@ -40,6 +40,14 @@ type Request struct {
 	// EstimateWithZeroFees requires execution independent of tx.gasprice and
 	// block.basefee. It affects sizing only; exact calls and signed fees remain real.
 	EstimateWithZeroFees bool
+
+	// CheckFundsAfterRefusedEstimate asks for one zero-fee estimate after a
+	// refused real-fee estimate. A provider can refuse an estimate because the
+	// balance cannot pay its gas at the fee cap. If the zero-fee estimate
+	// succeeds and the balance cannot pay its padded gas at that fee cap plus
+	// the value, the sender returns the signer balance limit, not the refusal.
+	// It has no effect with EstimateWithZeroFees, whose first estimate has zero fees.
+	CheckFundsAfterRefusedEstimate bool
 }
 
 type Eligibility uint8
