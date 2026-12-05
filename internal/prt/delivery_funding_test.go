@@ -365,6 +365,61 @@ func TestPRTJoinFundingErrorCoversBalanceCappedEstimation(t *testing.T) {
 	}
 }
 
+// A provider can refuse the real-fee estimate of a dispute move because the balance
+// cannot pay its gas, after the check before estimation passed. For a move with a
+// deadline, the sender estimates again with zero fees, and the node gives the funding
+// ERROR with the deadline and the missing amount, not the refusal WARN. A move with no
+// deadline keeps the refusal WARN.
+func TestPRTRefusedDisputeEstimateGivesTheFundingError(t *testing.T) {
+	const moveGas = 100_000
+	// The fixture quotes 3 wei per gas. The balance passes the check before estimation
+	// (21,000 gas, that is 63,000 wei) and cannot pay the move (300,000 wei). The
+	// padded move needs 100,000 + 150,000 gas, that is 750,000 wei.
+	const balance = 100_000
+	for _, deadline := range []uint64{150, 0} {
+		t.Run(fmt.Sprintf("deadline=%d", deadline), func(t *testing.T) {
+			f := newDeliveryFixture(t)
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			f.backend.balance = big.NewInt(balance)
+			backend := useBalanceCappedEstimator(t, f, moveGas, false)
+			path := disputePath{app: f.app, epoch: f.epoch, head: f.block}
+			// The estimator does not read the calldata.
+			move := f.d.disputeCall(path, &model.Tournament{Address: common.HexToAddress("0x88")}, common.HexToHash("0x99"),
+				advanceDisputeMatch, []byte("dispute move"), new(big.Int), deadline)
+			pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{*move},
+				refused: make(map[actionID]struct{})}
+
+			report, err := f.d.sender.PublishNext(t.Context(), pass)
+			require.Error(t, err)
+			require.NotNil(t, pass.selected)
+			require.Equal(t, move.Key, pass.selected.Key)
+			f.d.warnPublicationRefusal(*pass.selected, report, err) // As delivery.tick does for a refused candidate.
+			require.Empty(t, f.backend.published)
+			refusals := prtIORRecords(t, &logs, "prt_dispute_publication_refused")
+			if deadline == 0 {
+				require.Len(t, backend.estimates, 1, "a move with no deadline gets no zero-fee estimate")
+				require.NotErrorIs(t, err, txsender.ErrLimit)
+				require.Empty(t, fundingErrors(t, &logs))
+				require.Len(t, refusals, 1)
+				return
+			}
+			require.Empty(t, refusals, "the funding ERROR replaces the refusal WARN")
+			records := fundingErrors(t, &logs)
+			require.Len(t, records, 1)
+			record := records[0]
+			require.Equal(t, "prt_dispute_insufficient_funds", record["condition"])
+			require.Equal(t, float64(deadline), record["exclusive_expiry"])
+			require.Equal(t, "750000", record["required_wei"])
+			require.Equal(t, "100000", record["available_wei"])
+			require.Equal(t, "650000", record["missing_wei"])
+			require.ErrorIs(t, err, txsender.ErrLimit)
+			require.Len(t, backend.estimates, 2)
+			require.Zero(t, backend.estimates[1].GasFeeCap.Sign(), "the second estimate has zero fees")
+		})
+	}
+}
+
 func TestPRTHeldJoinFundingRefusalAndAffordableReuse(t *testing.T) {
 	for _, test := range []struct {
 		name         string

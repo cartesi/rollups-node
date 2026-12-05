@@ -245,6 +245,13 @@ cause, which can be `execution reverted`, and gives no funding ERROR. A
 successful estimate lets the node check the balance against the padded gas
 allowance and report a funding ERROR if that check fails.
 
+For a dispute move, the sender estimates gas with the real fee quote first.
+If the provider refuses that estimate, the sender estimates once with zero
+fees at the same block number. If that estimate succeeds and the balance cannot
+pay the padded gas at the fee cap plus the value, the node logs the funding
+ERROR `prt_dispute_insufficient_funds` with the deadline and the missing
+amount. In each other case, the node reports the refusal.
+
 To check whether the endpoint accepts zero-fee estimates, use this read-only
 command with the configured signer EOA. Set `RPC_URL` to the endpoint and
 `SIGNER` to its address.
