@@ -761,7 +761,7 @@ INTEGRATION_SHARDS := basic quorum prt prt-active-disputes prt-store-first-join 
 # Manual shards stay outside the default CI matrix and run via their dedicated targets.
 INTEGRATION_MANUAL_SHARDS := prt-store-active
 
-INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMachineStates|MultiApp|EchoAuthorityStaging|IntegrationCLI|IntegrationLogScanner|TransactionFeeReplacement|NodeTelemetryAddresses|MultiNodePreflightConfiguredAddress|ApplicationNameAddressPrefix)$$
+INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMachineStates|MultiApp|EchoAuthorityStaging|IntegrationCLI|IntegrationLogScanner|TransactionFeeReplacement|NodeTelemetryAddresses|MultiNodePreflightConfiguredAddress|ApplicationNameAddressPrefix|PollUntilReportsItsDeadline)$$
 INTEGRATION_SHARD_quorum     := ^Test(EchoQuorum|SameBlockInputs|StaleInputScanAfterReregistration|EvmReaderReportsOldLatestBlock|EvmReaderReportsOldSafeBlock|InputScanStartsAtApplicationDeployment|InputsBeforeReportedDeployment)$$
 INTEGRATION_SHARD_prt        := ^Test(EchoPrt|RejectExceptionPrt|ForeclosePrt|PrtDisputeReplayIgnoresReducedAdvanceLimits|PrtDisputeWaitsForHeldBundleReply|PrtPassiveDisputeObserver|PrtExactSubmission|PrtRecoveryFixtureConfig|ReaderConfigClearsSignerAndCanRestoreExactSubmittingRecord|RecoveryFixturePreservesFinalizedProfileAndParentLimits|SparseDisputeCommitment(MatchesDenseTrees|CanonicalGeometry|RejectsOutOfRangeRequests)|PassiveObserver(CleanupPreservesRestoreOrder|Config(PreservesOriginalAndUnrelatedFields|RejectsMissingFieldsAndInvalidJSON))|PrtCommitmentMatchesMachineCLI)$$
 INTEGRATION_SHARD_prt-active-disputes := ^TestPrtActiveDisputes$$
