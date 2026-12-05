@@ -577,18 +577,18 @@ withdraw-wallet: cartesi-rollups-cli ## Send a test withdrawal request from the 
 
 # Temporary test dependencies target while we are not using distribution packages
 DOWNLOADS_DIR = test/downloads
-CARTESI_TEST_MACHINE_IMAGES = $(DOWNLOADS_DIR)/linux.bin $(DOWNLOADS_DIR)/rootfs.ext2
+CARTESI_TEST_MACHINE_IMAGES = $(DOWNLOADS_DIR)/linux.bin $(DOWNLOADS_DIR)/rootfs.ext2 $(DOWNLOADS_DIR)/computation-hash-corpus.tar.gz
 $(CARTESI_TEST_MACHINE_IMAGES):
 	@mkdir -p $(DOWNLOADS_DIR)
 	@wget -nc -i test/dependencies -P $(DOWNLOADS_DIR)
 	@shasum -ca 256 test/dependencies.sha256
-	@cd $(DOWNLOADS_DIR) && ln -s rootfs-tools.ext2 rootfs.ext2
-	@cd $(DOWNLOADS_DIR) && ln -s linux-6.18.56-ctsi-1.bin linux.bin
+	@cd $(DOWNLOADS_DIR) && ln -sf rootfs-tools.ext2 rootfs.ext2
+	@cd $(DOWNLOADS_DIR) && ln -sf linux-6.18.56-ctsi-1.bin linux.bin
 
 download-test-dependencies: | $(CARTESI_TEST_MACHINE_IMAGES)
 
 dependencies.sha256:
-	@shasum -a 256 $(DOWNLOADS_DIR)/rootfs-tools* $(DOWNLOADS_DIR)/linux-*.bin > $@
+	@shasum -a 256 $(DOWNLOADS_DIR)/rootfs-tools* $(DOWNLOADS_DIR)/linux-*.bin $(DOWNLOADS_DIR)/computation-hash-corpus.tar.gz > $@
 
 # =============================================================================
 # Static Analysis
