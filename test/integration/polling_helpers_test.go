@@ -21,7 +21,9 @@ import (
 )
 
 // pollUntil polls fn at the given interval until it returns true or the context
-// is cancelled. Returns an error if the context times out.
+// is cancelled. An error of fn ends the poll with that error. When the context
+// ends, the error starts with "poll timed out", also when the end of the
+// context cuts a check of fn that uses it, such as an HTTP request.
 func pollUntil(ctx context.Context, interval time.Duration, fn func() (bool, error)) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -35,6 +37,9 @@ func pollUntil(ctx context.Context, interval time.Duration, fn func() (bool, err
 
 		done, err := fn()
 		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("poll timed out: %w (last check: %w)", ctx.Err(), err)
+			}
 			return err
 		}
 		if done {
