@@ -36,6 +36,7 @@ type Service struct {
 	chainID                 uint64
 	defaultBlock            model.DefaultBlock
 	hasEnabledApps          bool
+	refusals                map[int64]admissionRefusal
 	lastBlockNumber         atomic.Uint64
 	lastSuccessfulPoll      atomic.Pointer[time.Time]
 	consecutiveScanFailures atomic.Uint32

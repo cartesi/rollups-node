@@ -29,8 +29,9 @@ func (s *EvmReaderSuite) TestItReadsInputsFromDirectInputBox() {
 	s.repository.AssertCalled(s.T(), "CreateEpochsAndInputs",
 		mock.Anything, applications[0].IApplicationAddress.String(), mock.Anything, uint64(0x13))
 	s.repository.AssertNumberOfCalls(s.T(), "UpdateEventLastCheckBlock", 13)
+	// The first cursor is the block before the application deployment block 0x10.
 	s.repository.AssertCalled(s.T(), "UpdateEventLastCheckBlock",
-		mock.Anything, []int64{applications[0].ID}, MonitoredEvent_InputAdded, uint64(0))
+		mock.Anything, []int64{applications[0].ID}, MonitoredEvent_InputAdded, uint64(0x0f))
 	s.repository.AssertCalled(s.T(), "UpdateEventLastCheckBlock",
 		mock.Anything, []int64{applications[1].ID}, MonitoredEvent_InputAdded, uint64(0x13))
 	s.repository.AssertNumberOfCalls(s.T(), "UpdateOutputsExecution", 0)

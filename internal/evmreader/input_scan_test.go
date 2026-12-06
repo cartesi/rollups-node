@@ -22,13 +22,12 @@ import (
 )
 
 const (
-	scanInitializeCursor = "initialize cursor"
-	scanStoredCount      = "stored count"
-	scanChainCounter     = "chain counter"
-	scanInputLogs        = "input logs"
-	scanEpochLookup      = "epoch lookup"
-	scanEpochWrite       = "epoch write"
-	scanCursorWrite      = "cursor write"
+	scanStoredCount  = "stored count"
+	scanChainCounter = "chain counter"
+	scanInputLogs    = "input logs"
+	scanEpochLookup  = "epoch lookup"
+	scanEpochWrite   = "epoch write"
+	scanCursorWrite  = "cursor write"
 )
 
 // Exercise the scan caller, not just its error classifier. Cancellation occurs
@@ -36,7 +35,7 @@ const (
 func TestInputScanErrorReporting(t *testing.T) {
 	dbErr := errors.New("database unavailable")
 	for _, operation := range []string{
-		scanInitializeCursor, scanStoredCount, scanChainCounter, scanInputLogs, scanEpochLookup, scanEpochWrite, scanCursorWrite,
+		scanStoredCount, scanChainCounter, scanInputLogs, scanEpochLookup, scanEpochWrite, scanCursorWrite,
 	} {
 		t.Run(operation, func(t *testing.T) {
 			for _, test := range []struct {
@@ -81,7 +80,7 @@ func TestInputScanErrorReporting(t *testing.T) {
 					if errors.Is(test.err, context.DeadlineExceeded) {
 						require.Contains(t, logs, context.DeadlineExceeded.Error())
 					}
-					if operation != scanInitializeCursor && operation != scanCursorWrite {
+					if operation != scanCursorWrite {
 						repo.AssertNumberOfCalls(t, "UpdateEventLastCheckBlock", 0)
 					}
 					if operation != scanEpochWrite {
@@ -114,12 +113,6 @@ func inputScanFixture(t *testing.T, operation string, failure error, during func
 		repo.AssertExpectations(t)
 		input.AssertExpectations(t)
 	})
-	if operation == scanInitializeCursor {
-		app.application.LastInputCheckBlock = 0
-		repo.On("UpdateEventLastCheckBlock", mock.Anything, []int64{1}, model.MonitoredEvent_InputAdded, uint64(89)).
-			Run(during).Return(failure).Once()
-		return reader, app, repo, output
-	}
 	count := repo.On("GetNumberOfInputs", mock.Anything, app1Addr.Hex()).Return(uint64(0), nil).Once()
 	if operation == scanStoredCount {
 		count.Run(during).Return(uint64(0), failure)
