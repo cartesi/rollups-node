@@ -31,37 +31,28 @@ type iConsensusInputScanRange struct {
 	endBlock            uint64
 }
 
-// initializeNewApplicationInputSync initializes input synchronization for a new application
-// by finding the appropriate starting block and updating the database
+// initializeNewApplicationInputSync stores the input cursor of an admitted
+// Authority or Quorum application at the block before its scan start.
 func (r *Service) initializeNewApplicationInputSync(
 	ctx context.Context,
-	app *appContracts,
+	app *Application,
+	start ethutil.InputScanStart,
 	mostRecentBlockNumber uint64,
-) (uint64, error) {
-	r.Logger.Info("Initializing application input sync",
-		"application", app.application.Name,
-		"inputbox_block", app.application.IInputBoxBlock,
-		"current_block", mostRecentBlockNumber,
-	)
-	if app.application.IInputBoxBlock == 0 {
-		return 0, errors.New("application has no InputBox block number defined")
-	}
-	lastInputCheckBlock := app.application.IInputBoxBlock - 1
-
-	err := r.repository.UpdateEventLastCheckBlock(ctx, []int64{app.application.ID}, MonitoredEvent_InputAdded, lastInputCheckBlock)
+) error {
+	lastInputCheckBlock := start.Block() - 1
+	err := r.repository.UpdateEventLastCheckBlock(ctx, []int64{app.ID}, MonitoredEvent_InputAdded, lastInputCheckBlock)
 	if err != nil {
-		return 0, fmt.Errorf("initialize input cursor at block %d: %w", lastInputCheckBlock, err)
+		return fmt.Errorf("initialize input cursor at block %d: %w", lastInputCheckBlock, err)
 	}
-	r.Logger.Debug("Application input sync initialized",
-		"application", app.application.Name,
-		"inputbox_block", app.application.IInputBoxBlock,
-		"last_input_check_block", lastInputCheckBlock,
-		"next_search_block", lastInputCheckBlock+1,
+	r.Logger.Info("Application input sync initialized",
+		"application", app.Name,
+		"deployment_block", start.ApplicationBlock,
+		"inputbox_block", start.InputBoxBlock,
+		"next_search_block", start.Block(),
 		"current_block", mostRecentBlockNumber,
 	)
-
-	app.application.LastInputCheckBlock = lastInputCheckBlock
-	return lastInputCheckBlock, nil
+	app.LastInputCheckBlock = lastInputCheckBlock
+	return nil
 }
 
 func (r *Service) scanIConsensusInputs(
@@ -71,8 +62,8 @@ func (r *Service) scanIConsensusInputs(
 ) bool {
 	r.Logger.Debug("Checking for new inputs")
 
-	units, success := r.buildIConsensusInputScanUnits(ctx, applications, mostRecentBlockNumber)
-	for _, unit := range units {
+	success := true
+	for _, unit := range r.buildIConsensusInputScanUnits(applications, mostRecentBlockNumber) {
 		if ctx.Err() != nil {
 			return false
 		}
@@ -81,19 +72,20 @@ func (r *Service) scanIConsensusInputs(
 	return success
 }
 
+// buildIConsensusInputScanUnits groups the applications that share an InputBox
+// and a scan range. The admission step stored the first cursor of each
+// application before this pass.
 func (r *Service) buildIConsensusInputScanUnits(
-	ctx context.Context,
 	applications []appContracts,
 	endBlock uint64,
-) ([]iConsensusInputScanUnit, bool) {
-	success := true
+) []iConsensusInputScanUnit {
 	appsByInputBox := map[common.Address][]appContracts{}
 	for _, app := range applications {
 		key := app.application.IInputBoxAddress
 		appsByInputBox[key] = append(appsByInputBox[key], app)
 	}
 
-	var units []iConsensusInputScanUnit
+	units := make([]iConsensusInputScanUnit, 0, len(applications))
 	for inputBoxAddress, inputBoxApps := range appsByInputBox {
 		r.Logger.Debug("Checking inputs for applications with the same InputBox",
 			"inputbox_address", inputBoxAddress,
@@ -102,33 +94,10 @@ func (r *Service) buildIConsensusInputScanUnits(
 
 		appsByLastInputCheckBlock := make(map[iConsensusInputScanRange][]appContracts)
 		for _, app := range inputBoxApps {
-			if ctx.Err() != nil {
-				return nil, false
-			}
 			lastInputCheckBlock := app.application.LastInputCheckBlock
-			if lastInputCheckBlock == 0 { // New application. Find a safe start block to scan for inputs
-				var err error
-				lastInputCheckBlock, err = r.initializeNewApplicationInputSync(
-					ctx,
-					&app,
-					foreclosureBoundedEndBlock(app.application, endBlock),
-				)
-				if err != nil {
-					success = false
-					r.reportInputScanError(ctx, app, 0, endBlock, err)
-					continue
-				}
-			}
 			scanEndBlock := foreclosureBoundedEndBlock(app.application, endBlock)
 			if lastInputCheckBlock > scanEndBlock {
-				level := slog.LevelWarn
-				if app.application.IInputBoxBlock != 0 && lastInputCheckBlock == app.application.IInputBoxBlock-1 {
-					// Registration can initialize the cursor before deployment is
-					// visible at the configured observation block.
-					level = slog.LevelDebug
-				}
-				r.Logger.Log(ctx, level,
-					"Input search skipped: most recent block is lower than the last processed one",
+				r.Logger.Warn("Input search skipped: most recent block is lower than the last processed one",
 					"application", app.application.Name,
 					"last_processed_block", lastInputCheckBlock,
 					"most_recent_block", scanEndBlock,
@@ -160,7 +129,7 @@ func (r *Service) buildIConsensusInputScanUnits(
 			})
 		}
 	}
-	return units, success
+	return units
 }
 
 func foreclosureBoundedEndBlock(app *Application, endBlock uint64) uint64 {

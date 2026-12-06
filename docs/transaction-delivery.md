@@ -725,6 +725,14 @@ Known limitations:
   boundary snapshot with a newer unaccepted snapshot. Database proofs do not
   restore machine memory.
 - The output reader can stall on an executed output index that is absent locally.
+- The node does not support an application whose InputBox holds inputs of the
+  application address before the scan start block. For Authority and Quorum,
+  the scan starts at the later of the application and InputBox deployment
+  blocks. Two deployments can make such an application: an application that
+  destroys itself in its creation transaction after an input, and is created
+  again at the same address; or an InputBox that accepts an input for an address
+  with no code. The EVM Reader refuses such an application before its first
+  scan. Support for this kind of application is a new feature.
 
 ## Disable and remove an application
 
@@ -806,6 +814,7 @@ It is ignored; there is no cumulative application revert breaker.
 | `ior_result_staged` | An observed IOR result is staged. Check the source block, staging period and guardian options; the observation policy does not guarantee time to act |
 | `prt_failed_result_staged` | A pending epoch of a PRT application in `FAILED` is staged. Read the staged pair and `local_result`. Check the acceptance clock and the guardian's options on chain |
 | `ior_result_accepted` | A matching IOR result was accepted. The local finding and publication veto remain; check the stored-proof and consumed-index limits |
+| `inputs_before_scan_start` | The node does not support the application: its InputBox holds inputs of it before the scan start block. The application is `FAILED` and stays enabled. The node stores no input or epoch of it and computes and settles nothing for it. Disable it with `app status <app> disabled`; enabling it again gives the same result |
 | `output_execution_mismatch` | Compare the named output index, sizes and hashes. Local bytes stay unexecuted even when the chain consumed the index; the event alone does not establish divergence |
 | Recorded submission or provisional staging is absent from the current chain | Check provider consistency or a provisional reorg; same-claim delivery can recover, but invalidated inputs require a rebuild |
 | Input observation is inconclusive | The count and logs disagree; the cursor stays unchanged and the next poll retries. Restore a coherent provider if failures persist |
@@ -834,6 +843,8 @@ force progress.
 
 Readiness reports hard prerequisites. It does not prove that every application is
 progressing or that a deadline will be met. Monitor the progress warnings as well.
+The refusal of an application for `inputs_before_scan_start` does not change
+readiness. A failed read in that check does, as each failed EVM Reader pass does.
 A near-deadline join warning requires an identified current join. Before a root
 has complete committed observation, planning can wait at Debug level without
 that warning. Monitor epoch and tournament observation progress separately.

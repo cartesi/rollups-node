@@ -26,11 +26,9 @@ import (
 	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/contracts/iinputbox"
-	"github.com/cartesi/rollups-node/pkg/ethutil"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/stretchr/testify/require"
 )
@@ -66,18 +64,7 @@ func TestStaleInputScanAfterReregistration(t *testing.T) {
 	if !isNodeSelfManaged() {
 		t.Skip("the test restarts the test-managed node to make it read the chain through a proxy")
 	}
-	proxy := startInputAddedHoldProxy(t, envOrDefault(config.BLOCKCHAIN_HTTP_ENDPOINT, "http://localhost:8545"))
-	// Only the node reads through the proxy; the test and the CLI read Anvil
-	// directly. Cleanup runs in reverse order: stop, restart with the default
-	// endpoint, then close the proxy.
-	t.Cleanup(func() { startSharedNode(t) })
-	t.Cleanup(func() {
-		if sharedNode != nil {
-			stopSharedNode(t)
-		}
-	})
-	stopSharedNode(t)
-	startSharedNodeWithEnv(t, config.BLOCKCHAIN_HTTP_ENDPOINT+"="+proxy.server.URL)
+	proxy := startNodeRPCProxy(t)
 
 	for _, row := range []staleScanRow{
 		{name: "authority_epoch_10", epochLength: 10, claimBeforeRemoval: true},
@@ -88,7 +75,7 @@ func TestStaleInputScanAfterReregistration(t *testing.T) {
 	}
 }
 
-func runStaleInputScan(t *testing.T, proxy *inputAddedHoldProxy, row staleScanRow) {
+func runStaleInputScan(t *testing.T, proxy *nodeRPCProxy, row staleScanRow) {
 	ctx, cancel := context.WithTimeout(t.Context(), staleScanRowTimeout)
 	defer cancel()
 	r := require.New(t)
@@ -218,22 +205,11 @@ func deployStaleScanApplication(
 	ctx context.Context, t testing.TB, name, dappPath string, row staleScanRow,
 ) common.Address {
 	t.Helper()
-	epochLength := strconv.FormatUint(row.epochLength, 10)
 	args := []string{terminalFixtureSaltFlag, uniqueSalt()}
 	if row.quorum {
-		key, err := ethutil.MnemonicToPrivateKey(ethutil.FoundryMnemonic, quorumNodeValidatorIndex)
-		require.NoError(t, err, "derive the node validator key")
-		out, err := runCLI(ctx, deployCommand, "quorum", jsonFlag, terminalFixtureSaltFlag, uniqueSalt(), "--epoch-length", epochLength,
-			"--validator", crypto.PubkeyToAddress(key.PublicKey).Hex())
-		require.NoError(t, err, "deploy quorum")
-		var quorum struct {
-			Address string `json:"address"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(out), &quorum), "parse quorum deployment")
-		require.NotEmpty(t, quorum.Address, "quorum deployment has no address")
-		args = append(args, "--consensus", quorum.Address)
+		args = append(args, "--consensus", deployNodeQuorum(ctx, t, row.epochLength))
 	} else {
-		args = append(args, "--epoch-length", epochLength)
+		args = append(args, "--epoch-length", strconv.FormatUint(row.epochLength, 10))
 	}
 	address, _, err := deployApplicationWithConsensus(ctx, name, dappPath, args...)
 	require.NoError(t, err, "deploy %s", name)
@@ -349,10 +325,10 @@ func requireEchoOfChainInputs(
 	}
 }
 
-// inputAddedHoldProxy is a JSON-RPC proxy between the node and Anvil. It sends
-// each request to Anvil unchanged. After holdNextInputRead, it keeps the next
-// eth_getLogs request for the InputAdded logs of one application until the
-// test releases it.
+// nodeRPCProxy is a JSON-RPC proxy between the node and Anvil. It sends each
+// request to Anvil unchanged and keeps a copy of it. After holdNextInputRead,
+// it keeps the next eth_getLogs request for the InputAdded logs of one
+// application until the test releases it.
 //
 // The EVM Reader sends that request in the middle of an input pass: after it
 // reads the stored input count of the application and before it writes the
@@ -360,12 +336,13 @@ func requireEchoOfChainInputs(
 // commands, and the release lets the pass continue to its write. If the node
 // gives up the held request, the pass fails with another error, which the log
 // rule of the test does not accept.
-type inputAddedHoldProxy struct {
+type nodeRPCProxy struct {
 	server     *httptest.Server
 	inputAdded common.Hash // topic 0 of the InputAdded event of the InputBox
 
-	mu      sync.Mutex
-	pending *inputReadHold // the armed hold; nil when no request is to be held
+	mu       sync.Mutex
+	pending  *inputReadHold // the armed hold; nil when no request is to be held
+	requests [][]byte       // each request body, in arrival order
 }
 
 // inputReadHold is one armed hold of the proxy.
@@ -376,13 +353,19 @@ type inputReadHold struct {
 	releaseOnce sync.Once
 }
 
-func startInputAddedHoldProxy(t *testing.T, upstream string) *inputAddedHoldProxy {
+// startNodeRPCProxy starts a proxy to the chain endpoint of the test and
+// restarts the test-managed node with the proxy as its endpoint. Only the node
+// reads through the proxy; the test and the CLI read Anvil directly. Cleanup
+// runs in reverse order: stop, restart with the default endpoint, then close
+// the proxy.
+func startNodeRPCProxy(t *testing.T) *nodeRPCProxy {
 	t.Helper()
+	upstream := envOrDefault(config.BLOCKCHAIN_HTTP_ENDPOINT, "http://localhost:8545")
 	target, err := url.Parse(upstream)
 	require.NoError(t, err, "parse the endpoint %s", upstream)
 	inputBoxABI, err := iinputbox.IInputBoxMetaData.GetAbi()
 	require.NoError(t, err, "parse the InputBox ABI")
-	proxy := &inputAddedHoldProxy{inputAdded: inputBoxABI.Events["InputAdded"].ID}
+	proxy := &nodeRPCProxy{inputAdded: inputBoxABI.Events["InputAdded"].ID}
 	forward := httputil.NewSingleHostReverseProxy(target)
 	proxy.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -391,6 +374,7 @@ func startInputAddedHoldProxy(t *testing.T, upstream string) *inputAddedHoldProx
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
+		proxy.record(body)
 		if hold, filter := proxy.takeHold(body); hold != nil {
 			hold.held <- filter
 			select {
@@ -402,12 +386,33 @@ func startInputAddedHoldProxy(t *testing.T, upstream string) *inputAddedHoldProx
 		forward.ServeHTTP(w, r)
 	}))
 	t.Cleanup(proxy.server.Close)
+	t.Cleanup(func() { startSharedNode(t) })
+	t.Cleanup(func() {
+		if sharedNode != nil {
+			stopSharedNode(t)
+		}
+	})
+	stopSharedNode(t)
+	startSharedNodeWithEnv(t, config.BLOCKCHAIN_HTTP_ENDPOINT+"="+proxy.server.URL)
 	return proxy
+}
+
+func (p *nodeRPCProxy) record(request []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.requests = append(p.requests, request)
+}
+
+// recorded returns the request bodies that the node has sent so far.
+func (p *nodeRPCProxy) recorded() [][]byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.requests)
 }
 
 // holdNextInputRead arms the proxy for the InputAdded logs of app. Cleanup
 // releases the hold, so that a failed test does not leave the reader waiting.
-func (p *inputAddedHoldProxy) holdNextInputRead(t testing.TB, app common.Address) *inputReadHold {
+func (p *nodeRPCProxy) holdNextInputRead(t testing.TB, app common.Address) *inputReadHold {
 	hold := &inputReadHold{
 		app:      common.BytesToHash(app.Bytes()),
 		held:     make(chan logFilter, 1),
@@ -461,7 +466,7 @@ type logFilter struct {
 
 // takeHold returns the armed hold and disarms it when request is an
 // eth_getLogs call for its InputAdded logs. A batch never matches.
-func (p *inputAddedHoldProxy) takeHold(request []byte) (*inputReadHold, logFilter) {
+func (p *nodeRPCProxy) takeHold(request []byte) (*inputReadHold, logFilter) {
 	var call struct {
 		Method string            `json:"method"`
 		Params []json.RawMessage `json:"params"`

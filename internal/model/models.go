@@ -323,7 +323,10 @@ func (a *Application) IsDaveConsensus() bool {
 //
 // FAILED is recoverable and suspends execution, but enabled applications in
 // every status continue L1 observation. Consequently, later evidence may
-// supersede FAILED with DIVERGED or CORRUPTED. DIVERGED means the node's
+// supersede FAILED with DIVERGED or CORRUPTED. The one exception is an
+// application that the EVM Reader refused before its first scan because its
+// InputBox holds inputs before the scan start block: the reader records FAILED
+// and reads nothing for it. DIVERGED means the node's
 // computed claim disagrees with what the chain accepted; CORRUPTED means local
 // state or its relationship with L1 history is missing or inconsistent.
 //
