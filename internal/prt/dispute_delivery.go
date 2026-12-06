@@ -28,7 +28,9 @@ type disputePath struct {
 	generation  common.Hash
 	parentMatch common.Hash
 	foreclosed  bool
-	budgets     [2]DeploymentParameters
+	layout      model.PRTLayout
+	// Check each tournament with matchesStoredTournament before indexing assessment.Evidence.Rows by its level.
+	assessment  deploymentSnapshot
 	witnessScan *leafWitnessScan
 }
 
@@ -166,20 +168,20 @@ func (s *delivery) disputeCalls(
 		return nil, &disputeEvidenceError{scope: scope, cause: disputeReadError(rootCtx, err), includesChildren: true}
 	}
 	root := recent.batch.Tournament
-	if root.MaxLevel != model.TournamentLevelCount {
-		return nil, errProtocolWait
+	layout, err := current.PRTLayout()
+	if err != nil {
+		return nil, err
 	}
 	witnessScan, _ := ctx.Value(leafWitnessScanContext{}).(*leafWitnessScan)
 	p := disputePath{app: current, epoch: epoch, head: head, policy: policy, generation: recent.generation,
-		foreclosed: foreclosed, witnessScan: witnessScan}
-	copy(p.budgets[:], assessment.snapshot.Evidence.Rows)
+		foreclosed: foreclosed, layout: layout, assessment: assessment.snapshot, witnessScan: witnessScan}
 	var local common.Hash
 	var opening disputeOpening
-	if epoch.Commitment != nil && epoch.MachineHash != nil && uint64(len(epoch.CommitmentProof)) == root.Height {
+	if epoch.Commitment != nil && epoch.MachineHash != nil && uint64(len(epoch.CommitmentProof)) == layout.RootHeight() {
 		local = *epoch.Commitment
 		present := commitmentOnPath(recent.batch.Commitments, local)
 		if present != nil && present.FinalStateHash == *epoch.MachineHash {
-			left, right, err := merkle.RootChildrenFromProof(*epoch.MachineHash, epoch.CommitmentProof, (1<<root.Height)-1)
+			left, right, err := merkle.RootChildrenFromProof(*epoch.MachineHash, epoch.CommitmentProof, (uint64(1)<<layout.RootHeight())-1)
 			if err != nil {
 				return nil, err
 			}
@@ -191,11 +193,17 @@ func (s *delivery) disputeCalls(
 			local = common.Hash{}
 		}
 	}
+	if !matchesStoredTournament(p.assessment, layout, uint64(RootLevel), root) {
+		open := s.rootDescriptorObligations(rootCtx, p, recent, local)
+		s.warnDescriptorMismatch(current, epoch.Index, head, root.Address, p.assessment, layout,
+			root.Level, root.Log2Step, root.Height, root.Kind, defendDispute, open)
+		return nil, errProtocolWait
+	}
 	if expected != nil && (expected.Target != root.Address ||
 		expected.Move == returnDisputeChild || expected.Move == eliminateDisputeChild) {
-		return s.planDisputeChildren(ctx, p, recent, opening, local, expected)
+		return s.planDisputeChildren(ctx, p, recent, opening, local, expected, nil)
 	}
-	tree := &rootDisputeTree{epoch: epoch, rows: s.disputeRows,
+	tree := &rootDisputeTree{epoch: epoch, rows: s.disputeRows, layout: layout,
 		open: func(ctx context.Context, index, bundle uint64) (*merkle.Tree, error) {
 			return s.disputeReplay.openSampleEntry(ctx, current, epoch, index, bundle)
 		}}
@@ -207,7 +215,7 @@ func (s *delivery) disputeCalls(
 		return calls, err
 	}
 	// planDisputeChildren gives each child its own read budget.
-	childCalls, childErr := s.planDisputeChildren(ctx, p, recent, opening, local, expected)
+	childCalls, childErr := s.planDisputeChildren(ctx, p, recent, opening, local, expected, nil)
 	return append(calls, childCalls...), errors.Join(err, childErr)
 }
 
@@ -315,7 +323,7 @@ func (s *delivery) disputeMatchCall(
 					return nil, err
 				}
 			} else if decision.awaitProof {
-				free := path.budgets[tournament.Level].ResponseBudget
+				free := path.assessment.Evidence.Rows[tournament.Level].ResponseBudget
 				err := s.disputeWorker.offer(disputeWorkRequest{
 					key: key, freeUntil: disputeFreeBudgetEnd(seal.BlockNumber, free),
 					expiresAt:  min(seal.DeadlineOne, seal.DeadlineTwo),
@@ -402,8 +410,9 @@ func (s *delivery) prepareDisputeMove(
 	if err != nil {
 		return nil, err
 	}
+	free := path.assessment.Evidence.Rows[tournament.Level].ResponseBudget
 	request := disputeWorkRequest{
-		key: key, freeUntil: disputeFreeBudgetEnd(due, path.budgets[tournament.Level].ResponseBudget), expiresAt: expires,
+		key: key, freeUntil: disputeFreeBudgetEnd(due, free), expiresAt: expires,
 		sendBlocks: s.disputeBudget.leafTiming(true).proofBlocks,
 		handoff:    true,
 	}

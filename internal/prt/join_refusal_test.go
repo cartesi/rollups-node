@@ -17,9 +17,11 @@ import (
 )
 
 func TestJoinPlanningRefusalsWarnWithApplicationAndTournamentContext(t *testing.T) {
+	const wrongGeometry = "geometry"
 	const registrationLinkCase = "registration link"
 	for _, test := range []struct{ name, reason string }{
-		{"geometry", "unsupported root geometry"}, {"expired deadline", "join deadline leaves no block"},
+		{wrongGeometry, "PRT protection waits for the tournament descriptor to match the checked factory row"},
+		{"expired deadline", "join deadline leaves no block"},
 		{"closed window", "no longer accepts joins"}, {registrationLinkCase, "differs from registered application"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -36,12 +38,12 @@ func TestJoinPlanningRefusalsWarnWithApplicationAndTournamentContext(t *testing.
 			adapter := &tournamentAdapterMock{}
 			adapter.On("CommitmentStanding", mock.Anything, [32]byte(*f.epoch.Commitment)).Return(CommitmentStanding{}, nil)
 			descriptor := TournamentDescriptor{
-				Height:       model.Log2EpochComputationHashLeafCount,
-				Log2Stride:   model.Log2RootTournamentStride,
+				Height:       canonicalRootHeight,
+				Log2Stride:   childDisputeHeight,
 				StartInstant: f.epoch.LastBlock, Allowance: 30,
 				Kind: model.TournamentKindNonLeaf, BaseCycle: big.NewInt(0),
 			}
-			if refusal == "geometry" {
+			if refusal == wrongGeometry {
 				descriptor.Height++
 			}
 			if refusal == "expired deadline" {
@@ -61,9 +63,15 @@ func TestJoinPlanningRefusalsWarnWithApplicationAndTournamentContext(t *testing.
 				require.Empty(t, candidates)
 			}
 			message := logs.String()
-			require.Equal(t, 3, strings.Count(message, "PRT cannot join tournament"))
+			deadlineField, epochField, blockField := "deadline=", "epoch=3", "block=110"
+			if refusal == wrongGeometry {
+				require.Equal(t, 1, strings.Count(message, "condition=prt_tournament_descriptor_mismatch"))
+				deadlineField, epochField, blockField = "deadline_block=", "epoch_index=3", "block=100"
+			} else {
+				require.Equal(t, 3, strings.Count(message, "PRT cannot join tournament"))
+			}
 			for _, context := range []string{f.app.Name, strings.ToLower(f.app.IApplicationAddress.Hex()),
-				strings.ToLower(f.epoch.TournamentAddress.Hex()), "epoch=3", "block=110", "deadline="} {
+				strings.ToLower(f.epoch.TournamentAddress.Hex()), epochField, blockField, deadlineField} {
 				require.Contains(t, strings.ToLower(message), strings.ToLower(context))
 			}
 			if refusal == registrationLinkCase {

@@ -253,6 +253,9 @@ func (s *Service) validateApplication(ctx context.Context, app *Application) (er
 		}
 
 		input, err := s.repository.GetLastInput(ctx, appAddress, epoch.Index)
+		if errors.Is(err, repository.ErrInvalidFinalBundleProof) && ctx.Err() == nil {
+			return s.setApplicationCorrupted(ctx, app, "invalid last input proof for epoch %d: %v", epoch.Index, err)
+		}
 		if err != nil {
 			return fmt.Errorf(
 				"failed to get the last Input for epoch %v of application %v. %w",
@@ -413,7 +416,11 @@ func (s *Service) buildCommitment(
 			epoch.Index, app.Name, MaxAdvanceStatesPerEpoch, inputCount)
 	}
 
-	builder := newEntryBuilder(*epoch.MachineHash, uint32(Log2StateHashesPerEntry))
+	layout, err := app.PRTLayout()
+	if err != nil {
+		return nil, nil, err
+	}
+	builder := newEntryBuilder(*epoch.MachineHash, uint32(layout.BundleHeight())) //nolint:gosec // A checked bundle has at most 15 levels.
 	var rowsRead uint64
 	if inputCount > 0 {
 		total, err := s.repository.CountEpochStateHashes(ctx, app.ID, epoch.Index)
@@ -477,6 +484,9 @@ func (s *Service) openLastBundle(
 	}
 	if lastInput == nil || lastInput.FinalBundleSiblingHashes == nil {
 		return s.setApplicationCorrupted(ctx, app, "%s: missing final bundle proof", location)
+	}
+	if got, want := len(lastInput.FinalBundleSiblingHashes), int(builder.finalEntry.Height); got != want {
+		return s.setApplicationCorrupted(ctx, app, "%s: final bundle proof has %d siblings, expected %d", location, got, want)
 	}
 
 	// The target leaf is the right child at each level. Keep only that
@@ -570,8 +580,11 @@ func (s *Service) proveCommitment(
 	epoch *Epoch,
 	epochCommitmentTree *merkle.Tree,
 ) (*common.Hash, *merkle.Proof, error) {
-	// The protocol leaf height combines Log2MaxAdvanceStatesPerEpoch and Log2InputComputationHashLeafCount.
-	const expectedHeight = Log2EpochComputationHashLeafCount
+	layout, err := app.PRTLayout()
+	if err != nil {
+		return nil, nil, err
+	}
+	expectedHeight := layout.RootHeight()
 	if uint64(epochCommitmentTree.Height) != expectedHeight {
 		return nil, nil, s.setApplicationCorrupted(ctx, app,
 			"epoch %v commitment tree height %v, expected %v — state hash repetitions are inconsistent",
@@ -593,7 +606,7 @@ func (s *Service) proveCommitment(
 			"epoch %v commitment last leaf %v does not match machine hash %v",
 			epoch.Index, proof.Node, *epoch.MachineHash)
 	}
-	const lastPosition = (1 << expectedHeight) - 1
+	lastPosition := (uint64(1) << expectedHeight) - 1
 	if !proof.Pos.IsUint64() || proof.Pos.Uint64() != lastPosition || !proof.VerifyRoot(commitment) {
 		failure := fmt.Errorf("invalid final commitment proof for epoch %d of application %s", epoch.Index, app.Name)
 		return nil, nil, s.failCommitmentProof(ctx, app, failure)

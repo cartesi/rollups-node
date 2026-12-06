@@ -15,6 +15,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/ethereum/go-ethereum/common"
@@ -351,8 +352,8 @@ func TestChildMetadataHoldDoesNotBlockOtherApplicationCancelOrPruning(t *testing
 			generation: common.Hash{0x61},
 			batch: &repository.TournamentEventBatch{Tournament: &model.Tournament{
 				Address: *epochB.TournamentAddress, ApplicationID: appB.ID, EpochIndex: epochB.Index,
-				MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: model.Log2EpochComputationHashLeafCount,
-				Log2Step: model.Log2RootTournamentStride, StartInstant: epochB.LastBlock,
+				MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: repotest.CanonicalPRTRootHeight,
+				Log2Step: repotest.CanonicalPRTRootLog2Step, StartInstant: epochB.LastBlock,
 			}},
 		}
 		obsolete := actionID{ApplicationID: appB.ID, Application: appB.IApplicationAddress, Epoch: epochB.Index,

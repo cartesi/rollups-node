@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/emulator"
 	"github.com/stretchr/testify/require"
 )
@@ -237,7 +238,7 @@ func checkAutomaticYieldAgainstOracle(t *testing.T, cycle, increment uint64, dat
 	require.NoError(t, err)
 	observed := &observedYieldCollector{Backend: impl.backend, t: t, start: start}
 	impl.backend = observed
-	response, err := runtime.Advance(t.Context(), []byte("request"), checkpoint, true)
+	response, err := runtime.Advance(t.Context(), []byte("request"), checkpoint, canonicalTestPRTLayout)
 	require.NoError(t, err)
 	require.Equal(t, CompletionStatusAccepted, response.Status)
 	require.Equal(t, test.ignored, response.IgnoredAutomaticYields)
@@ -257,7 +258,7 @@ func checkAutomaticYieldAgainstOracle(t *testing.T, cycle, increment uint64, dat
 	_, kept := denseCompletedEntries(hashes[:len(hashes)-1], plain.root, Log2StateHashesPerEntry)
 	require.NotEmpty(t, kept)
 	require.Equal(t, kept, response.PeriodicStateHashes)
-	require.Equal(t, InputEntryCapacity-uint64(len(kept)), response.PaddingRepetitions)
+	require.Equal(t, model.InputHashCollectionCapacity-uint64(len(kept)), response.PaddingRepetitions)
 	finalLeaves := make([]Hash, 1<<Log2StateHashesPerEntry)
 	for i := range finalLeaves {
 		finalLeaves[i] = plain.root

@@ -151,7 +151,7 @@ func independentAdvance(ctx context.Context, t *testing.T, template string, star
 	runtime, err := machine.Load(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), machine.DefaultConfig(template))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, runtime.Close()) }()
-	result, err := runtime.Advance(ctx, input, machine.Hash(start), false)
+	result, err := runtime.Advance(ctx, input, machine.Hash(start), nil)
 	require.NoError(t, err)
 	require.Equal(t, machine.CompletionStatusAccepted, result.Status)
 	proof, err := runtime.StateProof(ctx)

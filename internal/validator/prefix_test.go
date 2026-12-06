@@ -28,6 +28,9 @@ func TestValidatorCompletesEpochBeforeTerminalBoundary(t *testing.T) {
 				repo, validator, app, epoch := rootValidationFixture()
 				app.Status = status
 				app.ConsensusType = consensus
+				if app.IsDaveConsensus() {
+					app.PRTRootLog2Step = new(canonicalValidatorRootStep)
+				}
 				// A nonempty Authority/Quorum epoch; the PRT first epoch can
 				// be empty and uses its template as the pre-computation state.
 				app.TemplateHash = *epoch.MachineHash

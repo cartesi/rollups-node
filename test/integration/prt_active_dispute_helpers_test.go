@@ -39,6 +39,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	canonicalPRTRootHeight   uint64 = 54
+	canonicalPRTPeriodLog2   uint64 = 18
+	canonicalPRTBundleHeight uint64 = 6
+)
+
 // rivalState runs the application machine one time with the canonical input changed in
 // one byte and returns the resulting state with the three proofs Dave accepts. The
 // canonical input is the ABI-encoded EvmAdvance word sequence stored by the node, and
@@ -55,7 +61,7 @@ func rivalState(
 	runtime, err := machine.Load(ctx, logger, machine.DefaultConfig(templatePath))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, runtime.Close()) }()
-	result, err := runtime.Advance(ctx, swapped, machine.Hash(start), false)
+	result, err := runtime.Advance(ctx, swapped, machine.Hash(start), nil)
 	require.NoError(t, err)
 	require.Equal(t, machine.CompletionStatusAccepted, result.Status)
 	proof, err := runtime.StateProof(ctx)

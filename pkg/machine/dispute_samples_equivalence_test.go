@@ -44,6 +44,8 @@ func TestDisputeSamplesMatchSDKOffsetCollection(t *testing.T) {
 		{name: "halt_with_large_offset", offset: 1 << 62, period: 2, height: 2, increment: 7, fixedAt: 12, fixedWord: 1},
 		{name: "saturated_offset_and_target", offset: 1 << 62, period: 2, height: 2, increment: 7, start: math.MaxUint64 - 31},
 		{name: "canonical_table", offset: 1, period: 18, height: 6, increment: (1 << 22) + 3, automaticAt: 16},
+		{name: "root_log2step_30", offset: 1, period: 10, height: 14, increment: (1 << 22) + 3, automaticAt: 16},
+		{name: "root_log2step_29", offset: 1, period: 9, height: 15, increment: (1 << 22) + 3, automaticAt: 16},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := storeDisputeSamplingProgram(t, tc.start, tc.automaticAt, tc.fixedAt, tc.fixedWord)

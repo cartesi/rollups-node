@@ -30,8 +30,8 @@ import (
 )
 
 const (
-	predecessorBundleLeaves = 1 << model.Log2StateHashesPerEntry
-	predecessorRootPeriod   = 1 << model.Log2MCycleComputationHashPeriod
+	predecessorBundleLeaves = 1 << canonicalPRTBundleHeight
+	predecessorRootPeriod   = 1 << canonicalPRTPeriodLog2
 	predecessorPrefixLeaves = 2 * predecessorBundleLeaves
 	predecessorChildBase    = predecessorPrefixLeaves * predecessorRootPeriod
 	predecessorChildLeaf    = 1 << model.Log2MaxUarchCyclesPerMCycle
@@ -138,7 +138,7 @@ func TestPrtDisputeStoreReadsColdPredecessors(t *testing.T) {
 	f.r.NotNil(f.child.contract)
 	f.r.Equal(ref.rootAgree, common.Hash(f.child.descriptor.InitialHash))
 	f.r.Equal(new(big.Int).SetUint64(predecessorChildBase<<model.Log2MaxUarchCyclesPerMCycle), f.child.descriptor.BaseCycle)
-	f.r.Equal(model.Log2RootTournamentStride, f.child.descriptor.Height)
+	f.r.Equal(canonicalPRTRootLog2Step, f.child.descriptor.Height)
 	f.r.Zero(f.child.descriptor.Log2Stride)
 
 	childPrefix := []leafRun{{end: predecessorChildLeaf, level: model.Log2MaxUarchCyclesPerMCycle, hash: ref.periodRoot}}

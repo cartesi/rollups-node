@@ -40,15 +40,15 @@ func (r *PostgresRepository) StoreStoppedInputs(
 	var address common.Address
 	var enabled bool
 	var status model.ApplicationStatus
-	var consensus model.Consensus
+	app := model.Application{ID: appID}
 	var cursor uint64
 	var stopEpoch, stopInput *uint64
 	var stopKind *model.ApplicationStatus
 	err = tx.QueryRow(ctx, `
-        SELECT iapplication_address, enabled, status, consensus_type, processed_inputs,
+        SELECT iapplication_address, enabled, status, consensus_type, prt_root_log2_step, processed_inputs,
             problem_epoch_index, problem_kind, problem_input_index
         FROM application WHERE id=$1 FOR NO KEY UPDATE`, appID).
-		Scan(&address, &enabled, &status, &consensus, &cursor, &stopEpoch, &stopKind, &stopInput)
+		Scan(&address, &enabled, &status, &app.ConsensusType, &app.PRTRootLog2Step, &cursor, &stopEpoch, &stopKind, &stopInput)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return repository.StoppedInputBatch{}, nil
 	}
@@ -110,8 +110,16 @@ func (r *PostgresRepository) StoreStoppedInputs(
 		return repository.StoppedInputBatch{}, err
 	}
 	batch := repository.StoppedInputBatch{Stop: *problem, StopStatus: stopStatus, FirstInput: cursor, InputCount: end - cursor}
+	var layout *model.PRTLayout
+	if app.IsDaveConsensus() {
+		geometry, err := app.PRTLayout()
+		if err != nil {
+			return repository.StoppedInputBatch{}, fmt.Errorf("read stopped input layout for application %d: %w", appID, err)
+		}
+		layout = &geometry
+	}
 	for _, inputs := range ranges {
-		if err := storeStoppedInputRange(ctx, tx, appID, consensus, inputs, proof); err != nil {
+		if err := storeStoppedInputRange(ctx, tx, appID, layout, inputs, proof); err != nil {
 			return repository.StoppedInputBatch{}, err
 		}
 		batch.Epochs = append(batch.Epochs, inputs.epoch)
@@ -217,7 +225,8 @@ func checkStoppedInputTail(ctx context.Context, tx pgx.Tx, appID int64, stopEpoc
 }
 
 func storeStoppedInputRange(
-	ctx context.Context, tx pgx.Tx, appID int64, consensus model.Consensus, inputs stoppedInputRange, proof *model.StateProof,
+	ctx context.Context, tx pgx.Tx, appID int64, layout *model.PRTLayout,
+	inputs stoppedInputRange, proof *model.StateProof,
 ) error {
 	args := []any{appID, strconv.FormatUint(inputs.epoch, 10), strconv.FormatUint(inputs.first, 10), strconv.FormatUint(inputs.end, 10)}
 	result, err := tx.Exec(ctx, `
@@ -231,12 +240,12 @@ func storeStoppedInputRange(
 	if result.RowsAffected() != int64(inputs.end-inputs.first) { //nolint:gosec // The query limit fits in int64.
 		return fmt.Errorf("%w: stopped epoch %d input range changed", repository.ErrAdvanceCursorMismatch, inputs.epoch)
 	}
-	if consensus == model.Consensus_PRT {
+	if layout != nil {
 		ordinal, err := getStateHashNextIndex(ctx, tx, appID, inputs.epoch)
 		if err != nil {
 			return err
 		}
-		entry := model.FinalStateEntry(proof.MachineHash)
+		entry := model.FinalStateEntry(proof.MachineHash, layout.BundleHeight())
 		if _, err := tx.Exec(ctx, `
             INSERT INTO state_hashes (input_epoch_application_id, epoch_index, input_index, index, machine_hash, repetitions)
             SELECT $1, $2::numeric, i.index, $5::numeric + (i.index - $3::numeric), $6, $7::numeric

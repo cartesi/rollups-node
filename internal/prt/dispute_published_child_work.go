@@ -246,12 +246,13 @@ func (s *delivery) readPublishedChildArtifact(
 	var needsDigest, samePublication bool
 	var toWriteChunks []repository.ChildPeriodChunk
 	var toWritePeriods []uint64
-	layout, err := childPeriodLayout(childDisputeHeight)
+	layout, err := childPeriodLayout(work.child.Height)
 	if err != nil {
 		return disputePreparation{}, err
 	}
 	var digests []int32
 	query := repository.PublishedChildQuery{
+		ChunkCount:   layout.count,
 		ChunkDigests: func() []int32 { return digests },
 		PeriodDigest: func() *uint64 {
 			for i := range result.notices {
@@ -300,7 +301,7 @@ func (s *delivery) readPublishedChildArtifact(
 				if len(toWriteChunks) != 0 {
 					// Authenticate the whole hypothetical collection before a
 					// writer can insert its missing positions.
-					if _, err := chunks.verifiedRuns(ctx, opening); err != nil {
+					if _, err := chunks.verifiedRuns(ctx, opening, work.child.Height); err != nil {
 						toWriteChunks = nil
 						write.chunks, write.sessions = nil, nil
 						result.notices = append(result.notices, childArtifactNotice{kind: childChunkArtifact,
@@ -321,7 +322,7 @@ func (s *delivery) readPublishedChildArtifact(
 				})
 				return nil
 			}
-			periods, err := chunks.verifiedRuns(ctx, opening)
+			periods, err := chunks.verifiedRuns(ctx, opening, work.child.Height)
 			if err != nil {
 				// Payload and span can agree with each other and still
 				// differ from the acknowledged write. Resolve any such
@@ -345,7 +346,7 @@ func (s *delivery) readPublishedChildArtifact(
 			}
 			write.chunks, write.sessions, write.receipts = nil, nil, nil
 			if join {
-				result.siblings, err = publishedChildJoinSiblings(ctx, opening, periods, view.JoinProof)
+				result.siblings, err = publishedChildJoinSiblings(ctx, opening, periods, view.JoinProof, work.child.Height)
 				switch {
 				case err == nil:
 					write.proof = nil
@@ -381,13 +382,14 @@ func (s *delivery) readPublishedChildArtifact(
 				}
 				return nil
 			}
-			tree := &childDisputeTree{periods: periods, open: func(ctx context.Context, index uint64) (disputeHashRuns, error) {
+			tree := &childDisputeTree{height: work.child.Height, periods: periods}
+			tree.open = func(ctx context.Context, index uint64) (disputeHashRuns, error) {
 				root, err := periods.rangeRoot(ctx, index, index+1, uint32(disputePeriodHeight))
 				if err != nil {
 					return nil, err
 				}
 				return childPendingPeriod(ctx, &write, fetch, index, root, result, &toWritePeriods)
-			}}
+			}
 			data, err = move(ctx, tree)
 			if errors.Is(err, errDisputeReplayRequired) || len(result.notices) != 0 {
 				toWritePeriods = nil

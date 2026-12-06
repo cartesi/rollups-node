@@ -200,6 +200,11 @@ func (s *delivery) planEpochAction(
 	}
 	revalidating := expected != nil
 	retained := revalidating
+	key := deploymentIdentity(app)
+	// captured is the observer's assessment for this plan. It refuses a new action,
+	// joinCall compares the root descriptor with it, and a join is sent only if
+	// the final check below still sees its revision.
+	captured := s.deployments.capture(key)
 	var state *repository.EpochCompletionState
 	var gateErr error
 	if expected != nil {
@@ -214,7 +219,7 @@ func (s *delivery) planEpochAction(
 		if err := applicationEligible(app, snap); err != nil {
 			return nil, err
 		}
-		snapshot := s.deployments.capture(deploymentIdentity(app)).snapshot
+		snapshot := captured.snapshot
 		if refusal := snapshot.actionRefusal(); refusal != nil {
 			return nil, refusal
 		}
@@ -366,7 +371,7 @@ func (s *delivery) planEpochAction(
 	}
 	var call plannedAction
 	if kind == joinTournament {
-		call, err = s.joinCall(ctx, app, epoch, snap, facts, &joinRead)
+		call, err = s.joinCall(ctx, app, epoch, snap, facts, &joinRead, captured.snapshot, gateErr)
 		// A conclusive refusal replaces an unreadable join only when the read did
 		// not prove closure and the action block can still be used.
 		var refusal *model.DeploymentRefusal
@@ -390,6 +395,7 @@ func (s *delivery) planEpochAction(
 	if call.Key.Kind == 0 {
 		return nil, nil
 	}
+	// Check current admission again after building the call.
 	final, err := s.checkDeploymentAction(ctx, app, epoch.Index, kind, snap)
 	if err != nil {
 		return nil, err
@@ -406,7 +412,16 @@ func (s *delivery) planEpochAction(
 	}
 	var exactData []byte
 	if kind == joinTournament {
-		exactData, err = joinData(currentEpoch)
+		// joinCall compared the descriptor with captured. The final check above
+		// used the current capture. The same revision proves both are one assessment.
+		if !s.deployments.same(key, captured) {
+			return nil, txsender.ErrInconclusive
+		}
+		layout, layoutErr := final.Application.PRTLayout()
+		if layoutErr != nil {
+			return nil, layoutErr
+		}
+		exactData, err = joinData(currentEpoch, layout.RootHeight())
 	} else {
 		exactData, err = consensusActionData(currentEpoch, kind)
 	}
@@ -633,8 +648,19 @@ func (s *delivery) validateDeployedApplication(
 	return foreclosed, nil
 }
 
+// joinCall builds the root join at snap. It first checks whether the commitment
+// already joined, the tournament clock is invalid, no block is left before the
+// deadline, or the tournament no longer accepts joins. Each makes a held join
+// obsolete under any admission.
+// gateErr is the admission error of a held join and nil for a new one. It is
+// returned only after those reads. A pending verification keeps the nonce and
+// its timed priority. A conclusive refusal releases the timed priority.
+// planEpochAction applies a conclusive gateErr also to an earlier read error.
+// assessment is the capture of planEpochAction. The descriptor must match its
+// checked factory row.
 func (s *delivery) joinCall(
 	ctx context.Context, app *model.Application, epoch *model.Epoch, snap, facts txsender.BlockRef, read *rootJoinRead,
+	assessment deploymentSnapshot, gateErr error,
 ) (plannedAction, error) {
 	target := *epoch.TournamentAddress
 	code, err := s.deliveryBackend.Code(ctx, target, snap)
@@ -675,15 +701,6 @@ func (s *delivery) joinCall(
 	if err != nil {
 		return plannedAction{}, err
 	}
-	// Ordinary joins require the deployment with the canonical two-level table.
-	if !hasCanonicalRootGeometry(descriptor.Level, descriptor.Height, descriptor.Log2Stride, descriptor.Kind, descriptor.BaseCycle) {
-		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target,
-			cause: &model.DeploymentRefusal{Cause: "latest root tournament geometry differs from the supported profile"},
-			reason: fmt.Sprintf("unsupported root geometry: level=%d height=%d stride=%d kind=%s base_cycle=%v "+
-				"(expected level=0 height=%d stride=%d with a non-leaf root and base cycle zero)",
-				descriptor.Level, descriptor.Height, descriptor.Log2Stride, descriptor.Kind, descriptor.BaseCycle,
-				model.Log2EpochComputationHashLeafCount, model.Log2RootTournamentStride)}
-	}
 	deadline, clockErr := prtprotection.ClosingBlock(descriptor.StartInstant, descriptor.Allowance)
 	if clockErr != nil || descriptor.StartInstant != epoch.LastBlock {
 		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target,
@@ -703,6 +720,26 @@ func (s *delivery) joinCall(
 		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target, deadline: deadline,
 			reason: "tournament no longer accepts joins"}
 	}
+	if gateErr != nil {
+		return plannedAction{}, gateErr
+	}
+	// A held join was admitted with a capture that can be newer than assessment.
+	// Compare the descriptor only with a compatible assessment. planEpochAction
+	// rejects a changed capture after the final check.
+	if !deploymentAllowsVerdict(assessment.State) {
+		return plannedAction{}, txsender.ErrInconclusive
+	}
+	layout, err := app.PRTLayout()
+	if err != nil {
+		return plannedAction{}, err
+	}
+	if !matchesLiveRootDescriptor(assessment, layout, descriptor) {
+		s.warnDescriptorMismatch(app, epoch.Index, facts, target, assessment, layout, descriptor.Level, descriptor.Log2Stride,
+			descriptor.Height, descriptor.Kind, joinTournament, []descriptorObligation{{End: deadline, Kind: "root_join"}})
+		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target, deadline: deadline, reported: true,
+			cause:  &model.DeploymentRefusal{Cause: "root tournament descriptor differs from the checked factory row"},
+			reason: "root tournament descriptor differs from the checked factory row"}
+	}
 	initialHash, err := s.localEpochStart(ctx, app, epoch)
 	if err != nil {
 		return plannedAction{}, err
@@ -719,7 +756,7 @@ func (s *delivery) joinCall(
 	if bond == nil || bond.Sign() <= 0 {
 		return plannedAction{}, fmt.Errorf("tournament join bond must be positive")
 	}
-	data, err := joinData(epoch)
+	data, err := joinData(epoch, layout.RootHeight())
 	if err != nil {
 		return plannedAction{}, err
 	}
@@ -747,12 +784,12 @@ func (s *delivery) localEpochStart(ctx context.Context, app *model.Application, 
 	return *prior.MachineHash, nil
 }
 
-func joinData(epoch *model.Epoch) ([]byte, error) {
+func joinData(epoch *model.Epoch, height uint64) ([]byte, error) {
 	if epoch.Commitment == nil || epoch.MachineHash == nil ||
-		uint64(len(epoch.CommitmentProof)) != model.Log2EpochComputationHashLeafCount {
+		uint64(len(epoch.CommitmentProof)) != height {
 		return nil, fmt.Errorf("epoch %d lacks a complete root commitment opening", epoch.Index)
 	}
-	idx := uint64(1<<model.Log2EpochComputationHashLeafCount) - 1
+	idx := (uint64(1) << height) - 1
 	left, right, err := merkle.RootChildrenFromProof(*epoch.MachineHash, epoch.CommitmentProof, idx)
 	if err != nil {
 		return nil, err

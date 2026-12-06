@@ -53,7 +53,8 @@ func (s *StateHashSuite) seedEpochStateHashes(app *Application, epochIndex, firs
 		}
 		expected = append(expected, EpochStateHash{
 			Index: uint64(len(expected)), InputIndex: input.Index,
-			MachineHash: FinalStateEntry(proof.MachineHash), Repetitions: InputHashCollectionCapacity - uint64(len(entries)),
+			MachineHash: FinalStateEntry(proof.MachineHash, CanonicalPRTBundleHeight),
+			Repetitions: InputHashCollectionCapacity - uint64(len(entries)),
 		})
 	}
 	return expected

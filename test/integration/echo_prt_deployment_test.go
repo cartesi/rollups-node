@@ -98,7 +98,7 @@ func (s *EchoPrtSuite) TestEchoPrtDeploymentPins() {
 	for level := uint64(0); level < levels; level++ {
 		parameters, readErr := tournamentFactory.TournamentParameters(opts, level)
 		r.NoError(readErr)
-		stride, height, geometryErr := model.TournamentLevelGeometry(level)
+		stride, height, geometryErr := canonicalPRTTestLayout.TournamentLevelGeometry(level)
 		r.NoError(geometryErr)
 		r.Equal(levels, parameters.Levels)
 		r.Equal(stride, parameters.Log2step)

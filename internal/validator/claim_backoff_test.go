@@ -312,6 +312,7 @@ func TestClaimBackoffOperationalClasses(t *testing.T) {
 func TestClaimBackoffStateHashRecheck(t *testing.T) {
 	s, repo, _, _ := newClaimBackoffFixture(t, time.Minute)
 	repo.apps[0].ConsensusType = model.Consensus_PRT
+	repo.apps[0].PRTRootLog2Step = new(canonicalValidatorRootStep)
 	repo.epochs[73][0].InputIndexUpperBound = 1
 	failure := errors.New("count recheck failed")
 	var counts int
@@ -511,9 +512,10 @@ func TestClaimBackoffClassifiesActualStatusWrite(t *testing.T) {
 			s, repo, _, _ := newClaimBackoffFixture(t, time.Minute)
 			app := repo.apps[0]
 			app.Status = test.status
+			app.ConsensusType, app.PRTRootLog2Step = model.Consensus_PRT, new(canonicalValidatorRootStep)
 			repo.statusError = test.writeError
 			epoch := repo.epochs[73][0]
-			_, _, err := s.proveCommitment(t.Context(), app, epoch, &merkle.Tree{Height: uint32(model.Log2EpochComputationHashLeafCount)})
+			_, _, err := s.proveCommitment(t.Context(), app, epoch, &merkle.Tree{Height: uint32(canonicalValidatorRootHeight)})
 			require.ErrorIs(t, err, merkle.ErrInvariant)
 			if test.writeError != nil {
 				require.ErrorIs(t, err, test.writeError)

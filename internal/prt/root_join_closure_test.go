@@ -17,6 +17,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/prtprotection"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
 	"github.com/ethereum/go-ethereum/common"
@@ -57,6 +58,7 @@ func newRootJoinClosureFixture(t *testing.T) *rootJoinClosureFixture {
 		root: &tournamentAdapterMock{}, headers: make(map[uint64]*types.Header),
 	}
 	f.epoch.LastBlock = closureTestStart
+	f.deployment.Evidence = compatibleDeploymentEvidence(txsender.BlockRef{})
 	f.sealed = CurrentSealedEpoch{
 		EpochNumber: f.epoch.Index, Tournament: *f.epoch.TournamentAddress,
 		InputIndexLowerBound: f.epoch.InputIndexLowerBound, InputIndexUpperBound: f.epoch.InputIndexUpperBound,
@@ -90,7 +92,7 @@ func (f *rootJoinClosureFixture) facts(height uint64) txsender.BlockRef {
 func (f *rootJoinClosureFixture) expectDescriptor(height uint64) {
 	f.root.On("Descriptor", protectionOpts(f.facts(height))).Return(TournamentDescriptor{
 		InitialHash: f.app.TemplateHash, BaseCycle: new(big.Int), Kind: model.TournamentKindNonLeaf,
-		Height: model.Log2EpochComputationHashLeafCount, Log2Stride: model.Log2RootTournamentStride,
+		Height: repotest.CanonicalPRTRootHeight, Log2Stride: repotest.CanonicalPRTRootLog2Step,
 		StartInstant: closureTestStart, Allowance: closureTestEnd - closureTestStart,
 	}, nil).Once()
 }

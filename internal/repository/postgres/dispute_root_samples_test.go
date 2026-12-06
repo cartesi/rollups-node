@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newRootSampleFixture(t *testing.T) (*PostgresRepository, *model.Application, repository.RootSampleKey) {
+func newRootSampleFixture(t *testing.T, rootStep uint64) (*PostgresRepository, *model.Application, repository.RootSampleKey) {
 	t.Helper()
 	endpoint, err := db.GetTestDatabaseEndpoint()
 	if err != nil {
@@ -34,7 +34,8 @@ func newRootSampleFixture(t *testing.T) (*PostgresRepository, *model.Application
 	require.NoError(t, err)
 	t.Cleanup(raw.Close)
 	r := raw.(*PostgresRepository)
-	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(t.Context(), t, r)
+	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).
+		WithPRTRootLog2Step(rootStep).Create(t.Context(), t, r)
 	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
 		WithBlocks(0, 9).WithInputBounds(0, 1).Build()
 	input := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
@@ -43,10 +44,16 @@ func newRootSampleFixture(t *testing.T) (*PostgresRepository, *model.Application
 }
 
 func TestStoreRootSampleChecksReturningAndPreservesWinner(t *testing.T) {
-	r, _, key := newRootSampleFixture(t)
+	r, _, key := newRootSampleFixture(t, repotest.CanonicalPRTRootLog2Step)
 	ctx := t.Context()
 	payload := bytes.Repeat([]byte{0x16}, 2048)
 	other := bytes.Repeat([]byte{0x22}, 2048)
+	// The schema accepts 4 KiB for another step. This application requires 2 KiB.
+	_, err := r.StoreRootSample(ctx, key, make([]byte, 4096))
+	require.ErrorContains(t, err, "invalid root entry sample shape")
+	empty, err := r.GetRootSample(ctx, key)
+	require.NoError(t, err)
+	require.Nil(t, empty)
 	receipt, err := r.StoreRootSample(ctx, key, payload)
 	require.NoError(t, err)
 	require.Equal(t, repository.DisputeArtifactReceipt{Digest: sha256.Sum256(payload), Inserted: true}, receipt)
@@ -85,6 +92,56 @@ func TestStoreRootSampleChecksReturningAndPreservesWinner(t *testing.T) {
 	require.Nil(t, stored, "the ROW and digest comparison must take place before COMMIT")
 }
 
+func TestStoreRootSampleRejectsTerminalEpoch(t *testing.T) {
+	r, app, key := newRootSampleFixture(t, repotest.CanonicalPRTRootLog2Step)
+	ctx := t.Context()
+	payload := bytes.Repeat([]byte{0x16}, 2048)
+	_, err := r.StoreRootSample(ctx, key, payload)
+	require.NoError(t, err)
+	computeProgressPRTEpoch(t, r, app.ID, key.EpochIndex)
+	tag, err := r.db.Exec(ctx, "UPDATE epoch SET status='CLAIM_NO_WINNER' WHERE application_id=$1 AND index=$2::text::uint64",
+		app.ID, unsignedText(key.EpochIndex))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+
+	_, err = r.StoreRootSample(ctx, key, payload)
+	require.ErrorIs(t, err, repository.ErrDisputeArtifactEpochTerminal)
+	key.BundleIndex++
+	_, err = r.StoreRootSample(ctx, key, payload)
+	require.ErrorIs(t, err, repository.ErrDisputeArtifactEpochTerminal)
+	stored, err := r.GetRootSample(ctx, key)
+	require.NoError(t, err)
+	require.Nil(t, stored)
+}
+
+// The statement locks the epoch at execution and reads the committed status
+// after the wait.
+func TestStoreRootSampleRereadsEpochAfterLockWait(t *testing.T) {
+	r, app, key := newRootSampleFixture(t, repotest.CanonicalPRTRootLog2Step)
+	ctx := t.Context()
+	computeProgressPRTEpoch(t, r, app.ID, key.EpochIndex)
+	holder, err := r.db.Begin(ctx)
+	require.NoError(t, err)
+	defer rollbackDeliveryTx(holder)
+	var holderPID uint32
+	require.NoError(t, holder.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&holderPID))
+	_, err = holder.Exec(ctx, "UPDATE epoch SET status='CLAIM_NO_WINNER' WHERE application_id=$1 AND index=$2::text::uint64",
+		app.ID, unsignedText(key.EpochIndex))
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.StoreRootSample(ctx, key, bytes.Repeat([]byte{0x16}, 2048))
+		done <- err
+	}()
+	// The writer's lock_timeout is 2 s. Commit as soon as it waits.
+	waitForLockWait(t, r.db, "FOR SHARE OF e", holderPID)
+	require.NoError(t, holder.Commit(ctx))
+	require.ErrorIs(t, <-done, repository.ErrDisputeArtifactEpochTerminal)
+	stored, err := r.GetRootSample(ctx, key)
+	require.NoError(t, err)
+	require.Nil(t, stored)
+}
+
 func disputeOperatorBlock(t *testing.T, title string) string {
 	t.Helper()
 	path := filepath.Join("..", "..", "..", "docs", "prt-dispute-store-operations.md")
@@ -101,7 +158,7 @@ func disputeOperatorBlock(t *testing.T, title string) string {
 }
 
 func TestDisputeOperatorRootSampleBlock(t *testing.T) {
-	r, app, key := newRootSampleFixture(t)
+	r, app, key := newRootSampleFixture(t, repotest.CanonicalPRTRootLog2Step)
 	ctx := t.Context()
 	endpoint, err := db.GetTestDatabaseEndpoint()
 	require.NoError(t, err)
@@ -173,7 +230,7 @@ func TestDisputeOperatorRootSampleBlock(t *testing.T) {
 }
 
 func TestDisputeReadErrorIdentifiesCurrentIndexAndToast(t *testing.T) {
-	r, _, _ := newRootSampleFixture(t)
+	r, _, _ := newRootSampleFixture(t, repotest.CanonicalPRTRootLog2Step)
 	ctx := t.Context()
 	for _, fixture := range []struct {
 		relation, parent, kind, code string

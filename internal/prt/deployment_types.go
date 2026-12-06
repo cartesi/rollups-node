@@ -28,6 +28,7 @@ const (
 	deploymentCauseMarchID                 deploymentCause = "marchid"
 	deploymentCausePristine                deploymentCause = "pristine_hash"
 	deploymentCauseUnsupportedTable        deploymentCause = "unsupported_tournament_table"
+	deploymentCauseRootLog2StepMismatch    deploymentCause = "registered_root_log2step_mismatch"
 	deploymentCauseComplete                deploymentCause = "complete"
 	deploymentCauseEmpty                   deploymentCause = "empty_return"
 	deploymentCauseApplicationLinkMismatch deploymentCause = "application_link_mismatch"
@@ -64,22 +65,26 @@ type DeploymentEvidence struct {
 	FactoryKnown bool
 	Factory      common.Address
 	Alpha6Shape  bool
+	TableChecked bool
 	Transition   common.Address
 	MarchID      uint64
 	Pristine     common.Hash
 	Count        uint64
 	Rows         []DeploymentParameters
 	Malformed    *DeploymentCallEvidence
-	Candidate    deploymentState
-	Cause        deploymentCause
+	// The reader records its result here. The observer can also set a
+	// mismatch by comparing the checked table with the registered step.
+	Candidate deploymentState
+	Cause     deploymentCause
 }
 
 type deploymentSnapshot struct {
-	State      deploymentState
-	Cause      deploymentCause
-	Evidence   DeploymentEvidence
-	Admission  *repository.DeploymentAssessment
-	Measured   model.AdvancerMachineIdentity
-	LastNotice time.Time
-	Recheck    bool
+	State                  deploymentState
+	Cause                  deploymentCause
+	Evidence               DeploymentEvidence
+	Admission              *repository.DeploymentAssessment
+	Measured               model.AdvancerMachineIdentity
+	RegisteredRootLog2Step uint64
+	LastNotice             time.Time
+	Recheck                bool
 }

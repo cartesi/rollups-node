@@ -62,7 +62,7 @@ func (s *TerminalMachineStatesSuite) terminalStateHashes(input *model.Input) []m
 	}
 	r.Equal(model.InputHashCollectionCapacity, span)
 	r.NotNil(input.MachineHash)
-	r.Equal(model.FinalStateEntry(*input.MachineHash), rows[len(rows)-1].MachineHash)
+	r.Equal(model.FinalStateEntry(*input.MachineHash, canonicalPRTBundleHeight), rows[len(rows)-1].MachineHash)
 	return rows
 }
 
@@ -424,7 +424,7 @@ func (s *TerminalMachineStatesSuite) requireComputedInvalidOutputsRoot(
 	r.True(epoch.HasCompleteStateProof())
 	if app.IsDaveConsensus() {
 		r.NotNil(epoch.Commitment, "the true execution remains available to join")
-		r.Len(epoch.CommitmentProof, int(model.Log2EpochComputationHashLeafCount))
+		r.Len(epoch.CommitmentProof, int(canonicalPRTRootHeight))
 	}
 	if len(s.expectedLogs) == 0 {
 		s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist, iorDetectionExpectedLog(s.appName))

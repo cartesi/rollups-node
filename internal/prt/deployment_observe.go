@@ -46,7 +46,8 @@ func (s *Service) observeDeployment(
 		identity.MarchID == previous.Measured.MarchID && identity.PristineHash == previous.Measured.PristineHash &&
 		identity.Version.MajorMinor() == previous.Measured.Version.MajorMinor()
 
-	next := deploymentSnapshot{State: deploymentNone, LastNotice: previous.LastNotice, Measured: identity}
+	next := deploymentSnapshot{State: deploymentNone, LastNotice: previous.LastNotice, Measured: identity,
+		RegisteredRootLog2Step: key.PRTRootLog2Step}
 	next.Evidence.Head = head
 	var resultErr error
 	if compatibleRefresh {
@@ -71,8 +72,21 @@ func (s *Service) observeDeployment(
 		evidence, readErr := consensus.ReadDeployment(ctx, head)
 		next.Evidence, next.Cause = evidence, evidence.Cause
 		resultErr = readErr
-		if readErr == nil {
-			next.State, next.Cause = classifyDeployment(evidence, identity)
+		if evidence.TableChecked && !txsender.PassInvalid(readErr) {
+			step := evidence.Rows[0].Log2Step
+			layout, err := app.PRTLayout()
+			if err != nil {
+				return next, fmt.Errorf("verify registered PRT geometry: %w", err)
+			}
+			// A checked step mismatch suffices even if a later read fails
+			// or reports a different mismatch.
+			if step != layout.RootLog2Step() {
+				next.Evidence.Candidate, next.Evidence.Cause = deploymentMismatch, deploymentCauseRootLog2StepMismatch
+				resultErr = nil
+			}
+		}
+		if resultErr == nil {
+			next.State, next.Cause = classifyDeployment(next.Evidence, identity)
 			if identityErr != nil && next.State == deploymentNone {
 				next.Cause = deploymentCauseIdentityReadUnavailable
 				if errors.Is(identityErr, repository.ErrInvalidAdvancerMachineIdentity) {

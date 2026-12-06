@@ -233,7 +233,7 @@ func TestIncompatibleNoticeRepeatsFromCacheAndIncludesTheCommitmentClock(t *test
 	require.Equal(t, deploymentMismatch, next.State)
 	require.Contains(t, logs.String(), "PRT deployment is incompatible")
 	require.Contains(t, logs.String(), "contract_level_count=3")
-	require.Contains(t, logs.String(), "canonical_level_count=2")
+	require.Contains(t, logs.String(), "supported_level_count=2")
 
 	logs.Reset()
 	commitment := common.Hash{1}

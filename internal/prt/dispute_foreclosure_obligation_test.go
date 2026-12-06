@@ -11,6 +11,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -40,7 +41,7 @@ func newTimeoutDefense(t *testing.T) *timeoutDefense {
 	admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
 
 	// Each leaf of the local root tree is the final state of the epoch.
-	tree := merkle.TreeLeaf(*f.epoch.MachineHash).Iterated(model.Log2EpochComputationHashLeafCount)
+	tree := merkle.TreeLeaf(*f.epoch.MachineHash).Iterated(repotest.CanonicalPRTRootHeight)
 	proof, err := tree.ProveLast()
 	require.NoError(t, err)
 	f.epoch.Commitment, f.epoch.CommitmentProof = &tree.RootHash, proof.Siblings
@@ -55,8 +56,8 @@ func newTimeoutDefense(t *testing.T) *timeoutDefense {
 	local, rival := tree.RootHash, common.HexToHash("0x42")
 	root := &model.Tournament{
 		Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
-		MaxLevel: model.TournamentLevelCount, Kind: model.TournamentKindNonLeaf, Height: model.Log2EpochComputationHashLeafCount,
-		Log2Step: model.Log2RootTournamentStride, StartInstant: f.epoch.LastBlock,
+		MaxLevel: model.TournamentLevelCount, Kind: model.TournamentKindNonLeaf, Height: repotest.CanonicalPRTRootHeight,
+		Log2Step: repotest.CanonicalPRTRootLog2Step, StartInstant: f.epoch.LastBlock,
 	}
 	match := &model.Match{IDHash: crypto.Keccak256Hash(local[:], rival[:]), TournamentAddress: root.Address,
 		CommitmentOne: local, CommitmentTwo: rival,

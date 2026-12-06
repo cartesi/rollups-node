@@ -349,7 +349,7 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 			suffix.Status, suffix.MachineHash = model.InputCompletionStatus_NotExecuted, &finalState
 			stateRows = append(stateRows, model.EpochStateHash{
 				Index: stateRows[0].Index + 1, InputIndex: suffix.Index,
-				MachineHash: model.FinalStateEntry(finalState), Repetitions: model.InputHashCollectionCapacity,
+				MachineHash: model.FinalStateEntry(finalState, canonicalBundleHeight), Repetitions: model.InputHashCollectionCapacity,
 			})
 			inputCount++
 		}
@@ -377,7 +377,7 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 	validity := anvilDisputeStateProof(ctx, t, path, initial, input)
 	require.Equal(t, finalState, validity.MachineHash)
 	applyPRTStateProof(f.epoch, validity)
-	tree := merkle.TreeLeaf(finalState).Iterated(model.Log2EpochComputationHashLeafCount)
+	tree := merkle.TreeLeaf(finalState).Iterated(canonicalRootHeight)
 	proof, err := tree.ProveLast()
 	require.NoError(t, err)
 	f.epoch.Commitment, f.epoch.CommitmentProof = &tree.RootHash, proof.Siblings
@@ -464,10 +464,10 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 	}
 	failedPublications := 0
 	if agreedPrefix || withSnapshot {
-		peerTree := anvilDisputePrefixTree(finalState, wrong, model.Log2EpochComputationHashLeafCount)
+		peerTree := anvilDisputePrefixTree(finalState, wrong, canonicalRootHeight)
 		if withSnapshot {
 			// The disagreement is in epoch padding, after the registered input boundary.
-			half := uint64(model.Log2EpochComputationHashLeafCount - 1)
+			half := uint64(canonicalRootHeight - 1)
 			peerTree = merkle.TreeLeaf(finalState).Iterated(half).Join(merkle.TreeLeaf(wrong).Iterated(half))
 		}
 		anvilJoinDisputeTree(ctx, t, client, root, peer, peerTree)
@@ -479,7 +479,7 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 			require.NoError(t, err)
 			return standing.Joined
 		})
-		wrongRoot := anvilJoinDisputeCommitment(ctx, t, client, root, peer, wrong, model.Log2EpochComputationHashLeafCount)
+		wrongRoot := anvilJoinDisputeCommitment(ctx, t, client, root, peer, wrong, canonicalRootHeight)
 		rootPair = itournament.MatchId{CommitmentOne: tree.RootHash, CommitmentTwo: wrongRoot}
 		if foreclosed {
 			app, err := iapplication.NewIApplication(deployed.address, client)
@@ -536,7 +536,8 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 	}
 	if copied {
 		opening := publishedChild.Opening
-		siblings, err := publishedChildJoinSiblings(ctx, opening, childRunsFromChunks(publishedChild.Chunks), publishedChild.JoinProof)
+		siblings, err := publishedChildJoinSiblings(ctx, opening,
+			childRunsFromChunks(publishedChild.Chunks), publishedChild.JoinProof, childDisputeHeight)
 		require.NoError(t, err)
 		bond, err := child.BondValue(opts)
 		require.NoError(t, err)
@@ -649,7 +650,9 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 	if coldTimeout {
 		method = "winMatchByTimeout"
 		for id := int64(1); id <= int64(deliveryApplicationPageSize); id++ {
-			f.repo.apps = append(f.repo.apps, &model.Application{ID: id, ConsensusType: model.Consensus_PRT})
+			f.repo.apps = append(f.repo.apps, &model.Application{
+				ID: id, ConsensusType: model.Consensus_PRT, PRTRootLog2Step: new(childDisputeHeight),
+			})
 		}
 		anvilResumeLeafTimeout(ctx, t, client, f.d, backend, childAddress, childPair, ours, chainID, log)
 	}
@@ -1087,7 +1090,7 @@ func advanceAnvilDisputeEpoch(
 	t.Helper()
 	root, err := itournament.NewITournament(rootAddress, client)
 	require.NoError(t, err)
-	anvilJoinDisputeCommitment(ctx, t, client, root, signer, initial, model.Log2EpochComputationHashLeafCount)
+	anvilJoinDisputeCommitment(ctx, t, client, root, signer, initial, canonicalRootHeight)
 	adapter, err := NewITournamentAdapter(rootAddress, client)
 	require.NoError(t, err)
 	head := anvilDisputeHead(ctx, t, client)
@@ -1116,7 +1119,7 @@ func anvilDisputeStateProof(
 	require.NoError(t, err)
 	defer func() { require.NoError(t, runtime.Close()) }()
 	if input != nil {
-		result, err := runtime.Advance(ctx, input.RawData, machine.Hash(initial), false)
+		result, err := runtime.Advance(ctx, input.RawData, machine.Hash(initial), nil)
 		require.NoError(t, err)
 		want := machine.CompletionStatusAccepted
 		if input.Status.IsTerminal() {
@@ -1144,7 +1147,7 @@ func prepareAnvilDisputeInput(
 	runtime, err := machine.Load(ctx, log, machine.DefaultConfig(template))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, runtime.Close()) }()
-	result, err := runtime.Advance(ctx, input.RawData, machine.Hash(initial), true)
+	result, err := runtime.Advance(ctx, input.RawData, machine.Hash(initial), new(canonicalDisputeLayout(t)))
 	require.NoError(t, err)
 	want := machine.CompletionStatusAccepted
 	input.Status = model.InputCompletionStatus_Accepted
@@ -1160,8 +1163,9 @@ func prepareAnvilDisputeInput(
 	final := common.Hash(hash)
 	require.NotEqual(t, initial, final)
 	input.MachineHash = &final
-	require.Equal(t, model.FinalStateEntry(final), common.Hash(result.FinalStateEntry))
-	return input, disputeHashRows{{MachineHash: model.FinalStateEntry(final), Repetitions: result.PaddingRepetitions}}, final
+	require.Equal(t, model.FinalStateEntry(final, canonicalBundleHeight), common.Hash(result.FinalStateEntry))
+	rows := disputeHashRows{{MachineHash: model.FinalStateEntry(final, canonicalBundleHeight), Repetitions: result.PaddingRepetitions}}
+	return input, rows, final
 }
 
 func addAnvilDisputeInput(ctx context.Context, t *testing.T, client *ethclient.Client, signer *bind.TransactOpts,
@@ -1400,7 +1404,7 @@ func prepareAnvilMaintenance(
 	require.NoError(t, err)
 	root, err := itournament.NewITournament(sealed.Tournament, client)
 	require.NoError(t, err)
-	commitment := anvilJoinDisputeCommitment(ctx, t, client, root, signer, initial, model.Log2EpochComputationHashLeafCount)
+	commitment := anvilJoinDisputeCommitment(ctx, t, client, root, signer, initial, canonicalRootHeight)
 	rootAdapter, err := NewITournamentAdapter(sealed.Tournament, client)
 	require.NoError(t, err)
 	descriptor, err := rootAdapter.Descriptor(opts)
@@ -1415,7 +1419,7 @@ func prepareAnvilMaintenance(
 	epoch.InputIndexLowerBound, epoch.InputIndexUpperBound = sealed.InputIndexLowerBound, sealed.InputIndexUpperBound
 	epoch.TournamentAddress = &sealed.Tournament
 	applyPRTStateProof(&epoch, anvilDisputeStateProof(ctx, t, template, initial, nil))
-	proof, err := merkle.TreeLeaf(initial).Iterated(model.Log2EpochComputationHashLeafCount).ProveLast()
+	proof, err := merkle.TreeLeaf(initial).Iterated(canonicalRootHeight).ProveLast()
 	require.NoError(t, err)
 	epoch.Commitment, epoch.CommitmentProof = &commitment, proof.Siblings
 	return &app, &epoch
@@ -1703,7 +1707,7 @@ func verifyAnvilWitnessBoundaries(
 			provider, counter := common.Address{}, closeCycle
 			var transition machine.DisputeTransition
 			if tc.reason == emulator.ManualYieldReasonException {
-				result, err := runtime.Advance(ctx, payload, machine.Hash(boundary), false)
+				result, err := runtime.Advance(ctx, payload, machine.Hash(boundary), nil)
 				require.NoError(t, err)
 				require.Equal(t, machine.CompletionStatusException, result.Status)
 				require.Equal(t, *stopped.MachineHash, common.Hash(before))

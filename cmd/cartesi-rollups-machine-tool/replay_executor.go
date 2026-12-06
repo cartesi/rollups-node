@@ -91,14 +91,14 @@ func (e *acceptedOnlyExecutor) Advance(
 	input []byte,
 	epochIndex uint64,
 	inputIndex uint64,
-	computeHashes bool,
+	layout *model.PRTLayout,
 ) (*model.AdvanceResult, error) {
 	status, err := e.statusFor(ctx, inputIndex)
 	if err != nil {
 		return nil, err
 	}
 	if status == model.InputCompletionStatus_Accepted {
-		return e.advanceInput(ctx, input, epochIndex, inputIndex, computeHashes, status)
+		return e.advanceInput(ctx, input, epochIndex, inputIndex, layout, status)
 	}
 	if status == model.InputCompletionStatus_Rejected {
 		if !e.executeRejected {
@@ -113,7 +113,7 @@ func (e *acceptedOnlyExecutor) Advance(
 				Status:     model.InputCompletionStatus_Rejected,
 			}, nil
 		}
-		return e.advanceRejected(ctx, input, epochIndex, inputIndex, computeHashes)
+		return e.advanceRejected(ctx, input, epochIndex, inputIndex, layout)
 	}
 	return nil, fmt.Errorf(
 		"input %d has terminal status %s; the machine cannot be snapshotted",
@@ -126,10 +126,10 @@ func (e *acceptedOnlyExecutor) advanceInput(
 	input []byte,
 	epochIndex uint64,
 	inputIndex uint64,
-	computeHashes bool,
+	layout *model.PRTLayout,
 	expectedStatus model.InputCompletionStatus,
 ) (*model.AdvanceResult, error) {
-	resp, err := e.machine.Advance(ctx, input, machine.Hash(e.prev.MachineHash), computeHashes)
+	resp, err := e.machine.Advance(ctx, input, machine.Hash(e.prev.MachineHash), layout)
 	if err != nil {
 		return nil, fmt.Errorf("advance input %d: %w", inputIndex, err)
 	}
@@ -194,7 +194,7 @@ func (e *acceptedOnlyExecutor) advanceRejected(
 	input []byte,
 	epochIndex uint64,
 	inputIndex uint64,
-	computeHashes bool,
+	layout *model.PRTLayout,
 ) (result *model.AdvanceResult, err error) {
 	fork, err := e.machine.Fork(ctx)
 	if err != nil {
@@ -206,7 +206,7 @@ func (e *acceptedOnlyExecutor) advanceRejected(
 		}
 	}()
 
-	resp, err := fork.Advance(ctx, input, machine.Hash(e.prev.MachineHash), computeHashes)
+	resp, err := fork.Advance(ctx, input, machine.Hash(e.prev.MachineHash), layout)
 	if err != nil {
 		return nil, fmt.Errorf("advance rejected input %d: %w", inputIndex, err)
 	}

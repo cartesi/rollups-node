@@ -51,7 +51,7 @@ func storeAnvilReadOnlySnapshot(ctx context.Context, t *testing.T, repo reposito
 	runtime, err := machine.Load(ctx, slog.Default(), machine.DefaultConfig(f.app.TemplateURI))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, runtime.Close()) }()
-	result, err := runtime.Advance(ctx, input.RawData, machine.Hash(f.app.TemplateHash), true)
+	result, err := runtime.Advance(ctx, input.RawData, machine.Hash(f.app.TemplateHash), new(canonicalDisputeLayout(t)))
 	require.NoError(t, err)
 	require.Equal(t, machine.CompletionStatusAccepted, result.Status)
 	hash, err := runtime.Hash(ctx)

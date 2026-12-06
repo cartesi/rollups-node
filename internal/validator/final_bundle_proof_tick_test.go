@@ -46,9 +46,9 @@ func TestValidatorTickPublishesOpaqueFinalBundle(t *testing.T) {
 		Index:                    epoch.InputIndexUpperBound - 1,
 		MachineHash:              epoch.MachineHash,
 		TxBufferDataBlock:        epoch.TxBufferDataBlock,
-		FinalBundleSiblingHashes: new([bundleHeight]common.Hash),
+		FinalBundleSiblingHashes: make([]common.Hash, bundleHeight),
 	}
-	copy(lastInput.FinalBundleSiblingHashes[:], bundleSiblings)
+	copy(lastInput.FinalBundleSiblingHashes, bundleSiblings)
 
 	wantRuns := append([]merkletest.Run{
 		{Hash: prefixLeaf, Count: compressedEntries * bundleLeaves},

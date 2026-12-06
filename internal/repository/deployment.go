@@ -17,12 +17,19 @@ type DeploymentIdentity struct {
 	ApplicationID      int64
 	ApplicationAddress common.Address
 	ConsensusAddress   common.Address
+	// An application with no registered step gives zero. The conditional
+	// writers reject that identity when it differs from the immutable registration column.
+	PRTRootLog2Step uint64
 }
 
 func NewDeploymentIdentity(app *model.Application) DeploymentIdentity {
-	return DeploymentIdentity{
+	key := DeploymentIdentity{
 		ApplicationID: app.ID, ApplicationAddress: app.IApplicationAddress, ConsensusAddress: app.IConsensusAddress,
 	}
+	if app.PRTRootLog2Step != nil {
+		key.PRTRootLog2Step = *app.PRTRootLog2Step
+	}
+	return key
 }
 
 var ErrDaveInputSourceChanged = errors.New("registered input source changed")

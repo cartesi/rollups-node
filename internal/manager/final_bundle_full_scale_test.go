@@ -46,12 +46,13 @@ const (
 	fullScaleLastInput = fullScaleInputs - 1
 	// Each input has 2^24 entries; each entry is the root of 64 samples.
 	fullScaleEntries      = model.InputHashCollectionCapacity
-	fullScaleBundleHeight = uint32(model.Log2StateHashesPerEntry)
+	fullScaleBundleHeight = uint32(6)
+	fullScaleRootHeight   = uint32(54)
 	fullScaleBundleLeaves = 1 << fullScaleBundleHeight
-	fullScaleEntryHeight  = uint32(model.Log2EpochComputationHashLeafCount - model.Log2StateHashesPerEntry)
+	fullScaleEntryHeight  = fullScaleRootHeight - fullScaleBundleHeight
 	// One synthetic row stands for the entries of inputs 0 to 2^24 - 2.
 	fullScalePrefixEntries = fullScaleLastInput * fullScaleEntries
-	fullScaleLastLeaf      = uint64(1)<<model.Log2EpochComputationHashLeafCount - 1
+	fullScaleLastLeaf      = uint64(1)<<fullScaleRootHeight - 1
 )
 
 var fullScalePrefixEntry = crypto.Keccak256Hash([]byte("full-scale synthetic prefix entry"))
@@ -256,6 +257,7 @@ func seedFullScaleHistory(t *testing.T, store fullScaleDatabase) fullScaleApplic
 		Enabled:             true,
 		Status:              model.ApplicationStatus_OK,
 		ConsensusType:       model.Consensus_PRT,
+		PRTRootLog2Step:     new(uint64(38)),
 	}
 	appID, err := store.repo.CreateApplication(ctx, app, repository.ApplicationCreateOptions{})
 	require.NoError(t, err)
@@ -379,7 +381,7 @@ func captureLastInput(t *testing.T, app fullScaleApplication, cycles, tohost uin
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, instance.Close()) })
 
-	result, err := instance.Advance(ctx, app.lastInput, 0, fullScaleLastInput, true)
+	result, err := instance.Advance(ctx, app.lastInput, 0, fullScaleLastInput, canonicalTestPRTLayout)
 	if dense != nil {
 		t.Cleanup(func() {
 			require.NoError(t, dense.ShutdownServer(time.Minute))
@@ -416,7 +418,7 @@ func captureLastInput(t *testing.T, app fullScaleApplication, cycles, tohost uin
 // of the bundle.
 func denseLastBundle(t *testing.T, dense machine.Backend, stop machine.BreakReason) []merkletest.Run {
 	t.Helper()
-	state := &machine.HashCollectorState{MCycleSamplingPeriod: machine.MCycleComputationHashPeriod}
+	state := &machine.HashCollectorState{MCycleSamplingPeriod: lastBundleSampleStep}
 	reason, err := dense.RunAndCollectRootHashes(math.MaxUint64, state, time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, stop, reason)

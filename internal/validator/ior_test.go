@@ -23,6 +23,7 @@ import (
 func TestStoredIORRecoveryUsesEpochFactsWithoutJoinObservation(t *testing.T) {
 	repo, s, app, epoch := rootValidationFixture()
 	app.ConsensusType = model.Consensus_PRT
+	app.PRTRootLog2Step = new(canonicalValidatorRootStep)
 	epoch.Status = model.EpochStatus_ClaimAccepted
 	epoch.StagedAtBlock = new(uint64(80))
 	epoch.CalculatedOutputsRoot = new(common.HexToHash("0xbad"))
@@ -248,6 +249,9 @@ func TestStoredLengthWarningIdentifiesConsensusAndEqualRoots(t *testing.T) {
 		t.Run(tc.consensus.String(), func(t *testing.T) {
 			repo, s, app, epoch := rootValidationFixture()
 			app.ConsensusType = tc.consensus
+			if app.IsDaveConsensus() {
+				app.PRTRootLog2Step = new(canonicalValidatorRootStep)
+			}
 			root := common.HexToHash("0xcafe")
 			epoch.TxBufferDataBlock, epoch.CalculatedOutputsRoot = &root, &root
 			tohost := *epoch.HtifTohostDataBlock

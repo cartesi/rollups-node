@@ -79,6 +79,9 @@ func newInputWindowEnv(t *testing.T, consensus model.Consensus, gap uint64) inpu
 	machine := newMockMachine(1)
 	machine.Application.Name = inputWindowApp
 	machine.Application.ConsensusType = consensus
+	if machine.Application.IsDaveConsensus() {
+		machine.Application.PRTRootLog2Step = new(uint64(38))
+	}
 	mm.Map[1] = newMockInstance(machine)
 	repo := &MockRepository{TestSnapshotCadence: repository.SnapshotCadence{Gap: gap}}
 	svc, err := newMockAdvancerServiceWithBatchSize(mm, repo, defaultBatchSize)

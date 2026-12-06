@@ -193,7 +193,7 @@ func TestDisputeReplayHasNoTimeOrCycleLimit(t *testing.T) {
 	m := &machineImpl{backend: backend, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), params: params, dispute: true}
 	time.Sleep(2 * time.Millisecond) // longer than the configured advance_max_deadline
 
-	result, err := m.Advance(context.Background(), []byte("stable-input"), Hash{}, false)
+	result, err := m.Advance(context.Background(), []byte("stable-input"), Hash{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, CompletionStatusAccepted, result.Status)
 	require.NotEmpty(t, backend.runTimeouts)
@@ -298,4 +298,13 @@ func (s *limitRecordingSource) LogDisputeUarch(emulator.Hash, bool) ([]byte, emu
 func (s *limitRecordingSource) CollectMCycleBundle(offset, period uint64, height int32) ([]byte, error) {
 	s.record(fmt.Sprintf("collect_mcycle_bundle(%d, %d, %d)", offset, period, height))
 	return json.Marshal([]string{zeroRootBase64})
+}
+
+func TestDisputeSamplesRejectOversizedBundleBeforeReadingTheMachine(t *testing.T) {
+	source := &limitRecordingSource{}
+	// The span is 2^24 cycles, but the height is outside the supported range.
+	hashes, err := ReadDisputeSamples(t.Context(), testDisputeMachine(source), []byte{1}, Hash{1}, 0, 8, 16)
+	require.ErrorContains(t, err, "invalid dispute sample dimensions")
+	require.Nil(t, hashes)
+	require.Empty(t, source.requests)
 }

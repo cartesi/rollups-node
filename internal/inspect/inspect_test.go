@@ -519,7 +519,7 @@ func (mock *MockMachine) Advance(
 	input []byte,
 	_ uint64,
 	_ uint64,
-	_ bool,
+	_ *PRTLayout,
 ) (*AdvanceResult, error) {
 	return nil, nil
 }

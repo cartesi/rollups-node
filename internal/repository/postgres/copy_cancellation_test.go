@@ -86,7 +86,8 @@ func TestAdvanceCopyCancellationCause(t *testing.T) {
 			return insertReports(ctx, tx, 1, 0, [][]byte{[]byte("report")})
 		}},
 		{table.StateHashes.TableName(), func(ctx context.Context, tx pgx.Tx) error {
-			return insertStateHashes(ctx, tx, 1, 0, 0, nil, repotest.UniqueHash(), model.InputHashCollectionCapacity)
+			return insertStateHashes(ctx, tx, 1, 0, 0, nil, repotest.UniqueHash(),
+				model.InputHashCollectionCapacity, repotest.CanonicalPRTBundleHeight)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

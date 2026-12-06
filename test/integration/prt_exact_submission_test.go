@@ -209,7 +209,7 @@ func (f *passiveDisputeFixture) joinCommitment(
 	root *itournament.ITournament, actor int, machine common.Hash, proof []common.Hash,
 ) (*types.Receipt, common.Hash) {
 	f.t.Helper()
-	position := (uint64(1) << model.Log2EpochComputationHashLeafCount) - 1
+	position := (uint64(1) << canonicalPRTRootHeight) - 1
 	left, right, err := merkle.RootChildrenFromProof(machine, proof, position)
 	f.r.NoError(err)
 	bond, err := root.BondValue(&bind.CallOpts{Context: f.ctx})

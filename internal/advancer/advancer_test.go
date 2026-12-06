@@ -367,6 +367,7 @@ func (s *AdvancerSuite) TestStep() {
 		)
 		limited.AdvanceError = limitErr
 		limited.Application.ConsensusType = Consensus_PRT
+		limited.Application.PRTRootLog2Step = new(uint64(38))
 		root := common.HexToAddress("0x777")
 		mm.Map[limited.Application.ID] = newMockInstance(limited)
 		mm.Map[healthy.Application.ID] = newMockInstance(healthy)
@@ -1821,7 +1822,7 @@ func (mock *MockMachineImpl) Advance(
 	input []byte,
 	_ uint64,
 	_ uint64,
-	_ bool,
+	_ *PRTLayout,
 ) (*AdvanceResult, error) {
 	// If AdvanceBlock is true, block until context is canceled
 	if mock.AdvanceBlock {
@@ -1989,10 +1990,10 @@ type MockMachineInstance struct {
 
 // Advance implements the MachineInstance interface for testing
 func (m *MockMachineInstance) Advance(
-	ctx context.Context, input []byte, epochIndex uint64, index uint64, leafs bool,
+	ctx context.Context, input []byte, epochIndex uint64, index uint64, layout *PRTLayout,
 ) (*AdvanceResult, error) {
 	m.advanceCalls++
-	return m.machineImpl.Advance(ctx, input, epochIndex, index, leafs)
+	return m.machineImpl.Advance(ctx, input, epochIndex, index, layout)
 }
 
 // Inspect implements the MachineInstance interface for testing

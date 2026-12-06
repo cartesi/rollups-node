@@ -345,7 +345,7 @@ func TestPostgresStateHashesRefuseUpdate(t *testing.T) {
 	conn, err := pgx.Connect(ctx, endpoint)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close(ctx)) })
-	seed := repotest.Seed(ctx, t, repo)
+	seed := repotest.SeedWithConsensus(ctx, t, repo, model.Consensus_PRT)
 	require.NoError(t, repo.StoreAdvanceResult(ctx, seed.App.ID, &model.AdvanceResult{
 		EpochIndex: 0, InputIndex: 0, Status: model.InputCompletionStatus_Accepted,
 		StateProof: *repotest.DummyStateProof(), IsDaveConsensus: true,

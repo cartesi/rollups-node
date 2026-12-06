@@ -119,11 +119,11 @@ func TestSaturatedEndpointPreservesEmulatorCompletion(t *testing.T) {
 			machine := loadEndpointGuest(t, test.start, test.reason, test.halted)
 			before, err := machine.Hash(t.Context())
 			require.NoError(t, err)
-			response, err := machine.Advance(t.Context(), []byte("input"), before, test.collect)
+			response, err := machine.Advance(t.Context(), []byte("input"), before, testAdvanceLayout(test.collect))
 			require.NoError(t, err)
 			require.Equal(t, test.want, response.Status)
 			if test.collect && test.reason == emulator.ManualYieldReasonRejected {
-				require.Equal(t, Hash(model.FinalStateEntry(common.Hash(before))), response.FinalStateEntry)
+				require.Equal(t, Hash(model.FinalStateEntry(common.Hash(before), 6)), response.FinalStateEntry)
 			}
 		})
 	}
@@ -147,7 +147,7 @@ func TestStoppedMachineDoesNotChangeOnRawAdvanceDelivery(t *testing.T) {
 			machine := loadEndpointGuest(t, tc.start, tc.reason, tc.halted)
 			initial, err := machine.Hash(t.Context())
 			require.NoError(t, err)
-			response, err := machine.Advance(t.Context(), []byte("first input"), initial, false)
+			response, err := machine.Advance(t.Context(), []byte("first input"), initial, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, response.Status)
 			before, err := machine.Hash(t.Context())
@@ -172,7 +172,7 @@ func TestDisputePositionReachesOverflowFixedPoint(t *testing.T) {
 	oracle := loadEndpointGuest(t, start, emulator.ManualYieldReasonAccepted, false)
 	before, err := oracle.Hash(t.Context())
 	require.NoError(t, err)
-	response, err := oracle.Advance(t.Context(), input, before, false)
+	response, err := oracle.Advance(t.Context(), input, before, nil)
 	require.NoError(t, err)
 	require.Equal(t, CompletionStatusOverflow, response.Status)
 

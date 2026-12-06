@@ -41,7 +41,7 @@ func newDeliveryFixture(t *testing.T) *deliveryFixture {
 	app.Enabled, app.LastTournamentCheckBlock = true, 100
 	epoch := resultTestEpoch(model.EpochStatus_ClaimComputed)
 	applyPRTStateProof(epoch, repotest.KeccakStateProof(common.HexToHash("0x500")))
-	epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+	epoch.CommitmentProof = make([]common.Hash, canonicalRootHeight)
 	setFixtureCommitment(epoch)
 	key, err := crypto.GenerateKey()
 	require.NoError(t, err)
@@ -82,7 +82,7 @@ func (f *deliveryFixture) chainRef(number uint64) txsender.BlockRef {
 }
 
 func setFixtureCommitment(epoch *model.Epoch) {
-	position := new(big.Int).SetUint64(1<<model.Log2EpochComputationHashLeafCount - 1)
+	position := new(big.Int).SetUint64(1<<canonicalRootHeight - 1)
 	proof := merkle.Proof{Pos: position, Node: *epoch.MachineHash, Siblings: epoch.CommitmentProof}
 	epoch.Commitment = new(proof.BuildRoot())
 }

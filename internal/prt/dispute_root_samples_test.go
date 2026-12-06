@@ -5,6 +5,7 @@ package prt
 
 import (
 	"bytes"
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -15,18 +16,43 @@ import (
 )
 
 func TestDecodeRootSampleOpensAnyLeaf(t *testing.T) {
-	const count = 1 << model.Log2StateHashesPerEntry
-	left, right := common.Hash{0xa1}, common.Hash{0xb2}
-	payload := bytes.Repeat(append(bytes.Clone(left[:]), right[:]...), count/2)
-	reference := merkle.TreeLeaf(left).Join(merkle.TreeLeaf(right)).Iterated(model.Log2StateHashesPerEntry - 1)
-	decoded, err := decodeRootSample(payload, reference.RootHash)
-	require.NoError(t, err)
-	for i := range uint64(count) {
-		position := new(big.Int).SetUint64(i)
-		want, err := reference.ProveLeaf(position)
-		require.NoError(t, err)
-		got, err := decoded.ProveLeaf(position)
-		require.NoError(t, err, "position %d", i)
-		require.Equal(t, want, got)
+	for _, test := range []struct {
+		step  uint64
+		count int
+	}{
+		{29, 32768}, {32, 4096}, {38, 64},
+	} {
+		t.Run(fmt.Sprintf("step %d", test.step), func(t *testing.T) {
+			layout, err := model.NewPRTLayout(test.step)
+			require.NoError(t, err)
+			height := layout.BundleHeight()
+			left, right := common.Hash{0xa1}, common.Hash{0xb2}
+			half := test.count >> 1
+			payload := bytes.Repeat(append(bytes.Clone(left[:]), right[:]...), half)
+			reference := merkle.TreeLeaf(left).Join(merkle.TreeLeaf(right)).Iterated(height - 1)
+			decoded, err := decodeRootSample(payload, reference.RootHash, height)
+			require.NoError(t, err)
+			require.EqualValues(t, height, decoded.Height)
+			encoded, err := encodeRootSample(decoded, height)
+			require.NoError(t, err)
+			require.Equal(t, payload, encoded)
+			positions := []int{0, 1, half - 1, half, test.count - 1}
+			if test.count == 64 {
+				positions = make([]int, 0, test.count)
+				for i := range test.count {
+					positions = append(positions, i)
+				}
+			}
+			for _, i := range positions {
+				position := big.NewInt(int64(i))
+				want, err := reference.ProveLeaf(position)
+				require.NoError(t, err)
+				got, err := decoded.ProveLeaf(position)
+				require.NoError(t, err, "position %d", i)
+				require.Equal(t, want, got)
+			}
+			_, err = decodeRootSample(payload[:len(payload)-common.HashLength], reference.RootHash, height)
+			require.ErrorContains(t, err, "root sample has")
+		})
 	}
 }

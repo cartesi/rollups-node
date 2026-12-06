@@ -85,7 +85,7 @@ func TestAnvilIncludedJoinReplansFromChain(t *testing.T) {
 	f.epoch.Index, f.epoch.LastBlock = sealed.EpochNumber, deployed.BlockNumber.Uint64()
 	f.epoch.InputIndexLowerBound, f.epoch.InputIndexUpperBound = sealed.InputIndexLowerBound, sealed.InputIndexUpperBound
 	f.epoch.TournamentAddress = &sealed.Tournament
-	position := new(big.Int).SetUint64(1<<model.Log2EpochComputationHashLeafCount - 1)
+	position := new(big.Int).SetUint64(1<<canonicalRootHeight - 1)
 	proof := merkle.Proof{Node: *f.epoch.MachineHash, Pos: position, Siblings: f.epoch.CommitmentProof}
 	f.epoch.Commitment = new(proof.BuildRoot())
 	f.repo.signer, f.repo.publishedRoots = ours.From, nil

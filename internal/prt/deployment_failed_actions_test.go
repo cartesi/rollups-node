@@ -12,9 +12,11 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/prtprotection"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -50,7 +52,7 @@ func TestPRTFailedApplicationDefendsOnlyVerifiedDeployment(t *testing.T) {
 				{"cleanup without computed commitment", eliminateDisputeChild},
 			} {
 				t.Run(move.name, func(t *testing.T) {
-					assertExistingChildAction(t, move.move, false, nil, &state)
+					assertExistingChildAction(t, move.move, false, nil, &state, descriptorAgrees)
 				})
 			}
 			t.Run("root bond recovery", func(t *testing.T) {
@@ -136,15 +138,59 @@ func assertIncompatibleStopWithJoinedRoot(t *testing.T, f *deliveryFixture, root
 	require.Contains(t, log.String(), "commitment_close_block=150")
 }
 
+func readyRootMove(t *testing.T, end uint64) (*deliveryFixture, *repository.TournamentEventBatch, []byte) {
+	t.Helper()
+	f := newDeliveryFixture(t)
+	admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
+	view := resultTestSnapshot(f.epoch, false)
+	view.stage.IsFinished = false
+	f.snapshot(view)
+	f.d.defensesScannedAt, f.d.observedFacts = f.block, f.chainRef(100)
+	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
+	root := &model.Tournament{
+		Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
+		Level: 0, MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: canonicalRootHeight,
+		Log2Step: childDisputeHeight, StartInstant: f.epoch.LastBlock,
+	}
+	local, peer := *f.epoch.Commitment, common.Hash{0x42}
+	match := &model.Match{
+		IDHash: crypto.Keccak256Hash(local[:], peer[:]), TournamentAddress: root.Address,
+		CommitmentOne: local, CommitmentTwo: peer,
+		Snapshot: model.MatchSnapshot{AsOfBlock: f.block.Number, Phase: model.MatchPhaseBisecting, TimeoutOutcome: model.MatchTimeoutNone,
+			Bisection: &model.MatchBisectionSnapshot{Responder: model.CommitmentSideOne, CurrentHeight: new(canonicalRootHeight)}},
+	}
+	copied := common.Address{0x99}
+	batch := &repository.TournamentEventBatch{
+		Tournament: root, Matches: []*model.Match{match},
+		Commitments: []*model.Commitment{
+			{Commitment: local, FinalStateHash: *f.epoch.MachineHash, SubmitterAddress: copied,
+				Snapshot: model.CommitmentSnapshot{AsOfBlock: f.block.Number, Claimer: copied,
+					ClockRunning: true, ClockDeadline: end, ClockAllowance: 40}},
+			{Commitment: peer, Snapshot: model.CommitmentSnapshot{ClockAllowance: 40}},
+		},
+	}
+	path := disputePath{app: f.app, epoch: f.epoch, head: f.block, generation: common.Hash{0x71}}
+	f.d.recentDisputeRoots = map[recentDisputeRootKey]recentTournament{
+		{application: f.app.ID, epoch: f.epoch.Index, root: root.Address, head: f.block}: {generation: path.generation, batch: batch},
+	}
+	key, err := disputeMoveKey(path, root, match, local, advanceDisputeMatch)
+	require.NoError(t, err)
+	data, err := packDisputeMove("advanceMatch", itournament.MatchId{CommitmentOne: local, CommitmentTwo: peer},
+		common.Hash{1}, common.Hash{2}, common.Hash{3}, common.Hash{4})
+	require.NoError(t, err)
+	f.d.disputePass = &deliveryPass{delivery: f.d, disputeDeliveries: map[disputeWorkKey]disputePreparation{
+		key: {data: data},
+	}}
+	return f, batch, data
+}
+
 func assertFailedChildBondRecovery(t *testing.T, state deploymentState) {
 	t.Helper()
 	f := newDeliveryFixture(t)
 	f.app.Status = model.ApplicationStatus_Failed
 	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, state)
 	root := &model.Tournament{Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
-		MaxLevel: 2, Height: model.Log2EpochComputationHashLeafCount, Kind: model.TournamentKindNonLeaf,
-		Log2Step: model.Log2RootTournamentStride, StartInstant: 100,
-	}
+		MaxLevel: 2, Height: canonicalRootHeight, Kind: model.TournamentKindNonLeaf, Log2Step: childDisputeHeight, StartInstant: 100}
 	parent := siblingEvidenceParent(root.Address, f.block.Number, *f.epoch.Commitment, common.Hash{0x42})
 	origin := f.chainRef(105)
 	f.d.observedFacts = origin

@@ -96,7 +96,7 @@ func TestAdvanceTimeLimits(t *testing.T) {
 						AdvanceMaxDeadline: tt.local,
 					},
 				}
-				result, err := runtime.Advance(ctx, []byte("input"), Hash{}, false)
+				result, err := runtime.Advance(ctx, []byte("input"), Hash{}, nil)
 				require.Nil(t, result)
 				require.ErrorIs(t, err, rpcErr)
 				var localLimit *AdvanceDeadlineError
@@ -144,7 +144,7 @@ func TestAdvanceKeepsTheSeparateReadDeadline(t *testing.T) {
 			FastDeadline: fast, AdvanceIncCycles: increment, AdvanceIncDeadline: time.Minute, AdvanceMaxDeadline: total,
 		}}
 		start := time.Now()
-		result, err := runtime.Advance(t.Context(), []byte("input"), Hash{}, false)
+		result, err := runtime.Advance(t.Context(), []byte("input"), Hash{}, nil)
 		require.Nil(t, result)
 		require.ErrorIs(t, err, nativeTimeout)
 		require.ErrorIs(t, err, ErrMachineInternal)
@@ -176,7 +176,7 @@ func TestAdvanceDiscardsResultReadAfterDeadline(t *testing.T) {
 			FastDeadline: fast, AdvanceIncCycles: increment, AdvanceIncDeadline: time.Second, AdvanceMaxDeadline: total,
 		}}
 
-		result, err := runtime.Advance(t.Context(), []byte("input"), Hash{}, false)
+		result, err := runtime.Advance(t.Context(), []byte("input"), Hash{}, nil)
 		require.Nil(t, result)
 		var deadline *AdvanceDeadlineError
 		require.ErrorAs(t, err, &deadline)
@@ -237,7 +237,7 @@ func TestAdvanceWithoutDeadlineCompletesPastFormerDefault(t *testing.T) {
 				AdvanceIncDeadline: step,
 			},
 		}
-		result, err := runtime.Advance(t.Context(), []byte("input"), Hash{}, false)
+		result, err := runtime.Advance(t.Context(), []byte("input"), Hash{}, nil)
 		require.NoError(t, err)
 		require.Equal(t, CompletionStatusHalted, result.Status)
 		backend.AssertExpectations(t)

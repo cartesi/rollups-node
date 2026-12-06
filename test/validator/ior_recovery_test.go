@@ -38,7 +38,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestIORRecoveryReconstructsAccepte
 			calculated := merkle.CreatePostContext()[merkle.TREE_DEPTH]
 			epoch.CalculatedOutputsRoot = &calculated
 			epoch.Commitment = new(repotest.UniqueHash())
-			epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+			epoch.CommitmentProof = make([]common.Hash, 54)
 			s.Require().NoError(s.repository.StoreClaimAndProofs(s.ctx, epoch, nil))
 			s.Require().NoError(s.repository.CreateTournament(s.ctx, app.Name, tournament))
 			epoch.Status = model.EpochStatus_ClaimComputed

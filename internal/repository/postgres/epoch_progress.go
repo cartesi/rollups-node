@@ -264,7 +264,7 @@ func (r *PostgresRepository) StorePRTChosenResult(
               AND a.iapplication_address=$3 AND a.iconsensus_address=$4 AND a.consensus_type='PRT'
               AND a.enabled AND a.status NOT IN ('FAILED','CORRUPTED')
               AND e.accepted_at_block=$5::text::uint64 AND e.accepted_transaction_hash=$6
-              AND measured.value=$9::jsonb
+              AND a.prt_root_log2_step=$10 AND measured.value=$9::jsonb
         ), written AS (
             UPDATE epoch e SET chain_machine_hash=$7,chain_outputs_root=$8
             FROM source s WHERE e.application_id=s.application_id AND e.index=s.index
@@ -274,7 +274,8 @@ func (r *PostgresRepository) StorePRTChosenResult(
         SELECT EXISTS(SELECT FROM source) OR EXISTS(SELECT FROM written)`,
 		deployment.Identity.ApplicationID, unsignedText(index), deployment.Identity.ApplicationAddress.Bytes(),
 		deployment.Identity.ConsensusAddress.Bytes(),
-		unsignedText(acceptance.Block), acceptance.TransactionHash.Bytes(), machine.Bytes(), outputs.Bytes(), deployment.MachineIdentity).
+		unsignedText(acceptance.Block), acceptance.TransactionHash.Bytes(), machine.Bytes(), outputs.Bytes(),
+		deployment.MachineIdentity, deployment.Identity.PRTRootLog2Step).
 		Scan(&admitted)
 	if err != nil {
 		return epochEvidenceError(err)
@@ -507,11 +508,12 @@ func storeObservedRootResult(ctx context.Context, tx pgx.Tx, assessment reposito
             JOIN node_config measured ON measured.key='advancer-machine-identity'
         WHERE e.application_id=$1 AND e.index=$2::text::uint64 AND a.id=e.application_id AND t.epoch_index=e.index
           AND a.iapplication_address=$3 AND a.iconsensus_address=$4 AND a.consensus_type='PRT'
-          AND measured.value=$5::jsonb
+          AND a.prt_root_log2_step=$7 AND measured.value=$5::jsonb
           AND a.enabled AND a.status NOT IN ('FAILED','CORRUPTED') AND t.level=0 AND t.address=e.tournament_address
           AND t.standing='ROOT_WINNER' AND t.as_of_block<=$6::text::uint64
           AND e.chain_machine_hash IS DISTINCT FROM t.final_state_hash`,
 		assessment.Identity.ApplicationID, unsignedText(index), assessment.Identity.ApplicationAddress.Bytes(),
-		assessment.Identity.ConsensusAddress.Bytes(), assessment.MachineIdentity, unsignedText(through))
+		assessment.Identity.ConsensusAddress.Bytes(), assessment.MachineIdentity, unsignedText(through),
+		assessment.Identity.PRTRootLog2Step)
 	return epochEvidenceError(err)
 }

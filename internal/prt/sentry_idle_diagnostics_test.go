@@ -150,11 +150,11 @@ func TestSentryDissentWarnsOncePerEpochAndHash(t *testing.T) {
 	next.InputIndexLowerBound, next.InputIndexUpperBound = f.epoch.InputIndexUpperBound, f.epoch.InputIndexUpperBound+3
 	next.TournamentAddress = new(common.HexToAddress("0x201"))
 	f.repo.On("GetEpoch", mock.Anything, f.app.IApplicationAddress.Hex(), next.Index).Return(&next, nil)
-	f.repo.publishRoot(f.app, &next, 100)
+	publishSentryRoot(f.repo, f.app, &next, 100)
 	root := &tournamentAdapterMock{}
 	root.On("Descriptor", mock.MatchedBy(func(opts *bind.CallOpts) bool {
 		return opts.BlockHash == f.chainRef(100).Hash
-	})).Return(TournamentDescriptor{InitialHash: f.app.TemplateHash}, nil)
+	})).Return(sentryRootDescriptor(f.app.TemplateHash), nil)
 	f.factory.On("CreateTournamentAdapter", *next.TournamentAddress).Return(root, nil)
 	dave.view = resultTestSnapshot(&next, false)
 	dave.view.stage.WinnerPostEpochMachineStateHash = winner

@@ -71,7 +71,7 @@ func TestRequestAdmissionRefusesUnsupportedBoundary(t *testing.T) {
 				var err error
 				if reqType == AdvanceStateRequest {
 					var response *AdvanceResponse
-					response, err = machine.Advance(t.Context(), []byte("input"), Hash{}, false)
+					response, err = machine.Advance(t.Context(), []byte("input"), Hash{}, nil)
 					require.Nil(t, response)
 				} else {
 					_, err = machine.Inspect(t.Context(), []byte("query"))
@@ -108,7 +108,7 @@ func TestRejectedYieldRefusesAdvanceAndInspectWithoutMutation(t *testing.T) {
 	impl.backend = backend
 	checkpoint, err := machine.Hash(t.Context())
 	require.NoError(t, err)
-	response, err := machine.Advance(t.Context(), []byte("first input"), checkpoint, false)
+	response, err := machine.Advance(t.Context(), []byte("first input"), checkpoint, nil)
 	require.NoError(t, err)
 	require.Equal(t, CompletionStatusRejected, response.Status)
 	require.Equal(t, 1, backend.sends)
@@ -117,7 +117,7 @@ func TestRejectedYieldRefusesAdvanceAndInspectWithoutMutation(t *testing.T) {
 	backend.sends = 0
 
 	t.Run("advance", func(t *testing.T) {
-		_, err := machine.Advance(t.Context(), []byte("second input"), boundary, false)
+		_, err := machine.Advance(t.Context(), []byte("second input"), boundary, nil)
 		require.ErrorIs(t, err, ErrNotAtManualYield)
 		require.ErrorIs(t, err, ErrMachineInternal)
 		require.Zero(t, backend.sends)
@@ -146,7 +146,7 @@ func TestHaltedAcceptedYieldStillDeliversRequest(t *testing.T) {
 			checkpoint, err := machine.Hash(t.Context())
 			require.NoError(t, err)
 			if reqType == AdvanceStateRequest {
-				response, err := machine.Advance(t.Context(), []byte("input"), checkpoint, false)
+				response, err := machine.Advance(t.Context(), []byte("input"), checkpoint, nil)
 				require.NoError(t, err)
 				require.Equal(t, CompletionStatusHalted, response.Status)
 			} else {

@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -22,11 +23,13 @@ import (
 
 const missingFinalBundleSiblings = "missing final bundle siblings"
 
-func finalBundleProofFixture(t *testing.T, leaf common.Hash) (root common.Hash, encoded []string, proof []common.Hash) {
+func finalBundleProofFixture(t *testing.T, leaf common.Hash, height uint64) (root common.Hash, encoded []string, proof []common.Hash) {
 	t.Helper()
-	var level [1 << model.Log2StateHashesPerEntry]*merkle.Tree
+	level := make([]*merkle.Tree, 1<<height)
 	for i := range level {
-		level[i] = merkle.TreeLeaf(common.Hash{byte(i + 1)})
+		var hash common.Hash
+		binary.BigEndian.PutUint64(hash[24:], uint64(i)+1)
+		level[i] = merkle.TreeLeaf(hash)
 	}
 	level[len(level)-1] = merkle.TreeLeaf(leaf)
 	for width := len(level); width > 1; width /= 2 {
@@ -45,13 +48,13 @@ func finalBundleProofFixture(t *testing.T, leaf common.Hash) (root common.Hash, 
 
 func TestValidateFinalBundleProof(t *testing.T) {
 	leaf := common.Hash{0x80}
-	root, encoded, siblings := finalBundleProofFixture(t, leaf)
+	root, encoded, siblings := finalBundleProofFixture(t, leaf, 6)
 	valid, err := json.Marshal(encoded)
 	require.NoError(t, err)
-	got, err := validateFinalBundleProof(valid, [][32]byte{root}, leaf)
+	got, err := validateFinalBundleProof(valid, [][32]byte{root}, leaf, 6)
 	require.NoError(t, err)
 	require.NotNil(t, got)
-	require.Equal(t, siblings, got[:])
+	require.Equal(t, siblings, got)
 
 	unpadded := slices.Clone(encoded)
 	for i, sibling := range unpadded {
@@ -59,10 +62,10 @@ func TestValidateFinalBundleProof(t *testing.T) {
 	}
 	raw, err := json.Marshal(unpadded)
 	require.NoError(t, err)
-	got, err = validateFinalBundleProof(raw, [][32]byte{root}, leaf)
+	got, err = validateFinalBundleProof(raw, [][32]byte{root}, leaf, 6)
 	require.NoError(t, err)
 	require.NotNil(t, got)
-	require.Equal(t, siblings, got[:])
+	require.Equal(t, siblings, got)
 
 	reversed := slices.Clone(encoded)
 	slices.Reverse(reversed)
@@ -92,22 +95,22 @@ func TestValidateFinalBundleProof(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			data, err := json.Marshal(test.encoded)
 			require.NoError(t, err)
-			got, err := validateFinalBundleProof(data, [][32]byte{root}, leaf)
+			got, err := validateFinalBundleProof(data, [][32]byte{root}, leaf, 6)
 			require.ErrorContains(t, err, test.want)
 			require.Nil(t, got)
 		})
 	}
-	_, err = validateFinalBundleProof(nil, [][32]byte{root}, leaf)
+	_, err = validateFinalBundleProof(nil, [][32]byte{root}, leaf, 6)
 	require.ErrorContains(t, err, missingFinalBundleSiblings)
-	_, err = validateFinalBundleProof(json.RawMessage("null"), [][32]byte{root}, leaf)
+	_, err = validateFinalBundleProof(json.RawMessage("null"), [][32]byte{root}, leaf, 6)
 	require.ErrorContains(t, err, missingFinalBundleSiblings)
-	_, err = validateFinalBundleProof(valid, nil, leaf)
+	_, err = validateFinalBundleProof(valid, nil, leaf, 6)
 	require.ErrorContains(t, err, "missing final sampled entry")
-	_, err = validateFinalBundleProof(valid, [][32]byte{{0x33}, root, {0x34}}, leaf)
+	_, err = validateFinalBundleProof(valid, [][32]byte{{0x33}, root, {0x34}}, leaf, 6)
 	require.ErrorContains(t, err, "reconstruct")
-	_, err = validateFinalBundleProof(valid, [][32]byte{root}, common.Hash{0x81})
+	_, err = validateFinalBundleProof(valid, [][32]byte{root}, common.Hash{0x81}, 6)
 	require.ErrorContains(t, err, "reconstruct")
-	_, err = validateFinalBundleProof(json.RawMessage(`{}`), [][32]byte{root}, leaf)
+	_, err = validateFinalBundleProof(json.RawMessage(`{}`), [][32]byte{root}, leaf, 6)
 	require.ErrorContains(t, err, "decoding final bundle siblings")
 }
 
@@ -177,7 +180,7 @@ func (s *MachineInstanceSuite) TestAdvanceFinalBundleProofUsesCanonicalLeaf() {
 			if test.status == machine.CompletionStatusRejected {
 				leaf = pre.MachineHash
 			}
-			root, encoded, siblings := finalBundleProofFixture(s.T(), leaf)
+			root, encoded, siblings := finalBundleProofFixture(s.T(), leaf, 6)
 			data, err := json.Marshal(encoded)
 			check.NoError(err)
 			fork.AdvanceFinalBundleSiblingHashesReturn = data
@@ -185,10 +188,10 @@ func (s *MachineInstanceSuite) TestAdvanceFinalBundleProofUsesCanonicalLeaf() {
 			fork.AdvanceLeafsReturn = []machine.Hash{newHash(0x35), root}
 			fork.AdvanceFillsInputSpan = true
 			input := instance.ProcessedInputs()
-			result, err := instance.Advance(s.T().Context(), []byte("input"), 2, input, true)
+			result, err := instance.Advance(s.T().Context(), []byte("input"), 2, input, canonicalTestPRTLayout)
 			check.NoError(err)
 			check.NotNil(result.FinalBundleSiblingHashes)
-			check.Equal(siblings, result.FinalBundleSiblingHashes[:])
+			check.Equal(siblings, result.FinalBundleSiblingHashes)
 			check.Equal(leaf, result.MachineHash)
 			check.Equal(input+1, instance.ProcessedInputs())
 			switch test.status {
@@ -208,6 +211,49 @@ func (s *MachineInstanceSuite) TestAdvanceFinalBundleProofUsesCanonicalLeaf() {
 			case machine.CompletionStatusUnknown:
 				s.FailNow("unexpected completion status in final bundle fixture")
 			}
+		})
+	}
+}
+
+func (s *MachineInstanceSuite) TestAdvanceFinalBundleProofMatchesLayout() {
+	for _, tc := range []struct {
+		step, proofHeight uint64
+		wantError         string
+	}{
+		{29, 15, ""},
+		{30, 14, ""},
+		{29, 14, "expected 15 final bundle siblings, got 14"},
+		{30, 15, "expected 14 final bundle siblings, got 15"},
+	} {
+		s.Run(fmt.Sprintf("step=%d/height=%d", tc.step, tc.proofHeight), func() {
+			check := s.Require()
+			layout, err := model.NewPRTLayout(tc.step)
+			check.NoError(err)
+			inner, fork, instance := s.setupAdvance()
+			fork.CloseError = nil
+			const status = machine.CompletionStatusAccepted
+			post := bundlePostProof(status)
+			setBundleAdvanceProofs(fork, fork.StateProofReturn, post)
+			fork.CompletionStatusReturn = status
+			fork.AdvanceFillsInputSpan = true
+			root, encoded, siblings := finalBundleProofFixture(s.T(), common.Hash(post.MachineHash), tc.proofHeight)
+			data, err := json.Marshal(encoded)
+			check.NoError(err)
+			fork.AdvanceFinalBundleSiblingHashesReturn = data
+			fork.AdvanceLeafsReturn = []machine.Hash{root}
+			index := instance.ProcessedInputs()
+			result, err := instance.Advance(s.T().Context(), []byte("input"), 2, index, &layout)
+			if tc.wantError != "" {
+				check.ErrorContains(err, tc.wantError)
+				check.Nil(result)
+				check.Same(inner, instance.runtime)
+				check.Equal(index, instance.ProcessedInputs())
+				check.Equal(int64(1), fork.CloseCalls.Load())
+				return
+			}
+			check.NoError(err)
+			check.Equal(siblings, result.FinalBundleSiblingHashes)
+			check.Equal(index+1, instance.ProcessedInputs())
 		})
 	}
 }
@@ -236,7 +282,7 @@ func (s *MachineInstanceSuite) TestAdvanceFinalBundleProofFailureKeepsPredecesso
 			closeErr := errors.New("fork close failed")
 			fork.CloseError = closeErr
 			input := instance.ProcessedInputs()
-			result, err := instance.Advance(s.T().Context(), []byte("input"), 2, input, true)
+			result, err := instance.Advance(s.T().Context(), []byte("input"), 2, input, canonicalTestPRTLayout)
 			check.Nil(result)
 			check.ErrorIs(err, closeErr)
 			check.ErrorContains(err, "application echo epoch 2 input 5: invalid final bundle proof from emulator")
@@ -262,7 +308,7 @@ func (s *MachineInstanceSuite) TestAdvanceIgnoresFinalBundleProofWithPadding() {
 			check := s.Require()
 			fork.AdvanceLeafsReturn = test.retained
 			fork.AdvanceFinalBundleSiblingHashesReturn = json.RawMessage("{}")
-			result, err := instance.Advance(s.T().Context(), []byte("input"), 0, instance.ProcessedInputs(), true)
+			result, err := instance.Advance(s.T().Context(), []byte("input"), 0, instance.ProcessedInputs(), canonicalTestPRTLayout)
 			check.NoError(err)
 			check.Nil(result.FinalBundleSiblingHashes)
 			check.Equal(test.retained, result.PeriodicStateHashes)
@@ -297,7 +343,7 @@ func (s *MachineInstanceSuite) TestAdvanceRefusesSettlingTerminalsBeforeFinalBun
 			fork.CloseError = closeErr
 
 			input := instance.ProcessedInputs()
-			result, err := instance.Advance(s.T().Context(), []byte("input"), 2, input, true)
+			result, err := instance.Advance(s.T().Context(), []byte("input"), 2, input, canonicalTestPRTLayout)
 			check.Nil(result)
 			check.ErrorIs(err, machine.ErrMachineInternal)
 			check.ErrorIs(err, machine.ErrInvalidMachineProof)

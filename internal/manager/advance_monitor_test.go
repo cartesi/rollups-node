@@ -127,7 +127,7 @@ func (s *MachineInstanceSuite) TestAdvanceLogsProgressWhileRunning() {
 		instance.logger = slog.New(slog.NewTextHandler(output, nil))
 		inner.ForkReturn = delayedAdvance{Machine: fork, delay: advanceProgressInterval + time.Second}
 
-		result, err := instance.Advance(t.Context(), []byte("input"), 7, instance.ProcessedInputs(), false)
+		result, err := instance.Advance(t.Context(), []byte("input"), 7, instance.ProcessedInputs(), nil)
 		require.NoError(t, err)
 		require.Equal(t, model.InputCompletionStatus_Accepted, result.Status)
 		require.Len(t, output, 1)

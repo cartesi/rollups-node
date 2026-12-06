@@ -795,7 +795,7 @@ func TestConsumedParentReleasesReplayDespiteUnavailableSibling(t *testing.T) {
 	filter := repository.TournamentFilter{EpochIndex: &f.epoch.Index, ParentTournamentAddress: &rootAddress}
 	f.repo.On("ListTournaments", mock.Anything, f.app.IApplicationAddress.Hex(), filter, repository.Pagination{}, false).
 		Return([]*model.Tournament(nil), uint64(0), failure)
-	_, err := f.d.planDisputeChildren(t.Context(), path, root, disputeOpening{}, common.Hash{}, nil)
+	_, err := f.d.planDisputeChildren(t.Context(), path, root, disputeOpening{}, common.Hash{}, nil, nil)
 	require.ErrorIs(t, err, failure)
 	require.True(t, canceled, "the complete root proves that this preparation has no live parent")
 }

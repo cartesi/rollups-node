@@ -32,6 +32,9 @@ func TestTemplateFactorySelectsPrtMachineIdentity(t *testing.T) {
 				ConsensusType: tc.consensus, TemplateURI: "identity-template", TemplateHash: expectedHash,
 				ExecutionParameters: model.ExecutionParameters{AdvanceMaxDeadline: time.Second},
 			}
+			if tc.want {
+				app.PRTRootLog2Step = new(uint64(29))
+			}
 			runtime := &MockRollupsMachine{}
 			calls := 0
 			loader := func(_ context.Context, _ *slog.Logger, cfg *machine.MachineConfig) (machine.Machine, error) {
@@ -50,4 +53,15 @@ func TestTemplateFactorySelectsPrtMachineIdentity(t *testing.T) {
 			require.NoError(t, loaded.Close())
 		})
 	}
+}
+
+// The template runtime must take the advance limits and the layout from the application.
+func TestTemplateFactoryRequiresPRTLayout(t *testing.T) {
+	app := &model.Application{Name: "missing-step", ConsensusType: model.Consensus_PRT, TemplateURI: "identity-template"}
+	factory := &DefaultMachineRuntimeFactory{loader: func(context.Context, *slog.Logger, *machine.MachineConfig) (machine.Machine, error) {
+		t.Fatal("a PRT runtime without its layout must not load")
+		return nil, nil
+	}}
+	_, err := factory.CreateMachineRuntime(t.Context(), app, slog.New(slog.DiscardHandler))
+	require.ErrorContains(t, err, "has no PRT root log2step")
 }

@@ -10,27 +10,46 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTournamentGeometry(t *testing.T) {
+func TestUnsetPRTLayoutRejectsTournamentLevelGeometry(t *testing.T) {
+	t.Parallel()
+	var layout PRTLayout
+	for level := range TournamentLevelCount {
+		_, _, err := layout.TournamentLevelGeometry(level)
+		require.ErrorContains(t, err, "PRT layout is unset")
+		require.False(t, layout.MatchesTournamentLevel(level, 0, 0))
+	}
+}
+
+func TestRootTreeLayout(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, uint64(2), TournamentLevelCount)
 	for _, test := range []struct {
-		level, height, stride uint64
+		step, root, period, bundle uint64
 	}{
-		{level: 0, height: 54, stride: 38},
-		{level: 1, height: 38, stride: 0},
+		{29, 63, 9, 15},
+		{30, 62, 10, 14},
+		{38, 54, 18, 6},
 	} {
-		stride, height, err := TournamentLevelGeometry(test.level)
+		layout, err := NewPRTLayout(test.step)
 		require.NoError(t, err)
-		require.Equal(t, test.stride, stride)
-		require.Equal(t, test.height, height)
-		require.True(t, IsCanonicalTournamentLevel(test.level, test.height, test.stride))
-		require.False(t, IsCanonicalTournamentLevel(test.level, test.height+1, test.stride))
-		require.False(t, IsCanonicalTournamentLevel(test.level, test.height, test.stride+1))
+		require.Equal(t, test.root, layout.RootHeight())
+		require.Equal(t, test.period, layout.PeriodLog2())
+		require.Equal(t, test.bundle, layout.BundleHeight())
+		require.True(t, layout.MatchesTournamentLevel(0, test.step, test.root))
+		require.False(t, layout.MatchesTournamentLevel(0, test.step+1, test.root))
+		require.True(t, layout.MatchesTournamentLevel(1, 0, test.step))
+		require.False(t, layout.MatchesTournamentLevel(1, 0, test.step+1))
+		for _, invalid := range []uint64{2, math.MaxUint64} {
+			_, _, err := layout.TournamentLevelGeometry(invalid)
+			require.Error(t, err)
+			require.False(t, layout.MatchesTournamentLevel(invalid, 0, test.step))
+		}
 	}
-	for _, level := range []uint64{2, math.MaxUint64} {
-		_, _, err := TournamentLevelGeometry(level)
+	for _, invalid := range []uint64{28, 39, 44} {
+		_, err := NewPRTLayout(invalid)
 		require.Error(t, err)
-		require.False(t, IsCanonicalTournamentLevel(level, 54, 38))
 	}
-	require.False(t, IsCanonicalTournamentLevel(0, 48, 44))
+	app := Application{Name: "missing", ConsensusType: Consensus_PRT}
+	_, err := app.PRTLayout()
+	require.ErrorContains(t, err, app.Name)
 }

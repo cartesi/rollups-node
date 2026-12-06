@@ -221,6 +221,7 @@ func insertStateHashes(
 	hashes [][32]byte,
 	machineHash common.Hash,
 	paddingRepetitions uint64,
+	bundleHeight uint64,
 ) error {
 	rowCount, err := stateHashInsertShape(uint64(len(hashes)), paddingRepetitions)
 	if err != nil {
@@ -245,7 +246,7 @@ func insertStateHashes(
 		inputIndex:         inputIndex,
 		nextIndex:          nextIndex,
 		hashes:             hashes,
-		finalEntry:         model.FinalStateEntry(machineHash),
+		finalEntry:         model.FinalStateEntry(machineHash, bundleHeight),
 		paddingRepetitions: paddingRepetitions,
 		rowCount:           rowCount,
 	}
@@ -335,10 +336,20 @@ func updateInput(
 	tx pgx.Tx,
 	appID int64,
 	res *model.AdvanceResult,
+	locked advanceApplication,
 ) error {
 	var finalBundleProof []byte
 	if res.FinalBundleSiblingHashes != nil {
-		finalBundleProof = make([]byte, 0, finalBundleProofSize)
+		if locked.layout == nil {
+			return fmt.Errorf("%w: unexpected final bundle proof for non-PRT input", repository.ErrInvalidFinalBundleProof)
+		}
+		height := int(locked.layout.BundleHeight()) //nolint:gosec // The registered layout bounds the proof height.
+		if len(res.FinalBundleSiblingHashes) != height {
+			return fmt.Errorf("%w: application %d input %d proof length: expected %d bytes, received %d",
+				repository.ErrInvalidFinalBundleProof, appID, res.InputIndex, height*common.HashLength,
+				len(res.FinalBundleSiblingHashes)*common.HashLength)
+		}
+		finalBundleProof = make([]byte, 0, height*common.HashLength)
 		for _, sibling := range res.FinalBundleSiblingHashes {
 			finalBundleProof = append(finalBundleProof, sibling[:]...)
 		}
@@ -423,6 +434,11 @@ func updateEpochState(
 	return nil
 }
 
+type advanceApplication struct {
+	consensus model.Consensus
+	layout    *model.PRTLayout
+}
+
 // lockAdvanceRows acquires and validates StoreAdvanceResult's lock set in the
 // shared Application -> child-row order. The application row is the aggregate
 // lock that serializes multi-row work for one application; the input row lock
@@ -442,40 +458,41 @@ func lockAdvanceRows(
 	appID int64,
 	epochIndex uint64,
 	inputIndex uint64,
-) error {
-	// SELECT FOR NO KEY UPDATE reads the cursor and status while taking a row
+) (advanceApplication, error) {
+	// SELECT FOR NO KEY UPDATE reads the cursor, status and layout while taking a row
 	// lock that conflicts with concurrent updates of this application. It does
 	// not modify the row and does not block ordinary SELECTs. Because each
 	// participating multi-row writer takes this row before an input or epoch,
 	// two writers cannot form an Application <-> child-row deadlock cycle.
 	appStmt := table.Application.
-		SELECT(table.Application.ProcessedInputs, table.Application.Status).
+		SELECT(table.Application.ProcessedInputs, table.Application.Status,
+			table.Application.ConsensusType, table.Application.PrtRootLog2Step).
 		WHERE(table.Application.ID.EQ(postgres.Int64(appID))).
 		FOR(postgres.NO_KEY_UPDATE())
 	appSQL, appArgs := appStmt.Sql()
 	var processedInputs uint64
-	var applicationStatus model.ApplicationStatus
+	app := model.Application{ID: appID}
 	if err := tx.QueryRow(ctx, appSQL, appArgs...).Scan(
-		&processedInputs, &applicationStatus,
+		&processedInputs, &app.Status, &app.ConsensusType, &app.PRTRootLog2Step,
 	); errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("%w: no row for application %d", repository.ErrApplicationRemoved, appID)
+		return advanceApplication{}, fmt.Errorf("%w: no row for application %d", repository.ErrApplicationRemoved, appID)
 	} else if err != nil {
-		return err
+		return advanceApplication{}, err
 	}
-	if applicationStatus != model.ApplicationStatus_OK {
+	if app.Status != model.ApplicationStatus_OK {
 		classification := repository.ErrApplicationNotRunnable
-		if applicationStatus.IsTerminal() {
+		if app.Status.IsTerminal() {
 			classification = errors.Join(classification, repository.ErrAdvanceAfterTerminal)
 		}
-		return fmt.Errorf(
+		return advanceApplication{}, fmt.Errorf(
 			"%w: application %d has status %q",
 			classification,
 			appID,
-			applicationStatus,
+			app.Status,
 		)
 	}
 	if processedInputs != inputIndex {
-		return fmt.Errorf(
+		return advanceApplication{}, fmt.Errorf(
 			"%w: application %d expects input %d, got %d",
 			repository.ErrAdvanceCursorMismatch,
 			appID,
@@ -500,12 +517,12 @@ func lockAdvanceRows(
 	var storedStatus model.InputCompletionStatus
 	if err := tx.QueryRow(ctx, inputSQL, inputArgs...).Scan(&storedEpochIndex, &storedStatus); errors.Is(err, pgx.ErrNoRows) {
 		// The application row is locked, so a missing input is not a removal.
-		return repository.ErrNotFound
+		return advanceApplication{}, repository.ErrNotFound
 	} else if err != nil {
-		return err
+		return advanceApplication{}, err
 	}
 	if storedEpochIndex != epochIndex || storedStatus != model.InputCompletionStatus_None {
-		return fmt.Errorf(
+		return advanceApplication{}, fmt.Errorf(
 			"%w: input %d has epoch %d and status %q, result has epoch %d",
 			repository.ErrAdvanceCursorMismatch,
 			inputIndex,
@@ -515,7 +532,15 @@ func lockAdvanceRows(
 		)
 	}
 
-	return nil
+	locked := advanceApplication{consensus: app.ConsensusType}
+	if app.IsDaveConsensus() {
+		layout, err := app.PRTLayout()
+		if err != nil {
+			return advanceApplication{}, fmt.Errorf("lock advance layout for application %d: %w", appID, err)
+		}
+		locked.layout = &layout
+	}
+	return locked, nil
 }
 
 func updateApp(
@@ -598,9 +623,6 @@ func (r *PostgresRepository) StoreAdvanceResult(
 	if !res.IsComplete() || res.Status.IsTerminal() && res.Settles() {
 		return repository.ErrInvalidStateProof
 	}
-	if !res.IsDaveConsensus && res.FinalBundleSiblingHashes != nil {
-		return errors.New("unexpected final bundle proof for non-PRT input")
-	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -612,14 +634,24 @@ func (r *PostgresRepository) StoreAdvanceResult(
 	// unchanged while outputs, reports, proofs, and terminal status are written.
 	// Cancellation makes the waiting query return; the deferred rollback then
 	// releases any lock that this transaction had already acquired.
-	if err := lockAdvanceRows(ctx, tx, appID, res.EpochIndex, res.InputIndex); err != nil {
+	locked, err := lockAdvanceRows(ctx, tx, appID, res.EpochIndex, res.InputIndex)
+	if err != nil {
 		return err
+	}
+	isPRT := locked.layout != nil
+	if res.IsDaveConsensus != isPRT {
+		return fmt.Errorf("advance consensus flag disagrees with locked application %d consensus %s", appID, locked.consensus)
 	}
 
 	if res.SnapshotGapInputs != nil {
 		if err := freezeSnapshotCadence(ctx, tx, appID, res.EpochIndex, res.InputIndex, *res.SnapshotGapInputs); err != nil {
 			return err
 		}
+	}
+
+	err = updateInput(ctx, tx, appID, res, locked)
+	if err != nil {
+		return err
 	}
 
 	if res.Status == model.InputCompletionStatus_Accepted {
@@ -633,19 +665,14 @@ func (r *PostgresRepository) StoreAdvanceResult(
 		return err
 	}
 
-	if res.IsDaveConsensus {
+	if isPRT {
 		err = insertStateHashes(
 			ctx, tx, appID, res.EpochIndex, res.InputIndex,
-			res.PeriodicStateHashes, res.MachineHash, res.PaddingRepetitions,
+			res.PeriodicStateHashes, res.MachineHash, res.PaddingRepetitions, locked.layout.BundleHeight(),
 		)
 		if err != nil {
 			return err
 		}
-	}
-
-	err = updateInput(ctx, tx, appID, res)
-	if err != nil {
-		return err
 	}
 
 	if res.SnapshotURI != nil {

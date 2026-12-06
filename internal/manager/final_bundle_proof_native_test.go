@@ -22,7 +22,7 @@ const (
 	finalBundleCycleLimit = uint64(1) << model.Log2MaxExecutionCycles
 	finalBundleTailCycles = uint64(1) << model.Log2MCyclesPerStateHashEntry
 	finalBundleJumpCycles = finalBundleCycleLimit - finalBundleTailCycles
-	lastBundleSampleStep  = uint64(1) << model.Log2MCycleComputationHashPeriod
+	lastBundleSampleStep  = uint64(1) << 18
 
 	manualYieldWord   = emulator.HtifDeviceYield<<emulator.HtifDeviceShift | uint64(emulator.YieldManual)<<emulator.HtifCommandShift
 	acceptedYieldWord = manualYieldWord | uint64(emulator.ManualYieldReasonAccepted)<<emulator.HtifReasonShift | machine.HashSize
@@ -212,7 +212,7 @@ func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
 			check.NoError(err)
 
 			input := instance.ProcessedInputs()
-			result, err := instance.Advance(ctx, []byte("input"), 2, input, true)
+			result, err := instance.Advance(ctx, []byte("input"), 2, input, canonicalTestPRTLayout)
 			check.NoError(err)
 			check.Equal(test.status, result.Status)
 			const (
@@ -230,7 +230,7 @@ func (s *MachineInstanceSuite) TestAdvanceNativeFinalBundleWithoutPadding() {
 			check.Len(result.PeriodicStateHashes, int(model.InputHashCollectionCapacity))
 			check.NotNil(result.FinalBundleSiblingHashes)
 			last := common.Hash(result.PeriodicStateHashes[len(result.PeriodicStateHashes)-1])
-			check.Equal(last, model.FinalBundleRoot(result.MachineHash, *result.FinalBundleSiblingHashes))
+			check.Equal(last, model.FinalBundleRoot(result.MachineHash, result.FinalBundleSiblingHashes))
 			check.Equal(input+1, instance.ProcessedInputs())
 			switch test.status {
 			case model.InputCompletionStatus_Accepted:

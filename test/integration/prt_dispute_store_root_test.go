@@ -243,7 +243,7 @@ func (f *collectionFixture) referenceRootSamples() []byte {
 	start, err := vm.ReadReg(emulator.REG_MCYCLE)
 	f.r.NoError(err)
 	const count = 64
-	const period = 1 << model.Log2MCycleComputationHashPeriod
+	const period = 1 << canonicalPRTPeriodLog2
 	samples := make([]byte, 0, count*common.HashLength)
 	var fixed bool
 	for i := 1; i <= count; i++ {

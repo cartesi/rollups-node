@@ -560,6 +560,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestPagedDaveCommitments() {
 			IConsensusAddress: common.HexToAddress("0x5678"), TemplateHash: common.HexToHash("0xabcd"),
 			TemplateURI: "/template/path", EpochLength: 10, Enabled: true,
 			Status: model.ApplicationStatus_OK, ConsensusType: model.Consensus_PRT,
+			PRTRootLog2Step: new(repotest.CanonicalPRTRootLog2Step),
 		}
 		_, err = s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().NoError(err)
@@ -604,7 +605,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestPagedDaveCommitments() {
 				runs = append(runs, merkletest.Run{Hash: hash, Count: 1})
 			}
 			runs = append(runs, merkletest.Run{
-				Hash:  model.FinalStateEntry(final),
+				Hash:  model.FinalStateEntry(final, repotest.CanonicalPRTBundleHeight),
 				Count: result.PaddingRepetitions + ((model.MaxAdvanceStatesPerEpoch - 1) << model.Log2InputHashCollectionCapacity),
 			})
 			expected[index] = merkletest.Root(runs, 48)

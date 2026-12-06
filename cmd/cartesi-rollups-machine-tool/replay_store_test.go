@@ -92,7 +92,7 @@ func TestReplayStoreKeepsFinalRoot(t *testing.T) {
 		"template SHT header root must match the loaded template root")
 
 	input := []byte("one accepted input")
-	_, err = m.Advance(ctx, input, checkpoint, false)
+	_, err = m.Advance(ctx, input, checkpoint, nil)
 	require.NoError(t, err)
 
 	// Refresh the root before storing, matching runReplay, so the persisted SHT

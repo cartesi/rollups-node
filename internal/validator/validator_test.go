@@ -19,6 +19,12 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
+const (
+	canonicalValidatorRootStep     uint64 = 38
+	canonicalValidatorRootHeight   uint64 = 54
+	canonicalValidatorBundleHeight uint64 = 6
+)
+
 const dummyApplicationName = "dummy-application-name"
 
 type ValidatorSuite struct {
@@ -628,7 +634,8 @@ func (s *ValidatorSuite) TestValidateApplicationFailure() {
 	s.Run("EmptyEpochPreviousEpochIsNil", func() {
 		app := Application{
 			Name: dummyApplicationName, Enabled: true, Status: ApplicationStatus_OK,
-			ConsensusType: Consensus_PRT, // DaveConsensus so !IsDaveConsensus guard passes
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		epoch := Epoch{Status: EpochStatus_InputsProcessed,
 			Index:             1,
@@ -671,7 +678,8 @@ func (s *ValidatorSuite) TestValidateApplicationFailure() {
 	s.Run("EmptyEpochPreviousEpochMachineHashNil", func() {
 		app := Application{
 			Name: dummyApplicationName, Enabled: true, Status: ApplicationStatus_OK,
-			ConsensusType: Consensus_PRT,
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		epoch := Epoch{Status: EpochStatus_InputsProcessed,
 			Index:             1,
@@ -718,7 +726,8 @@ func (s *ValidatorSuite) TestValidateApplicationFailure() {
 	s.Run("EmptyEpochPreviousEpochTxBufferDataBlockNil", func() {
 		app := Application{
 			Name: dummyApplicationName, Enabled: true, Status: ApplicationStatus_OK,
-			ConsensusType: Consensus_PRT,
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		epoch := Epoch{Status: EpochStatus_InputsProcessed,
 			Index:             1,
@@ -784,8 +793,9 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 	s.Run("ValidEpochWithInputs", func() {
 		app := &Application{
-			Name:          testAppName,
-			ConsensusType: Consensus_PRT,
+			Name:            testAppName,
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		epoch := &Epoch{
 			Index:                0,
@@ -803,7 +813,7 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 		stateHashes := make([]*StateHash, 5)
 		for i := range 5 {
 			stateHashes[i] = &StateHash{
-				MachineHash: FinalStateEntry(validator.pristineRootHash),
+				MachineHash: FinalStateEntry(validator.pristineRootHash, canonicalValidatorBundleHeight),
 				Repetitions: entriesPerInput,
 			}
 		}
@@ -821,8 +831,9 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 		// Equal bounds → inputCount==0, no state hashes queried,
 		// entire epoch is filled with pristine machine-hash entries.
 		app := &Application{
-			Name:          testAppName,
-			ConsensusType: Consensus_PRT,
+			Name:            testAppName,
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		epoch := &Epoch{
 			Index:                0,
@@ -844,8 +855,9 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 	s.Run("LowerBoundExceedsUpperBound", func() {
 		app := &Application{
-			Name:          testAppName,
-			ConsensusType: Consensus_PRT,
+			Name:            testAppName,
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		epoch := &Epoch{
 			Index:                0,
@@ -869,8 +881,9 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 	s.Run("InputCountExceedsMax", func() {
 		app := &Application{
-			Name:          testAppName,
-			ConsensusType: Consensus_PRT,
+			Name:            testAppName,
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		// MaxAdvanceStatesPerEpoch = 1 << 24 = 16_777_216
 		// Set bounds so inputCount == MaxAdvanceStatesPerEpoch + 1
@@ -895,8 +908,9 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 	s.Run("NotEnoughStateHashes", func() {
 		app := &Application{
-			Name:          testAppName,
-			ConsensusType: Consensus_PRT,
+			Name:            testAppName,
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		epoch := &Epoch{
 			Index:                0,
@@ -919,8 +933,9 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 	s.Run("InconsistentStateHashCount", func() {
 		app := &Application{
-			Name:          testAppName,
-			ConsensusType: Consensus_PRT,
+			Name:            testAppName,
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		epoch := &Epoch{
 			Index:                0,
@@ -943,8 +958,9 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 	s.Run("StateHashAppendFailure", func() {
 		app := &Application{
-			Name:          testAppName,
-			ConsensusType: Consensus_PRT,
+			Name:            testAppName,
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		epoch := &Epoch{
 			Index:                0,
@@ -967,8 +983,9 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 	s.Run("BuildFailure", func() {
 		app := &Application{
-			Name:          testAppName,
-			ConsensusType: Consensus_PRT,
+			Name:            testAppName,
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		epoch := &Epoch{
 			Index:                0,
@@ -995,8 +1012,9 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 	s.Run("CommitmentHeightMismatch", func() {
 		app := &Application{
-			Name:          testAppName,
-			ConsensusType: Consensus_PRT,
+			Name:            testAppName,
+			ConsensusType:   Consensus_PRT,
+			PRTRootLog2Step: new(canonicalValidatorRootStep),
 		}
 		epoch := &Epoch{
 			Index:                0,

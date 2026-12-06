@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/pkg/machine"
@@ -55,7 +56,7 @@ func (f *disputeMachineFixture) Hash(context.Context) (machine.Hash, error) {
 }
 
 func (f *disputeMachineFixture) Advance(
-	_ context.Context, input []byte, _ machine.Hash, _ bool,
+	_ context.Context, input []byte, _ machine.Hash, _ *model.PRTLayout,
 ) (*machine.AdvanceResponse, error) {
 	f.seen = append(f.seen, input[0])
 	f.current = f.next[input[0]]
@@ -128,6 +129,7 @@ func TestDisputeReplayReproducesStopBeforeFixedInputs(t *testing.T) {
 			require.True(t, ok)
 			start, stop := common.HexToHash("0xa1"), common.HexToHash("0xb2")
 			app := &model.Application{ID: 7, TemplateHash: start, Status: kind,
+				ConsensusType: model.Consensus_PRT, PRTRootLog2Step: new(uint64(29)),
 				MachineStop: &model.ApplicationProblem{Kind: kind, InputIndex: new(uint64), EpochIndex: 2}}
 			epoch := &model.Epoch{ApplicationID: app.ID, Index: 2, InputIndexUpperBound: 2, MachineStopped: true}
 			inputs := disputeInputsFixture{
@@ -150,7 +152,7 @@ func TestDisputeReplayReproducesStopBeforeFixedInputs(t *testing.T) {
 
 			tree, err := replay.openSampleEntry(t.Context(), app, epoch, 1, 0)
 			require.NoError(t, err)
-			require.Equal(t, model.FinalStateEntry(stop), tree.RootHash)
+			require.Equal(t, merkle.TreeLeaf(stop).Iterated(15).RootHash, tree.RootHash)
 			inputs[1].MachineHash = &start
 			_, err = replay.openSampleEntry(t.Context(), app, epoch, 1, 0)
 			require.ErrorContains(t, err, "does not preserve a verified stop boundary")
