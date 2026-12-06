@@ -262,7 +262,8 @@ func (m *MockRepository) SetupDefaultBehavior() *MockRepository {
 		mock.Anything,
 		mock.Anything).Return(nil)
 
-	m.On("GetEpoch", mock.Anything, app1Addr.String(), uint64(0)).Return(nil, nil).Once()
+	// The first input scan starts at the default deployment block 0x10, in epoch 1.
+	m.On("GetEpoch", mock.Anything, app1Addr.String(), uint64(1)).Return(nil, nil).Once()
 	m.On("GetEpoch", mock.Anything, app1Addr.String(), uint64(1)).Return(
 		&Epoch{
 			Index:                1,
@@ -272,8 +273,7 @@ func (m *MockRepository) SetupDefaultBehavior() *MockRepository {
 			TxBufferDataBlock:    nil,
 			ClaimTransactionHash: nil,
 		}, nil).Twice()
-	m.On("GetEpoch", mock.Anything, app2Addr.String(), uint64(0)).Return(nil, nil).Once()
-	m.On("GetEpoch", mock.Anything, app2Addr.String(), uint64(1)).Return(nil, nil).Twice()
+	m.On("GetEpoch", mock.Anything, app2Addr.String(), uint64(1)).Return(nil, nil).Times(3)
 
 	// Catch-all: returns empty list for extra headers.
 	m.On("ListApplications", mock.Anything, mock.Anything, mock.Anything, false).

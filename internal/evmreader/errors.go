@@ -3,6 +3,8 @@
 
 package evmreader
 
-import "errors"
+import "github.com/cartesi/rollups-node/pkg/ethutil"
 
-var errContractNotDeployedAtBlock = errors.New("contract not deployed at block")
+// errContractNotDeployedAtBlock means that the view at the observation block
+// does not show a contract yet. The shared deployment reads of ethutil return it.
+var errContractNotDeployedAtBlock = ethutil.ErrContractNotDeployedAtBlock

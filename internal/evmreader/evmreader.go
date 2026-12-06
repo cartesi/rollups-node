@@ -190,6 +190,7 @@ func (r *Service) processBlockHead(
 // runBlockScanners reports whether observation completed without shared failures.
 // Known input corruption with a persisted integrity status is application-local
 // degradation; observation still runs on later ticks. An idle scan is healthy.
+// A refused application is also local: no scanner reads it.
 // Always run remaining scanners so one application's stall cannot block others.
 // Stop dispatching new work when the service context ends; the active scanner
 // has already handled its operation's error.
@@ -201,8 +202,13 @@ func (r *Service) runBlockScanners(
 	if ctx.Err() != nil {
 		return false
 	}
+	// Admit each new application before any scanner reads it.
+	apps, success := r.admitApplications(ctx, apps, blockNumber)
+	if ctx.Err() != nil {
+		return false
+	}
 	// Detect foreclosure first so later scanners use the marker observed in this same tick.
-	success := r.checkForForeclosure(ctx, apps, blockNumber)
+	success = r.checkForForeclosure(ctx, apps, blockNumber) && success
 	if ctx.Err() != nil {
 		return false
 	}
