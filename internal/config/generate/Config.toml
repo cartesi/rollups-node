@@ -122,6 +122,28 @@ negative values are invalid. A scan refreshes readiness when it finishes, but ca
 still running. Readiness also fails after three consecutive scan cycles with errors and recovers after a clean cycle."""
 used-by = ["evmreader", "node"]
 
+[rollups.CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE]
+default = "300"
+go-type = "Duration"
+description = """
+Maximum age in seconds of the latest block. The EVM reader compares the block timestamp with the
+host clock at each poll. An older latest block gives one ERROR log, then one more every minute
+while the block stays old. The log does not stop the node and does not change readiness. Zero turns
+off this check; negative values are invalid. Use zero for a chain that mines blocks only on demand."""
+used-by = ["evmreader", "node"]
+
+[rollups.CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE]
+default = "3600"
+go-type = "Duration"
+description = """
+Maximum age in seconds of the observation policy block with the safe or finalized policy. The EVM
+reader compares the block timestamp with the host clock at each poll when the latest block is below
+CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE or that check is off. A policy block at or above its age limit
+gives an ERROR with the block number. The ERROR repeats every 10 minutes while the block stays old.
+The log does not stop the node and does not change readiness. Zero turns off this check. Negative
+values are invalid."""
+used-by = ["evmreader", "node"]
+
 [rollups.CARTESI_ADVANCER_POLLING_INTERVAL]
 default = "3"
 go-type = "Duration"

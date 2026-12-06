@@ -80,6 +80,8 @@ const (
 	BLOCKCHAIN_HTTP_RETRY_MIN_WAIT                    = "CARTESI_BLOCKCHAIN_HTTP_RETRY_MIN_WAIT"
 	BLOCKCHAIN_MAX_BLOCK_RANGE                        = "CARTESI_BLOCKCHAIN_MAX_BLOCK_RANGE"
 	CLAIMER_POLLING_INTERVAL                          = "CARTESI_CLAIMER_POLLING_INTERVAL"
+	EVM_READER_FINALIZED_BLOCK_MAX_AGE                = "CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE"
+	EVM_READER_LATEST_BLOCK_MAX_AGE                   = "CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE"
 	EVM_READER_POLLING_INTERVAL                       = "CARTESI_EVM_READER_POLLING_INTERVAL"
 	EVM_READER_READY_MAX_STALENESS                    = "CARTESI_EVM_READER_READY_MAX_STALENESS"
 	MAX_STARTUP_TIME                                  = "CARTESI_MAX_STARTUP_TIME"
@@ -229,6 +231,10 @@ func DeclaredDefault(name string) (string, bool) {
 		return "2000", true
 	case CLAIMER_POLLING_INTERVAL:
 		return "3", true
+	case EVM_READER_FINALIZED_BLOCK_MAX_AGE:
+		return "3600", true
+	case EVM_READER_LATEST_BLOCK_MAX_AGE:
+		return "300", true
 	case EVM_READER_POLLING_INTERVAL:
 		return "12", true
 	case EVM_READER_READY_MAX_STALENESS:
@@ -374,6 +380,10 @@ func SetDefaults() {
 	viper.SetDefault(BLOCKCHAIN_MAX_BLOCK_RANGE, "2000")
 
 	viper.SetDefault(CLAIMER_POLLING_INTERVAL, "3")
+
+	viper.SetDefault(EVM_READER_FINALIZED_BLOCK_MAX_AGE, "3600")
+
+	viper.SetDefault(EVM_READER_LATEST_BLOCK_MAX_AGE, "300")
 
 	viper.SetDefault(EVM_READER_POLLING_INTERVAL, "12")
 
@@ -850,6 +860,20 @@ type EvmreaderConfig struct {
 	// PRT reads individual event blocks and does not use this setting.
 	BlockchainMaxBlockRange uint64 `mapstructure:"CARTESI_BLOCKCHAIN_MAX_BLOCK_RANGE"`
 
+	// Maximum age in seconds of the observation policy block with the safe or finalized policy. The EVM
+	// reader compares the block timestamp with the host clock at each poll when the latest block is below
+	// CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE or that check is off. A policy block at or above its age limit
+	// gives an ERROR with the block number. The ERROR repeats every 10 minutes while the block stays old.
+	// The log does not stop the node and does not change readiness. Zero turns off this check. Negative
+	// values are invalid.
+	EvmReaderFinalizedBlockMaxAge Duration `mapstructure:"CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE"`
+
+	// Maximum age in seconds of the latest block. The EVM reader compares the block timestamp with the
+	// host clock at each poll. An older latest block gives one ERROR log, then one more every minute
+	// while the block stays old. The log does not stop the node and does not change readiness. Zero turns
+	// off this check; negative values are invalid. Use zero for a chain that mines blocks only on demand.
+	EvmReaderLatestBlockMaxAge Duration `mapstructure:"CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE"`
+
 	// Time in seconds to wait before checking for a new block header. The default (12s) is tuned for mainnet. Reduce for faster chains or devnets.
 	EvmReaderPollingInterval Duration `mapstructure:"CARTESI_EVM_READER_POLLING_INTERVAL"`
 
@@ -960,6 +984,20 @@ func LoadEvmreaderConfig() (*EvmreaderConfig, error) {
 		return nil, fmt.Errorf("failed to get CARTESI_BLOCKCHAIN_MAX_BLOCK_RANGE: %w", err)
 	} else if err == ErrNotDefined {
 		return nil, fmt.Errorf("CARTESI_BLOCKCHAIN_MAX_BLOCK_RANGE is required for the evmreader service: %w", err)
+	}
+
+	cfg.EvmReaderFinalizedBlockMaxAge, err = GetEvmReaderFinalizedBlockMaxAge()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE is required for the evmreader service: %w", err)
+	}
+
+	cfg.EvmReaderLatestBlockMaxAge, err = GetEvmReaderLatestBlockMaxAge()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE is required for the evmreader service: %w", err)
 	}
 
 	cfg.EvmReaderPollingInterval, err = GetEvmReaderPollingInterval()
@@ -1229,6 +1267,20 @@ type NodeConfig struct {
 	// How many seconds the node will wait before querying the database for new claims.
 	ClaimerPollingInterval Duration `mapstructure:"CARTESI_CLAIMER_POLLING_INTERVAL"`
 
+	// Maximum age in seconds of the observation policy block with the safe or finalized policy. The EVM
+	// reader compares the block timestamp with the host clock at each poll when the latest block is below
+	// CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE or that check is off. A policy block at or above its age limit
+	// gives an ERROR with the block number. The ERROR repeats every 10 minutes while the block stays old.
+	// The log does not stop the node and does not change readiness. Zero turns off this check. Negative
+	// values are invalid.
+	EvmReaderFinalizedBlockMaxAge Duration `mapstructure:"CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE"`
+
+	// Maximum age in seconds of the latest block. The EVM reader compares the block timestamp with the
+	// host clock at each poll. An older latest block gives one ERROR log, then one more every minute
+	// while the block stays old. The log does not stop the node and does not change readiness. Zero turns
+	// off this check; negative values are invalid. Use zero for a chain that mines blocks only on demand.
+	EvmReaderLatestBlockMaxAge Duration `mapstructure:"CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE"`
+
 	// Time in seconds to wait before checking for a new block header. The default (12s) is tuned for mainnet. Reduce for faster chains or devnets.
 	EvmReaderPollingInterval Duration `mapstructure:"CARTESI_EVM_READER_POLLING_INTERVAL"`
 
@@ -1465,6 +1517,20 @@ func LoadNodeConfig() (*NodeConfig, error) {
 		return nil, fmt.Errorf("failed to get CARTESI_CLAIMER_POLLING_INTERVAL: %w", err)
 	} else if err == ErrNotDefined {
 		return nil, fmt.Errorf("CARTESI_CLAIMER_POLLING_INTERVAL is required for the node service: %w", err)
+	}
+
+	cfg.EvmReaderFinalizedBlockMaxAge, err = GetEvmReaderFinalizedBlockMaxAge()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE is required for the node service: %w", err)
+	}
+
+	cfg.EvmReaderLatestBlockMaxAge, err = GetEvmReaderLatestBlockMaxAge()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE is required for the node service: %w", err)
 	}
 
 	cfg.EvmReaderPollingInterval, err = GetEvmReaderPollingInterval()
@@ -1933,20 +1999,22 @@ func (c *NodeConfig) ToClaimerConfig() *ClaimerConfig {
 // ToEvmreaderConfig converts a NodeConfig to a EvmreaderConfig.
 func (c *NodeConfig) ToEvmreaderConfig() *EvmreaderConfig {
 	return &EvmreaderConfig{
-		BlockchainDefaultBlock:       c.BlockchainDefaultBlock,
-		BlockchainHttpEndpoint:       c.BlockchainHttpEndpoint,
-		BlockchainId:                 c.BlockchainId,
-		DatabaseConnection:           c.DatabaseConnection,
-		LogColor:                     c.LogColor,
-		LogLevel:                     c.LogLevel,
-		BlockchainHttpMaxRetries:     c.BlockchainHttpMaxRetries,
-		BlockchainHttpRequestTimeout: c.BlockchainHttpRequestTimeout,
-		BlockchainHttpRetryMaxWait:   c.BlockchainHttpRetryMaxWait,
-		BlockchainHttpRetryMinWait:   c.BlockchainHttpRetryMinWait,
-		BlockchainMaxBlockRange:      c.BlockchainMaxBlockRange,
-		EvmReaderPollingInterval:     c.EvmReaderPollingInterval,
-		EvmReaderReadyMaxStaleness:   c.EvmReaderReadyMaxStaleness,
-		MaxStartupTime:               c.MaxStartupTime,
+		BlockchainDefaultBlock:        c.BlockchainDefaultBlock,
+		BlockchainHttpEndpoint:        c.BlockchainHttpEndpoint,
+		BlockchainId:                  c.BlockchainId,
+		DatabaseConnection:            c.DatabaseConnection,
+		LogColor:                      c.LogColor,
+		LogLevel:                      c.LogLevel,
+		BlockchainHttpMaxRetries:      c.BlockchainHttpMaxRetries,
+		BlockchainHttpRequestTimeout:  c.BlockchainHttpRequestTimeout,
+		BlockchainHttpRetryMaxWait:    c.BlockchainHttpRetryMaxWait,
+		BlockchainHttpRetryMinWait:    c.BlockchainHttpRetryMinWait,
+		BlockchainMaxBlockRange:       c.BlockchainMaxBlockRange,
+		EvmReaderFinalizedBlockMaxAge: c.EvmReaderFinalizedBlockMaxAge,
+		EvmReaderLatestBlockMaxAge:    c.EvmReaderLatestBlockMaxAge,
+		EvmReaderPollingInterval:      c.EvmReaderPollingInterval,
+		EvmReaderReadyMaxStaleness:    c.EvmReaderReadyMaxStaleness,
+		MaxStartupTime:                c.MaxStartupTime,
 	}
 }
 
@@ -2821,6 +2889,32 @@ func GetClaimerPollingInterval() (Duration, error) {
 		return v, nil
 	}
 	return notDefinedDuration(), fmt.Errorf("%s: %w", CLAIMER_POLLING_INTERVAL, ErrNotDefined)
+}
+
+// GetEvmReaderFinalizedBlockMaxAge returns the value for the environment variable CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE.
+func GetEvmReaderFinalizedBlockMaxAge() (Duration, error) {
+	s := viper.GetString(EVM_READER_FINALIZED_BLOCK_MAX_AGE)
+	if s != "" {
+		v, err := toDuration(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", EVM_READER_FINALIZED_BLOCK_MAX_AGE, err)
+		}
+		return v, nil
+	}
+	return notDefinedDuration(), fmt.Errorf("%s: %w", EVM_READER_FINALIZED_BLOCK_MAX_AGE, ErrNotDefined)
+}
+
+// GetEvmReaderLatestBlockMaxAge returns the value for the environment variable CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE.
+func GetEvmReaderLatestBlockMaxAge() (Duration, error) {
+	s := viper.GetString(EVM_READER_LATEST_BLOCK_MAX_AGE)
+	if s != "" {
+		v, err := toDuration(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", EVM_READER_LATEST_BLOCK_MAX_AGE, err)
+		}
+		return v, nil
+	}
+	return notDefinedDuration(), fmt.Errorf("%s: %w", EVM_READER_LATEST_BLOCK_MAX_AGE, ErrNotDefined)
 }
 
 // GetEvmReaderPollingInterval returns the value for the environment variable CARTESI_EVM_READER_POLLING_INTERVAL.

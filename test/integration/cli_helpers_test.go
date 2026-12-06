@@ -75,9 +75,15 @@ func envOrDefault(key, fallback string) string {
 }
 
 // Match make env and development Compose defaults, preserving explicit policy
-// selection. Per-fixture environment overrides are appended after this value.
+// selection. Many tests stop the Anvil mining, so the block age checks of the
+// EVM Reader are off; a test of those checks sets its own limits. Per-fixture
+// environment overrides are appended after this value.
 func developmentDeliveryEnv() []string {
-	return []string{config.BLOCKCHAIN_DEFAULT_BLOCK + "=" + envOrDefault(config.BLOCKCHAIN_DEFAULT_BLOCK, "latest")}
+	return []string{
+		config.BLOCKCHAIN_DEFAULT_BLOCK + "=" + envOrDefault(config.BLOCKCHAIN_DEFAULT_BLOCK, "latest"),
+		config.EVM_READER_LATEST_BLOCK_MAX_AGE + "=0",
+		config.EVM_READER_FINALIZED_BLOCK_MAX_AGE + "=0",
+	}
 }
 
 // cliError wraps a CLI execution failure, preserving the exit code for

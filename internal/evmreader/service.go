@@ -41,6 +41,9 @@ type Service struct {
 	lastSuccessfulPoll      atomic.Pointer[time.Time]
 	consecutiveScanFailures atomic.Uint32
 	readyMaxStaleness       time.Duration
+	latestBlockMaxAge       time.Duration
+	policyBlockMaxAge       time.Duration
+	oldHeadReports          oldHeadReports
 	sealConflicts           map[int64]sealConflictNotice
 	registrationNotices     map[int64]registrationNotice
 	stageSearchFrom         map[int64]uint64
@@ -60,6 +63,10 @@ func Create(ctx context.Context, c *CreateInfo) (service.SupervisedService, erro
 	readyMaxStaleness, err := readinessBudget(&c.Config)
 	if err != nil {
 		return nil, err
+	}
+	if c.Config.EvmReaderLatestBlockMaxAge < 0 || c.Config.EvmReaderFinalizedBlockMaxAge < 0 {
+		return nil, fmt.Errorf("CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE and " +
+			"CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE must be non-negative")
 	}
 
 	s := &Service{}
@@ -142,6 +149,8 @@ func Create(ctx context.Context, c *CreateInfo) (service.SupervisedService, erro
 
 	s.resolver = newApplicationAdapterResolver(s.Logger, s.adapterFactory)
 	s.readyMaxStaleness = readyMaxStaleness
+	s.latestBlockMaxAge = c.Config.EvmReaderLatestBlockMaxAge
+	s.policyBlockMaxAge = c.Config.EvmReaderFinalizedBlockMaxAge
 	s.lastSuccessfulPoll.Store(&time.Time{})
 
 	s.Logger.Info("Created", "config", c.Config)
