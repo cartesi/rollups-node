@@ -51,6 +51,10 @@ remove_integration_run_containers() {
 }
 
 cleanup() {
+    # Measure disk use while the shard's containers and volumes still exist.
+    df -h || true
+    docker system df || true
+
     # `docker compose run` creates a one-off integration-test container. On
     # Ctrl+C, the compose client can exit before that container is removed; if
     # it still holds the project network/volumes, `down -v` cannot clean them.
@@ -62,14 +66,14 @@ cleanup() {
     {
         echo
         echo "=== NODE LOG (from volume) ==="
-    } >>"$INTEGRATION_LOGS"
+    } >>"$INTEGRATION_LOGS" || true
     compose run --rm --no-deps --entrypoint cat integration-test \
         "$NODE_LOG_PATH" >>"$INTEGRATION_LOGS" 2>/dev/null || true
     remove_integration_run_containers
     {
         echo
         echo "=== COMPOSE SERVICE LOGS ==="
-    } >>"$INTEGRATION_LOGS"
+    } >>"$INTEGRATION_LOGS" || true
     compose logs --no-color >>"$INTEGRATION_LOGS" 2>&1 || true
     compose down -v --remove-orphans || true
 }
