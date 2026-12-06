@@ -732,7 +732,8 @@ Known limitations:
   destroys itself in its creation transaction after an input, and is created
   again at the same address; or an InputBox that accepts an input for an address
   with no code. The EVM Reader refuses such an application before its first
-  scan. Support for this kind of application is a new feature.
+  scan, and `app register` and `deploy application` refuse to register it.
+  Support for this kind of application is a new feature.
 
 ## Disable and remove an application
 

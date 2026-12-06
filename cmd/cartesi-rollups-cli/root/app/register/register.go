@@ -31,6 +31,10 @@ var Cmd = &cobra.Command{
 	Example: examples,
 	Run:     run,
 	Long: `
+The command refuses an application whose InputBox holds inputs of it before
+the scan start block: the later of the application and InputBox deployment
+blocks. The node does not support such an application and refuses it too.
+
 Supported Environment Variables:
   CARTESI_DATABASE_CONNECTION                    Database connection string
   CARTESI_BLOCKCHAIN_HTTP_ENDPOINT               Blockchain HTTP endpoint
@@ -251,6 +255,15 @@ func run(cmd *cobra.Command, _ []string) {
 	cobra.CheckErr(err)
 	application.ExecutionParameters = params
 
+	if err := checkInputsBeforeScanStart(ctx, &application); err != nil {
+		if errors.Is(err, cli.ErrUnsupportedApplication) {
+			fmt.Fprintf(os.Stderr, "Registration refused: %v\n", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "Failed to check the inputs before the scan start block: %v\n", err)
+		}
+		os.Exit(1)
+	}
+
 	// Open the repository after the blockchain checks and close it before reporting errors.
 	dsn, err := config.GetDatabaseConnection()
 	cobra.CheckErr(err)
@@ -295,6 +308,19 @@ func getTemplateHash(
 		return nil, fmt.Errorf("failed to connect to the blockchain http endpoint: %s", ethEndpoint)
 	}
 	return ethutil.GetTemplateHash(ctx, client, appAddress)
+}
+
+func checkInputsBeforeScanStart(ctx context.Context, application *model.Application) error {
+	ethEndpoint, err := config.GetBlockchainHttpEndpoint()
+	if err != nil {
+		return fmt.Errorf("failed to get blockchain http endpoint address: %w", err)
+	}
+	client, err := cli.DialBlockchain(ctx, ethEndpoint)
+	if err != nil {
+		return fmt.Errorf("failed to connect to the blockchain http endpoint: %s", ethEndpoint)
+	}
+	defer client.Close()
+	return cli.CheckInputsBeforeScanStart(ctx, client, application)
 }
 
 func hasCodeAt(

@@ -54,6 +54,11 @@ var applicationCmd = &cobra.Command{
 	Run:     runDeployApplication,
 	PreRunE: validateApplicationDeployment,
 	Long: `
+With --register, the command refuses to register an application whose InputBox
+holds inputs of it before the scan start block: the later of the application
+and InputBox deployment blocks. The node does not support such an application.
+The deployed contracts stay on chain.
+
 Supported Environment Variables:
   CARTESI_DATABASE_CONNECTION                                Database connection string
   CARTESI_BLOCKCHAIN_HTTP_ENDPOINT                           Blockchain HTTP endpoint
@@ -285,6 +290,10 @@ func runDeployApplication(cmd *cobra.Command, args []string) {
 	cobra.CheckErr(applyDeploymentResult(&application, result))
 
 	if applicationRegisterParam {
+		if err := cli.CheckInputsBeforeScanStart(ctx, client, &application); err != nil {
+			cobra.CheckErr(fmt.Errorf("application %s is deployed but not registered: %w",
+				application.IApplicationAddress, err))
+		}
 		if verboseParam || !asJSONParam {
 			fmt.Fprint(os.Stderr, "registering...")
 		}
