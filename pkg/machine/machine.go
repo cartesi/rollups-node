@@ -193,8 +193,8 @@ type Machine interface {
 	// the completed CompletionStatus values. Any incomplete execution—input
 	// validation, an operational limit, deadline/cancellation, or infrastructure
 	// failure—returns a nil response and a non-nil error. CompletionStatusUnknown
-	// is never returned by a successful call.
-	Advance(ctx context.Context, input []byte, checkpointHash Hash, computeHashes bool) (*AdvanceResponse, error)
+	// is never returned by a successful call. A non-nil layout collects PRT samples.
+	Advance(ctx context.Context, input []byte, checkpointHash Hash, layout *model.PRTLayout) (*AdvanceResponse, error)
 
 	// Inspect sends a query to the machine. A nil error means the guest completed
 	// with one of the six non-unknown CompletionStatus values. On incomplete
@@ -224,6 +224,25 @@ type MachineConfig struct { //nolint:revive // Keep the established public API n
 	ExpectedSnapshotRoot      *Hash          // Set only for a stored boundary that requires byte verification.
 	ExpectedTemplateRoot      *Hash          // Compared with the loaded root before the yield is read; bytes are not verified.
 	BackendFactoryFn          BackendFactory // Optional factory for custom backend creation
+	advanceLayout             *model.PRTLayout
+}
+
+// ConfigureApplication applies the execution parameters and validated geometry
+// of an application. The geometry limits each advance run even during a replay
+// that does not collect hashes.
+func (config *MachineConfig) ConfigureApplication(app *model.Application) error {
+	var layout *model.PRTLayout
+	if app.IsDaveConsensus() {
+		value, err := app.PRTLayout()
+		if err != nil {
+			return err
+		}
+		layout = &value
+	}
+	config.ExecutionParameters = app.ExecutionParameters
+	config.RequirePrtMachineIdentity = layout != nil
+	config.advanceLayout = layout
+	return nil
 }
 
 // DefaultConfig returns a default machine configuration
@@ -291,11 +310,12 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 	}
 
 	machine := &machineImpl{
-		backend: backend,
-		address: address,
-		pid:     pid,
-		logger:  logger,
-		params:  config.ExecutionParameters,
+		backend:       backend,
+		address:       address,
+		pid:           pid,
+		logger:        logger,
+		params:        config.ExecutionParameters,
+		advanceLayout: config.advanceLayout,
 	}
 
 	if config.RuntimeConfig == nil {

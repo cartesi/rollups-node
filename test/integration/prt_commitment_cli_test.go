@@ -467,7 +467,7 @@ func runEpochCommitmentCLI(
 // Rows are inspected only for fixture coverage, never to calculate a root.
 func assertCLIOracleMultipleSamples(ctx context.Context, t testing.TB, name string, epoch, input uint64) {
 	t.Helper()
-	require.Equal(t, uint64(6), model.Log2StateHashesPerEntry, "the node must bundle 64 CLI samples per stored entry")
+	require.Equal(t, uint64(6), canonicalPRTTestLayout.BundleHeight(), "the node must bundle 64 CLI samples per stored entry")
 	dsn, err := config.GetDatabaseConnection()
 	require.NoError(t, err)
 	repo, err := factory.NewRepositoryFromConnectionString(ctx, dsn.Raw())

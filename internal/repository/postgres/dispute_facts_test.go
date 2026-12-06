@@ -284,6 +284,8 @@ func TestDisputeFactsRejectsImmutableReplayAndKeepsCursor(t *testing.T) {
 		change func(*model.Tournament, *model.Match)
 	}{
 		{"bond", func(v *model.Tournament, _ *model.Match) { v.BondValue = model.Uint256{2} }},
+		{"descriptor log2step", func(v *model.Tournament, _ *model.Match) { v.Log2Step++ }},
+		{"descriptor height", func(v *model.Tournament, _ *model.Match) { v.Height-- }},
 		{"contested one", func(v *model.Tournament, _ *model.Match) { v.ContestedFinalStateOne = new(common.Hash{}) }},
 		{"contested two", func(v *model.Tournament, _ *model.Match) { v.ContestedFinalStateTwo = new(common.Hash{}) }},
 		{"creation deadline", func(_ *model.Tournament, v *model.Match) { v.ResponderDeadline = 1 }},

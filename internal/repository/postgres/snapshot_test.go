@@ -55,7 +55,7 @@ func TestSnapshotCatalogSelectsRejectedBoundaryAndFreezesCadence(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, repository.SnapshotCadence{Gap: 2}, cadence)
 	first := &model.AdvanceResult{Status: model.InputCompletionStatus_Accepted, StateProof: *repotest.DummyStateProof(),
-		SnapshotGapInputs: &cadence.Gap}
+		SnapshotGapInputs: &cadence.Gap, IsDaveConsensus: true, PaddingRepetitions: model.InputHashCollectionCapacity}
 	require.NoError(t, repo.StoreAdvanceResult(ctx, app.ID, first))
 	params.SnapshotGapInputs = 1
 	require.NoError(t, repo.UpdateExecutionParameters(ctx, params))
@@ -64,7 +64,8 @@ func TestSnapshotCatalogSelectsRejectedBoundaryAndFreezesCadence(t *testing.T) {
 	require.Equal(t, repository.SnapshotCadence{Gap: 2, Frozen: true}, cadence)
 
 	second := &model.AdvanceResult{InputIndex: 1, Status: model.InputCompletionStatus_Rejected,
-		StateProof: first.StateProof, SnapshotURI: new("registered/2")}
+		StateProof: first.StateProof, SnapshotURI: new("registered/2"),
+		IsDaveConsensus: true, PaddingRepetitions: model.InputHashCollectionCapacity}
 	require.NoError(t, repo.StoreAdvanceResult(ctx, app.ID, second))
 	miss, err := repo.SnapshotAtOrBefore(ctx, app.ID, 0, 1)
 	require.NoError(t, err)
@@ -309,6 +310,7 @@ func TestDaveAcceptanceWithoutSubmissionReleasesOldSnapshot(t *testing.T) {
 		require.NoError(t, r.StoreAdvanceResult(ctx, app.ID, &model.AdvanceResult{
 			InputIndex: uint64(index), Status: model.InputCompletionStatus_Accepted,
 			StateProof: *proof, SnapshotURI: &uri,
+			IsDaveConsensus: true, PaddingRepetitions: model.InputHashCollectionCapacity,
 		}))
 	}
 	require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, proof,
@@ -393,6 +395,7 @@ func TestSnapshotCadenceFreezesAtFirstInputOfLaterEpoch(t *testing.T) {
 	require.NoError(t, repo.StoreAdvanceResult(ctx, app.ID, &model.AdvanceResult{
 		EpochIndex: later.Index, InputIndex: first, Status: model.InputCompletionStatus_Accepted,
 		StateProof: *repotest.DummyStateProof(), SnapshotGapInputs: &cadence.Gap,
+		IsDaveConsensus: true, PaddingRepetitions: model.InputHashCollectionCapacity,
 	}))
 
 	params, err := repo.GetExecutionParameters(ctx, app.ID)

@@ -367,3 +367,27 @@ func TestIdentityDependentMismatchRereadsAfterIdentityChange(t *testing.T) {
 	require.Equal(t, deploymentCompatible, next.State)
 	require.Equal(t, model.VerificationVerified, f.repo.verificationRows[f.app.ID].Result)
 }
+
+func TestPRTDeploymentRejectsRegisteredLog2StepMismatch(t *testing.T) {
+	f := newObserverCheckpointFixture(t)
+	f.s.deployments = deploymentCache{}
+	f.app.PRTRootLog2Step = new(uint64(30))
+	f.repo.measuredIdentity = []byte("invalid")
+	f.consensus.deploymentRead = func(_ context.Context, facts txsender.BlockRef) (DeploymentEvidence, error) {
+		evidence := compatibleDeploymentEvidence(facts)
+		evidence.Rows[0].Log2Step, evidence.Rows[0].Height = 29, 63
+		evidence.Rows[1].Height = 29
+		return evidence, nil
+	}
+	var captured bytes.Buffer
+	f.s.Logger = slog.New(slog.NewTextHandler(&captured, nil))
+	next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
+	require.NoError(t, err)
+	require.Equal(t, deploymentMismatch, next.State)
+	require.Equal(t, deploymentCauseRootLog2StepMismatch, next.Cause)
+	require.Equal(t, new(string(deploymentCauseRootLog2StepMismatch)), f.repo.verificationRows[f.app.ID].Cause)
+	require.Nil(t, next.Admission.MachineIdentity)
+	require.Contains(t, captured.String(), "registered_root_log2step=30")
+	require.Contains(t, captured.String(), "factory_root_log2step=29")
+	require.Contains(t, captured.String(), "register the application again")
+}

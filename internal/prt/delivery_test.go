@@ -460,7 +460,7 @@ func TestDeliveryRecoveryNeedsRecoverableConfiguredCodeFreeRecipient(t *testing.
 func TestJoinDataRejectsAProofForAnotherRoot(t *testing.T) {
 	f := newDeliveryFixture(t)
 	f.epoch.CommitmentProof[0] = common.HexToHash("0xdead")
-	data, err := joinData(f.epoch)
+	data, err := joinData(f.epoch, canonicalRootHeight)
 	require.ErrorContains(t, err, "instead of commitment")
 	require.Nil(t, data)
 }
@@ -476,8 +476,8 @@ func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
 			target := *f.epoch.TournamentAddress
 			adapter := &tournamentAdapterMock{}
 			standing := CommitmentStanding{}
-			descriptor := TournamentDescriptor{Level: 0, Height: model.Log2EpochComputationHashLeafCount,
-				Log2Stride:   model.Log2RootTournamentStride,
+			descriptor := TournamentDescriptor{Level: 0, Height: canonicalRootHeight,
+				Log2Stride:   childDisputeHeight,
 				StartInstant: f.epoch.LastBlock, Allowance: 20,
 				Kind: model.TournamentKindNonLeaf, BaseCycle: new(big.Int)}
 			bond := big.NewInt(50)
@@ -510,7 +510,8 @@ func TestDeliveryJoinHasInclusiveDeadlineAndExactBondGuards(t *testing.T) {
 			adapter.On("BondValue", mock.Anything).Return(bond, nil).Maybe()
 			f.factory.On("CreateTournamentAdapter", target).Return(adapter, nil).Maybe()
 			ctx := withLiveBlock(t.Context(), f.block.Number, f.block.Hash)
-			call, err := f.d.joinCall(ctx, f.app, f.epoch, f.block, f.block, &rootJoinRead{})
+			assessment := f.d.deployments.capture(deploymentIdentity(f.app)).snapshot
+			call, err := f.d.joinCall(ctx, f.app, f.epoch, f.block, f.block, &rootJoinRead{}, assessment, nil)
 			switch caseName {
 			case "valid", largerContractBondCase:
 				require.NoError(t, err)

@@ -4,9 +4,12 @@
 package prt
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -251,58 +254,112 @@ func TestRootWinnerMismatchDoesNotChangeLocalHealthDuringObservation(t *testing.
 	}
 }
 
-func TestJoinChecksSupportedRootGeometry(t *testing.T) {
-	for _, test := range []struct {
-		name                  string
-		level, height, stride uint64
-		allowed               bool
-		observed              string
-	}{
-		{name: "supported", level: 0, height: 54, stride: 38, allowed: true},
-		{name: "level", level: 1, height: 54, stride: 38, observed: "level=1 height=54 stride=38"},
-		{name: "height", level: 0, height: 53, stride: 38, observed: "level=0 height=53 stride=38"},
-		{name: "stride", level: 0, height: 54, stride: 44, observed: "level=0 height=54 stride=44"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			f := newDeliveryFixture(t)
-			f.epoch.LastBlock = 100
-			view := resultTestSnapshot(f.epoch, false)
-			view.stage.IsFinished = false
-			view.stage.WinnerCommitment = common.Hash{}
-			view.stage.WinnerPostEpochMachineStateHash = common.Hash{}
-			f.snapshot(view)
-			adapter := &tournamentAdapterMock{}
-			f.factory.On("CreateTournamentAdapter", *f.epoch.TournamentAddress).Return(adapter, nil).Once()
-			opts := mock.MatchedBy(resultCallOptsAtBlock(f.block.Number))
-			adapter.On("CommitmentStanding", opts, [32]byte(*f.epoch.Commitment)).Return(CommitmentStanding{}, nil).Once()
-			policyOpts := mock.MatchedBy(func(opts *bind.CallOpts) bool {
-				return opts != nil && opts.BlockHash == f.chainRef(100).Hash && opts.BlockNumber == nil
+func TestPRTDescriptorMatchesFactoryRow(t *testing.T) {
+	t.Run("root join", func(t *testing.T) {
+		for _, test := range []struct {
+			name                  string
+			level, height, step   uint64
+			kind                  model.TournamentKind
+			allowed, acceptsJoins bool
+			allowance             uint64
+			warn                  bool
+		}{
+			{"supported", 0, 54, 38, model.TournamentKindNonLeaf, true, true, 20, false},
+			{"level", 1, 54, 38, model.TournamentKindNonLeaf, false, true, 20, true},
+			{"height", 0, 53, 38, model.TournamentKindNonLeaf, false, true, 20, true},
+			{"log2step", 0, 54, 44, model.TournamentKindNonLeaf, false, true, 20, true},
+			{"wrong tournament kind", 0, 54, 38, model.TournamentKindLeaf, false, true, 20, true},
+			{"deadline", 0, 53, 38, model.TournamentKindNonLeaf, false, true, 10, false},
+			{"closed", 0, 53, 38, model.TournamentKindNonLeaf, false, false, 20, false},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				f := newDeliveryFixture(t)
+				f.epoch.LastBlock = 100
+				admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
+				var logs bytes.Buffer
+				f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+				view := resultTestSnapshot(f.epoch, false)
+				view.stage.IsFinished = false
+				view.stage.WinnerCommitment = common.Hash{}
+				view.stage.WinnerPostEpochMachineStateHash = common.Hash{}
+				f.snapshot(view)
+				adapter := &tournamentAdapterMock{}
+				f.factory.On("CreateTournamentAdapter", *f.epoch.TournamentAddress).Return(adapter, nil)
+				opts := mock.MatchedBy(resultCallOptsAtBlock(f.block.Number))
+				adapter.On("CommitmentStanding", opts, [32]byte(*f.epoch.Commitment)).Return(CommitmentStanding{}, nil)
+				policyOpts := mock.MatchedBy(func(opts *bind.CallOpts) bool {
+					return opts != nil && opts.BlockHash == f.chainRef(100).Hash && opts.BlockNumber == nil
+				})
+				descriptor := TournamentDescriptor{Level: test.level, Height: test.height, Log2Stride: test.step,
+					Kind: test.kind, StartInstant: f.epoch.LastBlock, Allowance: test.allowance, BaseCycle: new(big.Int)}
+				if test.warn {
+					// The defense warning must not hide this join deadline.
+					emitRootDisputeDescriptorWarning(t, f, descriptor)
+					logs.Reset()
+				}
+				descriptorRead := adapter.On("Descriptor", policyOpts).Return(descriptor, nil)
+				adapter.On("Standing", opts).Return(TournamentStanding{AcceptsJoins: test.acceptsJoins}, nil).Maybe()
+				adapter.On("BondValue", policyOpts).Return(big.NewInt(1), nil).Maybe()
+				plan := func() (*plannedAction, error) {
+					return f.d.planAction(t.Context(), f.app, joinTournament, f.block, f.chainRef(100))
+				}
+				call, err := plan()
+				if test.allowed {
+					require.NoError(t, err)
+					require.NotNil(t, call)
+					require.Equal(t, joinTournament, call.Key.Kind)
+				} else {
+					require.Error(t, err)
+					require.Nil(t, call)
+					require.Empty(t, f.backend.published)
+					adapter.AssertNotCalled(t, "BondValue", mock.Anything)
+				}
+				if test.warn {
+					var refusal *model.DeploymentRefusal
+					require.ErrorAs(t, err, &refusal)
+					require.False(t, refusal.Conclusive)
+					adapter.AssertCalled(t, "Standing", mock.Anything)
+					require.Contains(t, logs.String(), "condition=prt_tournament_descriptor_mismatch")
+					require.Contains(t, logs.String(), "obligation=root_join")
+					require.Contains(t, logs.String(), "deadline_block=120")
+					require.Contains(t, logs.String(), "clock_available=true")
+					require.Contains(t, logs.String(), "registered_root_log2step=38")
+					require.Contains(t, logs.String(), "block=100")
+					require.Contains(t, logs.String(), "block_hash="+f.chainRef(100).Hash.Hex())
+					require.NotContains(t, logs.String(), "match=0x")
+					_, err = plan()
+					require.Error(t, err)
+					require.Equal(t, 1, strings.Count(logs.String(), "condition=prt_tournament_descriptor_mismatch"))
+
+					// The next validated live read can supply the checked row.
+					descriptor.Level, descriptor.Height, descriptor.Log2Stride = 0, 54, 38
+					descriptor.Kind = model.TournamentKindNonLeaf
+					descriptorRead.Return(descriptor, nil)
+					call, err = plan()
+					require.NoError(t, err)
+					require.NotNil(t, call)
+				} else {
+					require.NotContains(t, logs.String(), "condition=prt_tournament_descriptor_mismatch")
+				}
+				require.Equal(t, model.VerificationVerified, f.app.Verification.DisputeDeployment.Result)
+				assertPRTPlanDidNotWrite(t, f)
+				adapter.AssertExpectations(t)
+				f.repo.AssertExpectations(t)
 			})
-			adapter.On("Descriptor", policyOpts).Return(TournamentDescriptor{
-				Level: test.level, Height: test.height, Log2Stride: test.stride, StartInstant: 100, Allowance: 20,
-				Kind: model.TournamentKindNonLeaf, BaseCycle: big.NewInt(0),
-			}, nil).Once()
-			adapter.On("Standing", opts).Return(TournamentStanding{AcceptsJoins: true}, nil).Maybe()
-			adapter.On("BondValue", policyOpts).Return(big.NewInt(1), nil).Maybe()
-			call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, f.chainRef(100))
-			if test.allowed {
-				require.NoError(t, err)
-				require.NotNil(t, call)
-				require.Equal(t, joinTournament, call.Key.Kind)
-			} else {
-				var refusal *model.DeploymentRefusal
-				require.ErrorAs(t, err, &refusal)
-				require.False(t, refusal.Conclusive)
-				require.ErrorContains(t, err, test.observed)
-				require.ErrorContains(t, err, "expected level=0 height=54 stride=38")
-				require.Nil(t, call)
-				require.Empty(t, f.backend.published)
-				adapter.AssertNotCalled(t, "Standing", mock.Anything)
-				adapter.AssertNotCalled(t, "BondValue", mock.Anything)
-			}
-			assertPRTPlanDidNotWrite(t, f)
-			adapter.AssertExpectations(t)
-			f.repo.AssertExpectations(t)
-		})
-	}
+		}
+	})
+	t.Run("root moves", testDescriptorMismatchOnRootMove)
+	t.Run("sentry", testDescriptorMismatchOnSentry)
+	t.Run("child join", func(t *testing.T) {
+		assertExistingChildAction(t, joinDisputeChild, false, nil, nil, descriptorDiffersInChild)
+	})
+	t.Run("unstored child resumes after a coherent read", func(t *testing.T) {
+		assertExistingChildAction(t, joinDisputeChild, false, nil, nil, descriptorDiffersInUnstoredChild)
+	})
+	t.Run("return from child with a different descriptor", func(t *testing.T) {
+		assertExistingChildAction(t, returnDisputeChild, false, nil, nil, descriptorDiffersInChild)
+	})
+	t.Run("sealed root with a different descriptor uses the child clock", func(t *testing.T) {
+		assertExistingChildAction(t, returnDisputeChild, false, nil, nil, descriptorDiffersInRoot)
+	})
 }

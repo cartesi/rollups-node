@@ -41,7 +41,7 @@ func knownEpochIndex(epochIndex uint64) *uint64 { return &epochIndex }
 func compareRecord(
 	application string,
 	applicationID int64,
-	isPRT bool,
+	layout *model.PRTLayout,
 	verification repository.ReplayVerificationLevel,
 	record *model.ReplayRecord,
 	actual *model.AdvanceResult,
@@ -110,7 +110,7 @@ func compareRecord(
 		return err
 	}
 
-	if !isPRT {
+	if layout == nil {
 		if len(record.StateHashes) != 0 {
 			return contradiction("state_hashes.count", 0, len(record.StateHashes))
 		}
@@ -123,7 +123,7 @@ func compareRecord(
 		}
 		return nil
 	}
-	return compareHashCollection(record, actual, contradiction)
+	return compareHashCollection(record, actual, layout.BundleHeight(), contradiction)
 }
 
 func compareExceptionData(
@@ -180,6 +180,7 @@ func compactBytes(data []byte) string {
 func compareHashCollection(
 	record *model.ReplayRecord,
 	actual *model.AdvanceResult,
+	height uint64,
 	contradiction contradiction,
 ) error {
 	if err := model.ValidateInputHashCollectionSpan(uint64(len(actual.PeriodicStateHashes)), actual.PaddingRepetitions); err != nil {
@@ -222,11 +223,11 @@ func compareHashCollection(
 		return nil
 	}
 	final := record.StateHashes[len(record.StateHashes)-1]
-	persistedFinal := model.FinalStateEntry(*record.Input.MachineHash)
+	persistedFinal := model.FinalStateEntry(*record.Input.MachineHash, height)
 	if final.MachineHash != persistedFinal {
 		return contradiction("state_hashes.final.machine_hash", persistedFinal.Hex(), final.MachineHash.Hex())
 	}
-	replayedFinal := model.FinalStateEntry(actual.MachineHash)
+	replayedFinal := model.FinalStateEntry(actual.MachineHash, height)
 	if final.MachineHash != replayedFinal {
 		return contradiction("state_hashes.final.replay_hash", final.MachineHash.Hex(), replayedFinal.Hex())
 	}

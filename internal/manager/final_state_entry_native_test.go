@@ -86,7 +86,7 @@ func TestManagerChecksNativeAcceptedAndRejectedFinalEntries(t *testing.T) {
 				slog.New(slog.NewTextHandler(io.Discard, nil)), &MockMachineRuntimeFactory{RuntimeToReturn: runtime})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, instance.Close()) })
-			result, err := instance.Advance(t.Context(), []byte("input"), 0, 0, true)
+			result, err := instance.Advance(t.Context(), []byte("input"), 0, 0, canonicalTestPRTLayout)
 			require.NoError(t, err)
 			require.Equal(t, uint64(1), instance.ProcessedInputs())
 			require.NoError(t, model.ValidateInputHashCollectionSpan(uint64(len(result.PeriodicStateHashes)), result.PaddingRepetitions))

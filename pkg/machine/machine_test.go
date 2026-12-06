@@ -298,7 +298,7 @@ func (s *MachineSuite) TestMachineInterface() {
 	require.Equal(Hash{1, 2, 3, 4, 5}, acceptedState.MachineHash)
 
 	// Test Advance
-	advanceResp, err := machine.Advance(ctx, []byte("input"), Hash{}, false)
+	advanceResp, err := machine.Advance(ctx, []byte("input"), Hash{}, nil)
 	require.NoError(err)
 	require.Equal(CompletionStatusAccepted, advanceResp.Status)
 	require.Len(advanceResp.Outputs, 2)
@@ -362,7 +362,7 @@ func (s *MachineSuite) TestMachineInterfaceErrors() {
 	require.Contains(err.Error(), "state proof error")
 
 	// Test Advance error
-	_, err = machine.Advance(ctx, []byte("input"), Hash{}, false)
+	_, err = machine.Advance(ctx, []byte("input"), Hash{}, nil)
 	require.Error(err)
 	require.Contains(err.Error(), "advance error")
 
@@ -429,7 +429,7 @@ func (m *MockMachine) GetProof(_ context.Context, _ uint64, _, _ int32) (*Memory
 	return m.GetProofReturn, m.GetProofError
 }
 
-func (m *MockMachine) Advance(_ context.Context, _ []byte, _ Hash, _ bool) (*AdvanceResponse, error) {
+func (m *MockMachine) Advance(_ context.Context, _ []byte, _ Hash, _ *model.PRTLayout) (*AdvanceResponse, error) {
 	if m.AdvanceError != nil {
 		return nil, m.AdvanceError
 	}

@@ -17,8 +17,6 @@ import (
 	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/table"
 )
 
-const finalBundleProofSize = int(model.Log2StateHashesPerEntry) * common.HashLength
-
 func (r *PostgresRepository) GetInput(
 	ctx context.Context,
 	nameOrAddress string,
@@ -109,6 +107,8 @@ func (r *PostgresRepository) GetLastInput(
 			table.Input.CreatedAt,
 			table.Input.UpdatedAt,
 			table.Input.FinalBundleSiblingHashes,
+			table.Application.ConsensusType,
+			table.Application.PrtRootLog2Step,
 		).
 		FROM(
 			table.Input.
@@ -128,6 +128,7 @@ func (r *PostgresRepository) GetLastInput(
 
 	var inp model.Input
 	var proof []byte
+	var app model.Application
 	err := row.Scan(
 		&inp.EpochApplicationID,
 		&inp.EpochIndex,
@@ -144,6 +145,8 @@ func (r *PostgresRepository) GetLastInput(
 		&inp.CreatedAt,
 		&inp.UpdatedAt,
 		&proof,
+		&app.ConsensusType,
+		&app.PRTRootLog2Step,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -151,18 +154,24 @@ func (r *PostgresRepository) GetLastInput(
 	if err != nil {
 		return nil, err
 	}
-	if proof != nil {
-		if len(proof) != finalBundleProofSize {
-			return nil, fmt.Errorf(
-				"invalid final bundle proof length for application %s epoch %d input %d: got %d, want %d",
-				nameOrAddress, epochIndex, inp.Index, len(proof), finalBundleProofSize,
-			)
-		}
-		inp.FinalBundleSiblingHashes = new([model.Log2StateHashesPerEntry]common.Hash)
-		for i := range inp.FinalBundleSiblingHashes {
-			offset := i * common.HashLength
-			copy(inp.FinalBundleSiblingHashes[i][:], proof[offset:offset+common.HashLength])
-		}
+	if proof == nil {
+		return &inp, nil
+	}
+	app.ID, app.Name = inp.EpochApplicationID, nameOrAddress
+	layout, err := app.PRTLayout()
+	if err != nil {
+		return nil, fmt.Errorf("%w: application %s epoch %d input %d: %w",
+			repository.ErrInvalidFinalBundleProof, nameOrAddress, epochIndex, inp.Index, err)
+	}
+	height := int(layout.BundleHeight()) //nolint:gosec // The registered layout bounds the proof height.
+	if expected := height * common.HashLength; len(proof) != expected {
+		return nil, fmt.Errorf("%w: application %s epoch %d input %d proof length: expected %d bytes, received %d",
+			repository.ErrInvalidFinalBundleProof, nameOrAddress, epochIndex, inp.Index, expected, len(proof))
+	}
+	inp.FinalBundleSiblingHashes = make([]common.Hash, height)
+	for i := range inp.FinalBundleSiblingHashes {
+		offset := i * common.HashLength
+		copy(inp.FinalBundleSiblingHashes[i][:], proof[offset:offset+common.HashLength])
 	}
 	return &inp, nil
 }

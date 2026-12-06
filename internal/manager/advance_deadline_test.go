@@ -19,14 +19,14 @@ type delayedAdvance struct {
 	delay time.Duration
 }
 
-func (m delayedAdvance) Advance(ctx context.Context, input []byte, checkpoint machine.Hash, hashes bool) (
+func (m delayedAdvance) Advance(ctx context.Context, input []byte, checkpoint machine.Hash, layout *model.PRTLayout) (
 	*machine.AdvanceResponse, error,
 ) {
 	timer := time.NewTimer(m.delay)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		return m.Machine.Advance(ctx, input, checkpoint, hashes)
+		return m.Machine.Advance(ctx, input, checkpoint, layout)
 	case <-ctx.Done():
 		return nil, context.Cause(ctx)
 	}
@@ -49,7 +49,7 @@ func (s *MachineInstanceSuite) TestAdvancePassesContextToMachine() {
 				}
 
 				inputIndex := instance.ProcessedInputs()
-				result, err := instance.Advance(ctx, []byte("input"), 7, inputIndex, false)
+				result, err := instance.Advance(ctx, []byte("input"), 7, inputIndex, nil)
 				if parentDeadline == 0 {
 					require.NoError(t, err)
 					require.Equal(t, model.InputCompletionStatus_Accepted, result.Status)

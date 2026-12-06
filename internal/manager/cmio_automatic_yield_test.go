@@ -76,7 +76,7 @@ func (s *MachineInstanceSuite) TestAdvanceLogsTruncatedAutomaticYields() {
 			var output bytes.Buffer
 			instance.logger = slog.New(slog.NewJSONHandler(&output, nil)).With("application", "truncation-app")
 
-			result, err := instance.Advance(s.T().Context(), []byte("input"), 12, 5, false)
+			result, err := instance.Advance(s.T().Context(), []byte("input"), 12, 5, nil)
 			check := s.Require()
 			check.NoError(err)
 			check.Equal(fork.AdvanceReportsReturn, result.Reports)

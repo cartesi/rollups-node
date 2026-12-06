@@ -253,8 +253,8 @@ func TestTournamentJoinReadsPreserveDependencyErrors(t *testing.T) {
 					if operation == "descriptor" {
 						readErr = cause
 					}
-					adapter.On("Descriptor", mock.Anything).Return(TournamentDescriptor{Height: model.Log2EpochComputationHashLeafCount,
-						Log2Stride:   model.Log2RootTournamentStride,
+					adapter.On("Descriptor", mock.Anything).Return(TournamentDescriptor{Height: canonicalRootHeight,
+						Log2Stride:   childDisputeHeight,
 						StartInstant: 100, Allowance: 30, Kind: model.TournamentKindNonLeaf, BaseCycle: big.NewInt(0)}, readErr)
 				}
 				if readErr == nil {

@@ -51,13 +51,13 @@ func verifyRetiredRootBeforeStopEpochSettlement(t *testing.T, blockPolicy model.
 	f.epoch.IflagsYDataBlock = new(common.Hash{})
 	f.epoch.SubmittedAtBlock = new(uint64(joined))
 	f.epoch.SubmittedTransactionHash = new(common.HexToHash("0xab"))
-	stride, height, err := model.TournamentLevelGeometry(uint64(RootLevel))
+	layout, err := f.app.PRTLayout()
 	require.NoError(t, err)
 	root := &model.Tournament{
 		ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, Address: *f.epoch.TournamentAddress,
 		Kind: model.TournamentKindNonLeaf, MaxLevel: model.TournamentLevelCount,
-		StartInstant: seal, Allowance: allowance, Height: height,
-		Log2Step: stride, InitialHash: f.app.TemplateHash,
+		StartInstant: seal, Allowance: allowance, Height: layout.RootHeight(),
+		Log2Step: layout.RootLog2Step(), InitialHash: f.app.TemplateHash,
 		Snapshot: model.TournamentSnapshot{
 			AsOfBlock: recovered, FinishedAtBlock: finish, Standing: model.TournamentStandingRootWinner,
 			WinnerCommitment: f.epoch.Commitment, FinalStateHash: f.epoch.MachineHash,
@@ -117,11 +117,14 @@ func TestRootDefenseCompleteRequiresMatchingPolicyEvidence(t *testing.T) {
 	signer := common.HexToAddress("0x200")
 	service := &Service{submissionEnabled: true, txOptsFactory: ethutil.NewStaticTransactOptsFactory(&bind.TransactOpts{From: signer})}
 
-	app := &model.Application{ID: 1}
+	app := &model.Application{ID: 1, ConsensusType: model.Consensus_PRT, PRTRootLog2Step: new(uint64(29))}
+	layout, err := app.PRTLayout()
+	require.NoError(t, err)
 	epoch := &model.Epoch{Index: 2, ApplicationID: app.ID, LastBlock: start, TournamentAddress: &address}
 	root := model.Tournament{
 		ApplicationID: app.ID, EpochIndex: epoch.Index, Address: address,
 		StartInstant: start, Allowance: allowance, MaxLevel: model.TournamentLevelCount,
+		Kind: model.TournamentKindNonLeaf, Log2Step: layout.RootLog2Step(), Height: layout.RootHeight(),
 		Snapshot: model.TournamentSnapshot{
 			AsOfBlock: covered, FinishedAtBlock: finished, Standing: model.TournamentStandingRootWinner,
 			WinnerCommitment: new(common.HexToHash("0x1234")), FinalStateHash: new(common.HexToHash("0x5678")),
@@ -138,6 +141,9 @@ func TestRootDefenseCompleteRequiresMatchingPolicyEvidence(t *testing.T) {
 		{"another app", func(r *model.Tournament) { r.ApplicationID++ }},
 		{"different epoch index", func(r *model.Tournament) { r.EpochIndex++ }},
 		{"another root", func(r *model.Tournament) { r.Address = common.HexToAddress("0x200") }},
+		{"wrong kind for the root", func(r *model.Tournament) { r.Kind = model.TournamentKindLeaf }},
+		{"wrong sampling step", func(r *model.Tournament) { r.Log2Step++ }},
+		{"wrong Merkle height", func(r *model.Tournament) { r.Height++ }},
 		{"another seal block", func(r *model.Tournament) { r.StartInstant-- }},
 		{"open join window", func(r *model.Tournament) { r.Snapshot.AcceptsJoins = true }},
 		{"matches remain active", func(r *model.Tournament) { r.Snapshot.Standing = model.TournamentStandingMatchesActive }},
@@ -154,6 +160,12 @@ func TestRootDefenseCompleteRequiresMatchingPolicyEvidence(t *testing.T) {
 			scenario.change(&candidate)
 			require.False(t, service.rootDefenseComplete(&candidate, app, epoch, covered))
 		})
+	}
+
+	for _, step := range []*uint64{nil, new(model.MinPRTRootLog2Step - 1)} {
+		candidate := *app
+		candidate.PRTRootLog2Step = step
+		require.False(t, service.rootDefenseComplete(&root, &candidate, epoch, covered), "unverified root layout")
 	}
 
 	t.Run("reader does not run the publisher omission rule", func(t *testing.T) {

@@ -541,7 +541,7 @@ func childIncrementalFixtureWithTemplate(
 	config := machine.DefaultConfig(path)
 	runtime, err := machine.Load(t.Context(), f.d.Logger, config)
 	require.NoError(t, err)
-	advanced, advanceErr := runtime.Advance(t.Context(), input.RawData, machine.Hash(before), false)
+	advanced, advanceErr := runtime.Advance(t.Context(), input.RawData, machine.Hash(before), nil)
 	finalRoot, hashErr := runtime.Hash(t.Context())
 	require.NoError(t, errors.Join(advanceErr, hashErr, runtime.Close()))
 	require.Equal(t, machine.CompletionStatusAccepted, advanced.Status)

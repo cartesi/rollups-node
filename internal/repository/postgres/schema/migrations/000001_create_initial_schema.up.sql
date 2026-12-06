@@ -112,6 +112,12 @@ CREATE TABLE "application"
     "withdrawal_accounts_drive_start_index" uint64 NOT NULL DEFAULT 0,
     "withdrawal_output_builder" ethereum_address NOT NULL DEFAULT '\x0000000000000000000000000000000000000000',
     "consensus_type" "Consensus" NOT NULL,
+    -- Root log2step checked at registration. PRT checks it again against the factory.
+    "prt_root_log2_step" SMALLINT,
+    CONSTRAINT "application_prt_root_log2_step_check" CHECK (
+        ("consensus_type" = 'PRT' AND "prt_root_log2_step" IS NOT NULL AND "prt_root_log2_step" BETWEEN 29 AND 38)
+        OR ("consensus_type" <> 'PRT' AND "prt_root_log2_step" IS NULL)
+    ),
     "enabled" BOOLEAN NOT NULL DEFAULT true,
     "status" "ApplicationStatus" NOT NULL DEFAULT 'OK',
     "reason" VARCHAR(4096),
@@ -190,18 +196,26 @@ CREATE INDEX "application_foreclosed_idx" ON "application"("id")
 CREATE TRIGGER "application_set_updated_at" BEFORE UPDATE ON "application"
 FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
--- A registration keeps the consensus type of its deployment.
-CREATE FUNCTION enforce_application_consensus_immutability() RETURNS trigger AS $$
+-- A registration keeps its consensus type and its PRT root log2step.
+CREATE FUNCTION enforce_application_registration_immutability() RETURNS trigger AS $$
 BEGIN
-    RAISE EXCEPTION 'application consensus type is fixed after deployment'
-        USING ERRCODE = 'check_violation', CONSTRAINT = 'application_consensus_immutable';
+    IF NEW.consensus_type IS DISTINCT FROM OLD.consensus_type THEN
+        RAISE EXCEPTION 'application consensus type is fixed after deployment'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'application_consensus_immutable';
+    END IF;
+    IF NEW.prt_root_log2_step IS DISTINCT FROM OLD.prt_root_log2_step THEN
+        RAISE EXCEPTION 'application PRT root log2step is fixed after registration'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'application_prt_root_log2_step_immutable';
+    END IF;
+    RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER "application_consensus_immutability_check"
-    BEFORE UPDATE OF "consensus_type" ON "application"
-    FOR EACH ROW WHEN (NEW."consensus_type" IS DISTINCT FROM OLD."consensus_type")
-    EXECUTE FUNCTION enforce_application_consensus_immutability();
+CREATE TRIGGER "application_registration_immutability_check"
+    BEFORE UPDATE OF "consensus_type", "prt_root_log2_step" ON "application"
+    FOR EACH ROW WHEN (NEW."consensus_type" IS DISTINCT FROM OLD."consensus_type"
+        OR NEW."prt_root_log2_step" IS DISTINCT FROM OLD."prt_root_log2_step")
+    EXECUTE FUNCTION enforce_application_registration_immutability();
 
 CREATE OR REPLACE FUNCTION validate_application_status_transition()
 RETURNS TRIGGER AS $$
@@ -603,7 +617,7 @@ CREATE TABLE "input"
     "snapshot_uri" VARCHAR(4096),
     "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    -- Six 32-byte siblings in leaf-to-root order. The proof opens the rightmost
+    -- Each 32-byte sibling is in leaf-to-root order. The proof opens the rightmost
     -- leaf (machine_hash) of the last sampled bundle of an input without padding.
     "final_bundle_sibling_hashes" BYTEA,
     CONSTRAINT "input_exception_data_check" CHECK (
@@ -625,9 +639,12 @@ CREATE TABLE "input"
         OR
         ("status" <> 'NONE' AND "machine_hash" IS NOT NULL AND "tx_buffer_data_block" IS NOT NULL)
     ),
+    -- Root log2step 29–38 gives 15–6 siblings, or 480–192 bytes.
     CONSTRAINT "input_final_bundle_sibling_hashes_check" CHECK (
         "final_bundle_sibling_hashes" IS NULL
-        OR ("status" <> 'NONE' AND octet_length("final_bundle_sibling_hashes") = 192)
+        OR ("status" <> 'NONE'
+            AND octet_length("final_bundle_sibling_hashes") BETWEEN 192 AND 480
+            AND octet_length("final_bundle_sibling_hashes") % 32 = 0)
     ),
     CONSTRAINT "input_epoch_id_fkey" FOREIGN KEY ("epoch_application_id", "epoch_index") REFERENCES "epoch"("application_id", "index") ON DELETE CASCADE
 );
@@ -723,7 +740,9 @@ CREATE TABLE "prt_root_entry_samples"
     "epoch_index" uint64 NOT NULL,
     "input_index" uint64 NOT NULL,
     "bundle_index" uint64 NOT NULL CHECK ("bundle_index" < 16777216),
-    "payload" BYTEA STORAGE MAIN NOT NULL CHECK (octet_length("payload") = 2048),
+    "payload" BYTEA STORAGE MAIN NOT NULL CHECK (
+        octet_length("payload") IN (2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576)
+    ),
     PRIMARY KEY ("application_id", "epoch_index", "input_index", "bundle_index"),
     FOREIGN KEY ("application_id", "epoch_index", "input_index")
         REFERENCES "input"("epoch_application_id", "epoch_index", "index") ON DELETE CASCADE
@@ -950,7 +969,7 @@ ALTER TABLE "prt_child_attempt"
     FOREIGN KEY ("application_id", "epoch_index", "base_cycle", "attempt", "failed_session")
     REFERENCES "prt_child_session"("application_id", "epoch_index", "base_cycle", "attempt", "session");
 
--- Verified local computation for one position in the canonical two-level
+-- Verified local computation for one position in a two-level
 -- PRT table. These rows do not assert that a join happened on chain.
 CREATE TABLE "prt_child_opening"
 (
@@ -1482,15 +1501,14 @@ FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 -- One row of an input's PRT computation-hash collection, in entries. An
 -- entry is the Merkle root of 2^k consecutive state-hash samples
--- (k = model.Log2StateHashesPerEntry), so machine_hash holds an entry root,
--- not a machine state hash; the two coincide only when k = 0.
+-- (k = 44 - application.prt_root_log2_step). machine_hash holds the entry root.
 -- "repetitions" counts entries: the rows of one input sum to
 -- model.InputHashCollectionCapacity. "index" is the row ordinal within the
 -- epoch, not an entry or leaf position; the rows of one input are
 -- consecutive and in input order.
 -- An input's rows are its sampled entries, each with repetitions 1 (the
 -- last one may end with copies of the final state), then a padding row:
--- model.FinalStateEntry(input.machine_hash), the root of 2^k copies of the
+-- model.FinalStateEntry(input.machine_hash, k), the root of 2^k copies of the
 -- input's final machine hash, repeated over the rest of the input. An input
 -- whose sampled entries fill its span has no padding row.
 CREATE TABLE "state_hashes"

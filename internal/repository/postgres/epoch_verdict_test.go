@@ -711,7 +711,7 @@ func checkDaveChildLossEvidence(t *testing.T, side model.CommitmentSide, differe
 	root := repotest.NewTournamentBuilder(id).WithAddress(*local.TournamentAddress).Build()
 	root.StartInstant = local.LastBlock
 	root.MaxLevel, root.Log2Step, root.Height =
-		model.TournamentLevelCount, model.Log2RootTournamentStride, model.Log2EpochComputationHashLeafCount
+		model.TournamentLevelCount, repotest.CanonicalPRTRootLog2Step, repotest.CanonicalPRTRootHeight
 	root.Snapshot.Standing, root.Snapshot.AcceptsJoins = model.TournamentStandingMatchesActive, false
 
 	rootLocal := repotest.NewCommitmentBuilder(id).WithTournamentAddress(root.Address).WithCommitmentHash(*local.Commitment).Build()
@@ -728,8 +728,8 @@ func checkDaveChildLossEvidence(t *testing.T, side model.CommitmentSide, differe
 	child := repotest.NewTournamentBuilder(id).WithLevel(1).WithParent(root.Address, parent.IDHash).Build()
 	child.StartInstant, child.CreationEvent.BlockNumber = 20, 20
 	child.MaxLevel, child.Log2Step, child.Height, child.Kind =
-		model.TournamentLevelCount, 0, model.Log2RootTournamentStride, model.TournamentKindLeaf
-	child.BaseCycle = model.Uint256{1 << model.Log2RootTournamentStride}
+		model.TournamentLevelCount, 0, repotest.CanonicalPRTRootLog2Step, model.TournamentKindLeaf
+	child.BaseCycle = model.Uint256{1 << repotest.CanonicalPRTRootLog2Step}
 	child.Snapshot.Standing, child.Snapshot.AcceptsJoins = model.TournamentStandingMatchesActive, false
 	localEnd, rivalEnd := *child.ContestedFinalStateTwo, *child.ContestedFinalStateOne
 	if side == model.CommitmentSideOne {

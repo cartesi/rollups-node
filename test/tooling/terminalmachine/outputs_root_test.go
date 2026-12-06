@@ -41,7 +41,7 @@ func TestInvalidOutputsRootFixtureAdvance(t *testing.T) {
 				t.Cleanup(func() { require.NoError(t, machine.Close()) })
 				before, err := machine.Hash(ctx)
 				require.NoError(t, err)
-				response, err := machine.Advance(ctx, []byte("input"), before, collect)
+				response, err := machine.Advance(ctx, []byte("input"), before, fixtureLayout(t, collect))
 				require.NoError(t, err)
 				require.Equal(t, pkgmachine.CompletionStatusAccepted, response.Status)
 				proof, err := machine.StateProof(ctx)
@@ -57,7 +57,7 @@ func TestInvalidOutputsRootFixtureAdvance(t *testing.T) {
 				require.Equal(t, expectedRoot, proof.TxBufferProof.DataBlock)
 				require.Equal(t, expectedLength, binary.LittleEndian.Uint32(proof.HtifTohostProof.DataBlock[16:]))
 				if collect {
-					require.Equal(t, pkgmachine.Hash(model.FinalStateEntry(proof.MachineHash)), response.FinalStateEntry)
+					require.Equal(t, pkgmachine.Hash(model.FinalStateEntry(proof.MachineHash, 6)), response.FinalStateEntry)
 					require.NoError(t, model.ValidateInputHashCollectionSpan(
 						uint64(len(response.PeriodicStateHashes)), response.PaddingRepetitions))
 				}
@@ -133,7 +133,7 @@ func TestInvalidOutputsRootRecoveryFixtureAdvance(t *testing.T) {
 			before, err := machine.Hash(ctx)
 			require.NoError(t, err)
 			for input, want := range []pkgmachine.Hash{{}, empty, empty} {
-				response, err := machine.Advance(ctx, []byte(fmt.Sprintf("input-%d", input)), before, collect)
+				response, err := machine.Advance(ctx, []byte(fmt.Sprintf("input-%d", input)), before, fixtureLayout(t, collect))
 				require.NoError(t, err)
 				require.Equal(t, pkgmachine.CompletionStatusAccepted, response.Status)
 				proof, err := machine.StateProof(ctx)
@@ -141,7 +141,7 @@ func TestInvalidOutputsRootRecoveryFixtureAdvance(t *testing.T) {
 				require.NotEqual(t, before, proof.MachineHash)
 				require.Equal(t, want, proof.TxBufferProof.DataBlock)
 				if collect {
-					require.Equal(t, pkgmachine.Hash(model.FinalStateEntry(proof.MachineHash)), response.FinalStateEntry)
+					require.Equal(t, pkgmachine.Hash(model.FinalStateEntry(proof.MachineHash, 6)), response.FinalStateEntry)
 					require.NoError(t, model.ValidateInputHashCollectionSpan(
 						uint64(len(response.PeriodicStateHashes)), response.PaddingRepetitions))
 				}
@@ -149,4 +149,14 @@ func TestInvalidOutputsRootRecoveryFixtureAdvance(t *testing.T) {
 			}
 		})
 	}
+}
+
+func fixtureLayout(t *testing.T, collect bool) *model.PRTLayout {
+	t.Helper()
+	if !collect {
+		return nil
+	}
+	layout, err := model.NewPRTLayout(38)
+	require.NoError(t, err)
+	return &layout
 }

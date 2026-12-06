@@ -22,6 +22,7 @@ func TestValidatorIntegrityAndProofFailureProtection(t *testing.T) {
 		t.Run(map[bool]string{false: "corruption", true: "proof failure"}[proofFailure], func(t *testing.T) {
 			repo, s, app, epoch := rootValidationFixture()
 			app.ConsensusType = model.Consensus_PRT
+			app.PRTRootLog2Step = new(canonicalValidatorRootStep)
 			var output bytes.Buffer
 			s.Logger = slog.New(slog.NewTextHandler(&output, nil))
 			root := common.HexToAddress("0x777")
@@ -42,7 +43,7 @@ func TestValidatorIntegrityAndProofFailureProtection(t *testing.T) {
 			var err error
 			if proofFailure {
 				_, _, err = s.proveCommitment(t.Context(), app, epoch,
-					&merkle.Tree{Height: uint32(model.Log2EpochComputationHashLeafCount)})
+					&merkle.Tree{Height: uint32(canonicalValidatorRootHeight)})
 			} else {
 				err = s.setApplicationCorrupted(t.Context(), app, "stored root missing")
 			}

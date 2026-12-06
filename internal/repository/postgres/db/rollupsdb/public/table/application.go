@@ -33,6 +33,7 @@ type applicationTable struct {
 	WithdrawalAccountsDriveStartIndex postgres.ColumnFloat
 	WithdrawalOutputBuilder           postgres.ColumnBytea
 	ConsensusType                     postgres.ColumnString
+	PrtRootLog2Step                   postgres.ColumnInteger
 	Enabled                           postgres.ColumnBool
 	Status                            postgres.ColumnString
 	Reason                            postgres.ColumnString
@@ -113,6 +114,7 @@ func newApplicationTableImpl(schemaName, tableName, alias string) applicationTab
 		WithdrawalAccountsDriveStartIndexColumn = postgres.FloatColumn("withdrawal_accounts_drive_start_index")
 		WithdrawalOutputBuilderColumn           = postgres.ByteaColumn("withdrawal_output_builder")
 		ConsensusTypeColumn                     = postgres.StringColumn("consensus_type")
+		PrtRootLog2StepColumn                   = postgres.IntegerColumn("prt_root_log2_step")
 		EnabledColumn                           = postgres.BoolColumn("enabled")
 		StatusColumn                            = postgres.StringColumn("status")
 		ReasonColumn                            = postgres.StringColumn("reason")
@@ -136,8 +138,8 @@ func newApplicationTableImpl(schemaName, tableName, alias string) applicationTab
 		AccountsDriveMerkleRootColumn           = postgres.ByteaColumn("accounts_drive_merkle_root")
 		CreatedAtColumn                         = postgres.TimestampzColumn("created_at")
 		UpdatedAtColumn                         = postgres.TimestampzColumn("updated_at")
-		allColumns                              = postgres.ColumnList{IDColumn, NameColumn, IapplicationAddressColumn, IconsensusAddressColumn, IinputboxAddressColumn, IinputboxBlockColumn, TemplateHashColumn, TemplateURIColumn, EpochLengthColumn, ClaimStagingPeriodColumn, WithdrawalGuardianColumn, WithdrawalLog2LeavesPerAccountColumn, WithdrawalLog2MaxNumOfAccountsColumn, WithdrawalAccountsDriveStartIndexColumn, WithdrawalOutputBuilderColumn, ConsensusTypeColumn, EnabledColumn, StatusColumn, ReasonColumn, ProblemEpochIndexColumn, ProblemKindColumn, ProblemInputIndexColumn, LastEpochCheckBlockColumn, LastInputCheckBlockColumn, LastClaimCheckBlockColumn, LastClaimFactCheckBlockColumn, LastOutputCheckBlockColumn, LastTournamentCheckBlockColumn, LastForecloseCheckBlockColumn, LastAccountsDriveProvedCheckBlockColumn, LastWithdrawalCheckBlockColumn, ProcessedInputsColumn, ForecloseBlockColumn, ForecloseTransactionColumn, AccountsDriveProvedBlockColumn, AccountsDriveProvedTransactionColumn, AccountsDriveMerkleRootColumn, CreatedAtColumn, UpdatedAtColumn}
-		mutableColumns                          = postgres.ColumnList{NameColumn, IapplicationAddressColumn, IconsensusAddressColumn, IinputboxAddressColumn, IinputboxBlockColumn, TemplateHashColumn, TemplateURIColumn, EpochLengthColumn, ClaimStagingPeriodColumn, WithdrawalGuardianColumn, WithdrawalLog2LeavesPerAccountColumn, WithdrawalLog2MaxNumOfAccountsColumn, WithdrawalAccountsDriveStartIndexColumn, WithdrawalOutputBuilderColumn, ConsensusTypeColumn, EnabledColumn, StatusColumn, ReasonColumn, ProblemEpochIndexColumn, ProblemKindColumn, ProblemInputIndexColumn, LastEpochCheckBlockColumn, LastInputCheckBlockColumn, LastClaimCheckBlockColumn, LastClaimFactCheckBlockColumn, LastOutputCheckBlockColumn, LastTournamentCheckBlockColumn, LastForecloseCheckBlockColumn, LastAccountsDriveProvedCheckBlockColumn, LastWithdrawalCheckBlockColumn, ProcessedInputsColumn, ForecloseBlockColumn, ForecloseTransactionColumn, AccountsDriveProvedBlockColumn, AccountsDriveProvedTransactionColumn, AccountsDriveMerkleRootColumn, CreatedAtColumn, UpdatedAtColumn}
+		allColumns                              = postgres.ColumnList{IDColumn, NameColumn, IapplicationAddressColumn, IconsensusAddressColumn, IinputboxAddressColumn, IinputboxBlockColumn, TemplateHashColumn, TemplateURIColumn, EpochLengthColumn, ClaimStagingPeriodColumn, WithdrawalGuardianColumn, WithdrawalLog2LeavesPerAccountColumn, WithdrawalLog2MaxNumOfAccountsColumn, WithdrawalAccountsDriveStartIndexColumn, WithdrawalOutputBuilderColumn, ConsensusTypeColumn, PrtRootLog2StepColumn, EnabledColumn, StatusColumn, ReasonColumn, ProblemEpochIndexColumn, ProblemKindColumn, ProblemInputIndexColumn, LastEpochCheckBlockColumn, LastInputCheckBlockColumn, LastClaimCheckBlockColumn, LastClaimFactCheckBlockColumn, LastOutputCheckBlockColumn, LastTournamentCheckBlockColumn, LastForecloseCheckBlockColumn, LastAccountsDriveProvedCheckBlockColumn, LastWithdrawalCheckBlockColumn, ProcessedInputsColumn, ForecloseBlockColumn, ForecloseTransactionColumn, AccountsDriveProvedBlockColumn, AccountsDriveProvedTransactionColumn, AccountsDriveMerkleRootColumn, CreatedAtColumn, UpdatedAtColumn}
+		mutableColumns                          = postgres.ColumnList{NameColumn, IapplicationAddressColumn, IconsensusAddressColumn, IinputboxAddressColumn, IinputboxBlockColumn, TemplateHashColumn, TemplateURIColumn, EpochLengthColumn, ClaimStagingPeriodColumn, WithdrawalGuardianColumn, WithdrawalLog2LeavesPerAccountColumn, WithdrawalLog2MaxNumOfAccountsColumn, WithdrawalAccountsDriveStartIndexColumn, WithdrawalOutputBuilderColumn, ConsensusTypeColumn, PrtRootLog2StepColumn, EnabledColumn, StatusColumn, ReasonColumn, ProblemEpochIndexColumn, ProblemKindColumn, ProblemInputIndexColumn, LastEpochCheckBlockColumn, LastInputCheckBlockColumn, LastClaimCheckBlockColumn, LastClaimFactCheckBlockColumn, LastOutputCheckBlockColumn, LastTournamentCheckBlockColumn, LastForecloseCheckBlockColumn, LastAccountsDriveProvedCheckBlockColumn, LastWithdrawalCheckBlockColumn, ProcessedInputsColumn, ForecloseBlockColumn, ForecloseTransactionColumn, AccountsDriveProvedBlockColumn, AccountsDriveProvedTransactionColumn, AccountsDriveMerkleRootColumn, CreatedAtColumn, UpdatedAtColumn}
 		defaultColumns                          = postgres.ColumnList{ClaimStagingPeriodColumn, WithdrawalGuardianColumn, WithdrawalLog2LeavesPerAccountColumn, WithdrawalLog2MaxNumOfAccountsColumn, WithdrawalAccountsDriveStartIndexColumn, WithdrawalOutputBuilderColumn, EnabledColumn, StatusColumn, LastClaimCheckBlockColumn, LastClaimFactCheckBlockColumn, LastForecloseCheckBlockColumn, LastAccountsDriveProvedCheckBlockColumn, LastWithdrawalCheckBlockColumn, ForecloseBlockColumn, AccountsDriveProvedBlockColumn, CreatedAtColumn, UpdatedAtColumn}
 	)
 
@@ -161,6 +163,7 @@ func newApplicationTableImpl(schemaName, tableName, alias string) applicationTab
 		WithdrawalAccountsDriveStartIndex: WithdrawalAccountsDriveStartIndexColumn,
 		WithdrawalOutputBuilder:           WithdrawalOutputBuilderColumn,
 		ConsensusType:                     ConsensusTypeColumn,
+		PrtRootLog2Step:                   PrtRootLog2StepColumn,
 		Enabled:                           EnabledColumn,
 		Status:                            StatusColumn,
 		Reason:                            ReasonColumn,

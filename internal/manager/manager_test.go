@@ -1659,7 +1659,9 @@ func (m *DummyMachineInstanceMock) StateProof(_ context.Context) (*model.StatePr
 	return nil, nil
 }
 
-func (m *DummyMachineInstanceMock) Advance(_ context.Context, _ []byte, _ uint64, _ uint64, _ bool) (*model.AdvanceResult, error) {
+func (m *DummyMachineInstanceMock) Advance(
+	_ context.Context, _ []byte, _ uint64, _ uint64, _ *model.PRTLayout,
+) (*model.AdvanceResult, error) {
 	return nil, nil
 }
 

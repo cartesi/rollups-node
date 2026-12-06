@@ -22,7 +22,7 @@ func (s *MachineInstanceSuite) TestNonstandardRootLengthPreservesFinalEvidence()
 		var expectedPadding uint64
 		if collect {
 			name = "prt"
-			expectedPadding = machine.InputEntryCapacity - 1
+			expectedPadding = model.InputHashCollectionCapacity - 1
 		}
 		s.Run(name, func() {
 			inner, fork, instance := s.setupAdvance()
@@ -42,12 +42,16 @@ func (s *MachineInstanceSuite) TestNonstandardRootLengthPreservesFinalEvidence()
 				return postProof, nil
 			}
 			if collect {
-				finalEntry := machine.Hash(model.FinalStateEntry(postProof.MachineHash))
+				finalEntry := machine.Hash(model.FinalStateEntry(postProof.MachineHash, 6))
 				fork.AdvanceFinalStateEntryReturn = &finalEntry
 				fork.AdvanceLeafsReturn = []machine.Hash{newHash(0x31)}
 			}
 
-			result, err := instance.Advance(context.Background(), []byte("input"), 3, 5, collect)
+			var layout *model.PRTLayout
+			if collect {
+				layout = canonicalTestPRTLayout
+			}
+			result, err := instance.Advance(context.Background(), []byte("input"), 3, 5, layout)
 			s.Require().NoError(err)
 			s.Require().NotNil(result)
 			s.Equal(model.InputCompletionStatus_Accepted, result.Status)
@@ -83,7 +87,7 @@ func (s *MachineInstanceSuite) TestAcceptedAdvanceNeedsFinalProof() {
 		return nil, proofErr
 	}
 
-	result, err := instance.Advance(context.Background(), []byte("input"), 3, 5, false)
+	result, err := instance.Advance(context.Background(), []byte("input"), 3, 5, nil)
 	s.ErrorIs(err, proofErr)
 	s.Nil(result)
 	s.Equal(uint64(5), instance.ProcessedInputs())

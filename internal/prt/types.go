@@ -31,11 +31,6 @@ type TournamentDescriptor struct {
 	Allowance    uint64
 }
 
-func hasCanonicalRootGeometry(level, height, stride uint64, kind model.TournamentKind, baseCycle *big.Int) bool {
-	return level == uint64(RootLevel) && kind == model.TournamentKindNonLeaf &&
-		baseCycle != nil && baseCycle.Sign() == 0 && model.IsCanonicalTournamentLevel(level, height, stride)
-}
-
 // TournamentCreation is immutable parent event provenance for a child tournament.
 type TournamentCreation struct {
 	Address                common.Address

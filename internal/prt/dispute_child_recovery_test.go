@@ -561,7 +561,7 @@ func newChildPlannerFixture() *childPlannerFixture {
 		Snapshot: model.MatchSnapshot{AsOfBlock: block, Phase: model.MatchPhaseSealed},
 	}
 	child := &model.Tournament{
-		Address: common.Address{0x12}, Level: 1, Height: childDisputeHeight, InitialHash: common.Hash{0x41},
+		Address: common.Address{0x12}, Level: 1, MaxLevel: 2, Height: childDisputeHeight, InitialHash: common.Hash{0x41},
 		Kind: model.TournamentKindLeaf, ParentMatchIDHash: &f.parent.IDHash, ParentTournamentAddress: &f.root.Address,
 		StartInstant: 100, Allowance: 90, ContestedFinalStateOne: &f.end, BondValue: model.Uint256{1},
 		CreationEvent: &model.TournamentCreationEvent{BlockNumber: 100},
@@ -569,8 +569,11 @@ func newChildPlannerFixture() *childPlannerFixture {
 			InnerResult: &model.TournamentInnerResult{Disposition: model.InnerTournamentUnsettled}},
 	}
 	f.batch = &repository.TournamentEventBatch{Tournament: child}
-	app := &model.Application{ID: 1, IApplicationAddress: common.Address{0x10}}
-	f.path = disputePath{app: app, epoch: &model.Epoch{ApplicationID: app.ID, Index: 2}, head: head, policy: head}
+	app := &model.Application{ID: 1, IApplicationAddress: common.Address{0x10},
+		ConsensusType: model.Consensus_PRT, PRTRootLog2Step: new(uint64(childDisputeHeight))}
+	layout, _ := app.PRTLayout() // The fixture gives the canonical step above.
+	f.path = disputePath{app: app, epoch: &model.Epoch{ApplicationID: app.ID, Index: 2}, head: head, policy: head,
+		layout: layout, assessment: deploymentSnapshot{State: deploymentCompatible, Evidence: compatibleDeploymentEvidence(head)}}
 	f.key = repository.ChildOpeningKey{ApplicationID: app.ID, EpochIndex: f.path.epoch.Index, BaseCycle: child.BaseCycle}
 	logger := slog.New(slog.NewTextHandler(f.logs, nil))
 	f.d = &delivery{
@@ -599,7 +602,7 @@ func (f *childPlannerFixture) seedPublishedChild(t *testing.T) repository.ChildO
 	opening, proof := f.repeatedOpening(t)
 	opening.Attempt = 1
 	reference := plannerReplayTree(f.end, f.end)
-	chunks, err := encodeChildChunks(t.Context(), reference.periods, opening.Root)
+	chunks, err := encodeChildChunks(t.Context(), reference.height, reference.periods, opening.Root)
 	require.NoError(t, err)
 	f.store.saved = &repository.ChildCollection{Opening: opening, Chunks: chunks}
 	copy(f.store.saved.JoinProof[:], proof.Siblings)
@@ -876,7 +879,7 @@ func (r *childPlannerReplay) buildChildTree(
 	if r.next == nil {
 		return nil, errors.New("unexpected continuous replay in child planner fixture")
 	}
-	return &childDisputeTree{periods: r.next.periods, runtime: r.next.runtime}, nil
+	return &childDisputeTree{height: r.next.height, periods: r.next.periods, runtime: r.next.runtime}, nil
 }
 
 func (r *childPlannerReplay) collectPublishedChildChunks(
@@ -964,7 +967,7 @@ func TestChildJoinWithDistinctFinalPeriodVerifiesLastPeriodAndLeaf(t *testing.T)
 }
 
 func plannerReplayTree(first, last common.Hash) *childDisputeTree {
-	return &childDisputeTree{periods: disputeHashRuns{
+	return &childDisputeTree{height: childDisputeHeight, periods: disputeHashRuns{
 		{hash: model.RepeatedStateHashRoot(first, disputePeriodHeight), end: disputePeriodsPerChild - 1},
 		{hash: model.RepeatedStateHashRoot(last, disputePeriodHeight), end: disputePeriodsPerChild},
 	}, open: func(_ context.Context, period uint64) (disputeHashRuns, error) {

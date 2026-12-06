@@ -26,7 +26,7 @@ func TestClaimProofWriterIsNotInvokedForComputedEpoch(t *testing.T) {
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	setMatchingCalculatedRoot(t, repo, epoch)
 	epoch.Commitment = new(repotest.UniqueHash())
-	epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+	epoch.CommitmentProof = make([]common.Hash, repotest.CanonicalPRTRootHeight)
 	require.NoError(t, repo.StoreClaimAndProofs(t.Context(), epoch, nil))
 	called := false
 	err := repo.StoreClaimAndProofs(t.Context(), epoch, func(context.Context, repository.ClaimProofWriter) error {
@@ -47,7 +47,7 @@ func TestClaimProofWriterBetweenBatchesDoesNotLockApplication(t *testing.T) {
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	setMatchingCalculatedRoot(t, repo, epoch)
 	epoch.Commitment = new(repotest.UniqueHash())
-	epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+	epoch.CommitmentProof = make([]common.Hash, repotest.CanonicalPRTRootHeight)
 	output, err := repo.GetOutput(ctx, app.Name, 0)
 	require.NoError(t, err)
 	proof := repository.OutputProof{Index: output.Index, Hash: repotest.UniqueHash()}
@@ -135,7 +135,7 @@ func TestClaimProofWriterUpdatesOnlyItsApplication(t *testing.T) {
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	setMatchingCalculatedRoot(t, r, epoch)
 	epoch.Commitment = new(repotest.UniqueHash())
-	epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+	epoch.CommitmentProof = make([]common.Hash, repotest.CanonicalPRTRootHeight)
 	proof := repository.OutputProof{Index: 0, Hash: repotest.UniqueHash(), Siblings: make([]common.Hash, 63)}
 	for i := range proof.Siblings {
 		proof.Siblings[i] = repotest.UniqueHash()

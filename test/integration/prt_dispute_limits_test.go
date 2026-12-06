@@ -76,7 +76,7 @@ func TestPrtDisputeWaitsForHeldBundleReply(t *testing.T) {
 	playReplayedPrefixDispute(t, func(p *replayedPrefixDispute) (string, string) {
 		// The increments of one bundle take increments x incDeadline. That is
 		// shorter than the hold when increments is less than hold / incDeadline.
-		const bundleCycles = uint64(1) << (model.Log2MCycleComputationHashPeriod + model.Log2StateHashesPerEntry)
+		const bundleCycles = uint64(1) << (canonicalPRTPeriodLog2 + canonicalPRTBundleHeight)
 		step := p.app.ExecutionParameters.AdvanceIncCycles
 		increments := (bundleCycles + step - 1) / step
 		p.r.Less(increments, uint64(hold/incDeadline), "the hold must outlast the increments of one bundle")
@@ -151,8 +151,8 @@ func playReplayedPrefixDispute(t *testing.T, change func(*replayedPrefixDispute)
 	p := &replayedPrefixDispute{activeDispute: d, app: app, inputs: inputs, log: newNodeLogFollower(t, d.appAddress)}
 	// The divergence is the middle leaf of the first sample bundle of input 1.
 	const bundle = 0
-	entryLeaves := uint64(1) << model.Log2StateHashesPerEntry
-	inputLeaves := uint64(1) << model.Log2InputComputationHashLeafCount
+	entryLeaves := uint64(1) << canonicalPRTBundleHeight
+	inputLeaves := model.InputHashCollectionCapacity << canonicalPRTBundleHeight
 	bundleStart := inputLeaves + bundle*entryLeaves
 	divergence := bundleStart + entryLeaves/2
 	var leaves []common.Hash
@@ -164,7 +164,7 @@ func playReplayedPrefixDispute(t *testing.T, change func(*replayedPrefixDispute)
 	// 2. The node's tree from its stored state hashes, with the leaves that the
 	// test read for the bundle, must give its commitment. The rival tree keeps
 	// the node's runs before the divergence and holds its own state after it.
-	const height = model.Log2EpochComputationHashLeafCount
+	const height = canonicalPRTRootHeight
 	rows := listEpochStateHashes(ctx, t, app.ID, d.epoch.Index)
 	nodeRuns := append(inputLeafRuns(d.r, rows, inputs[0], 0), inputLeafRuns(d.r, rows, inputs[1], inputLeaves)...)
 	nodeRuns = append(nodeRuns, leafRun{start: 2 * inputLeaves, end: 1 << height, hash: *d.epoch.MachineHash})
@@ -233,7 +233,7 @@ func playReplayedPrefixDispute(t *testing.T, change func(*replayedPrefixDispute)
 	// wins the leaf match with the step proof from the state after input 1.
 	childJoinFrom, err := client.BlockNumber(ctx)
 	d.r.NoError(err)
-	childTree := newEqualRivalTree(d.r, d.state, *inputs[1].MachineHash, model.Log2RootTournamentStride)
+	childTree := newEqualRivalTree(d.r, d.state, *inputs[1].MachineHash, canonicalPRTRootLog2Step)
 	rivalChild := rivalJoin(d.passiveDisputeFixture, child, d.rival, childTree)
 	childID := d.matchWithNodeFirst(childAddress, nodeChild, rivalChild)
 	d.rivalPlay(child, childAddress, childID, false, childTree, guard)
@@ -307,7 +307,7 @@ func runTemplatePrefix(
 	before, err := backend.ReadMCycle(cfg.ExecutionParameters.FastDeadline)
 	require.NoError(t, err)
 	started := time.Now()
-	result, err := runtime.Advance(ctx, input.RawData, machine.Hash(start), false)
+	result, err := runtime.Advance(ctx, input.RawData, machine.Hash(start), nil)
 	elapsed := time.Since(started)
 	require.NoError(t, err)
 	require.Equal(t, machine.CompletionStatusAccepted, result.Status)
@@ -318,7 +318,7 @@ func runTemplatePrefix(
 	require.Equal(t, *input.MachineHash, common.Hash(hash), "the run must give the stored state of input %d", input.Index)
 	require.Greater(t, after, before)
 	samples, err := machine.ReadDisputeSamples(ctx, runtime, inputs[1].RawData, hash, bundle,
-		model.Log2MCycleComputationHashPeriod, int32(model.Log2StateHashesPerEntry))
+		canonicalPRTPeriodLog2, int32(canonicalPRTBundleHeight))
 	require.NoError(t, err)
 	leaves := make([]common.Hash, 0, len(samples))
 	for _, sample := range samples {
@@ -363,8 +363,8 @@ type leafRun struct {
 // from the leaf first. A row equal to the final-state entry of the input holds
 // copies of the input's final state; another row holds sample entries.
 func inputLeafRuns(r *require.Assertions, rows []model.EpochStateHash, input *model.Input, first uint64) []leafRun {
-	const entryLeaves = uint64(1) << model.Log2StateHashesPerEntry
-	padding := model.FinalStateEntry(*input.MachineHash)
+	const entryLeaves = uint64(1) << canonicalPRTBundleHeight
+	padding := model.FinalStateEntry(*input.MachineHash, canonicalPRTBundleHeight)
 	var runs []leafRun
 	var entries uint64
 	position := first
@@ -373,7 +373,7 @@ func inputLeafRuns(r *require.Assertions, rows []model.EpochStateHash, input *mo
 			continue
 		}
 		run := leafRun{start: position, end: position + row.Repetitions*entryLeaves,
-			level: model.Log2StateHashesPerEntry, hash: row.MachineHash}
+			level: canonicalPRTBundleHeight, hash: row.MachineHash}
 		if row.MachineHash == padding {
 			run.level, run.hash = 0, *input.MachineHash
 		}
@@ -388,7 +388,7 @@ func inputLeafRuns(r *require.Assertions, rows []model.EpochStateHash, input *mo
 // start with one run for each of its leaves. The leaves must give the stored
 // root of the entry.
 func openEntryRuns(r *require.Assertions, runs []leafRun, start uint64, leaves []common.Hash) []leafRun {
-	const entryHeight = model.Log2StateHashesPerEntry
+	const entryHeight = canonicalPRTBundleHeight
 	r.Len(leaves, 1<<entryHeight)
 	opened := make([]leafRun, 0, len(leaves))
 	position := start

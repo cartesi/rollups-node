@@ -20,7 +20,7 @@ func prtForeclosedApp(id int64, block uint64) *model.Application {
 	txHash := common.HexToHash("0xcafe")
 	return &model.Application{
 		ID: id, Name: "prt-app", IApplicationAddress: common.BigToAddress(common.Big1),
-		ConsensusType: model.Consensus_PRT, Enabled: true, Status: model.ApplicationStatus_OK,
+		ConsensusType: model.Consensus_PRT, PRTRootLog2Step: new(childDisputeHeight), Enabled: true, Status: model.ApplicationStatus_OK,
 		ForecloseBlock: block, ForecloseTransaction: &txHash, LastEpochCheckBlock: block, LastInputCheckBlock: block,
 	}
 }

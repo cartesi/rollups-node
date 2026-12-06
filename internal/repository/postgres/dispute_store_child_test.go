@@ -553,12 +553,14 @@ func TestDisputeArtifactReadFailureIsolatesKeys(t *testing.T) {
 	require.NoError(t, err)
 	defer pool.Close()
 	faulted := &PostgresRepository{db: pool}
-	got, err := faulted.GetPublishedChild(ctx, key, repository.PublishedChildQuery{
+	query := repository.PublishedChildQuery{
+		ChunkCount: 4,
 		Inspect: func(*repository.PublishedChildSnapshot, func(uint64) ([]byte, error)) error {
 			t.Error("a partial snapshot cannot reach assembly")
 			return nil
 		},
-	})
+	}
+	got, err := faulted.GetPublishedChild(ctx, key, query)
 	require.Nil(t, got)
 	var isolated *repository.ChildChunkReadError
 	require.ErrorAs(t, err, &isolated)
@@ -571,6 +573,15 @@ func TestDisputeArtifactReadFailureIsolatesKeys(t *testing.T) {
 	var server *pgconn.PgError
 	require.ErrorAs(t, isolated.Failed[3], &server)
 	require.Equal(t, "58030", server.Code)
+
+	// The extra fault is outside the checked layout of a two-chunk child.
+	query.ChunkCount = 2
+	got, err = faulted.GetPublishedChild(ctx, key, query)
+	require.Nil(t, got)
+	require.ErrorAs(t, err, &isolated)
+	require.Len(t, isolated.Failed, 1)
+	require.Contains(t, isolated.Failed, int32(1))
+	require.Empty(t, isolated.Unchecked)
 
 	got, err = r.GetPublishedChild(ctx, key, repository.PublishedChildQuery{
 		ChunkDigests: func() []int32 { return []int32{1, 3} },

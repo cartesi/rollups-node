@@ -127,3 +127,16 @@ func TestSealBacklogWarnsForDelayWhileAdvancerIdentityIsPending(t *testing.T) {
 	require.Contains(t, f.logs.String(), `"level":"WARN","msg":"`+sealBacklogMessage)
 	require.NotContains(t, f.logs.String(), `"profile_error":`)
 }
+
+func TestSealResponseBudgetRejectsInvalidRegisteredLayout(t *testing.T) {
+	f := newObserverCheckpointFixture(t)
+	f.s.deployments = deploymentCache{}
+	f.app.PRTRootLog2Step = nil
+	snapshot, observeErr := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
+	require.ErrorContains(t, observeErr, "verify registered PRT geometry")
+	require.Equal(t, deploymentCompatible, snapshot.Evidence.Candidate)
+	require.Equal(t, deploymentNone, snapshot.State)
+	budget, err := sealResponseBudget(snapshot, observeErr)
+	require.ErrorIs(t, err, observeErr)
+	require.Nil(t, budget)
+}

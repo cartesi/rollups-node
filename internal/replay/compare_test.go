@@ -71,7 +71,7 @@ func TestCompareRecordCanonicalIgnoresFullEvidence(t *testing.T) {
 	require.NoError(t, compareRecord(
 		app.Name,
 		app.ID,
-		app.IsDaveConsensus(),
+		testReplayLayout(app),
 		repository.ReplayVerificationCanonical,
 		record,
 		actual,
@@ -81,7 +81,7 @@ func TestCompareRecordCanonicalIgnoresFullEvidence(t *testing.T) {
 	require.ErrorIs(t, compareRecord(
 		app.Name,
 		app.ID,
-		app.IsDaveConsensus(),
+		testReplayLayout(app),
 		repository.ReplayVerificationCanonical,
 		record,
 		actual,
@@ -97,7 +97,7 @@ func TestCompareReplayRecordExceptionData(t *testing.T) {
 			model.Consensus_Authority,
 		)
 		actual.ExceptionData = []byte("different guest exception")
-		err := compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual)
+		err := compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual)
 		var detail *ContradictionError
 		require.ErrorAs(t, err, &detail)
 		require.Equal(t, "exception_data", detail.Field)
@@ -126,7 +126,7 @@ func TestCompareReplayRecordExceptionData(t *testing.T) {
 			app, record, actual := replayFixture(test.status, model.Consensus_Authority)
 			test.mutate(record, actual)
 			require.ErrorIs(t,
-				compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual),
+				compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual),
 				ErrContradiction,
 			)
 		})
@@ -165,7 +165,7 @@ func TestCompareReplayRecordCompletionMatrix(t *testing.T) {
 					actual.PaddingRepetitions = model.InputHashCollectionCapacity - 1
 					record.StateHashes = []model.ReplayStateHash{
 						{Index: 20, MachineHash: checkpoint, Repetitions: 1},
-						{Index: 21, MachineHash: model.FinalStateEntry(actual.MachineHash),
+						{Index: 21, MachineHash: model.FinalStateEntry(actual.MachineHash, 6),
 							Repetitions: model.InputHashCollectionCapacity - 1},
 					}
 				} else {
@@ -176,7 +176,7 @@ func TestCompareReplayRecordCompletionMatrix(t *testing.T) {
 				}
 
 				require.NoError(t,
-					compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual),
+					compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual),
 				)
 				mismatchStatus := model.InputCompletionStatus_Accepted
 				if status == model.InputCompletionStatus_Accepted {
@@ -184,7 +184,7 @@ func TestCompareReplayRecordCompletionMatrix(t *testing.T) {
 				}
 				actual.Status = mismatchStatus
 				require.ErrorIs(t,
-					compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual),
+					compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual),
 					ErrContradiction,
 				)
 			})
@@ -233,7 +233,7 @@ func TestCompareReplayRecordAcceptedMutationTable(t *testing.T) {
 		t.Run(mutation.name, func(t *testing.T) {
 			app, record, actual := replayFixture(model.InputCompletionStatus_Accepted, model.Consensus_Authority)
 			mutation.mutate(app, record, actual)
-			err := compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual)
+			err := compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual)
 			require.ErrorIs(t, err, ErrContradiction)
 			var detail *ContradictionError
 			require.ErrorAs(t, err, &detail)
@@ -254,7 +254,7 @@ func TestCompareReplayRecordPersistedRecordValidation(t *testing.T) {
 		app, record, actual := replayFixture(model.InputCompletionStatus_Rejected, model.Consensus_Authority)
 		record.Input.MachineHash = nil
 		require.ErrorIs(t,
-			compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual),
+			compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual),
 			ErrContradiction,
 		)
 	})
@@ -262,7 +262,7 @@ func TestCompareReplayRecordPersistedRecordValidation(t *testing.T) {
 		app, record, actual := replayFixture(model.InputCompletionStatus_Rejected, model.Consensus_Authority)
 		record.Input.TxBufferDataBlock = nil
 		require.ErrorIs(t,
-			compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual),
+			compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual),
 			ErrContradiction,
 		)
 	})
@@ -270,7 +270,7 @@ func TestCompareReplayRecordPersistedRecordValidation(t *testing.T) {
 		app, record, actual := replayFixture(model.InputCompletionStatus_Rejected, model.Consensus_Authority)
 		record.Input.Status = model.InputCompletionStatus("UNKNOWN")
 		require.ErrorIs(t,
-			compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual),
+			compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual),
 			ErrContradiction,
 		)
 	})
@@ -280,7 +280,7 @@ func TestCompareReplayRecordPersistedRecordValidation(t *testing.T) {
 		actual.Outputs = [][]byte{[]byte("diagnostic")}
 		record.Reports = [][]byte{[]byte("diagnostic")}
 		actual.Reports = [][]byte{[]byte("diagnostic")}
-		err := compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual)
+		err := compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual)
 		require.ErrorIs(t, err, ErrContradiction)
 		var detail *ContradictionError
 		require.ErrorAs(t, err, &detail)
@@ -291,7 +291,7 @@ func TestCompareReplayRecordPersistedRecordValidation(t *testing.T) {
 		actual.Outputs = [][]byte{[]byte("diagnostic")}
 		record.Reports = [][]byte{[]byte("diagnostic")}
 		actual.Reports = [][]byte{[]byte("diagnostic")}
-		require.NoError(t, compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual))
+		require.NoError(t, compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual))
 	})
 }
 
@@ -308,13 +308,13 @@ func TestCompareReplayRecordPRTMutationTable(t *testing.T) {
 		record.StateHashes = []model.ReplayStateHash{
 			{Index: 40, MachineHash: hash0, Repetitions: 1},
 			{Index: 41, MachineHash: hash1, Repetitions: 1},
-			{Index: 42, MachineHash: model.FinalStateEntry(actual.MachineHash), Repetitions: model.InputHashCollectionCapacity - 2},
+			{Index: 42, MachineHash: model.FinalStateEntry(actual.MachineHash, 6), Repetitions: model.InputHashCollectionCapacity - 2},
 		}
 		return app, record, actual
 	}
 
 	app, record, actual := fixture()
-	require.NoError(t, compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual))
+	require.NoError(t, compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual))
 
 	mutations := []struct {
 		name   string
@@ -336,7 +336,7 @@ func TestCompareReplayRecordPRTMutationTable(t *testing.T) {
 			app, record, actual := fixture()
 			mutation.mutate(record, actual)
 			require.ErrorIs(t,
-				compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual),
+				compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual),
 				ErrContradiction,
 			)
 		})
@@ -345,7 +345,7 @@ func TestCompareReplayRecordPRTMutationTable(t *testing.T) {
 	t.Run("diagnostics keep persisted expected and replay actual", func(t *testing.T) {
 		app, record, actual := fixture()
 		actual.PaddingRepetitions = model.InputHashCollectionCapacity - 1
-		err := compareRecord(app.Name, app.ID, app.IsDaveConsensus(), repository.ReplayVerificationFull, record, actual)
+		err := compareRecord(app.Name, app.ID, testReplayLayout(app), repository.ReplayVerificationFull, record, actual)
 		var detail *ContradictionError
 		require.ErrorAs(t, err, &detail)
 		require.Equal(t, "state_hashes.span", detail.Field)
@@ -380,9 +380,9 @@ func TestCompareReplayCollectionRejectsConsistentWrongSpan(t *testing.T) {
 	actual.PaddingRepetitions = model.InputHashCollectionCapacity
 	record.StateHashes = []model.ReplayStateHash{
 		{Index: 1, MachineHash: sample, Repetitions: 1},
-		{Index: 2, MachineHash: model.FinalStateEntry(actual.MachineHash), Repetitions: actual.PaddingRepetitions},
+		{Index: 2, MachineHash: model.FinalStateEntry(actual.MachineHash, 6), Repetitions: actual.PaddingRepetitions},
 	}
-	err := compareRecord(app.Name, app.ID, true, repository.ReplayVerificationFull, record, actual)
+	err := compareRecord(app.Name, app.ID, canonicalTestPRTLayout, repository.ReplayVerificationFull, record, actual)
 	var detail *ContradictionError
 	require.ErrorAs(t, err, &detail)
 	require.Equal(t, "state_hashes.span", detail.Field)

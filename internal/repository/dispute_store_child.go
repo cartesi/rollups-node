@@ -40,6 +40,11 @@ type PublishedChildQuery struct {
 	JoinProofDigest bool
 	Sessions        bool
 
+	// ChunkCount is the number of chunk positions in the checked child layout.
+	// With a count, diagnose a chunk read failure position by position. A zero
+	// count returns the relation error with no list of positions.
+	ChunkCount int32
+
 	// Inspect can read only the periods the move actually uses. Each fetch is
 	// part of this snapshot and is valid only until Inspect returns.
 	Inspect func(*PublishedChildSnapshot, func(uint64) ([]byte, error)) error

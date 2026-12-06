@@ -31,6 +31,9 @@ func TestValidateInvalidOutputsRoot(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					repo, validator, app, epoch := rootValidationFixture()
 					app.ConsensusType = consensus
+					if app.IsDaveConsensus() {
+						app.PRTRootLog2Step = new(canonicalValidatorRootStep)
+					}
 					epoch.InputIndexUpperBound = 1
 					declared := common.HexToHash("0xbad")
 					epoch.TxBufferDataBlock = &declared
@@ -49,7 +52,8 @@ func TestValidateInvalidOutputsRoot(t *testing.T) {
 					if consensus == model.Consensus_PRT {
 						first := common.HexToHash("0x123")
 						rows := []*model.StateHash{{MachineHash: first, Repetitions: 1},
-							{MachineHash: model.FinalStateEntry(*epoch.MachineHash), Repetitions: model.InputHashCollectionCapacity - 1}}
+							{MachineHash: model.FinalStateEntry(*epoch.MachineHash, canonicalValidatorBundleHeight),
+								Repetitions: model.InputHashCollectionCapacity - 1}}
 						expectStateHashRows(repo, app, epoch, rows, uint64(len(rows)))
 						expectedCommitment, expectedProof = invalidRootTraceOracle(first, *epoch.MachineHash)
 					}
@@ -98,20 +102,20 @@ func TestValidateInvalidOutputsRoot(t *testing.T) {
 // The reference run-tree oracle is independent of the streaming commitment builder.
 func invalidRootTraceOracle(first, final common.Hash) (common.Hash, *merkle.Proof) {
 	runs := []merkletest.Run{{Hash: first, Count: 1},
-		{Hash: model.FinalStateEntry(final), Count: model.InputHashCollectionCapacity - 1},
-		{Hash: model.FinalStateEntry(final),
+		{Hash: model.FinalStateEntry(final, canonicalValidatorBundleHeight), Count: model.InputHashCollectionCapacity - 1},
+		{Hash: model.FinalStateEntry(final, canonicalValidatorBundleHeight),
 			Count: (model.MaxAdvanceStatesPerEpoch - 1) << model.Log2InputHashCollectionCapacity}}
 	const entryHeight = uint32(48)
 	root := merkletest.Root(runs, entryHeight)
 	_, upper := merkletest.LastProof(runs, entryHeight)
-	siblings := make([]common.Hash, 0, model.Log2EpochComputationHashLeafCount)
+	siblings := make([]common.Hash, 0, canonicalValidatorRootHeight)
 	hash := final
 	for range 6 {
 		siblings = append(siblings, hash)
 		hash = crypto.Keccak256Hash(hash[:], hash[:])
 	}
 	siblings = append(siblings, upper...)
-	return root, &merkle.Proof{Pos: new(big.Int).SetUint64((uint64(1) << model.Log2EpochComputationHashLeafCount) - 1),
+	return root, &merkle.Proof{Pos: new(big.Int).SetUint64((uint64(1) << canonicalValidatorRootHeight) - 1),
 		Node: final, Siblings: siblings}
 }
 
@@ -138,6 +142,7 @@ func (w *rootProofWriter) StoreOutputProofs(_ context.Context, proofs []reposito
 func TestValidateEmptyFirstEpochInvalidOutputsRoot(t *testing.T) {
 	repo, validator, app, epoch := rootValidationFixture()
 	app.ConsensusType = model.Consensus_PRT
+	app.PRTRootLog2Step = new(canonicalValidatorRootStep)
 	zero := common.Hash{}
 	epoch.TxBufferDataBlock = &zero
 	expectRootValidationReads(repo, app, epoch, nil, nil)
@@ -147,7 +152,7 @@ func TestValidateEmptyFirstEpochInvalidOutputsRoot(t *testing.T) {
 	require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
 	require.Equal(t, &validator.pristineRootHash, epoch.CalculatedOutputsRoot)
 	require.True(t, epoch.HasInvalidOutputsRoot())
-	expected := merkle.TreeLeaf(*epoch.MachineHash).Iterated(model.Log2EpochComputationHashLeafCount)
+	expected := merkle.TreeLeaf(*epoch.MachineHash).Iterated(canonicalValidatorRootHeight)
 	require.Equal(t, &expected.RootHash, epoch.Commitment)
 	repo.AssertExpectations(t)
 }
@@ -167,6 +172,7 @@ func TestValidateStoredIdentityBeforeOutputsRootRule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, validator, app, epoch := rootValidationFixture()
 			app.ConsensusType = model.Consensus_PRT
+			app.PRTRootLog2Step = new(canonicalValidatorRootStep)
 			zero := common.Hash{}
 			epoch.TxBufferDataBlock = &zero // Also fails the calculated-root rule.
 			input := &model.Input{MachineHash: epoch.MachineHash, TxBufferDataBlock: &validator.pristineRootHash}
@@ -232,6 +238,9 @@ func TestValidateNoOutputSuccessorCarriesCalculatedRoot(t *testing.T) {
 		t.Run(consensus.String(), func(t *testing.T) {
 			repo, validator, app, epoch := rootValidationFixture()
 			app.ConsensusType = consensus
+			if app.IsDaveConsensus() {
+				app.PRTRootLog2Step = new(canonicalValidatorRootStep)
+			}
 			epoch.Index, epoch.VirtualIndex = 1, 1
 			epoch.InputIndexLowerBound = 1
 			bad := common.HexToHash("0xbad")

@@ -64,11 +64,11 @@ func nativeBundleRuntime(t *testing.T, path string) (*machineImpl, *finalBundleC
 	return impl, collector
 }
 
-func nativeBundleSiblings(t *testing.T, data json.RawMessage) [Log2StateHashesPerEntry]common.Hash {
+func nativeBundleSiblings(t *testing.T, data json.RawMessage) []common.Hash {
 	t.Helper()
-	siblings, err := DecodeFinalBundleSiblingHashes(data)
+	siblings, err := DecodeFinalBundleSiblingHashes(data, Log2StateHashesPerEntry)
 	require.NoError(t, err)
-	return *siblings
+	return siblings
 }
 
 // collectDenseSamples uses the emulator sampler with bundling disabled.
@@ -141,7 +141,7 @@ func TestNativeFinalBundleProofAcrossCalls(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, local.SendCmioResponse(uint16(AdvanceStateRequest), []byte(request), &checkpoint))
 			localJSON, err := local.CollectMCycleRootHashes(
-				math.MaxUint64, model.Log2MCycleComputationHashPeriod, 0, int32(Log2StateHashesPerEntry), nil,
+				math.MaxUint64, Log2MCycleComputationHashPeriod, 0, int32(Log2StateHashesPerEntry), nil,
 			)
 			require.NoError(t, err)
 			var localReply struct {
@@ -155,17 +155,17 @@ func TestNativeFinalBundleProofAcrossCalls(t *testing.T) {
 			initial, err := runtime.Hash(t.Context())
 			require.NoError(t, err)
 			require.Equal(t, checkpoint, initial)
-			result, err := runtime.Advance(t.Context(), []byte(request), initial, true)
+			result, err := runtime.Advance(t.Context(), []byte(request), initial, canonicalTestPRTLayout)
 			require.NoError(t, err)
 			require.Equal(t, CompletionStatusOverflow, result.Status)
 			if test.delta > nativeBundleAdvanceIncrement {
 				require.Greater(t, capture.calls, 1)
 			}
 			require.Equal(t, test.wantKept, uint64(len(result.PeriodicStateHashes)))
-			require.Equal(t, InputEntryCapacity-test.wantKept, result.PaddingRepetitions)
+			require.Equal(t, model.InputHashCollectionCapacity-test.wantKept, result.PaddingRepetitions)
 			require.NotEmpty(t, result.FinalBundleSiblingHashes)
 			require.Equal(t, capture.state.FinalBundleSiblingHashes, result.FinalBundleSiblingHashes)
-			require.Equal(t, Hash(model.FinalStateEntry(final)), result.FinalStateEntry)
+			require.Equal(t, Hash(model.FinalStateEntry(final, 6)), result.FinalStateEntry)
 
 			native := result.FinalBundleSiblingHashes
 			require.Equal(t, nativeBundleSiblings(t, localReply.Siblings), nativeBundleSiblings(t, native))
@@ -195,7 +195,7 @@ func TestNativeFinalBundleProofAtAutomaticYield(t *testing.T) {
 	runtime, capture := nativeBundleRuntime(t, path)
 	checkpoint, err := runtime.Hash(t.Context())
 	require.NoError(t, err)
-	result, err := runtime.Advance(t.Context(), []byte("input"), checkpoint, true)
+	result, err := runtime.Advance(t.Context(), []byte("input"), checkpoint, canonicalTestPRTLayout)
 	require.NoError(t, err)
 	require.Equal(t, CompletionStatusAccepted, result.Status)
 	require.Greater(t, capture.calls, 1)
@@ -248,7 +248,7 @@ func TestNativeFinalBundleProofUsesRevertRoot(t *testing.T) {
 	runtime, capture := nativeBundleRuntime(t, path)
 	before, err := runtime.Hash(t.Context())
 	require.NoError(t, err)
-	result, err := runtime.Advance(t.Context(), []byte("input"), before, true)
+	result, err := runtime.Advance(t.Context(), []byte("input"), before, canonicalTestPRTLayout)
 	require.NoError(t, err)
 	require.Equal(t, CompletionStatusRejected, result.Status)
 	require.Len(t, result.PeriodicStateHashes, 1)

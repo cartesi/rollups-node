@@ -107,7 +107,7 @@ func (s *delivery) childWork(
 ) error {
 	var joinMargin uint64
 	if work.expires == work.closes && work.child.Snapshot.AcceptsJoins {
-		budget := work.path.budgets[work.child.Level]
+		budget := work.path.assessment.Evidence.Rows[work.child.Level]
 		joinMargin = budget.ResponseBudget + min(budget.CommitmentBudget, math.MaxUint64-budget.ResponseBudget)
 	}
 	base := work.key.BaseCycle.ToBig()
@@ -193,7 +193,7 @@ func (s *delivery) prepareContinuousChild(
 		Root: proof.BuildRoot(), Left: left, Right: right, InitialHash: work.child.InitialHash,
 		FinalStateHash: work.final, Runtime: tree.runtime,
 	}
-	chunks, err := encodeChildChunks(ctx, tree.periods, opening.Root)
+	chunks, err := encodeChildChunks(ctx, tree.height, tree.periods, opening.Root)
 	if err != nil {
 		return disputePreparation{}, err
 	}
@@ -228,7 +228,7 @@ func (s *delivery) closeChildCollection(work childCollectionWork, state *childCo
 		var err error
 		switch {
 		case opening.Attempt != 0:
-			layout, layoutErr := childPeriodLayout(childDisputeHeight)
+			layout, layoutErr := childPeriodLayout(work.child.Height)
 			if layoutErr != nil {
 				return disputePreparation{}, layoutErr
 			}
@@ -306,7 +306,7 @@ func (s *delivery) forgetChildCollection(key repository.ChildOpeningKey, state *
 }
 
 func verifiedChildJoinProof(ctx context.Context, tree *childDisputeTree, expected common.Hash) (*merkle.Proof, error) {
-	proof, err := tree.proof(ctx, (1<<childDisputeHeight)-1)
+	proof, err := tree.proof(ctx, (uint64(1)<<tree.height)-1)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +320,7 @@ func childOpeningCandidate(
 	ctx context.Context, tree *childDisputeTree, proof *merkle.Proof, opening repository.ChildOpening,
 ) (disputePreparation, error) {
 	result := disputePreparation{opening: opening}
-	if len(proof.Siblings) != int(childDisputeHeight) {
+	if uint64(len(proof.Siblings)) != tree.height {
 		return disputePreparation{}, fmt.Errorf("invalid child proof height %d", len(proof.Siblings))
 	}
 	copy(result.childJoinProof[:], proof.Siblings)
@@ -330,7 +330,7 @@ func childOpeningCandidate(
 	for _, sibling := range result.childJoinProof {
 		raw = append(raw, sibling[:]...)
 	}
-	if _, err := publishedChildJoinSiblings(ctx, opening, tree.periods, raw); err != nil {
+	if _, err := publishedChildJoinSiblings(ctx, opening, tree.periods, raw, tree.height); err != nil {
 		return disputePreparation{}, err
 	}
 	return result, nil

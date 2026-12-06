@@ -16,6 +16,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/stretchr/testify/mock"
@@ -56,7 +57,7 @@ func TestOrdinaryRootJoinWarnsOnlyOnItsOwnReadLimit(t *testing.T) {
 				adapter.On("CommitmentStanding", mock.Anything, [32]byte(*f.epoch.Commitment)).
 					Return(CommitmentStanding{}, nil)
 				descriptor := TournamentDescriptor{
-					Height: model.Log2EpochComputationHashLeafCount, Log2Stride: model.Log2RootTournamentStride,
+					Height: repotest.CanonicalPRTRootHeight, Log2Stride: repotest.CanonicalPRTRootLog2Step,
 					StartInstant: f.epoch.LastBlock, Allowance: 50, Kind: model.TournamentKindNonLeaf, BaseCycle: new(big.Int),
 				}
 				waitForCancellation := func(args mock.Arguments) {

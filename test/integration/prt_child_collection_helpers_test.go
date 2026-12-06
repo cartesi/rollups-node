@@ -275,7 +275,7 @@ func (f *collectionFixture) openCollectionChild(root common.Hash, fullyActive bo
 			f.child = f.tournament(event.ChildTournament)
 			f.r.Zero(f.child.descriptor.BaseCycle.Sign())
 			f.r.Equal(f.begin, common.Hash(f.child.descriptor.InitialHash))
-			f.r.Equal(model.Log2RootTournamentStride, f.child.descriptor.Height)
+			f.r.Equal(canonicalPRTRootLog2Step, f.child.descriptor.Height)
 			f.r.Zero(f.child.descriptor.Log2Stride)
 			return f
 		}
@@ -357,8 +357,8 @@ func (f *collectionFixture) deployCollectionApplication(path string, deadline ti
 	if deadline > 0 {
 		params := model.ExecutionParameters{
 			SnapshotGapInputs:  model.PrtDefaultSnapshotGapInputs,
-			AdvanceIncCycles:   1 << model.Log2MCycleComputationHashPeriod,
-			InspectIncCycles:   1 << model.Log2MCycleComputationHashPeriod,
+			AdvanceIncCycles:   1 << canonicalPRTPeriodLog2,
+			InspectIncCycles:   1 << canonicalPRTPeriodLog2,
 			AdvanceIncDeadline: deadline,
 			AdvanceMaxDeadline: deadline,
 			InspectIncDeadline: deadline,

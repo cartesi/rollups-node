@@ -192,8 +192,9 @@ func runReplay(ctx context.Context, cmd *cobra.Command, opts replayOptions) erro
 	}
 
 	cfg := machineToolConfig(opts.Template)
-	cfg.ExecutionParameters = app.ExecutionParameters
-	cfg.RequirePrtMachineIdentity = app.IsDaveConsensus()
+	if err := cfg.ConfigureApplication(app); err != nil {
+		return err
+	}
 	m, err := machine.Load(ctx, logger, cfg)
 	if err != nil {
 		return fmt.Errorf("load machine template %s: %w", opts.Template, err)
