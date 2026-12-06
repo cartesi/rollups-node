@@ -57,4 +57,8 @@ HEALTHCHECK --interval=1s --timeout=1s --retries=5 \
 	-d '{"jsonrpc":"2.0","id":"1","method":"net_listening","params":[]}' \
 	http://127.0.0.1:8545
 
-CMD ["anvil", "--block-time", "1", "--mixed-mining", "--silent", "--host", "0.0.0.0", "--chain-id", "31337", "--slots-in-an-epoch", "1", "--preserve-historical-states", "--max-persisted-states", "86400", "--load-state", "/usr/share/devnet/anvil_state.json"]
+# Anvil 1.5.1 writes one state file per block, and each file holds every block hash since
+# genesis, so a long window fills the CI runner disk. The node reads the InputBox at its
+# deployment block (block 5) when it registers an application, so the window must cover the
+# last registration in a cell (about 5,850 blocks in the restart cell).
+CMD ["anvil", "--block-time", "1", "--mixed-mining", "--silent", "--host", "0.0.0.0", "--chain-id", "31337", "--slots-in-an-epoch", "1", "--preserve-historical-states", "--max-persisted-states", "10000", "--load-state", "/usr/share/devnet/anvil_state.json"]
