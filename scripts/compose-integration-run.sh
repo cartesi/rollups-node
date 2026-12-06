@@ -71,6 +71,10 @@ cleanup() {
         echo "=== COMPOSE SERVICE LOGS ==="
     } >>"$INTEGRATION_LOGS"
     compose logs --no-color >>"$INTEGRATION_LOGS" 2>&1 || true
+    # Show the disk while the containers and volumes of the shard still exist,
+    # also after a failure. The removal below frees that space.
+    df -h || true
+    docker system df || true
     compose down -v --remove-orphans || true
 }
 trap cleanup EXIT
