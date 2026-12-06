@@ -68,6 +68,7 @@ func (s *Service) observe(ctx context.Context) error {
 			s.deployments.removeInactive(nil)
 			s.protectionNotices = nil
 			s.closedRootJoins = nil
+			s.rootSeals = nil
 			s.stagedResults = nil
 			s.iorWinners = nil
 		}
@@ -131,6 +132,11 @@ func (s *Service) observe(ctx context.Context) error {
 			delete(s.closedRootJoins, id)
 		}
 	}
+	for id := range s.rootSeals {
+		if _, ok := active[id]; !ok {
+			delete(s.rootSeals, id)
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -139,6 +145,7 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 		s.clearTournamentObservationFailure(app.ID)
 		delete(s.protectionNotices, app.ID)
 		delete(s.closedRootJoins, app.ID)
+		delete(s.rootSeals, app.ID)
 		delete(s.iorWinners, app.ID)
 		return nil
 	}
@@ -153,6 +160,8 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 		// Registration at latest does not establish visibility at this observation block.
 		opts := pinnedCallOpts(withLiveBlock(ctx, facts.Number, facts.Hash), facts.Number)
 		if _, visibilityErr := consensus.GetCurrentSealedEpoch(opts); errors.Is(visibilityErr, bind.ErrNoCode) {
+			// No seal is visible yet, so the first seal of the deployment is new in a later pass.
+			s.observeRootSeal(ctx, app, common.Address{}, facts)
 			return nil
 		}
 	}

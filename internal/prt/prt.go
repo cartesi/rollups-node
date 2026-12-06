@@ -556,6 +556,16 @@ func (s *Service) recoverAcceptedSubmissions(
 		if errors.Is(err, repository.ErrNoUpdate) || invalidObservation(err) {
 			break
 		}
+		if err == nil && s.submissionEnabled {
+			// Like compareObservedEpoch, this loop stores the locator of the root join of the local
+			// commitment one time, so it also logs the clock use.
+			epoch, loadErr := s.repository.GetEpoch(ctx, app.IApplicationAddress.Hex(), submission.Index)
+			if loadErr != nil || epoch == nil {
+				errs = errors.Join(errs, loadErr, fmt.Errorf("missing epoch %d for its root join clock use", submission.Index))
+			} else {
+				s.logRootJoinClock(ctx, app, epoch, submission.Event)
+			}
+		}
 	}
 	return errs
 }
@@ -594,6 +604,9 @@ func (s *Service) compareObservedEpoch(
 		return errors.Join(resultErr, err)
 	}
 	err = s.repository.StoreEpochSubmission(ctx, app.ID, epoch.Index, *submission, admission)
+	if err == nil {
+		s.logRootJoinClock(ctx, app, epoch, *submission)
+	}
 	return errors.Join(resultErr, epochWriteError(storeEpochSubmissionWriter, epoch.Index, err))
 }
 

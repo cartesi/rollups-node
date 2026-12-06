@@ -90,6 +90,13 @@ func TestIncompleteTournamentEventsRetryTheSameIntervalAndKeepPersistentAlarm(t 
 			f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
 				Return([]*model.Commitment{{Commitment: *f.epoch.Commitment, FinalStateHash: *f.epoch.MachineHash}},
 					uint64(1), nil).Once()
+			// The commitment of the node is joined at latest, but the policy view
+			// has no join locator: the first pass checks for a late root join.
+			lateCheck := client
+			if selected.policy == model.DefaultBlock_Latest {
+				lateCheck = nil
+			}
+			expectJoinedAtLatest(t, nil, f.factory, lateCheck, f.app, f.epoch, 101)
 			ready := f.d.Ready()
 			require.True(t, ready)
 			for head := uint64(101); head <= 106; head++ {
