@@ -19,6 +19,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -44,12 +45,38 @@ func buildActiveCollectionTemplate(t *testing.T) string {
 }
 
 func TestPrtDisputeStoreCountsColdReplay(t *testing.T) {
+	testPrtDisputeStoreColdReplay(t, canonicalPRTRootLog2Step, 256)
+}
+
+func TestPrtDisputeStoreCountsColdReplaySmallTable(t *testing.T) {
+	testPrtDisputeStoreColdReplay(t, 32, 4)
+}
+
+func testPrtDisputeStoreColdReplay(t *testing.T, rootStep uint64, wantChunks int) {
+	t.Helper()
+	testStart := time.Now()
 	path := buildActiveCollectionTemplate(t)
-	f := newCollectionFixtureWithTemplate(t, 0, collectionProxyOptions{}, path, true)
-	// The tournament deadline is in blocks. Allow the slower local emulator
-	// to use the same contract window without accelerating the chain.
-	f.r.NoError(f.client.Client().CallContext(f.ctx, nil, "anvil_setIntervalMining", 9))
-	t.Cleanup(func() { _ = f.client.Client().CallContext(context.Background(), nil, "anvil_setIntervalMining", 1) })
+	manual := rootStep == canonicalPRTRootLog2Step
+	f := startCollectionFixture(t, collectionProxyOptions{}, manual)
+	var deploymentFlags []string
+	if !manual {
+		factory := deployTestPRTFactory(f.ctx, t, f.client,
+			[]testTournamentLevel{{Log2Step: rootStep, Height: 92 - rootStep}, {Height: rootStep}})
+		deploymentFlags = []string{testPRTFactoryFlag, factory.Hex()}
+	}
+	f.deployCollectionApplication(path, 0, deploymentFlags...)
+	root := f.finishCollectionDeployment(f.sendCollectionInput(), 0)
+	f.r.Equal(&rootStep, f.app.PRTRootLog2Step)
+	f.r.Equal(rootStep, f.root.descriptor.Log2Stride)
+	f.r.Equal(92-rootStep, f.root.descriptor.Height)
+	f.openCollectionChild(root, true)
+	if manual {
+		// The release-table child takes about 80 minutes to collect, and its join
+		// window is about 690 blocks. Nine-second blocks make that window about
+		// 100 minutes. A small table collects in seconds at the devnet block rate.
+		f.r.NoError(f.client.Client().CallContext(f.ctx, nil, "anvil_setIntervalMining", 9))
+		t.Cleanup(func() { _ = f.client.Client().CallContext(context.Background(), nil, "anvil_setIntervalMining", 1) })
+	}
 	started := time.Now()
 	at := f.waitLocalChildJoin()
 	t.Logf("dense child join in %s at block %d", time.Since(started), at)
@@ -86,6 +113,9 @@ func TestPrtDisputeStoreCountsColdReplay(t *testing.T) {
 	stopCollectionNode(t)
 	f.proxy.requireProcessesExited(t)
 	move := f.advanceEqual(f.child, id, front, f.badState)
+	standing, err := f.child.contract.CommitmentStanding(&bind.CallOpts{Context: f.ctx, BlockNumber: move.BlockNumber}, f.local)
+	f.r.NoError(err)
+	f.r.True(standing.ClockRunning, "the rival passes the turn to the node")
 	before := len(f.proxy.events(t))
 	f.r.False(slices.ContainsFunc(f.proxy.events(t)[len(joinTrace):before], func(event collectionTraceEvent) bool {
 		return event.Kind == childProxyStarted
@@ -95,14 +125,16 @@ func TestPrtDisputeStoreCountsColdReplay(t *testing.T) {
 	f.r.NotEqual(oldPID, collectionProcess(t).Pid)
 	_, receipt := f.waitNodeTx(f.child, "advanceMatch", &id, move.BlockNumber.Uint64(), 5*time.Minute)
 	f.r.Greater(receipt.BlockNumber.Uint64(), joined.BlockNumber.Uint64())
+	f.r.Less(receipt.BlockNumber.Uint64(), standing.ClockDeadline)
 	after := f.proxy.events(t)[before:]
 	f.r.False(slices.ContainsFunc(after, func(event collectionTraceEvent) bool { return event.Kind == childProxyStarted }),
 		"a cold process uses the durable upper tree without a replay")
 	t.Logf("dense tree cold read and defense in %s", time.Since(restart))
 
-	// Collection needs a slower block clock. Restore ordinary devnet mining
-	// for the remaining bisection, which needs several blocks per response.
-	f.r.NoError(f.client.Client().CallContext(f.ctx, nil, "anvil_setIntervalMining", 1))
+	if manual {
+		// Restore ordinary devnet mining for the remaining bisection, which needs several blocks per response.
+		f.r.NoError(f.client.Client().CallContext(f.ctx, nil, "anvil_setIntervalMining", 1))
+	}
 	ready := f.advanceEqualToSealWithin(f.child, id, f.badState, 7*time.Minute)
 	f.r.Zero(ready.SegmentStartPosition.Sign())
 	f.r.Equal(model.CommitmentSideTwo, ready.Responder)
@@ -119,9 +151,10 @@ func TestPrtDisputeStoreCountsColdReplay(t *testing.T) {
 	f.r.Zero(reference.fixedCycle)
 	f.r.Equal(*from, reference.origin)
 	f.r.NotEqual(reference.periods[0], reference.periods[len(reference.periods)-1])
+	f.r.Len(reference.periods, wantChunks*1024)
 	f.requireReferencePeriodRows(reference.periods)
-	f.requireReferenceJoinSiblings(reference.lastSiblings)
-	t.Logf("dense case total since child creation %s", time.Since(started))
+	f.requireReferenceJoinSiblings(reference.joinSiblings)
+	t.Logf("dense case since child creation %s, total %s (s=%d)", time.Since(started), time.Since(testStart), rootStep)
 }
 
 func (f *collectionFixture) requireReferencePeriodRows(expected []common.Hash) {
@@ -157,8 +190,15 @@ func (f *collectionFixture) requireReferencePeriodRows(expected []common.Hash) {
 
 func (f *collectionFixture) requireReferenceJoinSiblings(expected []common.Hash) {
 	f.t.Helper()
-	f.r.Len(expected, int(model.Log2MaxUarchCyclesPerMCycle))
+	const storedSiblings = int(model.Log2MaxUarchCyclesPerMCycle)
 	chain := f.joinSiblings()
+	f.r.Len(expected, len(chain))
+	for i, hash := range expected {
+		f.r.Equal(hash, common.Hash(chain[i]), "contract join sibling %d", i)
+	}
+	f.r.True(slices.ContainsFunc(expected[1:storedSiblings], func(hash common.Hash) bool {
+		return hash != expected[0]
+	}), "the final-period proof must include distinct siblings")
 	conn, err := pgx.Connect(f.ctx, f.dsn)
 	f.r.NoError(err)
 	defer conn.Close(f.ctx)
@@ -166,9 +206,8 @@ func (f *collectionFixture) requireReferenceJoinSiblings(expected []common.Hash)
 	err = conn.QueryRow(f.ctx, `SELECT payload FROM prt_child_join_proof WHERE `+collectionChildWhere,
 		f.app.ID, collectionEpoch, f.child.descriptor.BaseCycle.String()).Scan(&payload)
 	f.r.NoError(err)
-	f.r.Len(payload, len(expected)*common.HashLength)
-	for i, hash := range expected {
-		f.r.Equal(hash, common.Hash(chain[i]), "contract join sibling %d", i)
+	f.r.Len(payload, storedSiblings*common.HashLength)
+	for i, hash := range expected[:storedSiblings] {
 		f.r.True(bytes.Equal(hash[:], payload[i*common.HashLength:(i+1)*common.HashLength]), "stored join sibling %d", i)
 	}
 }

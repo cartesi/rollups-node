@@ -210,6 +210,7 @@ func (c collectionTournament) closes() uint64 {
 
 type collectionFixture struct {
 	activeChild bool
+	longWaits   bool
 	t           *testing.T
 	r           *require.Assertions
 	ctx         context.Context
@@ -239,15 +240,15 @@ func newCollectionFixture(t *testing.T, deadline time.Duration, finalFault bool)
 func newCollectionFixtureWithProxy(t *testing.T, deadline time.Duration, proxyOptions collectionProxyOptions) *collectionFixture {
 	t.Helper()
 	path := envOrDefault("CARTESI_TEST_REPORT_ECHO_DAPP_PATH", "applications/report-echo-dapp")
-	return newCollectionFixtureWithTemplate(t, deadline, proxyOptions, path, false)
+	return newCollectionFixtureWithTemplate(t, deadline, proxyOptions, path)
 }
 
 func newCollectionFixtureWithTemplate(
-	t *testing.T, deadline time.Duration, proxyOptions collectionProxyOptions, path string, fullyActive bool, extraEnv ...string,
+	t *testing.T, deadline time.Duration, proxyOptions collectionProxyOptions, path string, extraEnv ...string,
 ) *collectionFixture {
 	t.Helper()
-	f, root := prepareCollectionRoot(t, deadline, proxyOptions, path, fullyActive, extraEnv...)
-	return f.openCollectionChild(root, fullyActive)
+	f, root := prepareCollectionRoot(t, deadline, proxyOptions, path, false, extraEnv...)
+	return f.openCollectionChild(root, false)
 }
 
 func (f *collectionFixture) openCollectionChild(root common.Hash, fullyActive bool) *collectionFixture {
@@ -275,7 +276,8 @@ func (f *collectionFixture) openCollectionChild(root common.Hash, fullyActive bo
 			f.child = f.tournament(event.ChildTournament)
 			f.r.Zero(f.child.descriptor.BaseCycle.Sign())
 			f.r.Equal(f.begin, common.Hash(f.child.descriptor.InitialHash))
-			f.r.Equal(canonicalPRTRootLog2Step, f.child.descriptor.Height)
+			f.r.NotNil(f.app.PRTRootLog2Step)
+			f.r.Equal(*f.app.PRTRootLog2Step, f.child.descriptor.Height)
 			f.r.Zero(f.child.descriptor.Log2Stride)
 			return f
 		}
@@ -285,28 +287,30 @@ func (f *collectionFixture) openCollectionChild(root common.Hash, fullyActive bo
 }
 
 func prepareCollectionRoot(
-	t *testing.T, deadline time.Duration, proxyOptions collectionProxyOptions, path string, fullyActive bool, extraEnv ...string,
+	t *testing.T, deadline time.Duration, proxyOptions collectionProxyOptions, path string, longWaits bool, extraEnv ...string,
 ) (*collectionFixture, common.Hash) {
 	t.Helper()
-	f := startCollectionFixture(t, proxyOptions, fullyActive, extraEnv...)
+	f := startCollectionFixture(t, proxyOptions, longWaits, extraEnv...)
 	index := f.addCollectionApplication(path, deadline)
 	return f, f.finishCollectionDeployment(index, deadline)
 }
 
+// longWaits gives the 180-minute test limit and the 150-minute child join wait
+// of the release-table dense guest.
 func startCollectionFixture(
-	t *testing.T, proxyOptions collectionProxyOptions, fullyActive bool, extraEnv ...string,
+	t *testing.T, proxyOptions collectionProxyOptions, longWaits bool, extraEnv ...string,
 ) *collectionFixture {
 	t.Helper()
 	if !isNodeSelfManaged() {
 		t.Skip("child collection needs a test-managed node")
 	}
 	testLimit := 19 * time.Minute
-	if fullyActive {
+	if longWaits {
 		testLimit = 180 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), testLimit)
 	t.Cleanup(cancel)
-	f := &collectionFixture{t: t, r: require.New(t), ctx: ctx, logs: new(LogChecker)}
+	f := &collectionFixture{t: t, r: require.New(t), ctx: ctx, logs: new(LogChecker), longWaits: longWaits}
 	for _, setting := range []string{config.PRT_AUTH_KIND, config.PRT_AUTH_MNEMONIC_ACCOUNT_INDEX} {
 		if _, defined := os.LookupEnv(setting); defined {
 			continue
@@ -347,13 +351,13 @@ func (f *collectionFixture) addCollectionApplication(path string, deadline time.
 	return f.sendCollectionInput()
 }
 
-func (f *collectionFixture) deployCollectionApplication(path string, deadline time.Duration) {
+func (f *collectionFixture) deployCollectionApplication(path string, deadline time.Duration, extraFlags ...string) {
 	f.t.Helper()
 	t, ctx := f.t, f.ctx
 	f.name = uniqueAppName("prt-child-collection")
 	_, err := os.Stat(path)
 	f.r.NoError(err, "build the collection fixture machine")
-	deployment := []string{prtFlag, claimStagingPeriodFlag, "5", terminalFixtureSaltFlag, uniqueSalt()}
+	deployment := append([]string{prtFlag, claimStagingPeriodFlag, "5", terminalFixtureSaltFlag, uniqueSalt()}, extraFlags...)
 	if deadline > 0 {
 		params := model.ExecutionParameters{
 			SnapshotGapInputs:  model.PrtDefaultSnapshotGapInputs,
@@ -680,7 +684,7 @@ func (f *collectionFixture) waitNodeTx(
 func (f *collectionFixture) waitLocalChildJoin() uint64 {
 	f.t.Helper()
 	budget := 8 * time.Minute
-	if f.activeChild {
+	if f.longWaits {
 		budget = 150 * time.Minute
 	}
 	tx, receipt := f.waitNodeTx(f.child, "joinTournament", nil, f.child.descriptor.StartInstant, budget)
