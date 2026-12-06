@@ -28,15 +28,21 @@ type closedRootJoin struct {
 	commitment common.Hash
 }
 
-// The observation loop owns closure notices. A failed read leaves the target
-// eligible for a retry and has no effect on the tournament projection.
+// The observation loop owns closure notices and the late join WARN. A failed
+// read leaves the target eligible for a retry and has no effect on the
+// tournament projection.
 func (s *Service) reportRootJoinClosures(
 	ctx context.Context, app *model.Application, epochs []*model.Epoch, clocks []prtprotection.Clock,
 	consensus DaveConsensusAdapter, facts txsender.BlockRef, sealed *CurrentSealedEpoch, deployment deploymentSnapshot,
 ) {
 	if !s.submissionEnabled || !app.Enabled || !completionStatusAllowed(app.Status) {
 		delete(s.closedRootJoins, app.ID)
+		delete(s.rootSeals, app.ID)
 		return
+	}
+	// A refused join also uses the clock, so the seal is recorded first.
+	if sealed != nil {
+		s.observeRootSeal(ctx, app, sealed.Tournament, facts)
 	}
 	if deployment.actionRefusal(joinTournament) != nil || consensus == nil || facts.Hash == (common.Hash{}) || sealed == nil {
 		return
@@ -44,21 +50,25 @@ func (s *Service) reportRootJoinClosures(
 	// A verified Dave exposes only one current seal in the pinned policy view.
 	for _, epoch := range epochs {
 		if epoch == nil || epoch.LastBlock > facts.Number || epoch.AcceptedAtBlock != nil ||
-			!slices.Contains(model.NonTerminalEpochStatuses(), epoch.Status) ||
-			epoch.Commitment == nil || epoch.MachineHash == nil || epoch.ApplicationID != app.ID ||
+			!slices.Contains(model.NonTerminalEpochStatuses(), epoch.Status) || epoch.ApplicationID != app.ID ||
 			!matchesCurrentSeal(epoch, *sealed) {
+			continue
+		}
+		// An unjoined root clock can rule out an early check. A commitment
+		// clock cannot determine the root join close. While the window is
+		// open, the join of the node can be late but not missed.
+		if open := slices.IndexFunc(clocks, func(clock prtprotection.Clock) bool {
+			return clock.EpochIndex == epoch.Index && clock.Root == sealed.Tournament && clock.Commitment == nil &&
+				clock.ClosingBlock != nil && facts.Number < *clock.ClosingBlock
+		}); open >= 0 {
+			s.warnLateRootJoin(ctx, app, epoch, *clocks[open].ClosingBlock, facts, deployment)
+			return
+		}
+		if epoch.Commitment == nil || epoch.MachineHash == nil {
 			continue
 		}
 		key := closedRootJoin{epoch.Index, sealed.Tournament, *epoch.Commitment}
 		if s.closedRootJoins[app.ID] == key {
-			return
-		}
-		// An unjoined root clock can rule out an early check. A commitment
-		// clock cannot determine the root join close.
-		if slices.ContainsFunc(clocks, func(clock prtprotection.Clock) bool {
-			return clock.EpochIndex == key.epoch && clock.Root == key.root && clock.Commitment == nil &&
-				clock.ClosingBlock != nil && facts.Number < *clock.ClosingBlock
-		}) {
 			return
 		}
 		closed, err := s.reportRootJoinClosure(ctx, app, epoch, consensus, facts)

@@ -7,9 +7,14 @@ package integration
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"regexp"
 	"testing"
 	"time"
 
+	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -79,9 +84,51 @@ func (s *EchoPrtSuite) TestEchoPrtLifecycle() {
 		ExtraDeployArgs: []string{prtFlag},
 		PreClaimHook: func(ctx context.Context, t testing.TB, require *require.Assertions, appName string) {
 			finalizePrtEpoch(ctx, t, require, ethClient, appName, 0)
+			s.requireRootJoinClockLog(ctx, t, require, appName, 0)
 			finalizePrtEpoch(ctx, t, require, ethClient, appName, 1)
+			s.requireRootJoinClockLog(ctx, t, require, appName, 1)
 		},
 	})
 
 	s.T().Log("=== PRT lifecycle complete: L1 -> Machine -> Tournament -> L1 execution verified ===")
+}
+
+// requireRootJoinClockLog checks the INFO for the root join of the node. The
+// expected numbers come from the chain: the start block and the allowance of
+// the root, and the block of the join event of the local commitment.
+func (s *EchoPrtSuite) requireRootJoinClockLog(
+	ctx context.Context, t testing.TB, require *require.Assertions, appName string, index uint64,
+) {
+	t.Helper()
+	if os.Getenv("CARTESI_TEST_NODE_LOG_FILE") == "" {
+		t.Log("CARTESI_TEST_NODE_LOG_FILE not set, skipping the root join clock log check")
+		return
+	}
+	epoch, err := readEpoch(ctx, appName, index)
+	require.NoError(err)
+	require.NotNil(epoch.TournamentAddress)
+	require.NotNil(epoch.Commitment)
+	root, err := itournament.NewITournament(*epoch.TournamentAddress, s.ethClient)
+	require.NoError(err)
+	descriptor, err := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
+	require.NoError(err)
+	joins, err := root.FilterCommitmentJoined(&bind.FilterOpts{Start: descriptor.StartInstant, Context: ctx},
+		[][32]byte{*epoch.Commitment}, nil)
+	require.NoError(err)
+	defer joins.Close()
+	require.True(joins.Next(), "the local commitment joined the root of epoch %d", index)
+	join := joins.Event.Raw.BlockNumber
+	require.False(joins.Next(), "the local commitment joins the root one time")
+	require.NoError(joins.Error())
+	require.GreaterOrEqual(join, descriptor.StartInstant)
+	use := join - descriptor.StartInstant
+	require.Less(use, descriptor.Allowance)
+	identity := fmt.Sprintf("condition=prt_root_join_clock_use application=%s epoch_index=%d ", appName, index)
+	blocks := fmt.Sprintf("start_block=%d join_block=%d ", descriptor.StartInstant, join)
+	clock := fmt.Sprintf("clock_use=%d allowance=%d clock_rest=%d", use, descriptor.Allowance, descriptor.Allowance-use)
+	requirePrtProtectionLogs(ctx, t, &s.LogChecker, ExpectedLog{Level: LevelInfo, ExactlyOnce: true,
+		Pattern: regexp.MustCompile(regexp.QuoteMeta(identity) + ".*" + regexp.QuoteMeta(blocks) + ".*" +
+			regexp.QuoteMeta(clock) + `\b`),
+		Reason: "the node logs the clock use of its root join one time",
+	})
 }

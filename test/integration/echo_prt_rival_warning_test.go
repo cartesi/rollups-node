@@ -8,6 +8,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"testing"
@@ -123,6 +124,7 @@ func (s *EchoPrtSuite) checkRivalWarning(t *testing.T, unfunded, otherJoin bool)
 	identity := regexp.QuoteMeta(" application=" + app + " ")
 	info := ExpectedLog{Level: LevelInfo, Pattern: regexp.MustCompile("condition=prt_different_final_state_joined" + identity)}
 	warn := ExpectedLog{Level: LevelWarn, Pattern: regexp.MustCompile("condition=prt_rival_without_node_join" + identity)}
+	lateJoin := ExpectedLog{Level: LevelWarn, Pattern: regexp.MustCompile("condition=prt_root_join_late" + identity)}
 	r.NoError(pollUntil(ctx, passiveObserverPoll, func() (bool, error) {
 		_, matches, err := readNodeLogMatches(start, time.Now(), []ExpectedLog{info})
 		return err == nil && matches[0] == 1, err
@@ -176,6 +178,7 @@ func (s *EchoPrtSuite) checkRivalWarning(t *testing.T, unfunded, otherJoin bool)
 					fmt.Sprintf(` observation_block=(%d|%d)\b`, margin, margin+1)),
 			Reason: "the still missing commitment requires one WARN at or after A+G before the join window closes",
 		})
+		s.requireLateRootJoinWarning(ctx, t, app, root, budgets.ResponseBudget, joinClose)
 	} else {
 		standing, err := root.CommitmentStanding(opts, *epoch.Commitment)
 		r.NoError(err)
@@ -189,7 +192,52 @@ func (s *EchoPrtSuite) checkRivalWarning(t *testing.T, unfunded, otherJoin bool)
 		_, matches, err = readNodeLogMatches(start, time.Now(), []ExpectedLog{warn})
 		r.NoError(err)
 		r.Equal([]int{0}, matches, "a covered join within the response margin suppresses the rival WARN")
+		// The policy view at the start covers the rival join, a few blocks after
+		// the root start. It passes the response budget only after the local
+		// commitment joined, and the latest view shows that join.
+		_, matches, err = readNodeLogMatches(start, time.Now(), []ExpectedLog{lateJoin})
+		r.NoError(err)
+		r.Equal([]int{0}, matches, "a join of the local commitment within the expected use gives no late join WARN")
 	}
+}
+
+// requireLateRootJoinWarning checks the late root join WARN against chain data.
+// The scenario is shorter than the 10 minute repetition interval, so the WARN
+// comes exactly one time. The node starts after the seal, so the WARN has no
+// first latest head of the seal, and the finality distance gives the expected use.
+func (s *EchoPrtSuite) requireLateRootJoinWarning(ctx context.Context, t *testing.T, app string,
+	root *itournament.ITournament, budget, joinClose uint64,
+) {
+	t.Helper()
+	r := require.New(t)
+	descriptor, err := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
+	r.NoError(err)
+	start := descriptor.StartInstant
+	pattern := regexp.MustCompile(regexp.QuoteMeta("condition=prt_root_join_late application="+app+" epoch_index=0 ") +
+		".*" + regexp.QuoteMeta(fmt.Sprintf("start_block=%d ", start)) + `latest_block=(\d+) observation_block=(\d+) .*` +
+		regexp.QuoteMeta(fmt.Sprintf("response_budget=%d ", budget)) + `clock_use=(\d+) expected_use=(\d+) clock_rest=(\d+) ` +
+		regexp.QuoteMeta(fmt.Sprintf("join_close_block=%d", joinClose)) + `\b`)
+	requirePrtProtectionLogs(ctx, t, &s.LogChecker, ExpectedLog{Level: LevelWarn, ExactlyOnce: true, Pattern: pattern,
+		Reason: "the local commitment did not join within the expected use of the root clock"})
+	logs, err := os.ReadFile(os.Getenv("CARTESI_TEST_NODE_LOG_FILE")) //nolint:gosec // The node log of this test run.
+	r.NoError(err)
+	found := pattern.FindAllStringSubmatch(stripANSI(string(logs)), -1)
+	r.Len(found, 1)
+	r.NotContains(found[0][0], "first_observed_latest_block=", "the node did not see the seal before its start")
+	var values [5]uint64
+	for i := range values {
+		values[i], err = strconv.ParseUint(found[0][i+1], 10, 64)
+		r.NoError(err)
+	}
+	latest, observed, use, expected, rest := values[0], values[1], values[2], values[3], values[4]
+	r.LessOrEqual(observed, latest)
+	r.LessOrEqual(latest, rivalFixtureHead(ctx, t, s))
+	r.Less(latest, joinClose)
+	r.Equal(latest-start, use, "the use counts from the root start to the latest head")
+	r.Equal(latest-observed+budget, expected, "the expected use is the finality distance plus the response budget")
+	r.Greater(observed-start, budget, "the policy view is more than the response budget after the start")
+	r.Equal(observed-start-budget, use-expected)
+	r.Equal(joinClose-latest, rest, "the rest of the clock ends at the join close")
 }
 
 // Under FAILED the node sends no root join (PERM-2). A rival join of an epoch

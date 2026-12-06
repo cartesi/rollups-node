@@ -32,6 +32,7 @@ const (
 	protectionVerificationRefresh
 	protectionApplicationLinks
 	protectionRootJoinCheck
+	protectionLateRootJoin
 )
 
 type protectionNoticeKey struct {
@@ -51,19 +52,33 @@ type protectionNotice struct {
 	warnedAt time.Time
 }
 
+// protectionNoticeDue admits and records a notice that protectionNoticeDueAfter
+// admits for publicationWarningInterval.
 func (s *Service) protectionNoticeDue(appID int64, key protectionNoticeKey, identity protectionNoticeIdentity) bool {
+	if !s.protectionNoticeDueAfter(appID, key, identity, publicationWarningInterval) {
+		return false
+	}
+	s.recordProtectionNotice(appID, key, identity)
+	return true
+}
+
+// protectionNoticeDueAfter admits a new identity at once and the same identity
+// again after interval. It does not record the notice.
+func (s *Service) protectionNoticeDueAfter(
+	appID int64, key protectionNoticeKey, identity protectionNoticeIdentity, interval time.Duration,
+) bool {
+	previous := s.protectionNotices[appID][key]
+	return previous.identity != identity || time.Since(previous.warnedAt) >= interval
+}
+
+func (s *Service) recordProtectionNotice(appID int64, key protectionNoticeKey, identity protectionNoticeIdentity) {
 	if s.protectionNotices == nil {
 		s.protectionNotices = make(map[int64]map[protectionNoticeKey]protectionNotice)
 	}
 	if s.protectionNotices[appID] == nil {
 		s.protectionNotices[appID] = make(map[protectionNoticeKey]protectionNotice)
 	}
-	previous := s.protectionNotices[appID][key]
-	if previous.identity == identity && !warningDue(previous.warnedAt) {
-		return false
-	}
 	s.protectionNotices[appID][key] = protectionNotice{identity: identity, warnedAt: time.Now()}
-	return true
 }
 
 // Each discovery site owns its incident. Success at another site cannot clear it.

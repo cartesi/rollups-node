@@ -73,18 +73,11 @@ func (s *Service) warnRivalWithoutJoin(
 	var fields []any
 	if nodeCanJoin {
 		if warning.firstObserved == nil {
-			latest := observed.Number
-			if s.defaultBlock != DefaultBlock_Latest {
-				header, err := s.client.HeaderByNumber(ctx, nil)
-				if err != nil {
-					return fmt.Errorf("read latest block for rival join warning: %w", err)
-				}
-				if header == nil || header.Number == nil || !header.Number.IsUint64() || header.Number.Uint64() < observed.Number {
-					return fmt.Errorf("latest block cannot anchor rival join warning: %w", txsender.ErrInconclusive)
-				}
-				latest = header.Number.Uint64()
+			latest, err := s.latestBlock(ctx, observed)
+			if err != nil {
+				return fmt.Errorf("anchor rival join warning: %w", err)
 			}
-			warning.firstObserved = new(latest)
+			warning.firstObserved = new(latest.Number)
 			s.rivalJoinWarnings[key] = warning
 		}
 		deployment := s.deployments.capture(deploymentIdentity(app)).snapshot
