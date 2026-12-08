@@ -6,23 +6,56 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.0-beta.1] 2026-11-30
+
+First beta release of v2. The node was rewritten in Go around the v3 Rollups/PRT contracts.
 
 ### Added
 
-- Added PostGraphile service
-- Added Cartesi Machine C API wrapper
+- Go binaries for `advancer`, `claimer`, `evm-reader`, `jsonrpc-api`, `prt`, `validator`, `node`, `cli` and `machine-tool`.
+- PRT (DaveConsensus) support for tournaments, matches, commitments, bond recovery and foreclosure.
+- Authority and Quorum claimer, including reader mode and independent claim verification.
+- Application and consensus factories for Authority, Quorum, Dave and self-hosted deployments.
+- Multi-application lifecycle with execution stops, terminal outcomes and foreclosure drain.
+- Withdrawal configuration, execution and proofs.
+- PostgreSQL repository, migrations and `cartesi-rollups-cli db init` / `db check-version`.
+- JSON-RPC API for applications, epochs, inputs, outputs, reports, withdrawals, tournaments, matches, match advances, commitments, bond events and standing changes.
+- JSON-RPC batch requests, pagination, reverse order, filters, counts, node info/version/chain ID and OpenRPC discovery.
+- Inspect service with CORS, body-size limits and per-application concurrency limits.
+- Cartesi Machine C API bindings, replay/verification, terminal-state proofs, bounded-memory merkle trees and per-application snapshot policies.
+- Fast input/output sync, chunked log queries and configurable maximum block range.
+- Transaction delivery with observer/publisher split, fee caps, gas estimation, retries, nonce/reorg handling and bond recovery.
+- CLI commands for deploy/register/list/status/remove, deposits, withdrawals, proofs, foreclosure, contract inspection and JSON-RPC reads.
+- Compose files for standalone and individual services, devnet, Debian packages, generated docs and health/readiness endpoints.
+- Configuration for default block, legacy transactions, max fee per gas, max block range, polling, per-service log levels, CORS, admission limits and outbound blockchain RPC authorization headers. Inbound node HTTP endpoints require a reverse proxy to enforce authentication.
 
 ### Changed
 
-- Bumped Rollups Contracts to 2.0
-- Normalized boolean configuration parameters (`CARTESI_LEGACY_BLOCKCHAIN_ENABLED`, `CARTESI_FEATURE_CLAIMER_ENABLED`, `CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED`, `CARTESI_EXPERIMENTAL_SERVER_MANAGER_LOG_BYPASS_ENABLED` and `CARTESI_LOG_PRETTY_ENABLED`) and adjusted their logic accordingly
+- **BREAKING**: Rust services and `server-manager` replaced by Go services; Redis/broker and host mode removed.
+- **BREAKING**: upgraded to Rollups Contracts `3.0.0-beta.1`, Dave/PRT Contracts `3.0.0-beta.1` and Cartesi Machine emulator `0.23`.
+- **BREAKING**: new `CARTESI_*` configuration scheme and CLI flags; legacy epoch/Sunodo/host settings removed.
+- **BREAKING**: with claim submission enabled (`CARTESI_FEATURE_CLAIM_SUBMISSION_ENABLED`), standalone nodes require explicit `CARTESI_PRT_AUTH_*` credentials even when serving only Authority or Quorum applications. Claimer and PRT require distinct signer addresses, with one submitting process per signer.
+- **BREAKING**: Upgrading from v1 or an earlier v2 alpha requires a fresh database and chain re-ingestion because the initial schema changed. When upgrading an alpha deployment that used the previous PRT geometry, also remove its old snapshot directories because state hashes and PRT commitments changed.
+- **BREAKING**: GraphQL was replaced by JSON-RPC, and CLI commands now use the v3 models and new pagination/filter parameters.
+- **BREAKING**: CLI transaction commands wait for a successful receipt by default. Use `--no-wait` in place of `--async` to return after broadcasting.
+- Blockchain observation defaults to `finalized`; `latest` and `safe` are provisional and have no reorg rollback.
+- Requires Go `1.27.3`.
 
 ### Removed
 
-- Removed `advance-runner`, `dispatcher`, `graphql-server`, `host-runner`, `indexer`, `inspect-server`, and `state-server` Rust services
-- Removed `server-manager` from rollups-node Docker image
-- Removed support to host mode
+- Removed `advance-runner`, `authority-claimer`, `dispatcher`, `graphql-server`, `host-runner`, `indexer`, `inspect-server` and `state-server`.
+- Removed `server-manager` from the node image.
+- Removed host mode, Redis/broker and the GraphQL API.
+- Removed `CARTESI_EPOCH_LENGTH` and legacy Sunodo/experimental settings.
+
+### Fixed
+
+- Prevented secret leakage in logs, errors, CLI output and configuration diagnostics.
+- Hardened JSON-RPC and inspect HTTP surfaces with size limits, request budgets, timeouts and admission control.
+- Fixed JSON-RPC parameter/result encoding, batch IDs, error reporting and OpenRPC specification.
+- Fixed reorg/finality handling, epoch and input/output indexing, claim reconciliation and PRT tournament progress.
+- Fixed machine replay, execution edge cases, proof generation and snapshot handling.
+- Fixed shutdown, concurrency, race and unbounded-memory issues across services.
 
 ## [1.5.1] 2024-08-26
 
@@ -418,7 +451,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deprecated mock contracts
 
 <!-- markdownlint-disable MD053 -->
-[Unreleased]: https://github.com/cartesi/rollups-node/releases/tag/v1.5.1...HEAD
+[2.0.0-beta.1]: https://github.com/cartesi/rollups-node/releases/tag/v2.0.0-beta.1
 [1.5.1]: https://github.com/cartesi/rollups-node/releases/tag/v1.5.1
 [1.5.0]: https://github.com/cartesi/rollups-node/releases/tag/v1.5.0
 [1.4.0]: https://github.com/cartesi/rollups-node/releases/tag/v1.4.0
