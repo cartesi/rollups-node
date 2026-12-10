@@ -148,7 +148,11 @@ func (s *Sender[A]) PublishNext(ctx context.Context, planner Planner[A]) (report
 			return report, inconclusive(readErr)
 		}
 		if canonical {
-			return report, ErrInconclusive // A lagging replica cannot revoke a later canonical account read.
+			// A lagging replica cannot revoke a later canonical account read.
+			return report, fmt.Errorf("account read is behind the canonical current transaction: "+
+				"action block %d hash %s nonce %d, current block %d hash %s nonce %d: %w",
+				snap.block.Number, snap.block.Hash, snap.nonce, s.current.block.Number, s.current.block.Hash,
+				s.current.nonce, ErrInconclusive)
 		}
 	}
 	if s.current != nil && s.current.nonce != snap.nonce {
