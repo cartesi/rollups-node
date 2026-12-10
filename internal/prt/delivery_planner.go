@@ -12,6 +12,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // tick may skip a refused candidate, but ends at the first POST. The bound also
@@ -23,8 +24,8 @@ func (s *delivery) tick(ctx context.Context) (err error) {
 			s.reportHardPublicationFailure(ctx, err)
 		}
 	}()
-	if s.publicationStopped() {
-		return s.publicationFailure()
+	if err := s.guardPublication(ctx); err != nil {
+		return err
 	}
 	if s.sender == nil {
 		return errors.New("PRT submission requires a transaction sender")
@@ -36,9 +37,13 @@ func (s *delivery) tick(ctx context.Context) (err error) {
 	}
 	var refused error
 	pass := &deliveryPass{delivery: s}
+	pass.capturePolicy(ctx)
+	if txsender.PassInvalid(pass.observationErr) || ctx.Err() != nil {
+		return errors.Join(pass.observationErr, ctx.Err())
+	}
 	for range publicationCandidateLimit {
 		pass.selected = nil
-		report, publishErr := s.sender.PublishNext(ctx, pass)
+		report, publishErr := pass.publishNext(ctx)
 		s.recordLiveProgress(report, pass.selected, publishErr)
 		if publishErr == nil {
 			return refused
@@ -75,40 +80,100 @@ func (s *delivery) tick(ctx context.Context) (err error) {
 // Requests remain subject to the sender's exact simulation and fresh Recheck.
 type deliveryPass struct {
 	*delivery
-	planned       bool
-	candidates    []plannedAction
-	planErr       error
-	selected      *actionID
-	heldAttempted bool
+	observation    txsender.BlockRef // Captured before the sender reads the action account.
+	observationErr error
+	planningPolicy txsender.BlockRef // Available to fresh discovery until a block pair is rejected.
+	selectedPolicy txsender.BlockRef // Anchor of the ordinary request offered to the sender.
+	planned        bool
+	candidates     []plannedAction
+	planErr        error
+	selected       *actionID
+	heldAttempted  bool
+	pending        *txsender.Current[actionID]
 }
 
+// Capture the policy before the sender reads the action head and account.
+func (s *deliveryPass) capturePolicy(ctx context.Context) {
+	s.observation, s.observationErr = s.observationReference(ctx)
+}
+
+func (s *deliveryPass) publishNext(ctx context.Context) (txsender.Report[actionID], error) {
+	report, err := s.sender.PublishNext(ctx, s)
+	current := report.Current
+	if current == nil || current.Action != s.heldAction {
+		s.heldAction, s.heldPolicy = actionID{}, txsender.BlockRef{}
+	}
+	// A refused attempt can leave the previous request current. Save the
+	// selected anchor only when the sender keeps the attempt after POST.
+	if current != nil && !current.Neutral && s.selected != nil && current.Action == *s.selected &&
+		usesPublicationPolicy(current.Action) &&
+		(report.Class == txsender.Accepted || report.Class == txsender.Known || report.Class == txsender.Uncertain) {
+		s.heldAction, s.heldPolicy = current.Action, s.selectedPolicy
+	}
+	return report, err
+}
+
+func (s *delivery) heldPolicyFor(current *txsender.Current[actionID]) txsender.BlockRef {
+	if current != nil && current.Action == s.heldAction {
+		return s.heldPolicy
+	}
+	return txsender.BlockRef{}
+}
+
+func checkPublicationPair(policy, action txsender.BlockRef) error {
+	if policy.Number > action.Number {
+		return fmt.Errorf("policy observation block %d is ahead of action block %d (policy hash %s, action hash %s): %w",
+			policy.Number, action.Number, policy.Hash, action.Hash, txsender.ErrInconclusive)
+	}
+	if policy.Hash == (common.Hash{}) || action.Hash == (common.Hash{}) {
+		return fmt.Errorf("missing policy or action hash: policy block %d hash %s, action block %d hash %s: %w",
+			policy.Number, policy.Hash, action.Number, action.Hash, txsender.ErrInconclusive)
+	}
+	if policy.Number == action.Number && policy.Hash != action.Hash {
+		return fmt.Errorf("policy block %d hash %s differs from action block %d hash %s: %w",
+			policy.Number, policy.Hash, action.Number, action.Hash, txsender.ErrInconclusive)
+	}
+	return nil
+}
+
+// Only consumers of policy evidence walk the action branch. Reuse a proof
+// for the same two hashes within this pass, including in the sentry inventory.
 // Next owns selection. The current action is checked before optional backlog
 // reads; a failed observation pass cannot stop a still-useful current request.
 func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 	current *txsender.Current[actionID]) (txsender.Decision[actionID], error) {
+	s.pending = current
+	heldPolicy := s.heldPolicyFor(current)
 	var held *plannedAction
 	var heldErr error
 	var heldEligibility txsender.Eligibility
 	if current != nil && !current.Neutral {
-		held, heldEligibility, heldErr = s.decide(ctx, block, current.Action)
+		held, heldEligibility, heldErr = s.decide(ctx, block, current.Action, heldPolicy)
 		if heldErr != nil && (txsender.PassInvalid(heldErr) || !txsender.WaitOnly(heldErr) || ctx.Err() != nil) {
 			return txsender.Decision[actionID]{}, heldErr
 		}
 	}
 	if !s.planned {
 		s.planned = true
-		facts, err := s.observationReference(ctx)
-		switch {
-		case err != nil:
+		facts, err := s.observation, s.observationErr
+		if err == nil {
+			err = checkPublicationPair(facts, block)
+		}
+		if err != nil {
 			s.planErr = err
 			if held != nil && s.planningWarningDue(actionID{}) {
 				s.Logger.Warn("PRT fresh-work observation is unavailable; maintaining current work",
 					"block", block.Number, "error", err)
 			}
-		case facts.Number > block.Number:
-			s.planErr = txsender.ErrInconclusive
-		default:
+		} else {
+			s.planningPolicy = facts
 			s.candidates, s.planErr = s.delivery.candidates(ctx, block, facts)
+		}
+	} else if s.planningPolicy != (txsender.BlockRef{}) {
+		if err := checkPublicationPair(s.planningPolicy, block); err != nil {
+			s.planErr = errors.Join(s.planErr, err)
+			s.planningPolicy = txsender.BlockRef{}
+			s.candidates = nil
 		}
 	}
 	if txsender.PassInvalid(s.planErr) {
@@ -128,6 +193,10 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 			}
 		}
 		s.selected = new(candidate.Key)
+		s.selectedPolicy = s.planningPolicy
+		if current != nil && !current.Neutral && candidate.Key == current.Action && heldPolicy != (txsender.BlockRef{}) {
+			s.selectedPolicy = heldPolicy
+		}
 		return txsender.Publish(candidate.Key, candidate.Request), nil
 	}
 	if held != nil && heldEligibility == txsender.Useful {
@@ -136,6 +205,7 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 		}
 		s.heldAttempted = true
 		s.selected = new(held.Key)
+		s.selectedPolicy = heldPolicy
 		return txsender.Publish(held.Key, held.Request), nil
 	}
 	if current != nil && !current.Neutral {
@@ -158,12 +228,24 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 
 // Recheck repeats exactly the selected domain decision. It does not advance a
 // page, choose another candidate, or consult a second pending-request cache.
-func (s *delivery) Recheck(ctx context.Context, block txsender.BlockRef, action actionID) (txsender.Eligibility, error) {
-	_, eligibility, err := s.decide(ctx, block, action)
+func (s *deliveryPass) Recheck(ctx context.Context, block txsender.BlockRef, action actionID) (txsender.Eligibility, error) {
+	facts := txsender.BlockRef{}
+	if s.pending != nil && s.pending.Action == action {
+		facts = s.heldPolicyFor(s.pending)
+	}
+	if s.selected != nil && *s.selected == action {
+		facts = s.selectedPolicy
+	}
+	if facts != (txsender.BlockRef{}) {
+		if err := checkPublicationPair(facts, block); err != nil {
+			return txsender.ProtocolWait, err
+		}
+	}
+	_, eligibility, err := s.decide(ctx, block, action, facts)
 	return eligibility, err
 }
 
-func (s *delivery) decide(ctx context.Context, block txsender.BlockRef, action actionID,
+func (s *delivery) decide(ctx context.Context, block txsender.BlockRef, action actionID, facts txsender.BlockRef,
 ) (*plannedAction, txsender.Eligibility, error) {
 	app, err := s.repository.GetApplication(ctx, action.Application.Hex())
 	if errors.Is(err, repository.ErrNotFound) || err == nil && (app == nil || app.ID != action.ApplicationID) {
@@ -174,9 +256,9 @@ func (s *delivery) decide(ctx context.Context, block txsender.BlockRef, action a
 	}
 	var call *plannedAction
 	if action.Kind == recoverBond {
-		call, err = s.recoveryCall(withLiveBlock(ctx, block.Number, block.Hash), app, action.Epoch, action.Target, block, s.observedFacts)
+		call, err = s.recoveryCall(withLiveBlock(ctx, block.Number, block.Hash), app, action.Epoch, action.Target, block, facts)
 	} else {
-		call, err = s.planEpochAction(ctx, app, action.Kind, block, s.observedFacts, &action)
+		call, err = s.planEpochAction(ctx, app, action.Kind, block, facts, &action)
 	}
 	if errors.Is(err, errProtocolWait) {
 		return nil, txsender.ProtocolWait, nil

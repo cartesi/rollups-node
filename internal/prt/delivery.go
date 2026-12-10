@@ -35,7 +35,9 @@ type delivery struct {
 	deliverySweeps        map[actionKind]*applicationSweep
 	rootBondRecoveryScans map[int64]*rootBondRecoveryScan
 	candidateCooldown     map[actionID]time.Time
-	observedFacts         txsender.BlockRef
+	observedFacts         txsender.BlockRef // Publisher finality watermark.
+	heldAction            actionID
+	heldPolicy            txsender.BlockRef // Anchor of the current ordinary action, also during cancellation.
 	diagnostics           publicationDiagnostics
 }
 
@@ -53,6 +55,16 @@ type plannedAction struct {
 	Key actionID
 	txsender.Request
 	Deadline uint64
+}
+
+// usesPublicationPolicy identifies ordinary actions that need a policy anchor.
+func usesPublicationPolicy(action actionID) bool {
+	switch action.Kind {
+	case joinTournament, stageTournament, acceptTournament:
+		return true
+	case noAction, recoverBond:
+	}
+	return false
 }
 
 type applicationSweep struct{ after, through int64 }
