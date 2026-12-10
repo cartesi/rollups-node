@@ -41,8 +41,9 @@ func (s *Service) warnZeroStagingPeriod(app *Application) {
 }
 
 func (s *Service) warnRivalWithoutJoin(app *Application, epoch *Epoch, root *Tournament, rival *Commitment) {
-	if app.IsForeclosed() || (root.Snapshot.Standing == TournamentStandingRootWinner &&
-		root.Snapshot.FinalStateHash != nil && *root.Snapshot.FinalStateHash == *epoch.MachineHash) {
+	if app.IsForeclosed() || root.Snapshot.Standing == TournamentStandingRootFailed ||
+		(root.Snapshot.Standing == TournamentStandingRootWinner &&
+			root.Snapshot.FinalStateHash != nil && *root.Snapshot.FinalStateHash == *epoch.MachineHash) {
 		return
 	}
 	key := rivalRoot{app.ID, root.Address}

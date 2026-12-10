@@ -221,6 +221,29 @@ func TestDifferentRootJoinReportsOncePerProcess(t *testing.T) {
 	require.Empty(t, f.d.warnedRivalWithoutJoin, "permanent settlement retires the root's warnings")
 }
 
+func TestFailedRootReportsRivalJoinWithoutDeadlineWarning(t *testing.T) {
+	f := newDeliveryFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	root := &model.Tournament{
+		ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, Address: *f.epoch.TournamentAddress,
+		StartInstant: 5, Allowance: 80, Snapshot: model.TournamentSnapshot{
+			AsOfBlock: 100, FinishedAtBlock: 85, Standing: model.TournamentStandingRootFailed,
+		},
+	}
+	rival := &model.Commitment{
+		Commitment: common.HexToHash("0x51"), FinalStateHash: common.HexToHash("0x52"), BlockNumber: 50,
+	}
+	f.repo.storedTournaments = []*model.Tournament{root}
+	f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
+		Return([]*model.Commitment{rival}, uint64(1), nil).Once()
+
+	require.NoError(t, f.d.reportDifferentRootJoins(t.Context(), f.app, []*model.Epoch{f.epoch}, observerFacts(100)))
+	require.Len(t, prtIORRecords(t, &logs, "prt_different_final_state_joined"), 1)
+	require.Empty(t, prtIORRecords(t, &logs, "prt_rival_without_node_join"))
+	f.repo.AssertExpectations(t)
+}
+
 func TestRivalNoticeSurvivesContinuingComparisonPause(t *testing.T) {
 	f := newDeliveryFixture(t)
 	var logs bytes.Buffer
