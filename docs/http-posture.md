@@ -14,7 +14,7 @@ operator-side network policy.
 | Surface | Default address | Purpose | Per-request cost |
 | --- | --- | --- | --- |
 | **Telemetry** (`/livez`, `/readyz`) | `:10000` | Orchestrator health checks | Trivial — a boolean check and a short response |
-| **JSON-RPC API** (`/rpc`) | `:10011` | Read-only query interface | Up to 1 MiB body; one list operation, or a batch with a cumulative list limit of 10000 items; DB queries |
+| **JSON-RPC API** (`/rpc`) | `:10011` | Read-only query interface | Up to 1 MiB body; one list operation, or a batch with a cumulative list limit of 2,000 items; DB queries |
 | **Inspect** (`/inspect/{dapp}`) | `:10012` | Machine state query without advancing | Up to 2 MiB body, Cartesi Machine fork + execution |
 
 Telemetry is cheap by design — orchestrators (Kubernetes, Docker,
@@ -157,14 +157,18 @@ work than one maximal list request, the service applies a protocol-level budget
 before dispatch:
 
 - The sum of the effective `limit` values across all list entries in a batch
-  must not exceed 10000.
+  must not exceed 2,000.
 - An omitted or zero `limit` counts as the default of 50. A value above the
-  per-list maximum is capped to 10000 before it is added.
-- If the sum exceeds 10000, the whole batch is rejected before any handler or
+  per-list maximum is capped to 2,000 before it is added.
+- If the sum exceeds 2,000, the whole batch is rejected before any handler or
   database query runs. The response is one JSON-RPC error object with code
   `-31004` and message `Batch list item limit exceeded`.
 - Non-list entries do not consume this work budget. A single request retains
-  the existing per-list maximum of 10000.
+  the same per-list maximum of 2,000.
+- A successful list response reports the effective page size in
+  `pagination.limit`, so clients can compare it with the requested limit to
+  detect a clamp. Advance the offset by the number of items returned and use
+  `pagination.total_count` to determine whether more items remain.
 
 This restores the row-fetch bound that existed before batch support: one
 admission slot can fetch at most as many rows as one maximal list call. It does
@@ -261,7 +265,8 @@ scans and rejects the page if the estimate exceeds the budget. The estimate
 includes Go struct overhead and referenced data, so the effective list
 response limit depends on the rows. A page can return JSON-RPC error
 `-31003` (`Response size limit exceeded`) even if its encoded response
-would fit within 10 MiB.
+would fit within 10 MiB. Clients can retry with a smaller `limit` at the same
+`offset`.
 
 Database scan buffers, decoded response objects, and encoding allocations
 also consume memory. Operators should allow headroom for that working
