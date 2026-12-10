@@ -42,9 +42,9 @@ const (
 	MAX_LIST_RESP_SIZE = MAX_RESPONSE_SIZE / 2
 	// Maximum amount of request in a batch (100)
 	MAX_BATCH_SIZE = 100 //nolint: revive
-	// Maximum amount of items to list (10,000).
+	// Maximum number of items per list request or across a batch.
 	LIST_ITEM_LIMIT = 2000 //nolint: revive
-	// Default amount f item on a list (50)
+	// Default number of items per list request.
 	LIST_ITEM_DEFAULT = 50 //nolint: revive
 	// Maximum number of bytes from an RPC method included in a log record.
 	MAX_LOGGED_METHOD_LEN = 64 //nolint: revive
@@ -464,7 +464,6 @@ func handleListApplications(s *Service, r *http.Request, req RPCRequest) (any, e
 	if params.Limit <= 0 {
 		params.Limit = LIST_ITEM_DEFAULT
 	}
-	// Cap limit to 10,000.
 	if params.Limit > LIST_ITEM_LIMIT {
 		params.Limit = LIST_ITEM_LIMIT
 	}
