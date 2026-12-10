@@ -43,20 +43,20 @@ func TestMethodErrorListsExcludeBatchWideErrors(t *testing.T) {
 
 func TestBatchListItemLimitSupportsNamedAndPositionalParams(t *testing.T) {
 	positionalAtLimit := map[string]string{
-		"cartesi_listApplications":  `[10000]`,
-		"cartesi_listEpochs":        `["app",null,10000]`,
-		"cartesi_listInputs":        `["app",null,null,null,10000]`,
-		"cartesi_listOutputs":       `["app",null,null,null,null,10000]`,
-		"cartesi_listReports":       `["app",null,null,10000]`,
-		"cartesi_listWithdrawals":   `["app",null,10000]`,
-		"cartesi_listTournaments":   `["app",null,null,null,null,10000]`,
-		"cartesi_listCommitments":   `["app",null,null,10000]`,
-		"cartesi_listMatches":       `["app",null,null,10000]`,
-		"cartesi_listMatchAdvances": `["app","0x0","tournament","id",10000]`,
-		"cartesi_listBondEvents":    `["app",null,null,10000]`,
+		"cartesi_listApplications":  `[2000]`,
+		"cartesi_listEpochs":        `["app",null,2000]`,
+		"cartesi_listInputs":        `["app",null,null,null,2000]`,
+		"cartesi_listOutputs":       `["app",null,null,null,null,2000]`,
+		"cartesi_listReports":       `["app",null,null,2000]`,
+		"cartesi_listWithdrawals":   `["app",null,2000]`,
+		"cartesi_listTournaments":   `["app",null,null,null,null,2000]`,
+		"cartesi_listCommitments":   `["app",null,null,2000]`,
+		"cartesi_listMatches":       `["app",null,null,2000]`,
+		"cartesi_listMatchAdvances": `["app","0x0","tournament","id",2000]`,
+		"cartesi_listBondEvents":    `["app",null,null,2000]`,
 	}
 
-	positionalAtLimit[observerListStandingChangesMethod] = `["app","0x0","tournament",10000]`
+	positionalAtLimit[observerListStandingChangesMethod] = `["app","0x0","tournament",2000]`
 
 	for method, positional := range positionalAtLimit {
 		t.Run(method, func(t *testing.T) {
@@ -72,9 +72,9 @@ func TestBatchListItemLimitSupportsNamedAndPositionalParams(t *testing.T) {
 
 	require.False(t, batchExceedsListItemLimit([]json.RawMessage{
 		json.RawMessage(
-			`{"jsonrpc":"2.0","method":"cartesi_listApplications","params":{"limit":600},"id":1}`),
+			`{"jsonrpc":"2.0","method":"cartesi_listApplications","params":{"limit":1200},"id":1}`),
 		json.RawMessage(
-			`{"jsonrpc":"2.0","method":"cartesi_listOutputs","params":{"limit":400},"id":2}`),
+			`{"jsonrpc":"2.0","method":"cartesi_listOutputs","params":{"limit":800},"id":2}`),
 	}))
 }
 
@@ -112,8 +112,8 @@ func TestJSONRPCBatchRejectsListWorkOverLimitBeforeDispatch(t *testing.T) {
 	})
 
 	rr := serveRPC(t, s, []byte(`[
-		{"jsonrpc":"2.0","method":"cartesi_listApplications","params":{"limit":6000},"id":1},
-		{"jsonrpc":"2.0","method":"cartesi_listApplications","params":{"limit":4001},"id":2}
+		{"jsonrpc":"2.0","method":"cartesi_listApplications","params":{"limit":1200},"id":1},
+		{"jsonrpc":"2.0","method":"cartesi_listApplications","params":{"limit":801},"id":2}
 	]`))
 
 	require.Equal(t, http.StatusOK, rr.Code)
@@ -132,8 +132,8 @@ func TestJSONRPCBatchAllowsListWorkAtLimit(t *testing.T) {
 	})
 
 	rr := serveRPC(t, s, []byte(`[
-		{"jsonrpc":"2.0","method":"cartesi_listApplications","params":{"limit":600},"id":1},
-		{"jsonrpc":"2.0","method":"cartesi_listApplications","params":{"limit":400},"id":2}
+		{"jsonrpc":"2.0","method":"cartesi_listApplications","params":{"limit":1200},"id":1},
+		{"jsonrpc":"2.0","method":"cartesi_listApplications","params":{"limit":800},"id":2}
 	]`))
 
 	require.Equal(t, http.StatusOK, rr.Code)
