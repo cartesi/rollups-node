@@ -82,7 +82,7 @@ func (s *delivery) checkDeploymentAction(ctx context.Context, app *model.Applica
 	if completion.Epoch == nil {
 		return nil, txsender.ErrInconclusive
 	}
-	allowed, err := rootActionAllowed(completion, kind)
+	allowed, err := completion.AllowsEpochCompletion()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", txsender.ErrInconclusive, err)
 	}
@@ -100,13 +100,6 @@ func (s *delivery) checkDeploymentAction(ctx context.Context, app *model.Applica
 		return completion, txsender.ErrInconclusive
 	}
 	return completion, nil
-}
-
-func rootActionAllowed(state *repository.EpochCompletionState, kind actionKind) (bool, error) {
-	if kind == joinTournament {
-		return state.AllowsRootJoin()
-	}
-	return state.AllowsEpochCompletion()
 }
 
 // A complete local root permits joining the execution. Settlement also needs

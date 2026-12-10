@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStoppedEpochJoinsButCannotSettle(t *testing.T) {
+func TestStoppedEpochCannotJoinOrSettle(t *testing.T) {
 	for _, action := range []actionKind{joinTournament, stageTournament, acceptTournament} {
 		for _, suffix := range []bool{false, true} {
 			name := actionName(action) + "/stop"
@@ -46,21 +46,10 @@ func TestStoppedEpochJoinsButCannotSettle(t *testing.T) {
 				view.stage.IsFinished = action != joinTournament
 				view.accept.IsClaimStagingPeriodOver = true
 				f.snapshot(view)
-				if action == joinTournament && !suffix {
-					deliveryJoinAdapter(f, f.epoch, 50)
-				}
 				call, err := f.d.planAction(t.Context(), f.app, action, f.block, observerFacts(100))
-				if action == joinTournament && !suffix {
-					require.NoError(t, err)
-					require.NotNil(t, call)
-					require.Equal(t, joinTournament, call.Key.Kind)
-					submitted := submitPRTAction(t, f, *call)
-					require.True(t, submitted.Attempted)
-				} else {
-					require.ErrorIs(t, err, txsender.ErrIneligible)
-					require.Nil(t, call)
-					require.Empty(t, f.backend.published)
-				}
+				require.ErrorIs(t, err, txsender.ErrIneligible)
+				require.Nil(t, call)
+				require.Empty(t, f.backend.published)
 			})
 		}
 	}

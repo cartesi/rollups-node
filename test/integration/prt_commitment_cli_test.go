@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -159,7 +158,7 @@ func TestPrtCommitmentMatchesMachineCLI(t *testing.T) {
 				finalizePrtEpoch(ctx, t, require.New(t), client, name, 0)
 				run := assertPrtCommitmentCLI(ctx, t, client, name, 1, path, cliEpochOptions{terminalErrorBanner: tc.terminalErrorBanner})
 				require.Empty(t, run.lastOutputProof, "the CLI must not publish output proofs for the stopped epoch")
-				assertStoppedPRTSettlementWithheld(ctx, t, client, &logs, name, consensus, run.root)
+				assertStoppedPRTPublicationWithheld(ctx, t, client, name, consensus, run.root)
 				epoch, err := readEpoch(ctx, name, 1)
 				require.NoError(t, err)
 				require.True(t, epoch.MachineStopped)
@@ -170,8 +169,8 @@ func TestPrtCommitmentMatchesMachineCLI(t *testing.T) {
 	})
 }
 
-func assertStoppedPRTSettlementWithheld(
-	ctx context.Context, t testing.TB, client *ethclient.Client, logs *LogChecker,
+func assertStoppedPRTPublicationWithheld(
+	ctx context.Context, t testing.TB, client *ethclient.Client,
 	name string, consensusAddress common.Address, commitment common.Hash,
 ) {
 	t.Helper()
@@ -180,12 +179,6 @@ func assertStoppedPRTSettlementWithheld(
 	require.NoError(t, err)
 	require.NotNil(t, epoch.TournamentAddress)
 
-	log := ExpectedLog{
-		Pattern: regexp.MustCompile(regexp.QuoteMeta("condition=stop_epoch_won application=" + name + " ")),
-		Level:   LevelError, Required: true, Reason: "the node observes the terminal winner after the root closes",
-	}
-	logs.SetExpectedLogs(t, append(logs.expectedLogs, log)...)
-
 	consensus, err := idaveconsensus.NewIDaveConsensus(consensusAddress, client)
 	require.NoError(t, err)
 	// The accepted genesis epoch is the positive control for the stage-event
@@ -193,16 +186,16 @@ func assertStoppedPRTSettlementWithheld(
 	genesisStaged := prtEpochHasStage(ctx, t, consensus, 0)
 	require.True(t, genesisStaged, "the healthy genesis epoch must have an on-chain stage")
 
-	_, err = mineForTournamentTimeout(ctx, client, *epoch.TournamentAddress)
-	require.NoError(t, err, "close the stopped epoch's root")
-	waitForTournamentWinner(ctx, t, require.New(t), client, name, epochIndex)
+	tournament, err := itournament.NewITournament(*epoch.TournamentAddress, client)
+	require.NoError(t, err)
 	observeIORPublicationWindow(ctx, t, func(callCtx context.Context) {
-		staging, readErr := consensus.CanStageTournamentResult(&bind.CallOpts{Context: callCtx})
-		require.NoError(t, readErr)
+		opts := &bind.CallOpts{Context: callCtx}
+		standing, err := tournament.CommitmentStanding(opts, commitment)
+		require.NoError(t, err)
+		require.False(t, standing.Joined, "the node must withhold the stop-epoch join")
+		staging, err := consensus.CanStageTournamentResult(opts)
+		require.NoError(t, err)
 		require.Equal(t, new(big.Int).SetUint64(epochIndex), staging.EpochNumber, "the stopped epoch must remain sealed")
-		require.True(t, staging.IsFinished, "the check must run after the winner is determined")
-		require.False(t, staging.IsTournamentFailed)
-		require.Equal(t, commitment, common.Hash(staging.WinnerCommitment), "the uncontested CLI commitment must win")
 		require.False(t, staging.IsTournamentResultStaged)
 	})
 	require.False(t, prtEpochHasStage(ctx, t, consensus, epochIndex), "no stage event for the stopped root")

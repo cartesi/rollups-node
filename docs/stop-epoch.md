@@ -11,11 +11,10 @@ in an epoch to see if its state is fixed by a stop in that epoch or an earlier e
 at the original stop input.
 
 The contracts accept only an epoch result that ends at a manual `RX_ACCEPTED` yield. The true terminal result
-cannot settle. In Authority and Quorum, this node sends no claim or vote for a terminal result. In Dave, it
-joins the sealed stop epoch with its true commitment when claim submission is enabled. It withholds stage and
-accept. The same setting controls all PRT claim submission. A join costs gas. The signer can lose its bond if
-the commitment loses. Production nodes with PRT submission enabled require the root start-state check and
-active match defense before they use this join.
+cannot settle. In Authority and Quorum, this node sends no claim or vote for a terminal result.
+In Dave, it computes and observes the sealed stop epoch and withholds join, stage, and accept.
+Joining the stop epoch requires root start-state verification and active match defense.
+A join costs gas, and the signer can lose its bond if the commitment loses.
 
 ## Operator signals
 

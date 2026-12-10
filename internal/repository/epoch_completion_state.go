@@ -53,14 +53,3 @@ func (s *EpochCompletionState) AllowsEpochComputation() (bool, error) {
 	}
 	return s.Application.Status.IsExecutionTerminal() && s.Epoch.MachineStopped, nil
 }
-
-// AllowsRootJoin admits the healthy prefix and the epoch of the original
-// stop. A later local result does not authorize another root join.
-func (s *EpochCompletionState) AllowsRootJoin() (bool, error) {
-	allowed, err := s.AllowsEpochCompletion()
-	if allowed || err != nil {
-		return allowed, err
-	}
-	return s.Application.Status.IsExecutionTerminal() && s.Epoch.MachineStopped &&
-		s.Problem != nil && s.Epoch.Index == s.Problem.EpochIndex, nil
-}

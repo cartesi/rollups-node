@@ -201,7 +201,9 @@ func (s *delivery) planEpochAction(
 		}
 		return nil, txsender.ErrIneligible
 	}
-	allowed, err := rootActionAllowed(state, kind)
+	// This release lacks the start-state verification and match defense
+	// required to join the epoch that stopped the machine.
+	allowed, err := state.AllowsEpochCompletion()
 	if err != nil {
 		return nil, fmt.Errorf("%w: application %s epoch %d: %w", txsender.ErrInconclusive, current.Name, view.sealed.EpochNumber, err)
 	}
