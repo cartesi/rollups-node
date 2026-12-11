@@ -128,33 +128,38 @@ func epochEvidenceError(err error) error {
 
 func (r *PostgresRepository) StoreEpochSubmission(ctx context.Context, appID int64, index uint64,
 	event repository.EpochEvent, deployment *repository.DeploymentAssessment,
-) error {
+) (err error) {
+	defer classifyLockTimeout(&err)
 	ctx, cancel := beginDatabaseOperation(ctx)
 	defer cancel()
 	if event.Block == 0 || event.TransactionHash == (common.Hash{}) {
 		return fmt.Errorf("%w: invalid submission locator", repository.ErrEpochEvidenceConflict)
 	}
-	var address, consensus []byte
-	var generation int64
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackDeliveryTx(tx)
+	if err := setLocalLockTimeout(ctx, tx); err != nil {
+		return err
+	}
 	if deployment != nil {
 		if deployment.Identity.ApplicationID != appID {
 			return repository.ErrNoUpdate
 		}
-		address, consensus = deployment.Identity.ApplicationAddress.Bytes(), deployment.Identity.ConsensusAddress.Bytes()
-		generation = deployment.ResetGeneration
+		if err := requirePRTEpochAdmission(ctx, tx, *deployment); err != nil {
+			return err
+		}
 	}
 	var admitted bool
-	err := r.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
         WITH source AS MATERIALIZED (
             SELECT e.application_id,e.index,e.submitted_at_block,e.submitted_transaction_hash
             FROM epoch e JOIN application a ON a.id=e.application_id
             WHERE e.application_id=$1 AND e.index=$2::text::uint64 AND e.calculated_outputs_root IS NOT NULL
               AND a.enabled AND a.status != 'CORRUPTED'
               AND (a.status != 'FAILED' OR (a.consensus_type != 'PRT' AND a.foreclose_block = 0))
-              AND (a.consensus_type!='PRT' AND $5::bytea IS NULL OR
-                a.consensus_type='PRT' AND a.iapplication_address=$5 AND a.iconsensus_address=$6 AND EXISTS (
-                    SELECT FROM deployment_admission_state d WHERE d.application_id=a.id
-                      AND d.reset_generation=$7 AND d.confirmed_tier IS DISTINCT FROM 'generation'))
+              AND (a.consensus_type='PRT')=$5
         ), written AS (
             UPDATE epoch e SET submitted_at_block=$3::text::uint64,submitted_transaction_hash=$4
             FROM source s WHERE e.application_id=s.application_id AND e.index=s.index
@@ -163,7 +168,7 @@ func (r *PostgresRepository) StoreEpochSubmission(ctx context.Context, appID int
             RETURNING e.index
         )
         SELECT EXISTS(SELECT FROM source) OR EXISTS(SELECT FROM written)`,
-		appID, unsignedText(index), unsignedText(event.Block), event.TransactionHash.Bytes(), address, consensus, generation).
+		appID, unsignedText(index), unsignedText(event.Block), event.TransactionHash.Bytes(), deployment != nil).
 		Scan(&admitted)
 	if err != nil {
 		return epochEvidenceError(err)
@@ -171,7 +176,7 @@ func (r *PostgresRepository) StoreEpochSubmission(ctx context.Context, appID int
 	if !admitted {
 		return repository.ErrNoUpdate
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (r *PostgresRepository) FindRootJoinByCommitment(
@@ -249,36 +254,45 @@ func (r *PostgresRepository) ListAcceptedPRTSubmissions(
 func (r *PostgresRepository) StorePRTChosenResult(
 	ctx context.Context, deployment repository.DeploymentIdentity, generation int64, index uint64,
 	acceptance repository.EpochEvent, machine, outputs common.Hash,
-) error {
+) (err error) {
+	defer classifyLockTimeout(&err)
 	ctx, cancel := beginDatabaseOperation(ctx)
 	defer cancel()
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackDeliveryTx(tx)
+	if err := setLocalLockTimeout(ctx, tx); err != nil {
+		return err
+	}
+	if err := requirePRTEpochAdmission(ctx, tx, repository.DeploymentAssessment{
+		Identity: deployment, ResetGeneration: generation,
+	}); err != nil {
+		return err
+	}
 	var admitted bool
-	err := r.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
         WITH source AS MATERIALIZED (
-            SELECT e.application_id,e.index FROM epoch e
-            JOIN application a ON a.id=e.application_id
-            JOIN deployment_admission_state d ON d.application_id=a.id
-            WHERE a.id=$1 AND e.index=$2::text::uint64
-              AND a.iapplication_address=$3 AND a.iconsensus_address=$4 AND a.consensus_type='PRT'
-              AND a.enabled AND a.status NOT IN ('FAILED','CORRUPTED')
-              AND e.accepted_at_block=$5::text::uint64 AND e.accepted_transaction_hash=$6
-              AND d.reset_generation=$9 AND d.confirmed_tier IS DISTINCT FROM 'generation'
+            SELECT application_id,index FROM epoch
+            WHERE application_id=$1 AND index=$2::text::uint64
+              AND accepted_at_block=$3::text::uint64 AND accepted_transaction_hash=$4
         ), written AS (
-            UPDATE epoch e SET chain_machine_hash=$7,chain_outputs_root=$8
+            UPDATE epoch e SET chain_machine_hash=$5,chain_outputs_root=$6
             FROM source s WHERE e.application_id=s.application_id AND e.index=s.index
-              AND ROW(e.chain_machine_hash,e.chain_outputs_root) IS DISTINCT FROM ROW($7::bytea,$8::bytea)
+              AND ROW(e.chain_machine_hash,e.chain_outputs_root) IS DISTINCT FROM ROW($5::bytea,$6::bytea)
             RETURNING e.index
         )
         SELECT EXISTS(SELECT FROM source) OR EXISTS(SELECT FROM written)`,
-		deployment.ApplicationID, unsignedText(index), deployment.ApplicationAddress.Bytes(), deployment.ConsensusAddress.Bytes(),
-		unsignedText(acceptance.Block), acceptance.TransactionHash.Bytes(), machine.Bytes(), outputs.Bytes(), generation).Scan(&admitted)
+		deployment.ApplicationID, unsignedText(index), unsignedText(acceptance.Block),
+		acceptance.TransactionHash.Bytes(), machine.Bytes(), outputs.Bytes()).Scan(&admitted)
 	if err != nil {
 		return epochEvidenceError(err)
 	}
 	if !admitted {
 		return repository.ErrNoUpdate
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (r *PostgresRepository) ReconcileEpochClaim(
@@ -430,12 +444,32 @@ func observedEpochStatus(e *model.Epoch, consensus model.Consensus) model.EpochS
 	return e.Status
 }
 
+func requirePRTEpochAdmission(ctx context.Context, tx pgx.Tx, assessment repository.DeploymentAssessment) error {
+	admitted, err := prtEpochAdmission(ctx, tx, assessment)
+	if err != nil {
+		return err
+	}
+	if !admitted {
+		return repository.ErrNoUpdate
+	}
+	return nil
+}
+
 func prtEpochAdmission(ctx context.Context, tx pgx.Tx, assessment repository.DeploymentAssessment) (bool, error) {
+	// Explicit enable takes the application lock before updating admission.
+	// Hold both locks through the epoch write, in the same order.
 	var admitted bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(
-        SELECT FROM application a JOIN deployment_admission_state d ON d.application_id=a.id
-        WHERE a.id=$1 AND a.iapplication_address=$2 AND a.iconsensus_address=$3 AND a.enabled AND a.consensus_type='PRT'
-          AND a.status NOT IN ('FAILED','CORRUPTED') AND d.reset_generation=$4 AND d.confirmed_tier IS DISTINCT FROM 'generation'
+	err := tx.QueryRow(ctx, `
+        WITH admitted_app AS MATERIALIZED (
+            SELECT id FROM application
+            WHERE id=$1 AND iapplication_address=$2 AND iconsensus_address=$3
+              AND enabled AND consensus_type='PRT' AND status NOT IN ('FAILED','CORRUPTED')
+            FOR SHARE
+        )
+        SELECT EXISTS(
+            SELECT FROM admitted_app a JOIN deployment_admission_state d ON d.application_id=a.id
+            WHERE d.reset_generation=$4 AND d.confirmed_tier IS DISTINCT FROM 'generation'
+            FOR SHARE OF d
         )`, assessment.Identity.ApplicationID, assessment.Identity.ApplicationAddress.Bytes(),
 		assessment.Identity.ConsensusAddress.Bytes(), assessment.ResetGeneration).Scan(&admitted)
 	return admitted, err

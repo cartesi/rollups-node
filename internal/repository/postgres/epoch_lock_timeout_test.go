@@ -97,3 +97,38 @@ func TestEpochSettlementWritesClassifyLockTimeouts(t *testing.T) {
 	require.NotNil(t, stored)
 	require.Equal(t, root.Snapshot.AsOfBlock, stored.Snapshot.AsOfBlock)
 }
+
+func TestDaveEvidenceSerializesWithDeploymentReset(t *testing.T) {
+	r := openEpochProgressRepository(t)
+	ctx := t.Context()
+	foreclosure := seedDaveForeclosure(t, r)
+	id, identity := foreclosure.ApplicationID, *foreclosure.Deployment
+	generation := foreclosure.ResetGeneration
+	seal := successorAtForeclosure(1, 10, 0, 0)
+	require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
+	computeProgressPRTEpoch(t, r, id, 0)
+	local := requireProgressEpoch(t, r, 0)
+	join := repository.EpochEvent{Block: 12, TransactionHash: repotest.UniqueHash()}
+	writeSubmission := func(generation int64) error {
+		return r.StoreEpochSubmission(ctx, id, 0, join, &repository.DeploymentAssessment{
+			Identity: identity, ResetGeneration: generation,
+		})
+	}
+	writeResult := func(generation int64) error {
+		return r.StorePRTChosenResult(ctx, identity, generation, 0, *seal.Acceptance, *local.MachineHash, *local.TxBufferDataBlock)
+	}
+
+	reset, err := r.db.Begin(ctx)
+	require.NoError(t, err)
+	defer rollbackDeliveryTx(reset)
+	_, err = reset.Exec(ctx, "UPDATE deployment_admission_state SET reset_generation=reset_generation+1 WHERE application_id=$1", id)
+	require.NoError(t, err)
+	require.ErrorIs(t, writeSubmission(generation), repository.ErrLockTimeout)
+	require.ErrorIs(t, writeResult(generation), repository.ErrLockTimeout)
+	require.NoError(t, reset.Commit(ctx))
+
+	require.ErrorIs(t, writeSubmission(generation), repository.ErrNoUpdate)
+	require.ErrorIs(t, writeResult(generation), repository.ErrNoUpdate)
+	require.NoError(t, writeSubmission(generation+1))
+	require.NoError(t, writeResult(generation+1))
+}
