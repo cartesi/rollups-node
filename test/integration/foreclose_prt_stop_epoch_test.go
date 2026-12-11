@@ -40,7 +40,10 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	t, r := s.T(), s.Require()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
 	defer cancel()
-	startReaderNode(ctx, t)
+	policy, err := config.GetBlockchainDefaultBlock()
+	r.NoError(err)
+	startReaderNodeWithPolicy(ctx, t, policy)
+	t.Logf("Reader observation policy: %s", policy)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cleanupCancel()
@@ -63,6 +66,8 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	_, err = deployApplication(ctx, name, dapp, prtFlag, "--salt", uniqueSalt(),
 		claimStagingPeriodFlag, fmt.Sprint(stopEpochFalseResultStagingPeriod))
 	r.NoError(err)
+	_, err = advanceFixtureFinality(ctx, s.ethClient, policy)
+	r.NoError(err)
 	app, err := repo.GetApplication(ctx, name)
 	r.NoError(err)
 	r.NotNil(app)
@@ -72,7 +77,11 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	for index, status := range []model.InputCompletionStatus{
 		model.InputCompletionStatus_Accepted, model.InputCompletionStatus_MachineHalted,
 	} {
-		input := sendCLIOracleInput(ctx, t, name, fmt.Sprintf("stop-epoch-%d", index))
+		inputIndex, block, err := sendInput(ctx, name, fmt.Sprintf("stop-epoch-%d", index))
+		r.NoError(err)
+		r.NoError(advancePrtFixturePolicyThrough(ctx, s.ethClient, policy, block))
+		input, err := waitForInputProcessed(ctx, t, name, inputIndex)
+		r.NoError(err)
 		r.Equal(uint64(index), input.Index)
 		r.Equal(uint64(1), input.EpochIndex)
 		r.Equal(status, input.Status)
@@ -88,6 +97,7 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	r.NotNil(empty)
 	r.Equal(empty.InputIndexLowerBound, empty.InputIndexUpperBound)
 	r.NotNil(empty.TxBufferDataBlock)
+	s.requireComputedEpochHasNoBacklogWarning(ctx, app, empty, policy)
 	actor := transactorForMnemonicIndex(ctx, t, s.ethClient, passiveActorOneIndex)
 	r.NoError(anvilSetBalance(ctx, actor.From.Hex(), "0x3635c9adc5dea00000"))
 	joinForeclosureEvidence(ctx, t, s.ethClient, actor, empty, true)
@@ -96,6 +106,7 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	consensus, err := idaveconsensus.NewIDaveConsensus(app.IConsensusAddress, s.ethClient)
 	r.NoError(err)
 	sealedAt := acceptForeclosureEvidencePrefix(ctx, t, s.ethClient, consensus, actor, empty, app.IApplicationAddress, false)
+	r.NoError(advancePrtFixturePolicyThrough(ctx, s.ethClient, policy, sealedAt))
 
 	_, err = waitForEpochStatus(ctx, t, name, 1, model.EpochStatus_ClaimComputed)
 	r.NoError(err)
@@ -107,6 +118,7 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	r.NotNil(target.TournamentAddress)
 	r.NotNil(target.TxBufferDataBlock)
 	r.Equal(&stopState, target.MachineHash, "the local result of the stop epoch is the state after the stop input")
+	s.requireComputedEpochHasNoBacklogWarning(ctx, app, target, policy)
 
 	// The rival commitment has the template state as its final leaf. The root
 	// checks only that the final state is in the commitment.
@@ -129,6 +141,7 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	r.Equal(uint8(2), standing.Standing, "ITournament.Standing.ROOT_WINNER")
 	r.Equal(*empty.Commitment, common.Hash(standing.Candidate))
 	r.Equal(falseState, common.Hash(standing.FinalState))
+	r.NoError(advancePrtFixturePolicyThrough(ctx, s.ethClient, policy, standing.FinishedAt))
 
 	// The root winner alone is a different result. No stage and no accept exist yet.
 	s.waitForStopEpochAlert(ctx, alerts.winner, "the different root winner")
@@ -136,6 +149,7 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	s.requireNoStopEpochAlert(alerts.anyAccepted, "a root winner is not an accept")
 
 	stage := s.stageStopEpochResult(ctx, consensus, actor, empty, target)
+	r.NoError(advancePrtFixturePolicyThrough(ctx, s.ethClient, policy, stage.BlockNumber.Uint64()))
 	staged := alerts.stagedAt(stage.BlockNumber.Uint64(), *empty.TxBufferDataBlock, stopEpochFalseResultStagingPeriod)
 	// The staged line also matches the winner pattern. The first match counts.
 	s.SetExpectedLogs(t, append([]ExpectedLog{staged}, s.expectedLogs...)...)
@@ -158,6 +172,7 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	next := requireSealInReceipt(t, consensus, accept, target.Index+1)
 	r.Equal(falseState, common.Hash(next.InitialMachineStateHash), "the contract accepted the false final state")
 	r.Equal(*empty.TxBufferDataBlock, common.Hash(next.OutputsMerkleRoot))
+	r.NoError(advancePrtFixturePolicyThrough(ctx, s.ethClient, policy, accept.BlockNumber.Uint64()))
 
 	accepted := alerts.acceptedAt(common.Hash(next.OutputsMerkleRoot), accept.BlockNumber.Uint64(), accept.TxHash)
 	s.SetExpectedLogs(t, append([]ExpectedLog{accepted}, s.expectedLogs...)...)
@@ -169,6 +184,43 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	sealed, err := consensus.GetCurrentSealedEpoch(&bind.CallOpts{Context: ctx})
 	r.NoError(err)
 	r.Equal(target.Index+1, sealed.EpochNumber.Uint64(), "the false result moved the application past the stop epoch")
+}
+
+func (s *ForeclosePrtSuite) requireComputedEpochHasNoBacklogWarning(
+	ctx context.Context, app *model.Application, epoch *model.Epoch, policy model.DefaultBlock,
+) {
+	t, r := s.T(), s.Require()
+	t.Helper()
+	r.Equal(model.EpochStatus_ClaimComputed, epoch.Status)
+	r.True(epoch.HasCompleteStateProof())
+	r.Nil(epoch.SubmittedAtBlock, "exercise the observer before any local join")
+	r.NotNil(epoch.TournamentAddress)
+
+	// The observer checks protection before it stores a tournament interval.
+	// Advance the policy view after the result is stored to guarantee a pass with it.
+	before, err := advanceFixtureFinality(ctx, s.ethClient, policy)
+	r.NoError(err)
+	block := before + 1
+	r.NoError(advancePrtFixturePolicyThrough(ctx, s.ethClient, policy, block))
+	observed, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	r.NoError(pollUntil(observed, 250*time.Millisecond, func() (bool, error) {
+		tournaments, err := readTournaments(observed, app.Name)
+		if err != nil {
+			return false, err
+		}
+		root := findRootTournament(tournaments.Data, epoch.Index)
+		return root != nil && root.Address == *epoch.TournamentAddress && root.Snapshot.AsOfBlock >= block, nil
+	}), "the PRT observer must process a fresh interval for epoch %d", epoch.Index)
+
+	identity := fmt.Sprintf("application=%s address=%s epoch_index=%d root_tournament=%s epoch_status=CLAIM_COMPUTED",
+		app.Name, app.IApplicationAddress.Hex(), epoch.Index, epoch.TournamentAddress.Hex())
+	_, warnings, err := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{{
+		Pattern: regexp.MustCompile(`(?i)` + regexp.QuoteMeta(identity) + ` .*\bvalidation_pending=true\b`),
+		Level:   LevelWarn,
+	}})
+	r.NoError(err, "read the node log")
+	r.Equal([]int{0}, warnings, "a complete result must not emit a validation backlog warning")
 }
 
 // stopEpochAlerts builds the patterns of the two stop epoch alerts of one

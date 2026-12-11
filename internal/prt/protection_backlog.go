@@ -14,16 +14,15 @@ import (
 
 func protectionLocallyReady(epoch *model.Epoch) bool {
 	if epoch == nil || epoch.Commitment == nil || epoch.MachineHash == nil || epoch.TxBufferDataBlock == nil ||
-		epoch.CalculatedOutputsRoot == nil {
+		epoch.CalculatedOutputsRoot == nil || epoch.IflagsYDataBlock == nil || epoch.HtifTohostDataBlock == nil {
 		return false
 	}
 	if epoch.SubmittedAtBlock != nil {
 		return true
 	}
-	if epoch.Status != model.EpochStatus_ClaimComputed {
-		return false
-	}
-	return epoch.HasCompleteStateProof()
+	// ListEpochs omits the siblings. The epoch_state_proof_tuple_check and
+	// epoch_published_validity_proof_check constraints guarantee the full proof.
+	return epoch.Status == model.EpochStatus_ClaimComputed
 }
 
 func pendingExecutionInputs(lower, upper, processed uint64) (uint64, error) {
