@@ -55,7 +55,7 @@ func newLateRootJoinFixture(t *testing.T) *lateRootJoinFixture {
 		root: &tournamentAdapterMock{}, consensus: &daveConsensusAdapterMock{}, app: prtRevertTestApp(),
 		epoch: resultTestEpoch(model.EpochStatus_ClaimComputed),
 		deployment: deploymentSnapshot{State: deploymentCompatible,
-			Evidence: DeploymentEvidence{Rows: []DeploymentParameters{{ResponseBudget: lateJoinBudget}}}},
+			Evidence: DeploymentEvidence{Candidate: deploymentCompatible, Rows: []DeploymentParameters{{ResponseBudget: lateJoinBudget}}}},
 	}
 	f.epoch.LastBlock = lateJoinStart
 	f.sealed = CurrentSealedEpoch{EpochNumber: f.epoch.Index, Tournament: *f.epoch.TournamentAddress,
@@ -91,9 +91,14 @@ func lateJoinBlock(number uint64) txsender.BlockRef {
 // root clock has no join of the node.
 func (f *lateRootJoinFixture) observe(policy, latest uint64) {
 	f.latest = latest
+	facts := lateJoinBlock(policy)
+	ctx := f.service.withObservationLatest(f.t.Context(), f.app.ID, facts)
+	if f.app.Enabled && !f.app.IsForeclosed() && completionStatusAllowed(f.app.Status) {
+		f.service.observeRootSeal(ctx, f.app, f.sealed.Tournament, facts)
+	}
 	clock := prtprotection.Clock{EpochIndex: f.epoch.Index, Root: *f.epoch.TournamentAddress, ClosingBlock: new(lateJoinClose)}
-	f.service.reportRootJoinClosures(f.t.Context(), f.app, []*model.Epoch{f.epoch}, []prtprotection.Clock{clock},
-		f.consensus, lateJoinBlock(policy), &f.sealed, f.deployment)
+	f.service.reportRootJoinClosures(ctx, f.app, []*model.Epoch{f.epoch}, []prtprotection.Clock{clock},
+		f.consensus, facts, &f.sealed, f.deployment)
 }
 
 // observePreviousSeal runs the closure check of the observer for a policy head
@@ -101,9 +106,7 @@ func (f *lateRootJoinFixture) observe(policy, latest uint64) {
 // before.
 func (f *lateRootJoinFixture) observePreviousSeal(policy, latest uint64) {
 	f.latest = latest
-	previous := CurrentSealedEpoch{EpochNumber: f.epoch.Index - 1, Tournament: common.HexToAddress("0x1ff")}
-	f.service.reportRootJoinClosures(f.t.Context(), f.app, []*model.Epoch{f.epoch}, nil, f.consensus,
-		lateJoinBlock(policy), &previous, f.deployment)
+	f.service.observeRootSeal(f.t.Context(), f.app, common.HexToAddress("0x1ff"), lateJoinBlock(policy))
 }
 
 func (f *lateRootJoinFixture) expectCompletionState() {
@@ -163,7 +166,7 @@ func TestLateRootJoinWarnsAtTheFirstCheckAfterARestart(t *testing.T) {
 	require.Subset(t, records[0], map[string]any{
 		slog.LevelKey: slog.LevelWarn.String(), stageApplicationField: f.app.Name, stageEpochIndexField: float64(f.epoch.Index),
 		stopRootTournamentField: f.epoch.TournamentAddress.Hex(), rootJoinCommitmentField: f.epoch.Commitment.Hex(),
-		startBlockField: float64(lateJoinStart), "latest_block": float64(1_400), observationBlockField: float64(1_325),
+		startBlockField: float64(lateJoinStart), lateJoinLatestBlockField: float64(1_400), observationBlockField: float64(1_325),
 		observationPolicyField: model.DefaultBlock_Finalized.String(), "response_budget": float64(lateJoinBudget),
 		clockUseField: float64(400), expectedUseField: float64(100), "clock_rest": float64(lateJoinClose - 1_400),
 		joinCloseBlockField: float64(lateJoinClose),
@@ -267,14 +270,14 @@ func TestLateRootJoinReadsTheFirstLatestHeadAgainAfterAFailedRead(t *testing.T) 
 	f := newLateRootJoinFixture(t)
 	f.observePreviousSeal(996, 1_060)
 	// A latest head behind the policy head is a failed read.
+	f.expectCompletionState()
 	f.observe(1_028, 1_000)
+	require.Empty(t, f.warnings())
 	f.check(1_028, 1_093, false)
-	f.check(1_028, 1_118, false)
+	require.Equal(t, new(uint64(1_093)), f.service.rootSeals[f.app.ID].firstLatest)
 	require.Empty(t, f.warnings())
 	f.check(1_028, 1_119, false)
-	records := f.warnings()
-	require.Len(t, records, 1)
-	require.Subset(t, records[0], map[string]any{"first_observed_latest_block": float64(1_093), clockUseField: float64(119)})
+	require.Len(t, f.warnings(), 1, "the recovered anchor governs the actual delay")
 }
 
 // The service keeps the seal only while the application can join. A seal that
@@ -390,7 +393,7 @@ func TestLateRootJoinUsesThePolicyHeadUnderLatest(t *testing.T) {
 	f.observe(1_030, 1_030)
 	records := f.warnings()
 	require.Len(t, records, 1)
-	require.Subset(t, records[0], map[string]any{"latest_block": float64(1_030), clockUseField: float64(30),
+	require.Subset(t, records[0], map[string]any{lateJoinLatestBlockField: float64(1_030), clockUseField: float64(30),
 		expectedUseField: float64(lateJoinBudget)})
 	f.client.AssertNotCalled(t, "HeaderByNumber", mock.Anything, mock.Anything)
 }

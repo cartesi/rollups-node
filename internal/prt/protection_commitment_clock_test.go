@@ -78,7 +78,7 @@ func TestJoinedRootProtectionClockUsesPinnedStandingWhenStoredViewLacksCoverage(
 					Return(standing, test.rpcErr).Once()
 			}
 
-			clock := f.s.readProtectionClock(ctx, f.app, protectionTarget{epoch: epoch, index: epoch.Index, root: root}, facts)
+			clock, _ := f.s.readProtectionClock(ctx, f.app, protectionTarget{epoch: epoch, index: epoch.Index, root: root}, facts)
 			require.Equal(t, epoch.Commitment, clock.Commitment)
 			if test.deadline != 0 {
 				require.Equal(t, new(test.deadline), clock.ClosingBlock)
@@ -132,7 +132,7 @@ func TestFailedAlertOnlyForRootWithoutCheckedJoin(t *testing.T) {
 			var logs bytes.Buffer
 			f.s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 
-			clock := f.s.readProtectionClock(t.Context(), f.app, protectionTarget{epoch: epoch, index: epoch.Index, root: root}, facts)
+			clock, _ := f.s.readProtectionClock(t.Context(), f.app, protectionTarget{epoch: epoch, index: epoch.Index, root: root}, facts)
 			f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, facts, deploymentCompatible, nil)
 			if tc.joined {
 				require.Equal(t, epoch.Commitment, clock.Commitment)

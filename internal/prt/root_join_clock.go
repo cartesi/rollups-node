@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"sync"
 	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -34,30 +36,37 @@ import (
 // lateRootJoinWarningInterval repeats the late root join WARN for one root.
 // The wait can continue for days, so a short interval fills the log.
 const lateRootJoinWarningInterval = 10 * time.Minute
+const lateJoinLatestBlockField = "latest_block"
 
 const (
-	rootJoinClockCondition        = "prt_root_join_clock_use"
-	lateRootJoinCondition         = "prt_root_join_late"
-	startBlockField               = "start_block"
-	clockUseField                 = "clock_use"
-	expectedUseField              = "expected_use"
-	joinCloseBlockField           = "join_close_block"
-	commitmentClockRemainingField = "commitment_clock_remaining_blocks"
-	delayBudgetField              = "delay_budget_blocks"
-	delayBudgetUsedField          = "delay_budget_used_blocks"
-	delayBudgetRemainingField     = "delay_budget_remaining_blocks"
-	delayBudgetExcessField        = "delay_budget_excess_blocks"
-	delayBudgetErrorField         = "delay_budget_error"
+	rootJoinClockCondition         = "prt_root_join_clock_use"
+	lateRootJoinCondition          = "prt_root_join_late"
+	rootJoinTimingUnknownCondition = "prt_root_join_timing_unknown"
+	firstObservedLatestBlockField  = "first_observed_latest_block"
+	startBlockField                = "start_block"
+	clockUseField                  = "clock_use"
+	expectedUseField               = "expected_use"
+	joinCloseBlockField            = "join_close_block"
+	commitmentClockRemainingField  = "commitment_clock_remaining_blocks"
+	delayBudgetField               = "delay_budget_blocks"
+	delayBudgetUsedField           = "delay_budget_used_blocks"
+	delayBudgetRemainingField      = "delay_budget_remaining_blocks"
+	delayBudgetExcessField         = "delay_budget_excess_blocks"
+	delayBudgetErrorField          = "delay_budget_error"
 )
 
 // rootSeal is the current seal of an application in the policy view of the
 // observer. firstLatest is the latest head of the first pass that showed the
 // seal. It is nil for the first seal that the service sees for the
 // application, unless an earlier pass saw the deployment with no code at the
-// policy block.
+// policy block. resultUnknown is set only on the copy that one protection
+// pass evaluates, when its epoch list failed. It is never stored.
 type rootSeal struct {
-	root        common.Address
-	firstLatest *uint64
+	root           common.Address
+	firstLatest    *uint64
+	awaitingAnchor bool
+	resultUnknown  bool
+	latestFailure  time.Time
 }
 
 // logRootJoinClock logs the clock use of the root join of the local
@@ -136,144 +145,217 @@ func rootJoinDelayBudget(root *model.Tournament, deployment deploymentSnapshot) 
 	return budget, nil
 }
 
-// observeRootSeal records the current seal of the application at each pass
-// of the observer. A seal that replaces the seal of an earlier pass shows for
-// the first time in this pass, so the latest head of this pass is its first
-// latest head. If that read fails, the earlier seal stays and the next pass
-// reads again.
+// A replacement seal starts with its own pending anchor and latest failure timer.
+func (s *Service) rememberRootSeal(appID int64, root common.Address) rootSeal {
+	seal, seen := s.rootSeals[appID]
+	if !seen || seal.root != root {
+		seal = rootSeal{root: root, awaitingAnchor: seen}
+		if s.rootSeals == nil {
+			s.rootSeals = make(map[int64]rootSeal)
+		}
+		s.rootSeals[appID] = seal
+	}
+	return seal
+}
+
+// A failed latest read leaves the anchor pending for the next pass.
 func (s *Service) observeRootSeal(ctx context.Context, app *model.Application, root common.Address, facts txsender.BlockRef) {
-	previous, seen := s.rootSeals[app.ID]
-	if seen && previous.root == root {
+	seal := s.rememberRootSeal(app.ID, root)
+	if !seal.awaitingAnchor {
 		return
 	}
-	seal := rootSeal{root: root}
-	if seen {
-		latest, err := s.latestBlock(ctx, facts)
-		if err != nil {
-			if !txsender.ShutdownOnly(ctx, err) {
-				s.Logger.Debug("PRT could not read the latest block for a new root seal", stageApplicationField, app.Name,
-					stopRootTournamentField, root, observationBlockField, facts.Number, "error", err)
-			}
-			return
+	latest := s.readSealLatest(ctx, app.ID, root, facts)
+	if latest.err != nil {
+		if !txsender.ShutdownOnly(ctx, latest.err) {
+			s.Logger.Debug("PRT could not read the latest block for a new root seal", stageApplicationField, app.Name,
+				stopRootTournamentField, root, observationBlockField, facts.Number, "error", latest.err)
 		}
-		seal.firstLatest = new(latest.Number)
+		return
 	}
-	if s.rootSeals == nil {
-		s.rootSeals = make(map[int64]rootSeal)
-	}
+	seal = s.rootSeals[app.ID]
+	seal.firstLatest, seal.awaitingAnchor = new(latest.head.Number), false
 	s.rootSeals[app.ID] = seal
 }
 
-// warnLateRootJoin checks the epoch that is sealed in the policy view while
-// its root join window is open and the view has no join of the node. A check
-// reads the latest view, and it warns if the node still owes the join there
-// and the use is above the expected use. Without the first latest head of the
-// seal, the first check comes at the first pass that finds the use above the
-// expected use. With it, each pass checks until the node joins at latest or
-// the use passes the expected use, at most the response budget in blocks. The
-// next check of the root comes lateRootJoinWarningInterval later, so a join
-// that the policy view does not show yet costs one check.
+const rootJoinSeen = "joined"
+const rootJoinLatestUnavailable = "latest unavailable"
+
+// While a warning for an open window is rate-limited, read only the header.
+// The transition to a closed window can warn before the timer runs out.
 func (s *Service) warnLateRootJoin(ctx context.Context, app *model.Application, epoch *model.Epoch, closeBlock uint64,
 	facts txsender.BlockRef, deployment deploymentSnapshot,
 ) {
-	// One timer for each application and root. Only the current seal can warn.
 	key := protectionNoticeKey{root: *epoch.TournamentAddress, kind: protectionLateRootJoin}
 	for old := range s.protectionNotices[app.ID] {
 		if old.kind == protectionLateRootJoin && old != key {
 			delete(s.protectionNotices[app.ID], old)
 		}
 	}
-	// A foreclosed application sends no root join.
 	if app.IsForeclosed() || len(deployment.Evidence.Rows) == 0 {
 		return
 	}
-	// The record keeps the earlier root while the latest read of the new seal fails.
-	seal := s.rootSeals[app.ID]
-	identity := protectionNoticeIdentity{epoch: epoch.Index}
-	if seal.root != *epoch.TournamentAddress || !s.protectionNoticeDueAfter(app.ID, key, identity, lateRootJoinWarningInterval) {
+	previous := s.protectionNotices[app.ID][key]
+	repeatDue := previous.identity.epoch != epoch.Index || time.Since(previous.warnedAt) >= lateRootJoinWarningInterval
+	if !repeatDue && (previous.identity.closed || previous.identity.cause == rootJoinSeen) {
 		return
+	}
+	seal := s.rootSeals[app.ID]
+	if seal.root != *epoch.TournamentAddress {
+		seal = rootSeal{}
 	}
 	start, budget := epoch.LastBlock, deployment.Evidence.Rows[RootLevel].ResponseBudget
-	// Without the first latest head, the use (latest - start) is more than the expected use
-	// (latest - policy + budget) exactly when the policy head is more than budget blocks after the start.
-	if seal.firstLatest == nil && facts.Number-start <= budget {
+	policyWarning := sealWarningAt(seal, start, budget, closeBlock, facts.Number, sealLatestSample{})
+	if seal.firstLatest == nil && !seal.awaitingAnchor && policyWarning == sealWithinGrace {
 		return
 	}
-	latest, owed, err := s.rootJoinOwedAtLatest(ctx, app, epoch, facts)
-	if err != nil {
-		// No record: the next pass checks again.
-		if !txsender.ShutdownOnly(ctx, err) {
-			s.Logger.Debug("PRT could not check for a late root join", stageApplicationField, app.Name,
-				stageEpochIndexField, epoch.Index, observationBlockField, facts.Number, "error", err)
+
+	var latest sealLatestSample
+	if !repeatDue {
+		latest = s.readSealLatest(ctx, app.ID, *epoch.TournamentAddress, facts)
+		warning := sealWarningAt(seal, start, budget, closeBlock, facts.Number, latest)
+		overdueAfterError := previous.identity.cause == rootJoinLatestUnavailable && warning == sealOverdue
+		if warning != sealWindowClosed && !overdueAfterError {
+			return
 		}
+	}
+	commitment, allowed, err := s.rootJoinCommitment(ctx, app, epoch)
+	if err != nil {
+		s.logLateRootJoinCheckError(ctx, app, epoch, facts, err)
 		return
 	}
-	// The node is late budget blocks after the first latest head of the seal. Without that
-	// head, the expected use is the finality distance of this pass plus the budget.
-	expected := latest.Number - facts.Number + budget
-	if seal.firstLatest != nil {
-		expected = *seal.firstLatest - start + budget
+	if !allowed {
+		s.recordProtectionNotice(app.ID, key, protectionNoticeIdentity{epoch: epoch.Index, cause: rootJoinSeen})
+		return
 	}
-	if owed && latest.Number-start <= expected {
-		return // No record: the next pass checks again.
+	if repeatDue {
+		latest = s.readSealLatest(ctx, app.ID, *epoch.TournamentAddress, facts)
 	}
-	s.recordProtectionNotice(app.ID, key, identity)
+	warning := sealWarningAt(seal, start, budget, closeBlock, facts.Number, latest)
+	head := facts
+	if latest.err != nil {
+		if txsender.ShutdownOnly(ctx, latest.err) || warning == sealWithinGrace {
+			return
+		}
+		if warning == sealLatestUnavailable {
+			if previous.identity.cause == rootJoinSeen {
+				return
+			}
+			s.recordProtectionNotice(app.ID, key, protectionNoticeIdentity{epoch: epoch.Index, cause: rootJoinLatestUnavailable})
+			fields := []any{stopNoticeConditionField, rootJoinTimingUnknownCondition,
+				stageApplicationField, app.Name, stageEpochIndexField, epoch.Index, stopRootTournamentField, *epoch.TournamentAddress,
+				observationBlockField, facts.Number, observationPolicyField, s.defaultBlock,
+				joinCloseBlockField, closeBlock, "latest_block_error", latest.err}
+			if seal.firstLatest != nil {
+				fields = append(fields, firstObservedLatestBlockField, *seal.firstLatest)
+			}
+			s.Logger.Warn("PRT could not determine root join timing at latest", fields...)
+			return
+		}
+	} else {
+		head = *latest.head
+	}
+	owed, err := s.rootJoinOwedAt(ctx, *epoch.TournamentAddress, commitment, head)
+	if err != nil {
+		s.logLateRootJoinCheckError(ctx, app, epoch, facts, err)
+		return
+	}
 	if !owed {
+		s.recordProtectionNotice(app.ID, key, protectionNoticeIdentity{epoch: epoch.Index, cause: rootJoinSeen})
 		return
 	}
-	var rest uint64
-	if latest.Number < closeBlock {
-		rest = closeBlock - latest.Number
+	if warning == sealWithinGrace {
+		return
 	}
+	closed := warning == sealWindowClosed
+	s.recordProtectionNotice(app.ID, key, protectionNoticeIdentity{epoch: epoch.Index, closed: closed})
+	rest := closeBlock - min(closeBlock, head.Number)
+	offset := head.Number - facts.Number
+	if seal.firstLatest != nil && *seal.firstLatest >= start {
+		offset = *seal.firstLatest - start
+	}
+	message := "The commitment of the node has not joined the root tournament, and the join uses more of the clock " +
+		"than expected. A later join leaves less clock for the full dispute. This warning is not final."
 	fields := []any{stopNoticeConditionField, lateRootJoinCondition, stageApplicationField, app.Name,
 		stageEpochIndexField, epoch.Index, stopRootTournamentField, *epoch.TournamentAddress,
-		rootJoinCommitmentField, epoch.Commitment, startBlockField, start, "latest_block", latest.Number,
+		rootJoinCommitmentField, commitment, startBlockField, start,
 		observationBlockField, facts.Number, observationPolicyField, s.defaultBlock}
-	if seal.firstLatest != nil {
-		fields = append(fields, "first_observed_latest_block", *seal.firstLatest)
+	switch {
+	case latest.err != nil:
+		message = "The policy view shows an overdue root join. The node could not check the join at latest."
+		fields = append(fields, "latest_block_error", latest.err)
+	case closed:
+		message = "The commitment of the node has not joined the root tournament, and its join window closed in the latest view."
 	}
-	fields = append(fields, "response_budget", budget, clockUseField, latest.Number-start, expectedUseField, expected,
+	if latest.head != nil {
+		fields = append(fields, lateJoinLatestBlockField, head.Number)
+	}
+	if seal.firstLatest != nil {
+		fields = append(fields, firstObservedLatestBlockField, *seal.firstLatest)
+	}
+	if budget <= math.MaxUint64-offset {
+		fields = append(fields, expectedUseField, offset+budget)
+	}
+	fields = append(fields, "response_budget", budget, clockUseField, head.Number-start,
 		"clock_rest", rest, joinCloseBlockField, closeBlock)
-	s.Logger.Warn("The commitment of the node has not joined the root tournament, and the join uses more of the clock "+
-		"than expected. A later join leaves less clock for the full dispute. This warning is not final.", fields...)
+	s.Logger.Warn(message, fields...)
 }
 
-// rootJoinOwedAtLatest reports whether the node must join the root of the
-// epoch and the local commitment has not joined at the latest head. The
-// policy view does not show a join of the last finality distance yet.
-func (s *Service) rootJoinOwedAtLatest(
-	ctx context.Context, app *model.Application, epoch *model.Epoch, facts txsender.BlockRef,
-) (txsender.BlockRef, bool, error) {
+func (s *Service) logLateRootJoinCheckError(ctx context.Context, app *model.Application, epoch *model.Epoch,
+	facts txsender.BlockRef, err error,
+) {
+	if !txsender.ShutdownOnly(ctx, err) {
+		s.Logger.Debug("PRT could not check for a late root join", stageApplicationField, app.Name,
+			stageEpochIndexField, epoch.Index, observationBlockField, facts.Number, "error", err)
+	}
+}
+
+func (s *Service) rootJoinCommitment(ctx context.Context, app *model.Application, epoch *model.Epoch) (*common.Hash, bool, error) {
 	state, err := s.repository.GetEpochCompletionState(ctx, app.IApplicationAddress.Hex(), epoch.Index)
 	if err != nil {
-		return txsender.BlockRef{}, false, err
+		return nil, false, err
 	}
 	if state == nil || state.Application == nil || state.Application.ID != app.ID || state.Epoch == nil ||
 		state.Epoch.TournamentAddress == nil || *state.Epoch.TournamentAddress != *epoch.TournamentAddress {
-		return txsender.BlockRef{}, false, fmt.Errorf("epoch %d completion state does not match the root: %w",
+		return nil, false, fmt.Errorf("epoch %d completion state does not match the root: %w",
 			epoch.Index, txsender.ErrInconclusive)
 	}
 	// The prefix rule of the publisher: after a stop, only the stop epoch gets a root join.
-	if allowed, err := state.AllowsRootJoin(); err != nil || !allowed {
-		return txsender.BlockRef{}, false, err
+	allowed, err := state.AllowsRootJoin()
+	return state.Epoch.Commitment, allowed, err
+}
+
+// rootJoinOwedAt checks the eligible commitment at one pinned head.
+func (s *Service) rootJoinOwedAt(ctx context.Context, root common.Address, commitment *common.Hash, head txsender.BlockRef) (bool, error) {
+	if commitment == nil {
+		return true, nil // The local result is not ready, so the node sent no join.
 	}
-	latest, err := s.latestBlock(ctx, facts)
+	adapter, err := s.adapterFactory.CreateTournamentAdapter(root)
 	if err != nil {
-		return txsender.BlockRef{}, false, err
+		return false, err
 	}
-	if state.Epoch.Commitment == nil {
-		return latest, true, nil // The local result is not ready, so the node sent no join.
+	opts := pinnedCallOpts(withLiveBlock(ctx, head.Number, head.Hash), head.Number)
+	standing, err := adapter.CommitmentStanding(opts, *commitment)
+	return !standing.Joined, err
+}
+
+type observationLatestKey struct{}
+
+type observationLatest struct {
+	appID  int64
+	policy txsender.BlockRef
+	read   func() (txsender.BlockRef, error)
+}
+
+// The observer shares a single latest read across the pass. A cached error
+// also keeps all three consumers on the same evidence for this application pass.
+func (s *Service) withObservationLatest(ctx context.Context, appID int64, facts txsender.BlockRef) context.Context {
+	if sample, ok := ctx.Value(observationLatestKey{}).(observationLatest); ok && sample.appID == appID && sample.policy == facts {
+		return ctx
 	}
-	adapter, err := s.adapterFactory.CreateTournamentAdapter(*epoch.TournamentAddress)
-	if err != nil {
-		return txsender.BlockRef{}, false, err
-	}
-	opts := pinnedCallOpts(withLiveBlock(ctx, latest.Number, latest.Hash), latest.Number)
-	standing, err := adapter.CommitmentStanding(opts, *state.Epoch.Commitment)
-	if err != nil {
-		return txsender.BlockRef{}, false, err
-	}
-	return latest, !standing.Joined, nil
+	sample := observationLatest{appID: appID, policy: facts, read: sync.OnceValues(func() (txsender.BlockRef, error) {
+		return s.readLatestBlock(ctx, facts)
+	})}
+	return context.WithValue(ctx, observationLatestKey{}, sample)
 }
 
 // latestBlock returns the latest head for a measure of the clock use. Under
@@ -282,6 +364,13 @@ func (s *Service) latestBlock(ctx context.Context, observed txsender.BlockRef) (
 	if s.defaultBlock == model.DefaultBlock_Latest {
 		return observed, nil
 	}
+	if sample, ok := ctx.Value(observationLatestKey{}).(observationLatest); ok && sample.policy == observed {
+		return sample.read()
+	}
+	return s.readLatestBlock(ctx, observed)
+}
+
+func (s *Service) readLatestBlock(ctx context.Context, observed txsender.BlockRef) (txsender.BlockRef, error) {
 	header, err := s.client.HeaderByNumber(ctx, nil)
 	if err != nil {
 		return txsender.BlockRef{}, fmt.Errorf("read latest block: %w", err)

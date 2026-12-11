@@ -35,14 +35,13 @@ func (s *Service) reportRootJoinClosures(
 	ctx context.Context, app *model.Application, epochs []*model.Epoch, clocks []prtprotection.Clock,
 	consensus DaveConsensusAdapter, facts txsender.BlockRef, sealed *CurrentSealedEpoch, deployment deploymentSnapshot,
 ) {
+	active := app.Enabled && !app.IsForeclosed() && completionStatusAllowed(app.Status)
+	if !active {
+		delete(s.rootSeals, app.ID)
+	}
 	if !s.submissionEnabled || !app.Enabled || !completionStatusAllowed(app.Status) {
 		delete(s.closedRootJoins, app.ID)
-		delete(s.rootSeals, app.ID)
 		return
-	}
-	// A refused join also uses the clock, so the seal is recorded first.
-	if sealed != nil {
-		s.observeRootSeal(ctx, app, sealed.Tournament, facts)
 	}
 	if deployment.actionRefusal(joinTournament) != nil || consensus == nil || facts.Hash == (common.Hash{}) || sealed == nil {
 		return

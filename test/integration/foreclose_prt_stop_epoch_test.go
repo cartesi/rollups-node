@@ -18,6 +18,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/cartesi/rollups-node/pkg/contracts/imultileveltournamentfactory"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -71,6 +72,23 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	app, err := repo.GetApplication(ctx, name)
 	r.NoError(err)
 	r.NotNil(app)
+	r.Equal(model.ApplicationStatus_OK, app.Status)
+	consensus, err := idaveconsensus.NewIDaveConsensus(app.IConsensusAddress, s.ethClient)
+	r.NoError(err)
+
+	// The external account joins the empty epoch while the guest is healthy.
+	_, err = waitForEpochStatus(ctx, t, name, 0, model.EpochStatus_ClaimComputed)
+	r.NoError(err)
+	empty, err := repo.GetEpoch(ctx, name, 0)
+	r.NoError(err)
+	r.NotNil(empty)
+	r.Equal(empty.InputIndexLowerBound, empty.InputIndexUpperBound)
+	r.NotNil(empty.TxBufferDataBlock)
+	s.requireComputedEpochHasNoBacklogWarning(ctx, app, empty, policy)
+	actor := transactorForMnemonicIndex(ctx, t, s.ethClient, passiveActorOneIndex)
+	r.NoError(anvilSetBalance(ctx, actor.From.Hex(), "0x3635c9adc5dea00000"))
+	joinForeclosureEvidence(ctx, t, s.ethClient, actor, empty, true)
+	s.requireHealthyEpochHasNoSealWarning(ctx, app, empty, consensus)
 
 	// The guest accepts one input and halts in the next one.
 	var stopState common.Hash
@@ -89,21 +107,8 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 		stopState = *input.MachineHash // The last input is the stop input.
 	}
 
-	// The external account settles the empty epoch zero. Its accept seals the stop epoch.
-	_, err = waitForEpochStatus(ctx, t, name, 0, model.EpochStatus_ClaimComputed)
-	r.NoError(err)
-	empty, err := repo.GetEpoch(ctx, name, 0)
-	r.NoError(err)
-	r.NotNil(empty)
-	r.Equal(empty.InputIndexLowerBound, empty.InputIndexUpperBound)
-	r.NotNil(empty.TxBufferDataBlock)
-	s.requireComputedEpochHasNoBacklogWarning(ctx, app, empty, policy)
-	actor := transactorForMnemonicIndex(ctx, t, s.ethClient, passiveActorOneIndex)
-	r.NoError(anvilSetBalance(ctx, actor.From.Hex(), "0x3635c9adc5dea00000"))
-	joinForeclosureEvidence(ctx, t, s.ethClient, actor, empty, true)
+	// The external account accepts epoch zero and seals the stop epoch.
 	_, err = mineForTournamentTimeout(ctx, s.ethClient, *empty.TournamentAddress)
-	r.NoError(err)
-	consensus, err := idaveconsensus.NewIDaveConsensus(app.IConsensusAddress, s.ethClient)
 	r.NoError(err)
 	sealedAt := acceptForeclosureEvidencePrefix(ctx, t, s.ethClient, consensus, actor, empty, app.IApplicationAddress, false)
 	r.NoError(advancePrtFixturePolicyThrough(ctx, s.ethClient, policy, sealedAt))
@@ -184,6 +189,36 @@ func (s *ForeclosePrtSuite) TestForeclosePrtStopEpochReportsFalseResultBeforeAnd
 	sealed, err := consensus.GetCurrentSealedEpoch(&bind.CallOpts{Context: ctx})
 	r.NoError(err)
 	r.Equal(target.Index+1, sealed.EpochNumber.Uint64(), "the false result moved the application past the stop epoch")
+}
+
+func (s *ForeclosePrtSuite) requireHealthyEpochHasNoSealWarning(
+	ctx context.Context, app *model.Application, epoch *model.Epoch, consensus *idaveconsensus.IDaveConsensus,
+) {
+	t, r := s.T(), s.Require()
+	t.Helper()
+	// Automine includes the join in the latest block. The reader node sends
+	// no transactions and interval mining is off.
+	join, err := s.ethClient.HeaderByNumber(ctx, nil)
+	r.NoError(err)
+	opts := &bind.CallOpts{Context: ctx, BlockHash: join.Hash()}
+	factoryAddress, err := consensus.GetTournamentFactory(opts)
+	r.NoError(err)
+	factory, err := imultileveltournamentfactory.NewIMultiLevelTournamentFactory(factoryAddress, s.ethClient)
+	r.NoError(err)
+	profile, err := factory.TournamentParameters(opts, 0)
+	r.NoError(err)
+	r.GreaterOrEqual(join.Number.Uint64(), epoch.LastBlock)
+	r.LessOrEqual(join.Number.Uint64()-epoch.LastBlock, profile.ResponseBudget,
+		"the healthy epoch must join within the response budget after the seal")
+
+	identity := fmt.Sprintf("application=%s address=%s epoch_index=%d root_tournament=%s ",
+		app.Name, app.IApplicationAddress.Hex(), epoch.Index, epoch.TournamentAddress.Hex())
+	_, warnings, err := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{{
+		Pattern: regexp.MustCompile(`(?i)` + regexp.QuoteMeta(identity) + `.*\bvalidation_pending=true\b`),
+		Level:   LevelWarn,
+	}})
+	r.NoError(err, "read the node log from the seal through the join")
+	r.Equal([]int{0}, warnings, "the healthy epoch within its response budget must emit no seal backlog warning")
 }
 
 func (s *ForeclosePrtSuite) requireComputedEpochHasNoBacklogWarning(

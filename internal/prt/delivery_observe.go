@@ -152,6 +152,7 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	stored, storedErr := s.loadObservedTournaments(ctx, app, facts.Number)
 	var deploymentErr error
 	defer func() { resultErr = errors.Join(resultErr, deploymentErr, storedErr) }()
+	ctx = s.withObservationLatest(ctx, app.ID, facts)
 	s.warnZeroStagingPeriod(app)
 	epochs, _, epochErr := getTournamentObservationEpochs(ctx, s.repository, app.Name)
 	consensus, err := s.adapterFactory.CreateDaveConsensusAdapter(app.IConsensusAddress)
@@ -175,7 +176,8 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 		// reporting clocks from the application's authenticated local epochs.
 		protectionConsensus = nil
 	}
-	clocks, sealed, sealErr := s.observeProtection(ctx, app, epochs, protectionConsensus, facts, errors.Join(epochErr, err))
+	clocks, sealed, sealErr := s.observeProtection(ctx, app, epochs, protectionConsensus, facts, deployment,
+		errors.Join(epochErr, err), deploymentErr)
 	state := deployment.State
 	if errors.Is(deploymentErr, txsender.ErrFinality) {
 		return nil // The deferred result includes the finality contradiction.

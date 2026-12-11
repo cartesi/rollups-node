@@ -239,21 +239,26 @@ func TestProtectionBacklogNoticeKeepsClockTransitions(t *testing.T) {
 	f.s.Logger = slog.New(slog.NewTextHandler(&output, nil))
 	epoch := checkpointEpoch(1, "0x123")
 	epoch.Status = model.EpochStatus_InputsProcessed
+	epoch.LastBlock = 70
 	clock := prtprotection.Clock{EpochIndex: epoch.Index, Root: *epoch.TournamentAddress}
 	target := protectionTarget{epoch: epoch, index: epoch.Index, root: clock.Root}
 	for range 2 {
-		f.s.reportSealBacklog(f.app, target, clock, observerFacts(100))
+		f.s.reportSealBacklog(t.Context(), f.app, target, clock, observerFacts(100), rootSeal{root: clock.Root},
+			new(lateJoinBudget), &target.epoch.LastBlock, nil)
 	}
 	require.Equal(t, 1, strings.Count(output.String(), "PRT sealed epoch is not locally ready"))
 	output.Reset()
 	clock.ClosingBlock = new(uint64(110))
-	f.s.reportSealBacklog(f.app, target, clock, observerFacts(100))
+	f.s.reportSealBacklog(t.Context(), f.app, target, clock, observerFacts(100), rootSeal{root: clock.Root},
+		new(lateJoinBudget), &target.epoch.LastBlock, nil)
 	require.Contains(t, output.String(), "join_close_block=110")
 	output.Reset()
-	f.s.reportSealBacklog(f.app, target, clock, observerFacts(109))
+	f.s.reportSealBacklog(t.Context(), f.app, target, clock, observerFacts(109), rootSeal{root: clock.Root},
+		new(lateJoinBudget), &target.epoch.LastBlock, nil)
 	require.Contains(t, output.String(), "PRT sealed epoch is not locally ready")
 	output.Reset()
-	f.s.reportSealBacklog(f.app, target, clock, observerFacts(110))
+	f.s.reportSealBacklog(t.Context(), f.app, target, clock, observerFacts(110), rootSeal{root: clock.Root},
+		new(lateJoinBudget), &target.epoch.LastBlock, nil)
 	require.Contains(t, output.String(), "join_window_closed=true")
 }
 

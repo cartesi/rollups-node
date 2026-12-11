@@ -418,7 +418,8 @@ disabled. No one can foreclose in that case.
 | --- | --- | --- | --- |
 | ERROR | `PRT protection stopped` | Advancer and PRT | `join_close_block` for a root without the local commitment |
 | ERROR | `PRT protection deadline discovery unavailable` | Advancer and PRT | None. `clock_available=false`. |
-| WARN | `PRT sealed epoch is not locally ready for a root join` | PRT | `join_close_block` |
+| DEBUG, INFO or WARN | `PRT sealed epoch is not locally ready for a root join` | PRT | `join_close_block` |
+| DEBUG, INFO or WARN | `PRT stop epoch is waiting for its local result` | PRT | `join_close_block` |
 | WARN or ERROR | `condition=prt_failed_result_staged` | PRT | `acceptance_from_contract_block`, `acceptance_observed_eligible_block` when observed |
 | WARN or ERROR | `condition=prt_failed_stage_finished` | PRT | `observation_block` |
 | WARN | `condition=prt_rival_without_node_join` | PRT | `join_close_block` |
@@ -437,11 +438,39 @@ foreclosure, one record at the same level ends the repeated alert. See
 [invalid outputs root handling](invalid-outputs-root.md).
 
 If the service has no clock, the alert reports `clock_available=false`.
-The backlog WARN gives `pending_execution_inputs`. With a positive stored
+The backlog messages use the verified response budget of the root.
+The grace period starts at the latest block from the first observation
+of a new seal. Reader mode also tracks this block. When a first block is
+unavailable or the latest read fails, the service uses the known interval
+from the seal to the configured observation block. The configured block
+can also show that the response budget or the join window already expired.
+
+While the grace period is open or the observer has a known event to wait
+for, the service gives one INFO per epoch with pending inputs. It uses
+DEBUG when the queue is empty. The checked root tournament table gives
+the response budget while the Advancer records its identity.
+
+The service gives a WARN for a proved delay or a closed join window.
+An invalid input range, an unavailable clock, or an unavailable profile
+also gives a WARN with its error. A failed latest read keeps the first
+observed latest block. If the error lasts 30 seconds, the WARN includes
+`latest_block_error`. A change to the reported queue length alone does
+not repeat a WARN before the 30-second interval.
+
+A failed read of the current seal keeps the first observed latest block
+of a root that the service already tracks. When the epoch list is
+unavailable, the local result is unknown. Then no delay is proved and
+the message has `epoch_status=unavailable`. A closed join window and a
+latest read error that lasts 30 seconds still give a WARN. The discovery
+alert gives the error of the failed read.
+
+The backlog message gives `pending_execution_inputs`. With a positive stored
 time limit, `execution_budget_ns` is that limit multiplied by the number
 of pending inputs. With zero, that field is `unbounded`. This budget only
 limits execution time. It gives no expected end time. A `FAILED`
-application does not execute those inputs.
+application does not execute those inputs. The stop epoch message gives
+`pending_fixed_state_inputs`. Later epochs are outside root join
+eligibility. The service continues to report their protection state.
 
 ### PRT signals while the application is FAILED
 
@@ -489,7 +518,7 @@ the commitment of the node, do these steps.
    the last snapshot, runs the failed input from its start and completes
    the epoch. Then the Validator calculates the commitment. The node gives
    no end time for this work. Monitor `pending_execution_inputs` and
-   `execution_budget_ns` in the WARN
+   `execution_budget_ns` in
    `PRT sealed epoch is not locally ready for a root join`.
 5. Make sure that the commitment of the node is in `cartesi_listCommitments`
    for that root in a block before `join_close_block`. The WARN

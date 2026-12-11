@@ -8,9 +8,9 @@ package integration
 import (
 	"context"
 	"fmt"
-	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,7 +124,6 @@ func (s *EchoPrtSuite) checkRivalWarning(t *testing.T, unfunded, otherJoin bool)
 	identity := regexp.QuoteMeta(" application=" + app + " ")
 	info := ExpectedLog{Level: LevelInfo, Pattern: regexp.MustCompile("condition=prt_different_final_state_joined" + identity)}
 	warn := ExpectedLog{Level: LevelWarn, Pattern: regexp.MustCompile("condition=prt_rival_without_node_join" + identity)}
-	lateJoin := ExpectedLog{Level: LevelWarn, Pattern: regexp.MustCompile("condition=prt_root_join_late" + identity)}
 	r.NoError(pollUntil(ctx, passiveObserverPoll, func() (bool, error) {
 		_, matches, err := readNodeLogMatches(start, time.Now(), []ExpectedLog{info})
 		return err == nil && matches[0] == 1, err
@@ -178,7 +177,7 @@ func (s *EchoPrtSuite) checkRivalWarning(t *testing.T, unfunded, otherJoin bool)
 					fmt.Sprintf(` observation_block=(%d|%d)\b`, margin, margin+1)),
 			Reason: "the still missing commitment requires one WARN at or after A+G before the join window closes",
 		})
-		s.requireLateRootJoinWarning(ctx, t, app, root, budgets.ResponseBudget, joinClose)
+		s.requireLateRootJoinWarning(ctx, t, start, app, rootAddress, root, budgets.ResponseBudget, joinClose)
 	} else {
 		standing, err := root.CommitmentStanding(opts, *epoch.Commitment)
 		r.NoError(err)
@@ -195,9 +194,8 @@ func (s *EchoPrtSuite) checkRivalWarning(t *testing.T, unfunded, otherJoin bool)
 		// The policy view at the start covers the rival join, a few blocks after
 		// the root start. It passes the response budget only after the local
 		// commitment joined, and the latest view shows that join.
-		_, matches, err = readNodeLogMatches(start, time.Now(), []ExpectedLog{lateJoin})
-		r.NoError(err)
-		r.Equal([]int{0}, matches, "a join of the local commitment within the expected use gives no late join WARN")
+		r.Empty(lateRootJoinWarnings(t, start, app, rootAddress),
+			"a join of the local commitment within the expected use gives no late join WARN")
 	}
 }
 
@@ -205,39 +203,79 @@ func (s *EchoPrtSuite) checkRivalWarning(t *testing.T, unfunded, otherJoin bool)
 // The scenario is shorter than the 10 minute repetition interval, so the WARN
 // comes exactly one time. The node starts after the seal, so the WARN has no
 // first latest head of the seal, and the finality distance gives the expected use.
-func (s *EchoPrtSuite) requireLateRootJoinWarning(ctx context.Context, t *testing.T, app string,
+func (s *EchoPrtSuite) requireLateRootJoinWarning(ctx context.Context, t *testing.T, since time.Time, app string, address common.Address,
 	root *itournament.ITournament, budget, joinClose uint64,
 ) {
 	t.Helper()
 	r := require.New(t)
 	descriptor, err := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
 	r.NoError(err)
-	start := descriptor.StartInstant
-	pattern := regexp.MustCompile(regexp.QuoteMeta("condition=prt_root_join_late application="+app+" epoch_index=0 ") +
-		".*" + regexp.QuoteMeta(fmt.Sprintf("start_block=%d ", start)) + `latest_block=(\d+) observation_block=(\d+) .*` +
-		regexp.QuoteMeta(fmt.Sprintf("response_budget=%d ", budget)) + `clock_use=(\d+) expected_use=(\d+) clock_rest=(\d+) ` +
-		regexp.QuoteMeta(fmt.Sprintf("join_close_block=%d", joinClose)) + `\b`)
-	requirePrtProtectionLogs(ctx, t, &s.LogChecker, ExpectedLog{Level: LevelWarn, ExactlyOnce: true, Pattern: pattern,
-		Reason: "the local commitment did not join within the expected use of the root clock"})
-	logs, err := os.ReadFile(os.Getenv("CARTESI_TEST_NODE_LOG_FILE")) //nolint:gosec // The node log of this test run.
-	r.NoError(err)
-	found := pattern.FindAllStringSubmatch(stripANSI(string(logs)), -1)
-	r.Len(found, 1)
-	r.NotContains(found[0][0], "first_observed_latest_block=", "the node did not see the seal before its start")
-	var values [5]uint64
-	for i := range values {
-		values[i], err = strconv.ParseUint(found[0][i+1], 10, 64)
-		r.NoError(err)
+	r.NoError(pollUntil(ctx, passiveObserverPoll, func() (bool, error) {
+		return len(lateRootJoinWarnings(t, since, app, address)) > 0, nil
+	}), "the local commitment did not join within the expected use of the root clock")
+	// Read the final count after the observer stops, as in the cases with a join.
+	stopSharedNode(t)
+	warnings := lateRootJoinWarnings(t, since, app, address)
+	r.NoError(checkLateRootJoinWarning(warnings, descriptor.StartInstant, budget, joinClose, rivalFixtureHead(ctx, t, s)))
+}
+
+func lateRootJoinWarnings(t testing.TB, since time.Time, app string, root common.Address) []map[string]string {
+	t.Helper()
+	expected := ExpectedLog{Level: LevelWarn, Pattern: regexp.MustCompile(`\scondition=prt_root_join_late(\s|$)`)}
+	var warnings []map[string]string
+	for _, line := range matchingNodeLogLines(t, since, expected) {
+		fields := make(map[string]string)
+		for _, word := range strings.Fields(line) {
+			if key, value, ok := strings.Cut(word, "="); ok {
+				fields[key] = value
+			}
+		}
+		if fields["application"] == app && fields["epoch_index"] == "0" && strings.EqualFold(fields["root_tournament"], root.Hex()) {
+			warnings = append(warnings, fields)
+		}
 	}
-	latest, observed, use, expected, rest := values[0], values[1], values[2], values[3], values[4]
-	r.LessOrEqual(observed, latest)
-	r.LessOrEqual(latest, rivalFixtureHead(ctx, t, s))
-	r.Less(latest, joinClose)
-	r.Equal(latest-start, use, "the use counts from the root start to the latest head")
-	r.Equal(latest-observed+budget, expected, "the expected use is the finality distance plus the response budget")
-	r.Greater(observed-start, budget, "the policy view is more than the response budget after the start")
-	r.Equal(observed-start-budget, use-expected)
-	r.Equal(joinClose-latest, rest, "the rest of the clock ends at the join close")
+	return warnings
+}
+
+func checkLateRootJoinWarning(warnings []map[string]string, start, budget, joinClose, head uint64) error {
+	if len(warnings) != 1 {
+		return fmt.Errorf("expected one late root join WARN, got %d", len(warnings))
+	}
+	fields := warnings[0]
+	if anchor, ok := fields["first_observed_latest_block"]; ok {
+		return fmt.Errorf("the node started after the seal but reported first_observed_latest_block=%q", anchor)
+	}
+	latest, err := strconv.ParseUint(fields["latest_block"], 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid latest_block: %w", err)
+	}
+	observed, err := strconv.ParseUint(fields["observation_block"], 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid observation_block: %w", err)
+	}
+	if observed < start || observed > latest || latest > head || latest >= joinClose {
+		return fmt.Errorf("invalid late join heights: start=%d observed=%d latest=%d head=%d close=%d",
+			start, observed, latest, head, joinClose)
+	}
+	if observed-start <= budget {
+		return fmt.Errorf("the observed delay %d must exceed the response budget %d", observed-start, budget)
+	}
+	for _, field := range []struct {
+		name string
+		want uint64
+	}{
+		{"start_block", start},
+		{"response_budget", budget},
+		{"join_close_block", joinClose},
+		{"clock_use", latest - start},
+		{"expected_use", latest - observed + budget},
+		{"clock_rest", joinClose - latest},
+	} {
+		if got := fields[field.name]; got != strconv.FormatUint(field.want, 10) {
+			return fmt.Errorf("late root join WARN: %s=%q, want %d", field.name, got, field.want)
+		}
+	}
+	return nil
 }
 
 // Under FAILED the node sends no root join (PERM-2). A rival join of an epoch

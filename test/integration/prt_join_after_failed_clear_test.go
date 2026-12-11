@@ -7,6 +7,7 @@ package integration
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,10 +46,9 @@ const (
 //
 // Chain time: Anvil mines one block for each transaction and has no interval
 // mining. The join window counts blocks, so it stays open while the node works.
-// After the clear, the test also stops automine for one repeat interval of the
-// stop alert. The join of the node then waits in the mempool, so the root has
-// no commitment of the node: a stop alert that continued after the clear would
-// repeat in that time.
+// After the clear, the test mines one block and holds the chain there for the
+// stop alert's repeat interval plus two polls. The observer publishes the root
+// snapshot through that block while the join cannot be included.
 func TestPrtJoinsRootAfterFailedClear(t *testing.T) {
 	if !isNodeSelfManaged() {
 		t.Skip("the fixture seals the epoch while the test-managed node is stopped")
@@ -106,7 +107,7 @@ func TestPrtJoinsRootAfterFailedClear(t *testing.T) {
 	consensusAddr := common.HexToAddress(consensusAddress)
 	consensus, err := idaveconsensus.NewIDaveConsensus(consensusAddr, client)
 	r.NoError(err)
-	s.acceptPrtEpochAsExternalSigner(consensus, consensusAddr, epoch0, join0.SubmitterAddress)
+	seal := s.acceptPrtEpochAsExternalSigner(consensus, consensusAddr, epoch0, join0.SubmitterAddress)
 	rootAddress, closeBlock := prtProtectionEnd(ctx, t, client, consensusAddr, 1)
 	root, err := itournament.NewITournament(rootAddress, client)
 	r.NoError(err)
@@ -137,7 +138,13 @@ func TestPrtJoinsRootAfterFailedClear(t *testing.T) {
 		anvilBlockOutOfRangeAllowlist,
 	}
 	s.SetExpectedLogs(t, failureLogs...)
-	startSharedNode(t)
+	proxy := newPublisherRPCProxy(t, envOrDefault(config.BLOCKCHAIN_HTTP_ENDPOINT, "http://localhost:8545"))
+	t.Cleanup(func() {
+		if sharedNode != nil {
+			stopSharedNode(t)
+		}
+	})
+	startSharedNodeWithEnv(t, config.BLOCKCHAIN_HTTP_ENDPOINT+"="+proxy.URL)
 
 	failureCtx, cancelFailure := context.WithTimeout(ctx, inputProcessingTimeout)
 	defer cancelFailure()
@@ -182,6 +189,11 @@ func TestPrtJoinsRootAfterFailedClear(t *testing.T) {
 	_, counts, err := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{finished, started})
 	r.NoError(err)
 	r.Equal([]int{0, 1}, counts, "input 0 started one time and did not finish")
+	before := publisherCursor(failureCtx, t, repo, name, rootAddress, seal.BlockNumber.Uint64())
+	r.Equal(failed.ID, before.ApplicationID)
+	r.Equal(uint64(1), before.EpochIndex)
+	r.Equal(rootAddress, before.Address)
+	previous := before.Snapshot.AsOfBlock
 
 	// Steps 1 and 2 of the procedure, while latest + 1 < join_close_block.
 	head, err := client.BlockNumber(ctx)
@@ -194,6 +206,11 @@ func TestPrtJoinsRootAfterFailedClear(t *testing.T) {
 	// From the clear until the end of the hold, a transaction waits in the
 	// mempool: the root keeps no commitment of the node.
 	setAnvilAutomine(ctx, t, false)
+	selector := publisherSelector(t, "joinTournament")
+	joinGate := proxy.hold(func(request publisherRPCRequest) bool {
+		return bytes.HasPrefix(signedTournamentCall(request, signer, rootAddress), selector)
+	})
+	defer joinGate.release()
 	cleared := time.Now()
 	_, err = runCLI(ctx, "app", "status", name, "enabled", "--yes")
 	r.NoError(err)
@@ -204,20 +221,38 @@ func TestPrtJoinsRootAfterFailedClear(t *testing.T) {
 	// Each PRT observation at this block or later reads the application after
 	// the clear: the observer reads the head before the application rows.
 	r.NoError(anvilMine(ctx, 1))
-	boundary, err := client.BlockNumber(ctx)
+	marker, err := client.HeaderByNumber(ctx, nil)
 	r.NoError(err)
+	boundary := marker.Number.Uint64()
+	// The gated join can now reach the mempool. The marker's explicit mine
+	// cannot include it, even if execution finishes as soon as the clear commits.
+	joinGate.release()
+	r.Less(previous, boundary, "the marker must be newer than the projection before the clear")
+	r.Less(boundary+1, closeBlock, "the next block must admit the held join")
 	// A stop alert that continued after the clear would repeat in the hold.
-	holdEnd := time.NewTimer(time.Until(cleared.Add(failedClearStopRepeat + 2*prtConfig.PrtPollingInterval)))
+	holdEnd := time.NewTimer(failedClearStopRepeat + 2*prtConfig.PrtPollingInterval)
 	defer holdEnd.Stop()
 	select {
 	case <-holdEnd.C:
 	case <-ctx.Done():
 		r.NoError(ctx.Err())
 	}
-	requireNoStopAfterClear(t, name, rootAddress, cleared, boundary)
+	observed, err := repo.GetTournament(ctx, name, rootAddress.Hex())
+	r.NoError(err)
+	r.NotNil(observed, "the observer must keep the projection of the sealed root")
+	r.Equal(current.ID, observed.ApplicationID, "the projection belongs to the cleared application")
+	r.Equal(uint64(1), observed.EpochIndex, "the projection belongs to the failed epoch")
+	r.Equal(rootAddress, observed.Address, "the projection belongs to the sealed root")
+	r.Equal(boundary, observed.Snapshot.AsOfBlock, "the observer must project the root through the held block")
+	r.Greater(observed.Snapshot.AsOfBlock, previous, "the observer must advance the root after the clear")
+	t.Logf("root %s projection advanced from block %d to held block %d after the clear", rootAddress, previous, boundary)
+	stillHeld, err := client.HeaderByNumber(ctx, nil)
+	r.NoError(err)
+	r.Equal(marker.Hash(), stillHeld.Hash(), "the chain must stay at the marker until the hold ends")
 	joins, err = rootCommitmentJoins(ctx, root)
 	r.NoError(err)
 	r.Empty(joins, "the hold keeps the root without a commitment")
+	requireNoStopAfterClear(t, name, rootAddress, cleared, boundary)
 	setAnvilAutomine(ctx, t, true)
 	r.NoError(anvilMine(ctx, 1))
 
@@ -230,9 +265,20 @@ func TestPrtJoinsRootAfterFailedClear(t *testing.T) {
 	r.Len(joins, 1, "only the node joins this root")
 	join := joins[0]
 	r.Equal(signer, join.Submitter, "the PRT signer of the node sends the join")
+	r.Equal(rootAddress, join.Raw.Address)
+	r.False(join.Raw.Removed)
 	r.Greater(join.Raw.BlockNumber, boundary, "the join comes after the hold")
 	r.Less(join.Raw.BlockNumber, closeBlock, "the join window ends before join_close_block")
-	t.Logf("join at block %d; first observation after the clear at block %d; join_close_block %d",
+	receipt, err := client.TransactionReceipt(ctx, join.Raw.TxHash)
+	r.NoError(err)
+	r.Equal(types.ReceiptStatusSuccessful, receipt.Status)
+	r.Equal(join.Raw.TxHash, receipt.TxHash)
+	r.Equal(join.Raw.BlockNumber, receipt.BlockNumber.Uint64())
+	r.Equal(join.Raw.BlockHash, receipt.BlockHash)
+	canonical, err := client.HeaderByNumber(ctx, receipt.BlockNumber)
+	r.NoError(err)
+	r.Equal(canonical.Hash(), receipt.BlockHash, "the join event belongs to the canonical receipt")
+	t.Logf("canonical join at block %d, after held block %d and before join_close_block %d",
 		join.Raw.BlockNumber, boundary, closeBlock)
 	standing, err := root.CommitmentStanding(&bind.CallOpts{Context: ctx}, join.Commitment)
 	r.NoError(err)
@@ -266,38 +312,37 @@ func TestPrtJoinsRootAfterFailedClear(t *testing.T) {
 	r.Positive(counts[1], "the failed input starts again after the clear")
 	r.Positive(counts[2], "the new machine instance uses the raised limit")
 	r.Zero(counts[3], "no instance uses the old limit after the clear")
+	joins, err = rootCommitmentJoins(ctx, root)
+	r.NoError(err)
+	r.Len(joins, 1, "the recovered root has exactly one join at the end of the test")
+	r.Equal(join.Raw.TxHash, joins[0].Raw.TxHash)
 	requireNoStopAfterClear(t, name, rootAddress, cleared, boundary)
 }
 
-// requireNoStopAfterClear reads two PRT reports for the root in the node log.
-// The PRT observer reports the stop ERROR only from an observation before the
-// boundary block, and the Advancer only before the clear. The backlog WARN
-// comes from an observation at the boundary block or later: the observer read
-// the root after the clear, while the root had no commitment of the node.
+// requireNoStopAfterClear checks stop errors for the sealed root. The PRT
+// observer reports the stop only from an observation before the marker block.
+// The Advancer reports it only before the clear.
 func requireNoStopAfterClear(t *testing.T, name string, root common.Address, cleared time.Time, boundary uint64) {
 	t.Helper()
-	rootFields := advanceAppField(name) + `.* root_tournament=(?i:` + regexp.QuoteMeta(root.Hex()) + `)\b`
+	rootFields := advanceAppField(name) + `.* epoch_index=1 root_tournament=(?i:` + regexp.QuoteMeta(root.Hex()) + `)\b`
 	stops := rootLogLines(t, regexp.MustCompile(`PRT protection stopped .*`+rootFields), "observation_block")
 	var observations []uint64
+	var advancerStops int
 	for _, line := range stops {
+		if level, _ := parseLogLevel(line.text); level != LevelError {
+			continue
+		}
 		if line.hasBlock {
 			require.Less(t, line.block, boundary, "no PRT observation after the clear reports the stop: %s", line.text)
 			observations = append(observations, line.block)
 		} else {
 			require.True(t, line.at.Before(cleared), "the Advancer reports the stop only at the failure: %s", line.text)
+			advancerStops++
 		}
 	}
 	require.NotEmpty(t, observations, "the PRT observer reported the stop while FAILED")
-	var heads []uint64
-	for _, line := range rootLogLines(t, regexp.MustCompile(`PRT sealed epoch is not locally ready for a root join .*`+rootFields),
-		"configured_head") {
-		if line.hasBlock && line.block >= boundary {
-			heads = append(heads, line.block)
-		}
-	}
-	require.NotEmpty(t, heads, "the PRT observer read the root after the clear")
-	t.Logf("root reports: stop from observations %v and %d from the Advancer; backlog after the clear from observations %v",
-		observations, len(stops)-len(observations), heads)
+	t.Logf("root stop errors: PRT observations %v and %d from the Advancer, all before the clear marker",
+		observations, advancerStops)
 }
 
 func rootCommitmentJoins(ctx context.Context, root *itournament.ITournament) ([]*itournament.ITournamentCommitmentJoined, error) {

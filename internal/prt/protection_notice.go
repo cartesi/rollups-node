@@ -43,6 +43,7 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 	}
 	for _, clock := range clocks {
 		current[protectionNoticeKey{root: clock.Root, kind: protectionBacklog}] = struct{}{}
+		current[protectionNoticeKey{root: clock.Root, kind: protectionBacklogInfo}] = struct{}{}
 		var cause error
 		if first != nil && clock.EpochIndex >= *first {
 			// FAILED withholds new root joins. An already checked and joined
@@ -92,7 +93,7 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 		current[key] = struct{}{}
 	}
 	for key := range s.protectionNotices[app.ID] {
-		if key.kind != protectionRootStop && key.kind != protectionBacklog {
+		if key.kind != protectionRootStop && key.kind != protectionBacklog && key.kind != protectionBacklogInfo {
 			continue
 		}
 		if _, present := current[key]; !present {

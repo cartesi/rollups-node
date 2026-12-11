@@ -33,6 +33,7 @@ const (
 	protectionApplicationLinks
 	protectionRootJoinCheck
 	protectionLateRootJoin
+	protectionBacklogInfo
 )
 
 type protectionNoticeKey struct {
@@ -45,6 +46,7 @@ type protectionNoticeIdentity struct {
 	cause                         string
 	epoch, close                  uint64
 	available, closed, lastChance bool
+	backlogWarning                sealWarning
 }
 
 type protectionNotice struct {

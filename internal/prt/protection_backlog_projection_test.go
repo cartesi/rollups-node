@@ -32,8 +32,8 @@ func TestProtectionBacklogForListedEpoch(t *testing.T) {
 		stopped bool
 		warning string
 	}{
-		{"normal epoch", false, "PRT sealed epoch is not locally ready for a root join"},
-		{"stop epoch", true, "PRT stop epoch is waiting for its local result"},
+		{"normal epoch", false, sealBacklogMessage},
+		{"stop epoch", true, stopBacklogMessage},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(ctx, t, repo)
@@ -70,12 +70,19 @@ func TestProtectionBacklogForListedEpoch(t *testing.T) {
 			require.Equal(t, scenario.stopped, listed[0].MachineStopped)
 			var out bytes.Buffer
 			s := new(Service)
-			s.Logger = slog.New(slog.NewJSONHandler(&out, nil))
-			clock := prtprotection.Clock{Root: root, EpochIndex: epoch.Index}
-			facts := txsender.BlockRef{Number: epoch.LastBlock}
+			s.Logger = slog.New(slog.NewJSONHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			clock := prtprotection.Clock{Root: root, EpochIndex: epoch.Index, ClosingBlock: new(epoch.LastBlock + 100)}
+			const responseBudget uint64 = 25
+			facts := txsender.BlockRef{Number: epoch.LastBlock + responseBudget}
 			target := protectionTarget{index: epoch.Index, root: root, lower: 0, upper: 1, epoch: listed[0]}
-			s.reportSealBacklog(app, target, clock, facts)
+			s.reportSealBacklog(ctx, app, target, clock, facts, rootSeal{root: root}, new(responseBudget), &epoch.LastBlock, nil)
+			require.Contains(t, out.String(), `"level":"DEBUG"`)
+			out.Reset()
+
+			facts.Number++
+			s.reportSealBacklog(ctx, app, target, clock, facts, rootSeal{root: root}, new(responseBudget), &epoch.LastBlock, nil)
 			require.Contains(t, out.String(), scenario.warning)
+			require.Contains(t, out.String(), `"level":"WARN"`)
 			require.Contains(t, out.String(), `"epoch_status":"INPUTS_PROCESSED"`)
 			require.Contains(t, out.String(), `"validation_pending":true`)
 			out.Reset()
@@ -99,10 +106,10 @@ func TestProtectionBacklogForListedEpoch(t *testing.T) {
 			require.Empty(t, row.HtifTohostProof)
 
 			target.epoch = full
-			s.reportSealBacklog(app, target, clock, facts)
+			s.reportSealBacklog(ctx, app, target, clock, facts, rootSeal{root: root}, new(responseBudget), &epoch.LastBlock, nil)
 			require.Empty(t, out.String(), "the full row produces no waiting warning")
 			target.epoch = row
-			s.reportSealBacklog(app, target, clock, facts)
+			s.reportSealBacklog(ctx, app, target, clock, facts, rootSeal{root: root}, new(responseBudget), &epoch.LastBlock, nil)
 			require.Empty(t, out.String(), "the listed row also shows the local result is ready")
 		})
 	}

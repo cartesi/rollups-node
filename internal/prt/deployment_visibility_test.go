@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/big"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -75,9 +76,18 @@ func TestObservationWaitsForInitialDeploymentAtSelectedHead(t *testing.T) {
 				(*reads)++
 				return compatibleDeploymentEvidence(head), nil
 			}
+			const latest = uint64(110)
+			if policy != model.DefaultBlock_Latest {
+				f.client.On("HeaderByNumber", mock.Anything, (*big.Int)(nil)).Return(lateJoinHeader(latest), nil).Once()
+			}
 			require.NoError(t, f.s.observeApplication(t.Context(), f.app, facts))
 			require.Equal(t, 1, *reads, "visibility must resume deployment assessment")
 			require.Equal(t, model.VerificationVerified, f.repo.verificationRows[f.app.ID].Result)
+			firstLatest := facts.Number
+			if policy != model.DefaultBlock_Latest {
+				firstLatest = latest
+			}
+			require.Equal(t, &firstLatest, f.s.rootSeals[f.app.ID].firstLatest)
 			require.Equal(t, deploymentCompatible, f.s.deployments.capture(deploymentIdentity(f.app)).snapshot.State)
 			require.NotContains(t, logs.String(), "level=ERROR")
 			require.Zero(t, f.app.LastTournamentCheckBlock)

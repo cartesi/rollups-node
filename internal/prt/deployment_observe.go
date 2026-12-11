@@ -92,6 +92,7 @@ func (s *Service) observeDeployment(
 		writeErr := s.validateObservationBlock(ctx, next.Evidence.Head)
 		if writeErr == nil {
 			writeErr = s.repository.StoreDisputeDeploymentVerification(ctx, request)
+			next.CompatibleVerificationWritePending = writeErr != nil && next.State == deploymentCompatible
 			if observerWriteRefused(writeErr) {
 				writeErr = errDeploymentVerificationWait
 			} else {

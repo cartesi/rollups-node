@@ -70,6 +70,9 @@ func TestDeliveryFirstRootDiscoveredAfterEmptyObserveDoesNotNeedAnotherBlock(t *
 	adapter.On("StructuralEventCounts", opts).Return(zeroStructuralEventCounts(), nil).Once()
 	f.checkpoint.emptyParticipants(f.epoch, address)
 	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.facts, f.epoch)
+	// This pass first sees a different seal, so the reader captures latest
+	// even though the selected observation block did not advance.
+	f.checkpoint.client.On("HeaderByNumber", mock.Anything, (*big.Int)(nil)).Return(lateJoinHeader(f.facts.Number), nil).Once()
 	require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.facts))
 	require.Len(t, f.repo.windows, 1)
 	window := f.repo.windows[0]
