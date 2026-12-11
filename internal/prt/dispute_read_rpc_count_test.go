@@ -83,7 +83,7 @@ func TestPublisherTournamentReadRPCCount(t *testing.T) {
 				adapter, err := f.publisher.adapterFactory.CreateDaveConsensusAdapter(f.app.IConsensusAddress)
 				require.NoError(t, err)
 				ctx, cancel := f.publisher.disputeReadContext(t.Context())
-				view, err := f.publisher.recentDisputeRoot(ctx, f.app, f.epoch, adapter, f.latest)
+				view, err := f.publisher.recentDisputeRoot(ctx, f.app, f.epoch, adapter, f.latest, txsender.BlockRef{})
 				cancel()
 				require.NoError(t, err)
 				require.Equal(t, uint64(rpcCountLatest), view.batch.Tournament.Snapshot.AsOfBlock)

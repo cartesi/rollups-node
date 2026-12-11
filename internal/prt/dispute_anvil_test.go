@@ -437,7 +437,7 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 	f.d.disputeRows = stateRows
 	loader := anvilTemplateLoader{snapshot.NewPrivateLoader(nil, "", log, private)}
 	f.d.disputeReplay = &disputeReplay{inputs: f.repo, loader: loader, logger: log}
-	published, err := f.d.readRecentRoot(ctx, f.app, f.epoch, consensus, anvilDisputeHead(ctx, t, client))
+	published, err := f.d.readRecentRoot(ctx, f.app, f.epoch, consensus, anvilDisputeHead(ctx, t, client), txsender.BlockRef{})
 	require.NoError(t, err)
 	f.repo.publishedRoots = map[string]*model.Tournament{appAddress + sealed.Tournament.Hex(): published.batch.Tournament}
 	root, err := itournament.NewITournament(sealed.Tournament, client)
@@ -680,7 +680,7 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 	head := anvilDisputeHead(ctx, t, client)
 	descriptor, err := childAdapter.Descriptor(&bind.CallOpts{Context: ctx, BlockHash: head.Hash})
 	require.NoError(t, err)
-	rootBatch, err := f.d.readRecentRoot(ctx, f.app, f.epoch, consensus, head)
+	rootBatch, err := f.d.readRecentRoot(ctx, f.app, f.epoch, consensus, head, txsender.BlockRef{})
 	require.NoError(t, err)
 	parent := findAnvilDisputeParent(t, rootBatch.batch.Matches, rootMatchID)
 	creation, err := childTournamentCreation(rootBatch.batch.Tournament, parent, rootBatch.children[0])
@@ -710,7 +710,7 @@ func playAnvilDefense(ctx context.Context, t *testing.T, chain *anvilDefenseChai
 	require.Equal(t, model.TournamentStandingRootWinner, winner.State)
 	require.Equal(t, finalState, winner.FinalState)
 	require.Equal(t, tree.RootHash, winner.Candidate)
-	rootBatch, err = f.d.readRecentRoot(ctx, f.app, f.epoch, consensus, head)
+	rootBatch, err = f.d.readRecentRoot(ctx, f.app, f.epoch, consensus, head, txsender.BlockRef{})
 	require.NoError(t, err)
 	observed.publish(ctx, t, f.d, head, rootBatch.batch)
 	if stopped {
@@ -1433,7 +1433,7 @@ func requireAnvilMaintenanceWithheld(
 	require.NoError(t, err)
 	head := anvilDisputeHead(ctx, t, client)
 	admitAnvilDeployment(ctx, t, f, app, head)
-	root, err := f.d.readRecentRoot(ctx, app, epoch, adapter, head)
+	root, err := f.d.readRecentRoot(ctx, app, epoch, adapter, head, txsender.BlockRef{})
 	require.NoError(t, err)
 	observed.publish(ctx, t, f.d, head, root.batch)
 	// The delay is deliberately larger than the newly sealed opponent clock.

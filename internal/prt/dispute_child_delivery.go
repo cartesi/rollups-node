@@ -523,7 +523,7 @@ func (s *delivery) policyChildJoinView(
 	if err != nil {
 		return nil, err
 	}
-	root, err := s.recentDisputeRoot(ctx, path.app, path.epoch, adapter, path.policy)
+	root, err := s.recentDisputeRoot(ctx, path.app, path.epoch, adapter, path.policy, txsender.BlockRef{})
 	if err != nil {
 		return nil, err
 	}

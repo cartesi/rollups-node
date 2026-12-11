@@ -490,7 +490,8 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 	computed := f.validateEarlier(s.appName, earlier, terminal)
 	s.Require().Equal(uint64(1), computed.Index, "exercise a nonempty earlier PRT epoch")
 	f.closeExecution()
-	startSharedNode(s.T())
+	proxy := s.publisherProxy()
+	startPublisherNode(s.T(), proxy, "20", "1")
 	root1 := s.waitForRecoveryFixtureCommitment(repo, cfg.BlockchainDefaultBlock, 1)
 	// Joining is positively observed before any timeout mining for E=1.
 	_, err = mineForTournamentTimeout(s.ctx, s.ethClient, root1.Address)
@@ -508,7 +509,7 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 	address, closeBlock := prtProtectionEnd(s.ctx, s.T(), s.ethClient, app.IConsensusAddress, terminal.EpochIndex)
 	s.Require().Equal(root.Address, address)
 	s.Require().Equal(closeBlock, root.StartInstant+root.Allowance)
-
+	s.requireRecoveredStopRootRetired(proxy, repo, app, stopped, closeBlock, cfg.BlockchainDefaultBlock)
 }
 
 // Process a malformed accepted yield in the open epoch before validating the

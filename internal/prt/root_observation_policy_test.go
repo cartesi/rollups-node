@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	stoppedRootMessage    = "Stopped observing completed tournament root"
+	stoppedRootMessage    = "Stopped observing completed tournament"
 	testReaderRootMode    = "reader"
 	testForeignRootMode   = "foreign"
 	testRecoveredRootMode = "recovered"
@@ -164,12 +164,12 @@ func TestRootObservationStopsOnlyAfterSuccessfulCommit(t *testing.T) {
 				committed := f.repo.committedTournaments[address]
 				require.True(t, f.s.tournamentObservationComplete(committed, 200, 200))
 				require.Equal(t, 1, strings.Count(output.String(), stoppedRootMessage))
-				reason := "reader_only"
+				reason := tournamentReaderOnly
 				if submit {
 					reason = "foreign_beneficiary"
 					require.Contains(t, output.String(), "signer=")
 				}
-				require.Contains(t, output.String(), "reason="+reason)
+				require.Contains(t, output.String(), tournamentRetirementReasonField+"="+reason)
 				require.Contains(t, output.String(), "last_observed_block=200")
 				frozen := *committed
 				require.NoError(t, f.s.observeTournamentState(t.Context(), f.app, []*model.Epoch{epoch}, f.consensus, observerFacts(300)))
@@ -204,7 +204,7 @@ func TestRootObservationDoesNotLogOwnPendingBondAsStopped(t *testing.T) {
 			Snapshot: model.TournamentSnapshot{AsOfBlock: block, FinishedAtBlock: 40,
 				Standing: model.TournamentStandingRootWinner, BondRecovery: pendingRootBond(claimer)}}
 		// Each call represents the post-commit log step of a complete observation.
-		s.logCompletedRootObservation(app, []*repository.TournamentEventBatch{{Tournament: root}}, block)
+		s.logTournamentObservationRetirement(app, []*repository.TournamentEventBatch{{Tournament: root}}, block)
 		require.NotContains(t, output.String(), stoppedRootMessage, "own bond is still pending at block %d", block)
 	}
 }
@@ -218,5 +218,80 @@ func setCompletedRootTestMode(s *Service, root *model.Tournament, mode string) {
 	s.submissionEnabled = mode == testForeignRootMode
 	if s.submissionEnabled {
 		s.txOptsFactory = ethutil.NewStaticTransactOptsFactory(&bind.TransactOpts{From: common.HexToAddress("0x888")})
+	}
+}
+
+func TestTournamentRetirementLogRequiresCoherentStanding(t *testing.T) {
+	ours := common.HexToAddress("0x1234")
+	const start, finished, head = 10, 40, 50
+	for _, tc := range []struct {
+		name        string
+		standing    model.TournamentStandingState
+		disposition model.BondDisposition
+		child       bool
+		reason      string
+	}{
+		{"root with no winner", model.TournamentStandingRootFailed, model.BondDispositionNoWinner, false, "no_winner"},
+		{"failed root with paid bond", model.TournamentStandingRootFailed, model.BondDispositionRecovered, false, ""},
+		{"winning root without a winner", model.TournamentStandingRootWinner, model.BondDispositionNoWinner, false, ""},
+		{"child has no winner", model.TournamentStandingInnerEliminableNoWinner, model.BondDispositionNoWinner, true, "no_winner"},
+		{"expired child paid", model.TournamentStandingInnerEliminableWinnerExpired,
+			model.BondDispositionRecovered, true, "bond_recovered"},
+		{"expired child unpaid", model.TournamentStandingInnerEliminableWinnerExpired, model.BondDispositionRecoverable, true, ""},
+		{"expired child with no winner", model.TournamentStandingInnerEliminableWinnerExpired, model.BondDispositionNoWinner, true, ""},
+		{"current inner winner", model.TournamentStandingInnerWinner, model.BondDispositionRecovered, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			s := &Service{submissionEnabled: true, txOptsFactory: ethutil.NewStaticTransactOptsFactory(&bind.TransactOpts{From: ours})}
+			s.Logger = slog.New(slog.NewTextHandler(&out, nil))
+			tournament := &model.Tournament{StartInstant: start, Snapshot: model.TournamentSnapshot{
+				AsOfBlock: head, FinishedAtBlock: finished, Standing: tc.standing,
+				BondRecovery: model.TournamentBondRecovery{Disposition: tc.disposition},
+			}}
+			if tc.child {
+				tournament.Level = 1
+				tournament.CreationEvent = &model.TournamentCreationEvent{}
+			}
+			s.logTournamentObservationRetirement(prtRevertTestApp(), []*repository.TournamentEventBatch{{Tournament: tournament}}, head)
+			if tc.reason == "" {
+				require.Empty(t, out.String())
+				return
+			}
+			require.Contains(t, out.String(), stoppedRootMessage)
+			require.Contains(t, out.String(), tournamentRetirementReasonField+"="+tc.reason)
+			require.Contains(t, out.String(), "standing="+tc.standing.String())
+		})
+	}
+}
+
+func TestExpiredChildWithRecoverableBondRemainsObserved(t *testing.T) {
+	const start, finished, policy = uint64(30), uint64(50), uint64(55)
+	ours, foreign := common.HexToAddress("0x50"), common.HexToAddress("0x51")
+	for _, test := range []struct {
+		name        string
+		submit      bool
+		beneficiary common.Address
+	}{
+		{"reader with foreign beneficiary", false, foreign},
+		{"publisher with foreign beneficiary", true, foreign},
+		{"publisher with managed beneficiary", true, ours},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := &Service{
+				submissionEnabled: test.submit,
+				txOptsFactory:     ethutil.NewStaticTransactOptsFactory(&bind.TransactOpts{From: ours}),
+			}
+			child := &model.Tournament{
+				Level: 1, StartInstant: start, CreationEvent: &model.TournamentCreationEvent{},
+				Snapshot: model.TournamentSnapshot{
+					AsOfBlock: policy, FinishedAtBlock: finished, Standing: model.TournamentStandingInnerEliminableWinnerExpired,
+					BondRecovery: pendingRootBond(test.beneficiary),
+				},
+			}
+			require.False(t, s.tournamentObservationComplete(child, policy, policy))
+			child.Snapshot.BondRecovery = model.TournamentBondRecovery{Disposition: model.BondDispositionRecovered}
+			require.True(t, s.tournamentObservationComplete(child, policy, policy))
+		})
 	}
 }

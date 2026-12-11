@@ -375,7 +375,7 @@ func (s *Service) observeStoredTournaments(
 				}
 				if readErr == nil {
 					app.LastTournamentCheckBlock = max(app.LastTournamentCheckBlock, facts.Number)
-					s.logCompletedRootObservation(app, batches, facts.Number)
+					s.logTournamentObservationRetirement(app, batches, facts.Number)
 					for _, batch := range batches {
 						s.logFailedRootTournament(app, batch.Tournament, facts.Number)
 					}
@@ -437,22 +437,29 @@ func completionStatusAllowed(status model.ApplicationStatus) bool {
 	return status == model.ApplicationStatus_OK || status.IsExecutionTerminal()
 }
 
-// logCompletedRootObservation runs only for newly committed observation units.
-func (s *Service) logCompletedRootObservation(app *model.Application, batches []*repository.TournamentEventBatch, head uint64) {
+const tournamentRetirementReasonField = "reason"
+
+// logTournamentObservationRetirement runs only for newly committed observation units.
+func (s *Service) logTournamentObservationRetirement(app *model.Application, batches []*repository.TournamentEventBatch, head uint64) {
 	for _, batch := range batches {
 		t := batch.Tournament
-		if t.Snapshot.BondRecovery.Disposition != model.BondDispositionRecoverable ||
-			!s.tournamentObservationComplete(t, t.Snapshot.AsOfBlock, head) {
+		reason := s.tournamentObservationRetirementReason(t, t.Snapshot.AsOfBlock, head)
+		if reason == "" {
 			continue
 		}
-		reason, mode := "reader_only", "reader_only"
-		fields := []any{"application", app.Name, "epoch", t.EpochIndex, "tournament", t.Address,
-			"recipient", *t.Snapshot.BondRecovery.Claimer, "last_observed_block", t.Snapshot.AsOfBlock}
+		mode := tournamentReaderOnly
 		if s.submissionEnabled {
-			reason, mode = "foreign_beneficiary", "submitting"
+			mode = "submitting"
+		}
+		fields := []any{"application", app.Name, "epoch", t.EpochIndex, "tournament", t.Address,
+			"last_observed_block", t.Snapshot.AsOfBlock, tournamentRetirementReasonField, reason, "mode", mode,
+			"standing", t.Snapshot.Standing}
+		if t.Snapshot.BondRecovery.Claimer != nil {
+			fields = append(fields, "recipient", *t.Snapshot.BondRecovery.Claimer)
+		}
+		if s.submissionEnabled && s.txOptsFactory != nil {
 			fields = append(fields, "signer", s.txOptsFactory.From())
 		}
-		fields = append(fields, "reason", reason, "mode", mode)
-		s.Logger.Info("Stopped observing completed tournament root", fields...)
+		s.Logger.Info("Stopped observing completed tournament", fields...)
 	}
 }

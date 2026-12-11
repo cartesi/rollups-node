@@ -134,7 +134,15 @@ func (s *delivery) disputeCalls(
 	if err != nil {
 		return nil, err
 	}
-	recent, err := s.recentDisputeRoot(rootCtx, current, epoch, consensus, head)
+	retirementPolicy := policy
+	if expected != nil {
+		// An action that is already under consideration needs its fresh view.
+		retirementPolicy = txsender.BlockRef{}
+	}
+	recent, err := s.recentDisputeRoot(rootCtx, current, epoch, consensus, head, retirementPolicy)
+	if err == errDisputeInactive {
+		return nil, nil
+	}
 	if err != nil {
 		scope := actionID{ApplicationID: current.ID, Application: current.IApplicationAddress, Epoch: epoch.Index,
 			Kind: defendDispute, Target: *epoch.TournamentAddress}
@@ -436,13 +444,14 @@ type recentDisputeRootKey struct {
 // Reuse a complete immutable RPC view when estimation and recheck stay at the
 // same canonical hash. Hold no previous-head authorization between passes.
 func (s *delivery) recentDisputeRoot(
-	ctx context.Context, app *model.Application, epoch *model.Epoch, consensus DaveConsensusAdapter, head txsender.BlockRef,
+	ctx context.Context, app *model.Application, epoch *model.Epoch, consensus DaveConsensusAdapter,
+	head, retirementPolicy txsender.BlockRef,
 ) (recentTournament, error) {
 	key := recentDisputeRootKey{application: app.ID, epoch: epoch.Index, root: *epoch.TournamentAddress, head: head}
 	if view, ok := s.recentDisputeRoots[key]; ok {
 		return view, nil
 	}
-	view, err := s.readRecentRoot(ctx, app, epoch, consensus, head)
+	view, err := s.readRecentRoot(ctx, app, epoch, consensus, head, retirementPolicy)
 	if err == nil && s.recentDisputeRoots != nil {
 		s.recentDisputeRoots[key] = view
 	}

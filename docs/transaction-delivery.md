@@ -437,11 +437,17 @@ PRT advances each tournament from its own saved block. When it discovers a new
 child, it scans that child and any new descendants through the same endpoint.
 That complete unit commits atomically. An existing child advances independently.
 A failed tournament read does not roll back another tournament's completed unit.
-The application's LastTournamentCheckBlock reports the greatest saved tournament
-height. It does not establish complete coverage for all tournaments or set their
-common restart point.
+The application's `last_tournament_check_block` is the highest block of a
+stored tournament interval. Each tournament has its own restart position.
+The field does not show how far the service has observed the chain.
 
-The publisher checks the seal and contract state for each action. A root
+After the observer stores a complete terminal state with no local bond work,
+it stops reading that tournament and logs an INFO with the reason and the
+last block stored. Consensus observation continues while the epoch is in
+progress. The other tournaments keep their own observation and bond work.
+For discovery of defense moves, the publisher can use the stored finish and
+bond resolution when the policy view and the current seal identify the same
+root. The publisher checks the seal and contract state for each possible action. A root
 join, stage or accept can proceed without a saved root projection.
 For a tournament window, the publisher uses events through the lower of its
 read block and the stored cursor. It reads the remaining window and compares
@@ -480,10 +486,9 @@ root's saved immutable clock fields and do not query that tournament again.
 A stopped root keeps its last observed block and financial snapshot. Its
 RECOVERABLE disposition, payment and participant snapshots can remain historical
 after a later recovery or payment change. The node does not mark that bond as paid.
-For this stop with a RECOVERABLE bond, an INFO message records the successful
-commit that first permits it, with the mode, reason, beneficiary and saved block.
-A root already eligible when the service starts can be skipped without a new
-message. The message is diagnostic; a crash between commit and logging can omit it.
+The INFO reports retirement after the interval commits. A service restart can
+skip a tournament that already meets the retirement conditions. A crash between
+the commit and the log can omit the message.
 
 For an enabled application, a committed `ROOT_FAILED` root emits ERROR on each
 observation pass, including after restart, until foreclosure is recorded.

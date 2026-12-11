@@ -904,35 +904,55 @@ func isRootTournament(t *Tournament) bool {
 // Reader-only roots and foreign root bonds stop at that snapshot. Submitting
 // nodes retain their own pending bonds. An inner winner can still expire.
 func (s *Service) tournamentObservationComplete(t *Tournament, cursor, head uint64) bool {
+	return s.tournamentObservationRetirementReason(t, cursor, head) != ""
+}
+
+const tournamentReaderOnly = "reader_only"
+
+func (s *Service) tournamentObservationRetirementReason(t *Tournament, cursor, head uint64) string {
 	snapshot := t.Snapshot
-	if snapshot.FinishedAtBlock == 0 || snapshot.FinishedAtBlock > snapshot.AsOfBlock ||
-		snapshot.AsOfBlock > cursor || snapshot.AsOfBlock > head ||
+	if snapshot.AcceptsJoins || snapshot.FinishedAtBlock == 0 || snapshot.FinishedAtBlock > snapshot.AsOfBlock ||
+		snapshot.AsOfBlock < t.StartInstant || snapshot.AsOfBlock > cursor || snapshot.AsOfBlock > head ||
 		(t.Level != 0 && t.CreationEvent == nil) {
-		return false
+		return ""
 	}
+	bond := snapshot.BondRecovery
 	switch snapshot.Standing {
-	case TournamentStandingRootWinner, TournamentStandingRootFailed,
-		TournamentStandingInnerEliminableNoWinner, TournamentStandingInnerEliminableWinnerExpired:
-		if snapshot.BondRecovery.Disposition == BondDispositionNoWinner ||
-			snapshot.BondRecovery.Disposition == BondDispositionRecovered {
-			return true
+	case TournamentStandingRootFailed:
+		if isRootTournament(t) && bond.Disposition == BondDispositionNoWinner {
+			return "no_winner"
 		}
-		if snapshot.Standing != TournamentStandingRootWinner || !isRootTournament(t) ||
-			snapshot.AsOfBlock < t.StartInstant || snapshot.BondRecovery.Disposition != BondDispositionRecoverable ||
-			snapshot.BondRecovery.Claimer == nil || *snapshot.BondRecovery.Claimer == (common.Address{}) ||
-			snapshot.BondRecovery.Payment == nil {
-			return false
+	case TournamentStandingInnerEliminableNoWinner:
+		if t.Level != 0 && bond.Disposition == BondDispositionNoWinner {
+			return "no_winner"
+		}
+	case TournamentStandingInnerEliminableWinnerExpired:
+		if t.Level != 0 && bond.Disposition == BondDispositionRecovered {
+			return "bond_recovered"
+		}
+	case TournamentStandingRootWinner:
+		if !isRootTournament(t) {
+			return ""
+		}
+		if bond.Disposition == BondDispositionRecovered {
+			return "bond_recovered"
+		}
+		if bond.Disposition != BondDispositionRecoverable || bond.Claimer == nil ||
+			*bond.Claimer == (common.Address{}) || bond.Payment == nil {
+			return ""
 		}
 		if !s.submissionEnabled {
-			return true
+			return tournamentReaderOnly
 		}
-		return s.txOptsFactory != nil && s.txOptsFactory.From() != (common.Address{}) &&
-			*snapshot.BondRecovery.Claimer != s.txOptsFactory.From()
+		if s.txOptsFactory != nil && s.txOptsFactory.From() != (common.Address{}) && *bond.Claimer != s.txOptsFactory.From() {
+			return "foreign_beneficiary"
+		}
 	case TournamentStandingMatchesActive, TournamentStandingAwaitingClosure, TournamentStandingInnerWinner:
-		return false
+		return ""
 	default:
-		return false
+		return ""
 	}
+	return ""
 }
 
 func (s *Service) gatherInnerTournamentData(

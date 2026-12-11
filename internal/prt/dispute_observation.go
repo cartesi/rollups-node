@@ -312,7 +312,8 @@ func (s *Service) checkDisputeActionHead(ctx context.Context, head txsender.Bloc
 // readRecentRoot obtains the root generation from the epoch seal independently
 // of the observation cursor. A fresh root can supply its own counted prefix.
 func (s *Service) readRecentRoot(
-	ctx context.Context, app *model.Application, epoch *model.Epoch, consensus DaveConsensusAdapter, head txsender.BlockRef,
+	ctx context.Context, app *model.Application, epoch *model.Epoch, consensus DaveConsensusAdapter,
+	head, retirementPolicy txsender.BlockRef,
 ) (recentTournament, error) {
 	if epoch.TournamentAddress == nil || epoch.LastBlock > head.Number || head.Hash == (common.Hash{}) {
 		return recentTournament{}, txsender.ErrInconclusive
@@ -341,12 +342,21 @@ func (s *Service) readRecentRoot(
 		!matchesDisputeUint64(seal.InputIndexUpperBound, epoch.InputIndexUpperBound) {
 		return recentTournament{}, fmt.Errorf("%w: epoch %d seal differs from the registered root", txsender.ErrInconclusive, epoch.Index)
 	}
-	ctx = withLiveBlock(ctx, head.Number, head.Hash)
-	levels, err := consensus.TournamentLevelCount(pinnedCallOpts(ctx, head.Number))
+	stored, err := s.repository.GetTournament(ctx, app.IApplicationAddress.Hex(), target.Hex())
 	if err != nil {
 		return recentTournament{}, err
 	}
-	stored, err := s.repository.GetTournament(ctx, app.IApplicationAddress.Hex(), target.Hex())
+	origin := txsender.BlockRef{Number: epoch.LastBlock, Hash: sealHash}
+	if retirementPolicy.Hash != (common.Hash{}) && s.rootDefenseComplete(stored, app, epoch, retirementPolicy.Number) &&
+		s.checkRecentRoot(ctx, epoch, stored, sealHash, seal.InitialMachineStateHash) == nil &&
+		s.verifyDisputeOrigin(ctx, origin, retirementPolicy) == nil &&
+		s.verifyDisputeOrigin(ctx, retirementPolicy, head) == nil &&
+		s.checkDisputeActionHead(ctx, head) == nil {
+		return recentTournament{}, errDisputeInactive
+	}
+
+	ctx = withLiveBlock(ctx, head.Number, head.Hash)
+	levels, err := consensus.TournamentLevelCount(pinnedCallOpts(ctx, head.Number))
 	if err != nil {
 		return recentTournament{}, err
 	}
@@ -363,7 +373,7 @@ func (s *Service) readRecentRoot(
 	if err != nil {
 		return recentTournament{}, err
 	}
-	if err := s.verifyDisputeOrigin(ctx, txsender.BlockRef{Number: epoch.LastBlock, Hash: sealHash}, head); err != nil {
+	if err := s.verifyDisputeOrigin(ctx, origin, head); err != nil {
 		return recentTournament{}, fmt.Errorf("verify epoch %d seal ancestry: %w", epoch.Index, err)
 	}
 	if err := s.checkRecentRoot(ctx, epoch, recent.batch.Tournament, sealHash, seal.InitialMachineStateHash); err != nil {
@@ -371,6 +381,25 @@ func (s *Service) readRecentRoot(
 	}
 	recent.generation = crypto.Keccak256Hash(sealHash[:], seal.Raw.TxHash[:])
 	return recent, nil
+}
+
+// A terminal root can no longer take part in defense. Use the durable snapshot
+// only up to the policy block captured by this pass, even if the observer commits
+// a newer interval before this read. The caller checks the seal on chain.
+func (s *Service) rootDefenseComplete(root *model.Tournament, app *model.Application, epoch *model.Epoch, policyBlock uint64) bool {
+	if !s.submissionEnabled || root == nil || !isRootTournament(root) || root.ApplicationID != app.ID || root.EpochIndex != epoch.Index ||
+		root.Address != *epoch.TournamentAddress || root.StartInstant != epoch.LastBlock ||
+		root.MaxLevel != model.TournamentLevelCount || root.Allowance == 0 {
+		return false
+	}
+	snapshot := root.Snapshot
+	if snapshot.FinishedAtBlock < root.StartInstant || snapshot.FinishedAtBlock-root.StartInstant < root.Allowance ||
+		(snapshot.Standing == model.TournamentStandingRootWinner && (snapshot.WinnerCommitment == nil || snapshot.FinalStateHash == nil)) {
+		return false
+	}
+	// The observer can freeze a foreign recoverable bond in the stored
+	// projection. Both readers use the same rule for remaining local bond work.
+	return s.tournamentObservationComplete(root, policyBlock, policyBlock)
 }
 
 func (s *Service) readNewRecentRoot(

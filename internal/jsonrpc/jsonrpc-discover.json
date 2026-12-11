@@ -2161,6 +2161,7 @@
 						"$ref": "#/components/schemas/UnsignedInteger"
 					},
 					"last_tournament_check_block": {
+						"description": "Highest block of a stored tournament interval for the application. This field does not show how far the service has observed the chain or other tournaments.",
 						"$ref": "#/components/schemas/UnsignedInteger"
 					},
 					"last_foreclose_check_block": {
