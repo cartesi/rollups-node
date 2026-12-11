@@ -66,3 +66,56 @@ func TestFinalizedDeliveryReferenceNeverSubstitutesLatest(t *testing.T) {
 	require.Equal(t, txsender.BlockRef{Number: 100, Hash: header.Hash()}, reference)
 	client.AssertExpectations(t)
 }
+
+func TestDaveApplicationForeclosureReadsBothContractsAtCanonicalHash(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		stateWord  uint64
+		foreclosed bool
+	}{
+		{name: "open", stateWord: 0, foreclosed: false},
+		{name: foreclosedCase, stateWord: 1, foreclosed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter, rpc := newDeploymentViewRPC(t, nil, 0)
+			app := common.HexToAddress("0x123")
+			linkSelector := testDeploymentSelector("getApplicationContract()")
+			stateSelector := testDeploymentSelector("isForeclosed()")
+			rpc.overrides[testDeploymentRequest(rpc.consensus, linkSelector)] = deploymentRPCReply{data: testDeploymentAddress(app)}
+			rpc.overrides[testDeploymentRequest(app, stateSelector)] = deploymentRPCReply{data: testDeploymentWords(tc.stateWord)}
+
+			foreclosed, err := adapter.IsApplicationForeclosed(t.Context(), app, rpc.head)
+			require.NoError(t, err)
+			require.Equal(t, tc.foreclosed, foreclosed)
+			require.Len(t, rpc.records, 2)
+			require.Equal(t, rpc.consensus, rpc.records[0].address)
+			require.Equal(t, linkSelector, rpc.records[0].input)
+			require.Equal(t, app, rpc.records[1].address)
+			require.Equal(t, stateSelector, rpc.records[1].input)
+			for _, record := range rpc.records {
+				require.True(t, record.block.RequireCanonical)
+				require.Equal(t, &rpc.head.Hash, record.block.BlockHash)
+				require.Nil(t, record.block.BlockNumber)
+			}
+		})
+	}
+}
+
+func TestDaveApplicationForeclosureRequiresRegisteredLinkAndHash(t *testing.T) {
+	adapter, rpc := newDeploymentViewRPC(t, nil, 0)
+	app, other := common.HexToAddress("0x123"), common.HexToAddress("0x456")
+	selector := testDeploymentSelector("getApplicationContract()")
+	rpc.overrides[testDeploymentRequest(rpc.consensus, selector)] = deploymentRPCReply{data: testDeploymentAddress(other)}
+
+	foreclosed, err := adapter.IsApplicationForeclosed(t.Context(), app, txsender.BlockRef{Number: rpc.head.Number})
+	require.ErrorIs(t, err, txsender.ErrInconclusive)
+	require.False(t, foreclosed)
+	require.Empty(t, rpc.records)
+
+	foreclosed, err = adapter.IsApplicationForeclosed(t.Context(), app, rpc.head)
+	require.ErrorIs(t, err, txsender.ErrInconclusive)
+	require.False(t, foreclosed)
+	require.Len(t, rpc.records, 1)
+	require.Equal(t, rpc.consensus, rpc.records[0].address)
+	require.Equal(t, selector, rpc.records[0].input)
+}

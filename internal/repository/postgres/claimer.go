@@ -232,7 +232,7 @@ func (r *PostgresRepository) UpdateEpochWithForeclosedClaim(
 // violate the contract's single-staged claim invariant.
 //
 // Losing consensus does not prove local storage corruption. Record DIVERGED
-// even under an execution/root stop so earlier publication cannot reopen; keep
+// even under an execution stop so earlier publication cannot reopen; keep
 // the first integrity diagnosis. The halt does not depend on an epoch rejection
 // matching a row. The returned flags identify the writes that committed.
 func (r *PostgresRepository) RejectEpochAndSetApplicationDiverged(
@@ -295,7 +295,7 @@ func (r *PostgresRepository) RejectEpochAndSetApplicationDiverged(
 	}
 	result.EpochRejected = rejectCmd.RowsAffected() == 1
 
-	// Preserve the first integrity stop. A genuine mismatch under ET/IOR must
+	// Preserve the first integrity stop. A genuine mismatch after an execution stop must
 	// become durable so the next tick cannot reopen earlier publication.
 	if applicationStatus != model.ApplicationStatus_Diverged && applicationStatus != model.ApplicationStatus_Corrupted {
 		appStmt := table.Application.
@@ -540,13 +540,15 @@ func (r *PostgresRepository) nextClaimApplication(
 // suffix with no permitted epoch. The domain rechecks the coherent source
 // before signing and again before POST.
 func claimPublicationCondition() postgres.BoolExpression {
+	domain, matches := epochOutputsRootExpressions()
 	return table.Application.Status.IN(enum.ApplicationStatus.Ok, enum.ApplicationStatus.GuestException,
 		enum.ApplicationStatus.MachineHalted, enum.ApplicationStatus.McycleOverflow,
-		enum.ApplicationStatus.UnexpectedYield, enum.ApplicationStatus.InvalidOutputsRoot).
+		enum.ApplicationStatus.UnexpectedYield).
 		AND(table.Application.ForecloseBlock.EQ(uint64Expr(0))).
 		AND(table.Application.ProblemEpochIndex.IS_NULL().AND(table.Application.Status.EQ(enum.ApplicationStatus.Ok)).
 			OR(table.Epoch.Index.LT(table.Application.ProblemEpochIndex))).
-		AND(table.Epoch.CalculatedOutputsRoot.EQ(table.Epoch.TxBufferDataBlock))
+		AND(domain).
+		AND(matches)
 }
 
 func claimWindowRows(

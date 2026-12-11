@@ -79,7 +79,7 @@ func TestListEnabledForeclosedNonPRTApps_UsesAuthorityQuorumFilter(t *testing.T)
 				assert.ElementsMatch(t,
 					[]model.ApplicationStatus{model.ApplicationStatus_OK, model.ApplicationStatus_GuestException,
 						model.ApplicationStatus_MachineHalted, model.ApplicationStatus_McycleOverflow,
-						model.ApplicationStatus_UnexpectedYield, model.ApplicationStatus_InvalidOutputsRoot},
+						model.ApplicationStatus_UnexpectedYield},
 					f.Statuses,
 				)
 		}),
@@ -99,7 +99,7 @@ func TestListEnabledForeclosedNonPRTApps_UsesAuthorityQuorumFilter(t *testing.T)
 // drain. A DIVERGED or CORRUPTED app is terminal for claim work; EVM reader
 // still observes it, but the claimer must not keep re-running drain checks
 // every tick. The protection lives in the selecting filter, which restricts
-// Statuses to OK/ET/IOR, so FAILED/DC are never handed to processForeclosedApps.
+// Statuses to OK and execution-terminal statuses, so FAILED/DC are never handed to processForeclosedApps.
 func TestListEnabledForeclosedNonPRTApps_ExcludesIntegrityAndRecoverableFailures(t *testing.T) {
 	s, r, _ := newServiceMock(t)
 	defer r.AssertExpectations(t)
@@ -110,7 +110,7 @@ func TestListEnabledForeclosedNonPRTApps_ExcludesIntegrityAndRecoverableFailures
 			return assert.ElementsMatch(t,
 				[]model.ApplicationStatus{model.ApplicationStatus_OK, model.ApplicationStatus_GuestException,
 					model.ApplicationStatus_MachineHalted, model.ApplicationStatus_McycleOverflow,
-					model.ApplicationStatus_UnexpectedYield, model.ApplicationStatus_InvalidOutputsRoot},
+					model.ApplicationStatus_UnexpectedYield},
 				f.Statuses,
 			)
 		}),

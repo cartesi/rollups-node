@@ -84,6 +84,9 @@ func (s *Service) prepareIORObservation(
 	if referenceErr == nil && (observation.at.Number != head || observation.at.Hash == (common.Hash{})) {
 		referenceErr = txsender.ErrInconclusive
 	}
+	if referenceErr != nil {
+		observation.at = txsender.BlockRef{}
+	}
 	observation.claim, observation.readErr = s.blockchain.getClaimStatus(ctx, work.app, work.epoch, new(big.Int).SetUint64(head))
 	observation.readErr = errors.Join(referenceErr, observation.readErr)
 	if observation.readErr != nil {

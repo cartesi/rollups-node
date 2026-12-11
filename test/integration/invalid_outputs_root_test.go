@@ -7,11 +7,15 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"math/big"
 	"regexp"
 	"strconv"
+	"testing"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/config"
+	"github.com/cartesi/rollups-node/internal/jsonrpc/api"
 	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository/factory"
@@ -22,6 +26,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/stretchr/testify/require"
 )
 
 // The public API does not expose the execution hash collection. Check its
@@ -71,20 +76,129 @@ func (s *TerminalMachineStatesSuite) TestInvalidOutputsRootLengthPrtSurvivesRest
 
 func (s *TerminalMachineStatesSuite) runInvalidOutputsRootLength(prt bool) {
 	s.T().Helper()
-	tc := terminalMachineStateCase{
-		namePrefix:        "invalid-root-length",
-		dappPathEnv:       "CARTESI_TEST_INVALID_OUTPUTS_ROOT_LENGTH_DAPP_PATH",
-		defaultDappPath:   "applications/invalid-outputs-root-length-dapp",
-		payloadPrefix:     "invalid-root-length",
-		description:       "a guest that declares a 31-byte root in an accepted yield",
-		inputStatus:       model.InputCompletionStatus_InvalidOutputsRoot,
-		applicationStatus: model.ApplicationStatus_InvalidOutputsRoot,
-		reasonSuffix:      ": an accepted yield must declare exactly 32 bytes",
-	}
+	r := s.Require()
+	s.appName = uniqueAppName("invalid-root-length")
+	expectedLogs := []ExpectedLog{anvilBlockOutOfRangeAllowlist, iorDetectionExpectedLog(s.appName)}
 	if prt {
-		tc.deployArgs = []string{prtFlag}
+		expectedLogs = append(expectedLogs, iorWinnerWithheldExpectedLog(s.appName))
 	}
-	s.runTerminalMachineState(tc)
+	s.SetExpectedLogs(s.T(), expectedLogs...)
+	path := envOrDefault("CARTESI_TEST_INVALID_OUTPUTS_ROOT_LENGTH_DAPP_PATH", "applications/invalid-outputs-root-length-dapp")
+	ctx, cancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
+	defer cancel()
+	args := []string{terminalFixtureSaltFlag, uniqueSalt()}
+	if prt {
+		args = append(args, prtFlag, claimStagingPeriodFlag, strconv.FormatUint(iorClaimStagingPeriod, 10))
+	}
+	appAddress, consensusAddress, err := deployApplicationWithConsensus(ctx, s.appName, path, args...)
+	r.NoError(err)
+
+	client := newIntegrationEthClient(ctx, s.T())
+	defer client.Close()
+	var firstTournament common.Address
+	if prt {
+		firstTournament = waitForTournamentAndCommitment(ctx, s.T(), r, s.appName, 0).Address
+	}
+	index, _, err := sendInput(ctx, s.appName, "malformed final length")
+	r.NoError(err)
+	r.Zero(index)
+	input, err := waitForInputProcessed(ctx, s.T(), s.appName, index)
+	r.NoError(err)
+	r.Equal(model.InputCompletionStatus_Accepted, input.Status)
+	if prt {
+		r.Equal(uint64(1), input.EpochIndex, "the scope of the first sealed epoch is empty")
+		s.settleHealthyFirstPrtEpoch(ctx, client, s.appName, firstTournament)
+	} else {
+		minePastEpochBoundary(ctx, s.T(), r, s.appName, input.EpochIndex)
+	}
+	epoch, err := waitForEpochStatus(ctx, s.T(), s.appName, input.EpochIndex, model.EpochStatus_ClaimComputed)
+	r.NoError(err)
+	r.Equal("length", epoch.InvalidOutputsRootCause())
+	r.False(epoch.HasMatchingOutputsRoot())
+	r.NotNil(epoch.CalculatedOutputsRoot)
+	r.Equal(epoch.CalculatedOutputsRoot, epoch.TxBufferDataBlock, "the declaration differs only in length")
+	r.Equal(input.MachineHash, epoch.MachineHash)
+	r.Equal(input.TxBufferDataBlock, epoch.TxBufferDataBlock)
+	r.Nil(epoch.ClaimTransactionHash)
+	proof, err := epoch.StateProof()
+	r.NoError(err)
+
+	rpc := jsonrpcclient.NewClient(envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"))
+	requireIOREpochCause(ctx, s.T(), rpc, s.appName, epoch.Index, "length")
+	app := s.getApplication(rpc)
+	r.Equal(model.ApplicationStatus_OK, app.Status)
+	r.Nil(app.Reason)
+	r.Equal(uint64(1), app.ProcessedInputs)
+
+	var stateHashes []model.EpochStateHash
+	if prt {
+		stateHashes = s.terminalStateHashes(input)
+		root := waitForTournamentAndCommitment(ctx, s.T(), r, s.appName, epoch.Index)
+		_, err = mineForTournamentTimeout(ctx, client, root.Address)
+		r.NoError(err)
+		waitForTournamentWinner(ctx, s.T(), r, client, s.appName, epoch.Index)
+		consensus, err := idaveconsensus.NewIDaveConsensus(common.HexToAddress(consensusAddress), client)
+		r.NoError(err)
+		observeIORPublicationWindow(ctx, s.T(), func(ctx context.Context) {
+			s.requireIORPrtState(ctx, consensus, epoch, false)
+		})
+		s.requireNoIORStageEvent(ctx, consensus, epoch)
+	} else {
+		consensus, err := iconsensus.NewIConsensus(common.HexToAddress(consensusAddress), client)
+		r.NoError(err)
+		observeIORPublicationWindow(ctx, s.T(), func(ctx context.Context) {
+			claim, err := consensus.GetClaim(&bind.CallOpts{Context: ctx}, common.HexToAddress(appAddress),
+				new(big.Int).SetUint64(epoch.LastBlock), *epoch.MachineHash)
+			r.NoError(err)
+			r.Zero(claim.Status, "an equal-root claim with the wrong length must remain unstaged")
+		})
+	}
+	outputs, err := readOutputs(ctx, s.appName)
+	r.NoError(err)
+	r.Zero(outputs.Pagination.TotalCount)
+	reports, err := readReports(ctx, s.appName)
+	r.NoError(err)
+	r.Zero(reports.Pagination.TotalCount)
+
+	stopSharedNode(s.T())
+	startSharedNode(s.T())
+	requireIOREpochCause(ctx, s.T(), rpc, s.appName, epoch.Index, "length")
+	restored, err := readEpoch(ctx, s.appName, epoch.Index)
+	r.NoError(err)
+	restoredProof, err := restored.StateProof()
+	r.NoError(err)
+	r.Equal(proof, restoredProof)
+	r.Equal(epoch.CalculatedOutputsRoot, restored.CalculatedOutputsRoot)
+	r.Equal(model.EpochStatus_ClaimComputed, restored.Status)
+	if prt {
+		r.Equal(epoch.Commitment, restored.Commitment)
+		r.Equal(stateHashes, s.terminalStateHashes(input))
+	}
+
+	nextIndex, _, err := sendInput(ctx, s.appName, "input after restart")
+	r.NoError(err)
+	r.Equal(index+1, nextIndex)
+	next, err := waitForInputProcessed(ctx, s.T(), s.appName, nextIndex)
+	r.NoError(err)
+	r.Equal(model.InputCompletionStatus_Accepted, next.Status)
+	r.Greater(next.EpochIndex, epoch.Index)
+	app = s.getApplication(rpc)
+	r.Equal(model.ApplicationStatus_OK, app.Status)
+	r.Nil(app.Reason)
+	r.Equal(uint64(2), app.ProcessedInputs)
+}
+
+func requireIOREpochCause(
+	ctx context.Context, t testing.TB, rpc *jsonrpcclient.Client, appName string, epoch uint64, cause string,
+) {
+	t.Helper()
+	var response api.SingleResponse[map[string]json.RawMessage]
+	err := rpc.Call(ctx, "cartesi_getEpoch", api.GetEpochParams{
+		Application: appName,
+		EpochIndex:  "0x" + strconv.FormatUint(epoch, 16),
+	}, &response)
+	require.NoError(t, err)
+	require.JSONEq(t, strconv.Quote(cause), string(response.Data["invalid_outputs_root"]))
 }
 
 func (s *TerminalMachineStatesSuite) TestInvalidOutputsRootValue() {
@@ -116,9 +230,17 @@ func (s *TerminalMachineStatesSuite) TestInvalidOutputsRootValue() {
 		s.Require().Zero(claim.Status, "the IOR claim must remain UNSTAGED on chain")
 	}
 	observeIORPublicationWindow(ctx, s.T(), assertUnstaged)
+	inputFinalized := func() bool {
+		finalized, err := consensus.WasInputFinalized(&bind.CallOpts{Context: ctx}, common.HexToAddress(appAddress),
+			new(big.Int).SetUint64(input.Index), new(big.Int).SetUint64(input.BlockNumber))
+		s.Require().NoError(err)
+		return finalized
+	}
+	s.Require().False(inputFinalized())
 
 	// The same runtime corrects the declaration on its next input. Actual
 	// healthy publication also proves that the publisher and signer are active.
+	// The node can publish this later window before the claim order change.
 	nextIndex, _, err := sendInput(ctx, s.appName, "corrected-root-value")
 	s.Require().NoError(err)
 	s.Require().Equal(index+1, nextIndex)
@@ -136,6 +258,18 @@ func (s *TerminalMachineStatesSuite) TestInvalidOutputsRootValue() {
 	s.Require().Equal(uint8(2), claim.Status, "the later healthy claim must be ACCEPTED on chain")
 	s.Require().Equal(*healthy.TxBufferDataBlock, common.Hash(claim.StagedOutputsMerkleRoot))
 	assertUnstaged(ctx)
+	s.Require().True(inputFinalized(), "the later acceptance finalizes inputs of the withheld window")
+	coverageNotice := ExpectedLog{
+		Pattern: regexp.MustCompile(`\bcondition=ior_inputs_finalized .*\bapplication=` + regexp.QuoteMeta(s.appName) +
+			` .*\bepoch_index=` + strconv.FormatUint(invalid.Index, 10) + ` .*\baccepted_last_block=` +
+			strconv.FormatUint(healthy.LastBlock, 10) + `(?: |$)`),
+		Level: LevelError, ExactlyOnce: true, Reason: "the later acceptance removes refunds for the withheld window",
+	}
+	s.SetExpectedLogs(s.T(), append(s.expectedLogs, coverageNotice)...)
+	s.Require().NoError(pollUntil(ctx, 250*time.Millisecond, func() (bool, error) {
+		_, matches, err := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{coverageNotice})
+		return err == nil && matches[0] > 0, err
+	}), "report the input coverage from the later acceptance")
 	stored, err := readEpoch(ctx, s.appName, invalid.Index)
 	s.Require().NoError(err)
 	s.Require().Equal(model.EpochStatus_ClaimComputed, stored.Status)
@@ -194,9 +328,8 @@ func (s *TerminalMachineStatesSuite) TestInvalidTemplateOutputsRootInFirstPrtEpo
 		s.requireIORPrtState(ctx, consensus, epoch, false)
 	})
 	s.requireNoIORStageEvent(ctx, consensus, epoch)
-	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist, s.iorDetectionExpectedLog(),
-		ExpectedLog{Pattern: regexp.MustCompile(`condition=ior_winner_settlement_withheld.*application=` + regexp.QuoteMeta(s.appName)),
-			Level: LevelError, Required: true, Reason: "the current true winner is held by the local IOR veto"},
+	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist, iorDetectionExpectedLog(s.appName),
+		iorWinnerWithheldExpectedLog(s.appName),
 		ExpectedLog{Pattern: regexp.MustCompile(`condition=ior_result_staged.*application=` + regexp.QuoteMeta(s.appName)),
 			Level: LevelError, Required: true, Reason: "another actor stages the true IOR result"},
 		ExpectedLog{Pattern: regexp.MustCompile(`condition=ior_result_accepted.*application=` + regexp.QuoteMeta(s.appName)),
@@ -275,7 +408,8 @@ func (s *TerminalMachineStatesSuite) requireComputedInvalidOutputsRoot(
 	r.Equal(new(common.Hash{}), epoch.TxBufferDataBlock)
 	calculated := merkle.CreatePostContext()[merkle.TREE_DEPTH]
 	r.Equal(&calculated, epoch.CalculatedOutputsRoot)
-	r.True(epoch.HasInvalidOutputsRoot())
+	r.Equal("value", epoch.InvalidOutputsRootCause())
+	requireIOREpochCause(ctx, s.T(), rpc, s.appName, epoch.Index, "value")
 	r.Nil(epoch.ClaimTransactionHash, "local settlement is withheld")
 	r.True(epoch.HasCompleteStateProof())
 	if app.IsDaveConsensus() {
@@ -283,15 +417,23 @@ func (s *TerminalMachineStatesSuite) requireComputedInvalidOutputsRoot(
 		r.Len(epoch.CommitmentProof, int(model.Log2EpochComputationHashLeafCount))
 	}
 	if len(s.expectedLogs) == 0 {
-		s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist, s.iorDetectionExpectedLog())
+		s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist, iorDetectionExpectedLog(s.appName))
 	}
 	return epoch
 }
 
-func (s *TerminalMachineStatesSuite) iorDetectionExpectedLog() ExpectedLog {
+func iorDetectionExpectedLog(appName string) ExpectedLog {
 	return ExpectedLog{
-		Pattern: regexp.MustCompile(`condition=ior_settlement_withheld.*application=` + regexp.QuoteMeta(s.appName)),
-		Level:   LevelWarn, Required: true,
+		Pattern: regexp.MustCompile(`condition=ior_settlement_withheld.*application=` + regexp.QuoteMeta(appName)),
+		Level:   LevelError, Required: true,
 		Reason: "the completed epoch retains its invalid-root evidence while execution remains enabled",
+	}
+}
+
+func iorWinnerWithheldExpectedLog(appName string) ExpectedLog {
+	return ExpectedLog{
+		Pattern: regexp.MustCompile(`condition=ior_winner_settlement_withheld.*application=` + regexp.QuoteMeta(appName)),
+		Level:   LevelError, Required: true,
+		Reason: "the current true winner is held by the local IOR veto",
 	}
 }

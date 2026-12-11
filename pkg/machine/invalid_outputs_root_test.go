@@ -47,11 +47,7 @@ func (s *ImplementationSuite) TestAdvanceOutputsRootLength() {
 				result, err := machine.Advance(context.Background(), []byte("input"), Hash{}, collect)
 				s.Require().NoError(err)
 				s.Require().NotNil(result)
-				want := CompletionStatusInvalidOutputsRoot
-				if length == HashSize {
-					want = CompletionStatusAccepted
-				}
-				s.Equal(want, result.Status)
+				s.Equal(CompletionStatusAccepted, result.Status)
 				s.Nil(result.ExceptionData)
 				if collect {
 					s.Empty(result.PeriodicStateHashes)
@@ -81,10 +77,11 @@ func (s *ImplementationSuite) TestAdvanceOutputsRootReadErrorsStayOperational() 
 	} {
 		s.Run(test.name, func() {
 			backend := NewMockBackend()
+			backend.On("IsAtManualYield", mock.Anything).Return(true, nil).Once()
 			backend.On("ReadMemory", htifTohostAddress, uint64(8), mock.Anything).
 				Return(test.data, test.err).Once()
 			machine := &machineImpl{backend: backend, logger: s.logger}
-			result, err := machine.readAdvanceYieldResult(context.Background())
+			result, err := machine.readManualYieldResult(context.Background())
 			s.Require().ErrorIs(err, ErrMachineInternal)
 			if test.err != nil {
 				s.ErrorIs(err, readErr)
@@ -96,29 +93,45 @@ func (s *ImplementationSuite) TestAdvanceOutputsRootReadErrorsStayOperational() 
 	}
 }
 
-func (s *ImplementationSuite) TestAdvanceRootRuleRequiresAcceptedManualYield() {
+func (s *ImplementationSuite) TestManualYieldChecksDeviceCommandAndReason() {
+	const oversized uint64 = 1<<21 + 1
 	for _, test := range []struct {
 		name   string
 		tohost uint64
+		want   CompletionStatus
 	}{
-		{"wrong device", uint64(3)<<htifDeviceShift | htifCommandManual<<htifCommandShift | htifReasonInputAccepted<<htifReasonShift},
-		{"wrong command", htifDeviceYield<<htifDeviceShift | uint64(2)<<htifCommandShift | htifReasonInputAccepted<<htifReasonShift},
-		{"other reason", htifDeviceYield<<htifDeviceShift | htifCommandManual<<htifCommandShift | uint64(2)<<htifReasonShift},
+		{"wrong device", uint64(3)<<56 | uint64(1)<<48 | uint64(1)<<32, CompletionStatusUnexpectedYield},
+		{"wrong command", uint64(2)<<56 | uint64(2)<<48 | uint64(1)<<32, CompletionStatusUnexpectedYield},
+		{"unknown reason", uint64(2)<<56 | uint64(1)<<48 | uint64(0x7f)<<32, CompletionStatusUnexpectedYield},
+		{"rejected", uint64(2)<<56 | uint64(1)<<48 | uint64(2)<<32, CompletionStatusRejected},
 	} {
 		s.Run(test.name, func() {
 			backend := NewMockBackend()
+			backend.On("IsAtManualYield", mock.Anything).Return(true, nil).Once()
 			backend.On("ReadMemory", htifTohostAddress, uint64(8), mock.Anything).
-				Return(binary.LittleEndian.AppendUint64(nil, test.tohost), nil).Once()
-			receiveErr := errors.New("not an accepted payload")
-			backend.On("ReceiveCmioRequest", mock.Anything).
-				Return(uint8(0), uint16(0), []byte(nil), receiveErr).Once()
+				Return(binary.LittleEndian.AppendUint64(nil, test.tohost|oversized), nil).Once()
 			machine := &machineImpl{backend: backend, logger: s.logger}
-			result, err := machine.readAdvanceYieldResult(context.Background())
-			s.Require().ErrorIs(err, receiveErr)
-			s.Equal(CompletionStatusUnknown, result.status)
+			result, err := machine.readManualYieldResult(context.Background())
+			s.Require().NoError(err)
+			s.Equal(test.want, result.status)
+			s.Nil(result.data)
+			backend.AssertNotCalled(s.T(), "ReceiveCmioRequest", mock.Anything)
+			backend.AssertNumberOfCalls(s.T(), "ReadMemory", 1)
 			backend.AssertExpectations(s.T())
 		})
 	}
+}
+
+func (s *ImplementationSuite) TestManualYieldRequiresIflagsY() {
+	backend := NewMockBackend()
+	backend.On("IsAtManualYield", mock.Anything).Return(false, nil).Once()
+	machine := &machineImpl{backend: backend, logger: s.logger}
+	result, err := machine.readManualYieldResult(context.Background())
+	s.Require().ErrorIs(err, ErrNotAtManualYield)
+	s.Require().ErrorIs(err, ErrMachineInternal)
+	s.Equal(CompletionStatusUnknown, result.status)
+	backend.AssertNumberOfCalls(s.T(), "ReadMemory", 0)
+	backend.AssertExpectations(s.T())
 }
 
 func (s *ImplementationSuite) TestInspectAcceptedPayloadDoesNotDeclareOutputsRoot() {
@@ -129,8 +142,7 @@ func (s *ImplementationSuite) TestInspectAcceptedPayloadDoesNotDeclareOutputsRoo
 		Return(nil).Once().NotBefore(admissionRead)
 	backend.On("ReadMCycle", mock.Anything).Return(uint64(0), nil)
 	backend.On("Run", mock.Anything, mock.Anything).Return(YieldedManually, nil).Once()
-	backend.On("ReceiveCmioRequest", mock.Anything).
-		Return(uint8(0), uint16(ManualYieldReasonAccepted), []byte("not a root"), nil).Once()
+	backend.SetupManualYield(ManualYieldReasonAccepted, 1<<21+1)
 	machine := &machineImpl{backend: backend, logger: s.logger, params: model.ExecutionParameters{
 		FastDeadline: time.Second, InspectIncCycles: 10,
 		InspectIncDeadline: time.Second, InspectMaxDeadline: time.Second,
@@ -138,6 +150,8 @@ func (s *ImplementationSuite) TestInspectAcceptedPayloadDoesNotDeclareOutputsRoo
 	result, err := machine.Inspect(context.Background(), []byte("query"))
 	s.Require().NoError(err)
 	s.Equal(CompletionStatusAccepted, result.Status)
-	backend.AssertNumberOfCalls(s.T(), "ReadMemory", 1)
+	s.Nil(result.ExceptionData)
+	backend.AssertNotCalled(s.T(), "ReceiveCmioRequest", mock.Anything)
+	backend.AssertNumberOfCalls(s.T(), "ReadMemory", 2)
 	backend.AssertExpectations(s.T())
 }

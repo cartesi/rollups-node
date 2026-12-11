@@ -368,7 +368,7 @@ func getEpoch(
 // appID has block_number <= blockBound and is still status='NONE' (i.e. not
 // yet advanced by the machine). PRT uses this to keep its post-foreclosure
 // drain pending until all executable pre-foreclosure inputs have been advanced.
-// Under ET/IOR, NONE inputs at or beyond processed_inputs are unreachable. The
+// Under an execution stop, NONE inputs at or beyond processed_inputs are unreachable. The
 // execution cursor, rather than the possibly earlier publication cutoff, defines
 // that suffix. A NONE below the cursor still blocks the drain defensively.
 //
@@ -475,7 +475,7 @@ func unpublishedEpochBeforeBlockSQL(appID int64, blockBound uint64) (string, []a
 // rows terminal when their claim cannot be accepted because the application was
 // foreclosed before or at the epoch's last block. It leaves earlier epochs alone
 // so the claimer can still reconcile claims accepted before foreclosure. With
-// ET/IOR, epochs at or beyond the typed cutoff also have no valid local claim
+// an execution stop, epochs at or beyond the typed cutoff also have no valid local claim
 // path. Earlier pending validation and accepted claims remain untouched.
 func (r *PostgresRepository) ForecloseUnacceptedEpochsAtOrAfterBlock(
 	ctx context.Context,
@@ -1052,7 +1052,8 @@ func (r *PostgresRepository) ListEpochs(
 		conditions = append(conditions, table.Epoch.LastBlock.LT(uint64Expr(*f.BeforeBlock)))
 	}
 	if f.InvalidOutputsRoot {
-		conditions = append(conditions, table.Epoch.CalculatedOutputsRoot.NOT_EQ(table.Epoch.TxBufferDataBlock))
+		domain, matches := epochOutputsRootExpressions()
+		conditions = append(conditions, domain.AND(postgres.NOT(matches)))
 	}
 	if f.HasTournament != nil {
 		if *f.HasTournament {

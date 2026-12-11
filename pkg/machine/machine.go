@@ -29,8 +29,7 @@ type (
 )
 
 // CompletionStatus identifies how a guest-machine request completed. Advance
-// and Inspect share the execution outcomes; invalid outputs-root declarations
-// apply only to Advance. Callers decide how completion affects canonical state.
+// and Inspect share the execution outcomes. Callers decide how completion affects canonical state.
 // If execution does not complete, the operation returns CompletionStatusUnknown
 // with an error.
 type CompletionStatus uint8
@@ -45,7 +44,6 @@ const (
 	CompletionStatusHalted
 	CompletionStatusOverflow
 	CompletionStatusUnexpectedYield
-	CompletionStatusInvalidOutputsRoot
 )
 
 // IsCompleted reports whether the status is a completed guest-machine outcome.
@@ -56,8 +54,7 @@ func (s CompletionStatus) IsCompleted() bool {
 		CompletionStatusException,
 		CompletionStatusHalted,
 		CompletionStatusOverflow,
-		CompletionStatusUnexpectedYield,
-		CompletionStatusInvalidOutputsRoot:
+		CompletionStatusUnexpectedYield:
 		return true
 	case CompletionStatusUnknown:
 		return false
@@ -92,34 +89,46 @@ type IgnoredAutomaticYield struct {
 	Count  uint64
 }
 
+// AutomaticYieldTruncation summarizes oversized output and report payloads in one request.
+type AutomaticYieldTruncation struct {
+	MaxDeclaredLength uint64
+	OutputCount       uint64
+	ReportCount       uint64
+}
+
 // AdvanceResponse contains the result of a completed advance operation.
 type AdvanceResponse struct {
-	IgnoredAutomaticYields []IgnoredAutomaticYield
-	Status                 CompletionStatus
-	Outputs                []Output
-	Reports                []Report
-	// ExceptionData is the raw CMIO payload supplied by the guest when Status
-	// is CompletionStatusException. It is nil for every other status; an
-	// exception with an empty payload is represented by a non-nil empty slice.
-	ExceptionData       []byte
-	PeriodicStateHashes []Hash
-	PaddingRepetitions  uint64
+	IgnoredAutomaticYields   []IgnoredAutomaticYield
+	TruncatedAutomaticYields AutomaticYieldTruncation
+	Status                   CompletionStatus
+	Outputs                  []Output
+	Reports                  []Report
+	// ExceptionData contains the exception payload, limited to the CMIO TX
+	// buffer capacity. It is nil for other statuses. An empty exception
+	// has a non-nil empty slice.
+	ExceptionData []byte
+	// ExceptionDataDeclaredLength is the number of bytes declared by the guest.
+	ExceptionDataDeclaredLength uint64
+	PeriodicStateHashes         []Hash
+	PaddingRepetitions          uint64
 	// FinalStateEntry is the collector's entry of repeated final-state roots.
 	// It is zero when collection is disabled.
 	FinalStateEntry Hash
 }
 
 // InspectResponse contains the result of an inspect operation. On incomplete
-// execution, Reports and IgnoredAutomaticYields contain the diagnostics collected
-// before the failure, Status is CompletionStatusUnknown, and Inspect returns a
-// non-nil error.
+// execution, the response contains the reports and diagnostics collected before
+// the failure. Status is CompletionStatusUnknown, and Inspect returns an error.
 type InspectResponse struct {
-	IgnoredAutomaticYields []IgnoredAutomaticYield
-	Status                 CompletionStatus
+	IgnoredAutomaticYields   []IgnoredAutomaticYield
+	TruncatedAutomaticYields AutomaticYieldTruncation
+	Status                   CompletionStatus
 	// ExceptionData has the same status-dependent meaning as
 	// AdvanceResponse.ExceptionData.
 	ExceptionData []byte
-	Reports       []Report
+	// ExceptionDataDeclaredLength has the same meaning as in AdvanceResponse.
+	ExceptionDataDeclaredLength uint64
+	Reports                     []Report
 }
 
 // Common errors
@@ -208,6 +217,7 @@ type MachineConfig struct { //nolint:revive // Keep the established public API n
 	RuntimeConfig             *string
 	RequirePrtMachineIdentity bool
 	ExpectedSnapshotRoot      *Hash          // Set only for a stored boundary that requires byte verification.
+	ExpectedTemplateRoot      *Hash          // Compared with the loaded root before the yield is read; bytes are not verified.
 	BackendFactoryFn          BackendFactory // Optional factory for custom backend creation
 }
 
@@ -235,6 +245,17 @@ func DefaultConfig(path string) *MachineConfig {
 
 func DefaultBackendFactory(address string, timeout time.Duration) (Backend, string, uint32, error) {
 	return NewLibCartesiBackend(address, timeout)
+}
+
+// TemplateRootMismatch is the Load error for a loaded root that differs from
+// MachineConfig.ExpectedTemplateRoot.
+type TemplateRootMismatch struct {
+	Expected Hash
+	Observed Hash
+}
+
+func (e *TemplateRootMismatch) Error() string {
+	return fmt.Sprintf("machine hash mismatch: expected %s, got %s", common.Hash(e.Expected).Hex(), common.Hash(e.Observed).Hex())
 }
 
 // Load loads a machine from a snapshot or template path.
@@ -340,19 +361,21 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 		}
 	}
 
-	// Ensures that the machine is at a manual yield.
-	isAtManualYield, err := machine.isAtManualYield(ctx)
-	if err != nil {
-		machine.Close()
-		return nil, err
-	}
-	if !isAtManualYield {
-		machine.Close()
-		return nil, ErrNotAtManualYield
+	// Compare the root before the yield: a yield error describes the expected
+	// template only when the loaded image is that template.
+	if config.ExpectedTemplateRoot != nil {
+		root, err := machine.Hash(ctx)
+		if err != nil {
+			return nil, errors.Join(err, machine.Close())
+		}
+		if root != *config.ExpectedTemplateRoot {
+			mismatch := &TemplateRootMismatch{Expected: *config.ExpectedTemplateRoot, Observed: root}
+			return nil, errors.Join(mismatch, machine.Close())
+		}
 	}
 
-	// Ensures that the last request left the machine in an accepted manual yield.
-	manualResult, err := machine.readManualYieldResult(ctx)
+	// Require an accepted manual yield before the next request.
+	manualResult, err := machine.readManualYieldHeader(ctx)
 	if err != nil {
 		machine.Close()
 		return nil, err
@@ -369,7 +392,7 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 	case CompletionStatusUnexpectedYield:
 		machine.Close()
 		return nil, ErrUnexpectedYield
-	case CompletionStatusUnknown, CompletionStatusHalted, CompletionStatusOverflow, CompletionStatusInvalidOutputsRoot:
+	case CompletionStatusUnknown, CompletionStatusHalted, CompletionStatusOverflow:
 		machine.Close()
 		return nil, fmt.Errorf(
 			"invalid initial completion status %d: %w",

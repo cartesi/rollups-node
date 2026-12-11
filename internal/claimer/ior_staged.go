@@ -13,6 +13,9 @@ import (
 )
 
 func (s *Service) validateIORPointReference(ctx context.Context, work claimWork) error {
+	if work.ior.at == (txsender.BlockRef{}) {
+		return txsender.ErrInconclusive
+	}
 	err := s.blockchain.checkClaimReference(ctx, work.ior.at)
 	return errors.Join(err, ctx.Err())
 }
@@ -63,9 +66,7 @@ func (s *Service) fallbackStagedIORObservation(
 			result.err = errors.Join(observationErr, result.err)
 			return result
 		}
-		if work.epoch.StagedAtBlock != nil {
-			s.reportStagedIOR(work.app, work.epoch, *work.epoch.StagedAtBlock, "stored", block.Uint64())
-		}
+		s.reportStoredStageIOR(work, block.Uint64())
 	}
 	return claimDropped(observationErr)
 }

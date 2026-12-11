@@ -61,7 +61,7 @@ func TestMachinePublicationGateRequiresAuthorizedCompleteAQEpoch(t *testing.T) {
 		{"authority", true}, {"quorum", true}, {string(model.Consensus_PRT), false}, {"disabled", false},
 		{string(model.ApplicationStatus_Failed), false}, {string(model.ApplicationStatus_Diverged), false},
 		{string(model.ApplicationStatus_Corrupted), false},
-		{string(model.ApplicationStatus_MachineHalted), false}, {string(model.ApplicationStatus_InvalidOutputsRoot), false},
+		{string(model.ApplicationStatus_MachineHalted), false},
 		{"straddling foreclosure", false}, {"caller bound before epoch end", false},
 		{"IP", false}, {computedCase, false}, {"not foreclosed", false},
 	} {
@@ -79,8 +79,7 @@ func TestMachinePublicationGateRequiresAuthorizedCompleteAQEpoch(t *testing.T) {
 			case "disabled":
 				require.NoError(t, r.UpdateApplicationEnabled(t.Context(), app.ID, false))
 			case string(model.ApplicationStatus_Failed), string(model.ApplicationStatus_Diverged),
-				string(model.ApplicationStatus_Corrupted), string(model.ApplicationStatus_MachineHalted),
-				string(model.ApplicationStatus_InvalidOutputsRoot):
+				string(model.ApplicationStatus_Corrupted), string(model.ApplicationStatus_MachineHalted):
 				require.NoError(t, r.UpdateApplicationStatus(t.Context(), app.ID,
 					model.ApplicationStatus(test.name), new("producer stopped")))
 			case "straddling foreclosure":

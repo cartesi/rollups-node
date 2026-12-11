@@ -15,7 +15,7 @@ import (
 
 func TestPRTForeclosurePreservesPrefixAwaitingValidator(t *testing.T) {
 	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_OK,
-		model.ApplicationStatus_MachineHalted, model.ApplicationStatus_InvalidOutputsRoot} {
+		model.ApplicationStatus_MachineHalted} {
 		t.Run(status.String(), func(t *testing.T) {
 			s, repo := newPRTServiceMock()
 			app := prtRevertTestApp()

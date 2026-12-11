@@ -732,7 +732,7 @@ func TestCheckConsensusForAddressChangeCachesTickResult(t *testing.T) {
 func TestComputedClaimIncompleteProofEscalatesExecutionStop(t *testing.T) {
 	for _, status := range []model.ApplicationStatus{model.ApplicationStatus_GuestException,
 		model.ApplicationStatus_MachineHalted, model.ApplicationStatus_McycleOverflow,
-		model.ApplicationStatus_UnexpectedYield, model.ApplicationStatus_InvalidOutputsRoot} {
+		model.ApplicationStatus_UnexpectedYield} {
 		t.Run(status.String(), func(t *testing.T) {
 			s, repo, blockchain := newServiceMock(t)
 			app := makeApplication()

@@ -60,10 +60,10 @@ func (s *Service) processAcceptedClaimEvent(
 			return s.fallbackStagedIORObservation(ctx, work, defaultBlockNumber, err)
 		}
 	}
-	var currEvent *iconsensus.IConsensusClaimAccepted
+	var currEvent, covering *iconsensus.IConsensusClaimAccepted
 	if !work.scanCovered() {
 		var err error
-		_, currEvent, _, err = s.blockchain.findClaimAcceptedEventAndSucc(
+		_, currEvent, covering, err = s.blockchain.findClaimAcceptedEventAndSucc(
 			ctx, app, currEpoch, work.scanFromBlock(), defaultBlockNumber.Uint64(),
 		)
 		if err != nil {
@@ -73,6 +73,7 @@ func (s *Service) processAcceptedClaimEvent(
 
 	if currEvent == nil || !claimAcceptedEventMatchesEpoch(app, currEpoch, currEvent) {
 		if work.ior != nil {
+			s.observeCoveringAcceptance(work, covering, defaultBlockNumber.Uint64())
 			return s.reconcileRetainedStagedIOR(ctx, work, defaultBlockNumber)
 		}
 		return claimNoProgress()
@@ -88,6 +89,7 @@ func (s *Service) processAcceptedClaimEvent(
 		return claimDropped(s.markMatcherPrecondFailure(ctx, app, currEpoch, "acceptClaimsAndUpdateDatabase"))
 	}
 	if !matches {
+		s.reportCoveredIOR(app, currEpoch, currEvent, defaultBlockNumber.Uint64())
 		return claimDropped(s.markAcceptedDivergence(ctx, app, currEpoch, currEvent, "acceptClaimsAndUpdateDatabase"))
 	}
 	if s.defaultBlock.Provisional() {
@@ -149,7 +151,7 @@ func (s *Service) processStagedClaim(
 	app := work.app
 	currEpoch := work.epoch
 
-	currentBlock, result, done := s.stagedClaimReadyForAccept(ctx, app, currEpoch, defaultBlockNumber)
+	currentBlock, result, done := s.stagedClaimReadyForAccept(ctx, work, defaultBlockNumber)
 	if done {
 		return result
 	}
@@ -189,10 +191,10 @@ func (s *Service) processStagedClaim(
 
 func (s *Service) stagedClaimReadyForAccept(
 	ctx context.Context,
-	app *model.Application,
-	currEpoch *model.Epoch,
+	work claimWork,
 	defaultBlockNumber *big.Int,
 ) (uint64, claimStepResult, bool) {
+	app, currEpoch := work.app, work.epoch
 	if err := s.checkConsensusForAddressChange(ctx, app, defaultBlockNumber); err != nil {
 		return 0, claimRetryLater(err), true
 	}
@@ -210,7 +212,7 @@ func (s *Service) stagedClaimReadyForAccept(
 	if err := requireObservedStaging(currEpoch, currentBlock); err != nil {
 		return currentBlock, claimRetryLater(err), true
 	}
-	s.reportStagedIOR(app, currEpoch, *currEpoch.StagedAtBlock, "stored", currentBlock)
+	s.reportStoredStageIOR(work, currentBlock)
 	if app.ForecloseBlock != 0 {
 		return currentBlock, claimNoProgress(), false
 	}
@@ -259,14 +261,14 @@ func (s *Service) handlePreAcceptClaimStatus(
 				txsender.ErrInconclusive, currEpoch.Index, currentBlock)), true
 		}
 		// A finalized view at or above the stored staging block contradicts
-		// the persisted history. Under an execution/root stop, FAILED cannot
+		// the persisted history. Under an execution stop, FAILED cannot
 		// replace the terminal status; persist the integrity finding instead.
 		reason := fmt.Sprintf(
 			"getClaim returned UNSTAGED for epoch %d (%d) recorded as CLAIM_STAGED at block %d; "+
 				"current block %d. Check the RPC endpoint and the registered chain's history; "+
 				"rollback is unsupported.",
 			currEpoch.Index, currEpoch.VirtualIndex, *currEpoch.StagedAtBlock, currentBlock)
-		if app.Status.IsExecutionTerminal() || app.Status == model.ApplicationStatus_InvalidOutputsRoot {
+		if app.Status.IsExecutionTerminal() {
 			reason += " This integrity finding is terminal and stops claim work and foreclosure drain. " +
 				"Rebuild and re-ingest into a fresh database after correcting the cause; re-enabling cannot clear CORRUPTED."
 			return claimRetryLater(appstatus.SetCorrupted(ctx, s.Logger, s.repository, app, reason)), true
@@ -295,7 +297,7 @@ func (s *Service) handlePreAcceptClaimStatus(
 		// 0/1/2). This is not a transient hiccup: the value came from a typed
 		// view call, so the IConsensus contract may be newer than this node.
 		// SetFailed records a recoverable failure only while the application is
-		// nonterminal; it preserves ET/IOR. The publisher independently refuses
+		// nonterminal; it preserves execution-terminal statuses. The publisher independently refuses
 		// this epoch with ErrUnsupported in either case.
 		if ferr := appstatus.SetFailedf(ctx, s.Logger, s.repository, app,
 			"getClaim returned unmodeled ClaimStatus %d for epoch %d (%d) — this node models "+
