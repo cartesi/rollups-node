@@ -42,7 +42,6 @@ const (
 	FEATURE_CLAIM_SUBMISSION_ENABLED                  = "CARTESI_FEATURE_CLAIM_SUBMISSION_ENABLED"
 	FEATURE_INSPECT_ENABLED                           = "CARTESI_FEATURE_INSPECT_ENABLED"
 	FEATURE_JSONRPC_API_ENABLED                       = "CARTESI_FEATURE_JSONRPC_API_ENABLED"
-	FEATURE_MACHINE_HASH_CHECK_ENABLED                = "CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED"
 	ADVANCER_TELEMETRY_ADDRESS                        = "CARTESI_ADVANCER_TELEMETRY_ADDRESS"
 	CLAIMER_TELEMETRY_ADDRESS                         = "CARTESI_CLAIMER_TELEMETRY_ADDRESS"
 	EVM_READER_TELEMETRY_ADDRESS                      = "CARTESI_EVM_READER_TELEMETRY_ADDRESS"
@@ -149,8 +148,6 @@ func DeclaredDefault(name string) (string, bool) {
 	case FEATURE_INSPECT_ENABLED:
 		return "true", true
 	case FEATURE_JSONRPC_API_ENABLED:
-		return "true", true
-	case FEATURE_MACHINE_HASH_CHECK_ENABLED:
 		return "true", true
 	case ADVANCER_TELEMETRY_ADDRESS:
 		return ":10002", true
@@ -290,8 +287,6 @@ func SetDefaults() {
 
 	viper.SetDefault(FEATURE_JSONRPC_API_ENABLED, "true")
 
-	viper.SetDefault(FEATURE_MACHINE_HASH_CHECK_ENABLED, "true")
-
 	viper.SetDefault(ADVANCER_TELEMETRY_ADDRESS, ":10002")
 
 	viper.SetDefault(CLAIMER_TELEMETRY_ADDRESS, ":10004")
@@ -398,10 +393,6 @@ type AdvancerConfig struct {
 	// If set to false, the node will not start the inspect service.
 	FeatureInspectEnabled bool `mapstructure:"CARTESI_FEATURE_INSPECT_ENABLED"`
 
-	// If set to false, the node will *not* check whether the Cartesi machine hash from
-	// the snapshot matches the hash in the Application contract.
-	FeatureMachineHashCheckEnabled bool `mapstructure:"CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED"`
-
 	// HTTP address for Advancer's telemetry service.
 	AdvancerTelemetryAddress string `mapstructure:"CARTESI_ADVANCER_TELEMETRY_ADDRESS"`
 
@@ -470,13 +461,6 @@ func LoadAdvancerConfig() (*AdvancerConfig, error) {
 		return nil, fmt.Errorf("failed to get CARTESI_FEATURE_INSPECT_ENABLED: %w", err)
 	} else if err == ErrNotDefined {
 		return nil, fmt.Errorf("CARTESI_FEATURE_INSPECT_ENABLED is required for the advancer service: %w", err)
-	}
-
-	cfg.FeatureMachineHashCheckEnabled, err = GetFeatureMachineHashCheckEnabled()
-	if err != nil && err != ErrNotDefined {
-		return nil, fmt.Errorf("failed to get CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED: %w", err)
-	} else if err == ErrNotDefined {
-		return nil, fmt.Errorf("CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED is required for the advancer service: %w", err)
 	}
 
 	cfg.AdvancerTelemetryAddress, err = GetAdvancerTelemetryAddress()
@@ -1155,10 +1139,6 @@ type NodeConfig struct {
 	// If set to false, the node will not start the jsonrpc api service.
 	FeatureJsonrpcApiEnabled bool `mapstructure:"CARTESI_FEATURE_JSONRPC_API_ENABLED"`
 
-	// If set to false, the node will *not* check whether the Cartesi machine hash from
-	// the snapshot matches the hash in the Application contract.
-	FeatureMachineHashCheckEnabled bool `mapstructure:"CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED"`
-
 	// HTTP address for inspect.
 	InspectAddress string `mapstructure:"CARTESI_INSPECT_ADDRESS"`
 
@@ -1327,13 +1307,6 @@ func LoadNodeConfig() (*NodeConfig, error) {
 		return nil, fmt.Errorf("failed to get CARTESI_FEATURE_JSONRPC_API_ENABLED: %w", err)
 	} else if err == ErrNotDefined {
 		return nil, fmt.Errorf("CARTESI_FEATURE_JSONRPC_API_ENABLED is required for the node service: %w", err)
-	}
-
-	cfg.FeatureMachineHashCheckEnabled, err = GetFeatureMachineHashCheckEnabled()
-	if err != nil && err != ErrNotDefined {
-		return nil, fmt.Errorf("failed to get CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED: %w", err)
-	} else if err == ErrNotDefined {
-		return nil, fmt.Errorf("CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED is required for the node service: %w", err)
 	}
 
 	cfg.InspectAddress, err = GetInspectAddress()
@@ -1820,19 +1793,18 @@ func LoadValidatorConfig() (*ValidatorConfig, error) {
 // ToAdvancerConfig converts a NodeConfig to a AdvancerConfig.
 func (c *NodeConfig) ToAdvancerConfig() *AdvancerConfig {
 	return &AdvancerConfig{
-		DatabaseConnection:             c.DatabaseConnection,
-		FeatureInspectEnabled:          c.FeatureInspectEnabled,
-		FeatureMachineHashCheckEnabled: c.FeatureMachineHashCheckEnabled,
-		InspectAddress:                 c.InspectAddress,
-		InspectCorsAllowedOrigins:      c.InspectCorsAllowedOrigins,
-		InspectMaxInflight:             c.InspectMaxInflight,
-		LogColor:                       c.LogColor,
-		LogLevel:                       c.LogLevel,
-		JsonrpcMachineLogLevel:         c.JsonrpcMachineLogLevel,
-		AdvancerInputBatchSize:         c.AdvancerInputBatchSize,
-		AdvancerPollingInterval:        c.AdvancerPollingInterval,
-		MaxStartupTime:                 c.MaxStartupTime,
-		SnapshotsDir:                   c.SnapshotsDir,
+		DatabaseConnection:        c.DatabaseConnection,
+		FeatureInspectEnabled:     c.FeatureInspectEnabled,
+		InspectAddress:            c.InspectAddress,
+		InspectCorsAllowedOrigins: c.InspectCorsAllowedOrigins,
+		InspectMaxInflight:        c.InspectMaxInflight,
+		LogColor:                  c.LogColor,
+		LogLevel:                  c.LogLevel,
+		JsonrpcMachineLogLevel:    c.JsonrpcMachineLogLevel,
+		AdvancerInputBatchSize:    c.AdvancerInputBatchSize,
+		AdvancerPollingInterval:   c.AdvancerPollingInterval,
+		MaxStartupTime:            c.MaxStartupTime,
+		SnapshotsDir:              c.SnapshotsDir,
 	}
 }
 
@@ -2235,19 +2207,6 @@ func GetFeatureJsonrpcApiEnabled() (bool, error) {
 		return v, nil
 	}
 	return notDefinedbool(), fmt.Errorf("%s: %w", FEATURE_JSONRPC_API_ENABLED, ErrNotDefined)
-}
-
-// GetFeatureMachineHashCheckEnabled returns the value for the environment variable CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED.
-func GetFeatureMachineHashCheckEnabled() (bool, error) {
-	s := viper.GetString(FEATURE_MACHINE_HASH_CHECK_ENABLED)
-	if s != "" {
-		v, err := toBool(s)
-		if err != nil {
-			return v, fmt.Errorf("failed to parse %s: %w", FEATURE_MACHINE_HASH_CHECK_ENABLED, err)
-		}
-		return v, nil
-	}
-	return notDefinedbool(), fmt.Errorf("%s: %w", FEATURE_MACHINE_HASH_CHECK_ENABLED, ErrNotDefined)
 }
 
 // GetAdvancerTelemetryAddress returns the value for the environment variable CARTESI_ADVANCER_TELEMETRY_ADDRESS.

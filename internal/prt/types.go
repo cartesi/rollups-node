@@ -31,6 +31,11 @@ type TournamentDescriptor struct {
 	Allowance    uint64
 }
 
+func hasCanonicalRootGeometry(level, height, stride uint64, kind model.TournamentKind, baseCycle *big.Int) bool {
+	return level == uint64(RootLevel) && kind == model.TournamentKindNonLeaf &&
+		baseCycle != nil && baseCycle.Sign() == 0 && model.IsCanonicalTournamentLevel(level, height, stride)
+}
+
 // TournamentCreation is immutable parent event provenance for a child tournament.
 type TournamentCreation struct {
 	Address                common.Address
@@ -152,6 +157,7 @@ type TournamentAdapter interface {
 // DaveConsensusAdapter wraps access to the IDaveConsensus contract.
 type DaveConsensusAdapter interface {
 	ReadDeployment(ctx context.Context, head txsender.BlockRef) (DeploymentEvidence, error)
+	CheckDaveApplication(context.Context, common.Address, txsender.BlockRef) error
 	IsApplicationForeclosed(ctx context.Context, app common.Address, facts txsender.BlockRef) (bool, error)
 	ParseEpochSealed(log types.Log) (*idaveconsensus.IDaveConsensusEpochSealed, error)
 	EpochSealedAt(ctx context.Context, blockHash common.Hash, epoch uint64) ([]*idaveconsensus.IDaveConsensusEpochSealed, error)

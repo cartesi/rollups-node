@@ -95,9 +95,9 @@ func TestDaveInputStoreErrorClassification(t *testing.T) {
 
 				var err error
 				if sealed {
-					err = r.processApplicationSealedEpochs(t.Context(), app, head)
+					err = r.processApplicationSealedEpochs(t.Context(), withCheckedDaveSource(app), head)
 				} else {
-					err = r.processApplicationOpenEpoch(t.Context(), app, head)
+					err = r.processApplicationOpenEpoch(t.Context(), withCheckedDaveSource(app), head)
 				}
 				require.ErrorContains(t, err, storeErr.Error())
 				if test.corrupt {
@@ -202,7 +202,8 @@ func TestDaveRecordedIntegrityFaultKeepsOtherApplicationsScanning(t *testing.T) 
 				}
 
 				require.Equal(t, test.statusWriteErr == nil,
-					r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{bad, good}, head))
+					r.scanDaveConsensusEpochsAndInputs(t.Context(),
+						[]appContracts{withDaveSourceFixture(bad), withDaveSourceFixture(good)}, head))
 				if !integrityRecorded && test.statusWriteErr == nil {
 					require.Equal(t, model.ApplicationStatus_Corrupted, bad.application.Status)
 				} else {

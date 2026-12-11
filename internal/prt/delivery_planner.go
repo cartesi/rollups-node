@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/cartesi/rollups-node/internal/model"
 	"slices"
 	"time"
 
@@ -80,16 +81,17 @@ func (s *delivery) tick(ctx context.Context) (err error) {
 // Requests remain subject to the sender's exact simulation and fresh Recheck.
 type deliveryPass struct {
 	*delivery
-	observation    txsender.BlockRef // Captured before the sender reads the action account.
-	observationErr error
-	planningPolicy txsender.BlockRef // Available to fresh discovery until a block pair is rejected.
-	selectedPolicy txsender.BlockRef // Anchor of the ordinary request offered to the sender.
-	planned        bool
-	candidates     []plannedAction
-	planErr        error
-	selected       *actionID
-	heldAttempted  bool
-	pending        *txsender.Current[actionID]
+	observation         txsender.BlockRef // Captured before the sender reads the action account.
+	observationErr      error
+	planningPolicy      txsender.BlockRef // Available to fresh discovery until a block pair is rejected.
+	selectedPolicy      txsender.BlockRef // Anchor of the ordinary request offered to the sender.
+	planned             bool
+	candidates          []plannedAction
+	planErr             error
+	timedJoinUnresolved bool
+	selected            *actionID
+	heldAttempted       bool
+	pending             *txsender.Current[actionID]
 }
 
 // Capture the policy before the sender reads the action head and account.
@@ -167,7 +169,7 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 			}
 		} else {
 			s.planningPolicy = facts
-			s.candidates, s.planErr = s.delivery.candidates(ctx, block, facts)
+			s.candidates, s.timedJoinUnresolved, s.planErr = s.delivery.candidates(ctx, block, facts)
 		}
 	} else if s.planningPolicy != (txsender.BlockRef{}) {
 		if err := checkPublicationPair(s.planningPolicy, block); err != nil {
@@ -183,6 +185,9 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 		candidate := s.candidates[0]
 		s.candidates = s.candidates[1:]
 		if time.Now().Before(s.candidateCooldown[candidate.Key]) {
+			if candidate.Deadline != 0 {
+				s.planErr = errors.Join(s.planErr, txsender.ErrInconclusive)
+			}
 			continue
 		}
 		// Healthy held work keeps its nonce unless a verified join has an earlier deadline.
@@ -213,11 +218,17 @@ func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 			return txsender.Decision[actionID]{}, heldErr
 		}
 		if heldEligibility == txsender.Obsolete {
+			if s.planErr != nil || s.timedJoinUnresolved || s.deliverySweeps[joinTournament] != nil {
+				return txsender.Wait[actionID]("timed PRT candidate inventory is incomplete"), nil
+			}
 			return txsender.Cancel[actionID]("current PRT action is no longer useful"), nil
 		}
 		return txsender.Wait[actionID]("current PRT action waits for its protocol window"), nil
 	}
 	if current != nil && current.Neutral {
+		if s.planErr != nil || s.timedJoinUnresolved || s.deliverySweeps[joinTournament] != nil {
+			return txsender.Wait[actionID]("timed PRT candidate inventory is incomplete"), nil
+		}
 		return txsender.Cancel[actionID]("continue cancellation of obsolete PRT action"), nil
 	}
 	if s.planErr != nil {
@@ -249,16 +260,26 @@ func (s *delivery) decide(ctx context.Context, block txsender.BlockRef, action a
 ) (*plannedAction, txsender.Eligibility, error) {
 	app, err := s.repository.GetApplication(ctx, action.Application.Hex())
 	if errors.Is(err, repository.ErrNotFound) || err == nil && (app == nil || app.ID != action.ApplicationID) {
-		return nil, txsender.Obsolete, nil
+		return nil, txsender.ProtocolWait, nil
 	}
 	if err != nil {
 		return nil, txsender.ProtocolWait, err
 	}
 	var call *plannedAction
 	if action.Kind == recoverBond {
-		call, err = s.recoveryCall(withLiveBlock(ctx, block.Number, block.Hash), app, action.Epoch, action.Target, block, facts)
+		call, err = s.recoveryCall(withLiveBlock(ctx, block.Number, block.Hash), app, action.Epoch, action.Target, block)
 	} else {
 		call, err = s.planEpochAction(ctx, app, action.Kind, block, facts, &action)
+	}
+	var refusal *model.DeploymentRefusal
+	if errors.As(err, &refusal) {
+		if s.planningWarningDue(action) {
+			s.Logger.Warn("PRT action waits for deployment verification", "application", app.Name, "address", action.Application,
+				"action", actionName(action.Kind), "epoch", action.Epoch, "target", action.Target,
+				"block", block.Number, "block_hash", block.Hash, "action_deadline", action.Deadline,
+				"conclusive", refusal.Conclusive, "cause", refusal.Cause)
+		}
+		return nil, txsender.ProtocolWait, nil
 	}
 	if errors.Is(err, errProtocolWait) {
 		return nil, txsender.ProtocolWait, nil
@@ -269,16 +290,20 @@ func (s *delivery) decide(ctx context.Context, block txsender.BlockRef, action a
 	if err != nil {
 		return nil, txsender.ProtocolWait, err
 	}
-	if call == nil || call.Key != action {
+	if call == nil {
 		return nil, txsender.Obsolete, nil
+	}
+	if call.Key != action {
+		return nil, txsender.ProtocolWait, nil
 	}
 	return call, txsender.Useful, nil
 }
 
 var errProtocolWait = errors.New("PRT action waits for its protocol window")
 
-func (s *delivery) candidates(ctx context.Context, block, facts txsender.BlockRef) ([]plannedAction, error) {
+func (s *delivery) candidates(ctx context.Context, block, facts txsender.BlockRef) ([]plannedAction, bool, error) {
 	var calls []plannedAction
+	var timedJoinUnresolved bool
 	var errs []error
 	for _, kind := range []actionKind{joinTournament, recoverBond, acceptTournament, stageTournament} {
 		apps, err := s.nextDeliveryApplications(ctx, kind)
@@ -288,16 +313,19 @@ func (s *delivery) candidates(ctx context.Context, block, facts txsender.BlockRe
 		}
 		for _, app := range apps {
 			if err := ctx.Err(); err != nil {
-				return calls, errors.Join(append(errs, err)...)
+				return calls, timedJoinUnresolved, errors.Join(append(errs, err)...)
 			}
 			call, planErr := s.planAction(ctx, app, kind, block, facts)
 			s.warnJoinPlanningRefusal(app, block, planErr)
 			s.warnPlanningPause(app, kind, block, planErr)
-			if planErr != nil && !errors.Is(planErr, txsender.ErrIneligible) {
+			var refusal *model.DeploymentRefusal
+			if errors.As(planErr, &refusal) {
+				timedJoinUnresolved = timedJoinUnresolved || kind == joinTournament && !refusal.Conclusive
+			} else if planErr != nil && !errors.Is(planErr, txsender.ErrIneligible) {
 				errs = append(errs, fmt.Errorf("planning PRT application %s, action %s: %w", app.Name, actionName(kind), planErr))
 			}
 			if txsender.PassInvalid(planErr) {
-				return calls, errors.Join(errs...)
+				return calls, timedJoinUnresolved, errors.Join(errs...)
 			}
 			if call != nil && planErr == nil {
 				calls = append(calls, *call)
@@ -316,5 +344,5 @@ func (s *delivery) candidates(ctx context.Context, block, facts txsender.BlockRe
 		}
 		return int(a.Key.Kind) - int(b.Key.Kind)
 	})
-	return calls, errors.Join(errs...)
+	return calls, timedJoinUnresolved, errors.Join(errs...)
 }

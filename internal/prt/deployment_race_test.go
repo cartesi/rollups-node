@@ -20,29 +20,23 @@ func TestDeploymentPublicationChangeDuringCompletionBlocksUsefulAction(t *testin
 	) {
 		completion, err := f.repo.GetEpochCompletionState(ctx, identity.ApplicationAddress.Hex(), index)
 		require.NoError(t, err)
-		row, err := f.repo.GetDeploymentAdmissionState(ctx, identity)
-		require.NoError(t, err)
-		setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 1, deploymentPending, nil)
-		return &repository.DeploymentCompletionState{Completion: completion, Deployment: row}, nil
+		setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentNone)
+		return f.repo.deploymentView(completion), nil
 	}
 	eligibility, err := f.d.Recheck(t.Context(), f.block, call.Key)
-	require.ErrorIs(t, err, txsender.ErrInconclusive)
+	require.NoError(t, err)
 	require.Equal(t, txsender.ProtocolWait, eligibility)
 }
-func TestDeploymentResetDuringProtocolReadsBlocksUsefulAction(t *testing.T) {
+func TestDeploymentChangeDuringProtocolReadsBlocksUsefulAction(t *testing.T) {
 	f, call, _ := preparePRTAction(t, stageTournament)
 	for _, expected := range f.consensus.ExpectedCalls {
 		if expected.Method == "GetCurrentSealedEpoch" {
 			expected.Run(func(mock.Arguments) {
-				row := f.repo.deploymentRows[f.app.ID]
-				row.ResetGeneration = 2
-				row.ConfirmedTier = nil
-				row.DeploymentReason = nil
-				f.repo.deploymentRows[f.app.ID] = row
+				f.repo.measuredIdentity = encodeMeasuredIdentity(t, testedMachineIdentity.MarchID+1, 22000)
 			})
 		}
 	}
 	eligibility, err := f.d.Recheck(t.Context(), f.block, call.Key)
-	require.ErrorIs(t, err, txsender.ErrInconclusive)
+	require.NoError(t, err)
 	require.Equal(t, txsender.ProtocolWait, eligibility)
 }

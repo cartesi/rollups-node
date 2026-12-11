@@ -89,7 +89,7 @@ func (s *SealedEpochsSuite) TestSealedEpochInputCountMismatchReturnsError() {
 	s.inputBox.On("RetrieveInputs", inputLogBlock(150), mock.Anything, mock.Anything).
 		Return([]iinputbox.IInputBoxInputAdded{makeInputEvent(app1Addr, 3, 150)}, nil).Once()
 
-	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, sealBlock)
+	err := s.evmReader.processApplicationSealedEpochs(s.ctx, withCheckedDaveSource(app), sealBlock)
 	s.Require().ErrorIs(err, errInconclusiveEpochView)
 	s.Require().ErrorContains(err, "incomplete inputs for sealed blocks 100 through 200")
 	s.Equal(cursor, app.application.LastEpochCheckBlock)
@@ -108,7 +108,7 @@ func (s *SealedEpochsSuite) TestSealedEpochInputCountMismatchReturnsError() {
 			s.Equal(EpochStatus_Closed, seals[0].Epoch.Status)
 			s.Require().Len(seals[0].Inputs, 2)
 		}).Return(nil).Once()
-	s.Require().NoError(s.evmReader.processApplicationSealedEpochs(s.ctx, app, sealBlock))
+	s.Require().NoError(s.evmReader.processApplicationSealedEpochs(s.ctx, withCheckedDaveSource(app), sealBlock))
 	s.Equal(sealBlock, app.application.LastEpochCheckBlock)
 	s.repository.AssertExpectations(s.T())
 }
@@ -136,7 +136,7 @@ func (s *SealedEpochsSuite) TestSealedEpochFirstBlockMismatchReturnsError() {
 	s.repository.On("GetApplication", s.ctx, app1Addr.Hex()).Return(app.application, nil).Once()
 	s.repository.On("UpdateApplicationStatus", s.ctx, app.application.ID, ApplicationStatus_Corrupted, mock.Anything).
 		Return(nil).Once()
-	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, sealBlock)
+	err := s.evmReader.processApplicationSealedEpochs(s.ctx, withCheckedDaveSource(app), sealBlock)
 	s.Require().ErrorIs(err, errApplicationStatusReported)
 	s.Equal(cursor, app.application.LastEpochCheckBlock)
 	s.Equal(ApplicationStatus_Corrupted, app.application.Status)
@@ -501,7 +501,7 @@ func (s *SealedEpochsSuite) TestSealedEpochDBFailurePreventsCheckpointAdvance() 
 	s.repository.On("StoreSealedEpochs", s.ctx, app.application.ID, uint64(0), sealBlock, mock.Anything).
 		Return(errors.New("database connection lost")).Once()
 
-	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, mostRecentBlock)
+	err := s.evmReader.processApplicationSealedEpochs(s.ctx, withCheckedDaveSource(app), mostRecentBlock)
 	s.Require().ErrorContains(err, "database connection lost")
 	s.Zero(app.application.LastEpochCheckBlock)
 	s.repository.AssertNumberOfCalls(s.T(), "StoreSealedEpochs", 1)

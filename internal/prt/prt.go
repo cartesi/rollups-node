@@ -24,15 +24,16 @@ import (
 )
 
 type prtRepository interface {
+	MarkAssessedPRTCorrupted(context.Context, repository.DeploymentAssessment, string) error
 	repository.DeliveryRepository
-	repository.DeploymentRepository
+	StoreDisputeDeploymentVerification(context.Context, repository.DisputeDeploymentVerification) error
+	GetDeploymentCompletionState(context.Context, repository.DeploymentIdentity, uint64) (*repository.DeploymentCompletionState, error)
 	GetApplication(ctx context.Context, address string) (*Application, error)
 	ListApplications(ctx context.Context, f repository.ApplicationFilter,
 		p repository.Pagination, descending bool) ([]*Application, uint64, error)
-	UpdateApplicationStatus(ctx context.Context, appID int64, status ApplicationStatus, reason *string) error
 	MarkForeclosedEpochs(context.Context, repository.ForeclosureRequest) (repository.ForeclosureResult, error)
 	StoreEpochSubmission(context.Context, int64, uint64, repository.EpochEvent, *repository.DeploymentAssessment) error
-	StorePRTChosenResult(context.Context, repository.DeploymentIdentity, int64, uint64,
+	StorePRTChosenResult(context.Context, repository.DeploymentAssessment, uint64,
 		repository.EpochEvent, common.Hash, common.Hash) error
 	FindRootJoinByCommitment(context.Context, int64, uint64, common.Address,
 		common.Hash, common.Hash, uint64) (*repository.EpochEvent, error)
@@ -138,11 +139,29 @@ func getAllSubTournaments(
 	return r.ListTournaments(ctx, nameOrAddress, f, repository.Pagination{}, false)
 }
 
-func (s *Service) setApplicationCorrupted(ctx context.Context, app *Application, reasonFmt string, args ...any) error {
-	reason := fmt.Sprintf(reasonFmt, args...)
-	err := appstatus.SetCorrupted(ctx, s.Logger, s.repository, app, reason)
-	prtprotection.ReportStop(ctx, s.Logger, s.repository, app, 0, errors.New(reason))
-	return err
+type assessedStatusWriter struct {
+	repository prtRepository
+	assessment repository.DeploymentAssessment
+}
+
+func (w assessedStatusWriter) UpdateApplicationStatus(
+	ctx context.Context, _ int64, _ ApplicationStatus, reason *string,
+) error {
+	return nameNoUpdateWriter("MarkAssessedPRTCorrupted", w.repository.MarkAssessedPRTCorrupted(ctx, w.assessment, *reason))
+}
+
+func (s *Service) setAssessedApplicationCorrupted(ctx context.Context, app *Application,
+	admission *repository.DeploymentAssessment, reason string, args ...any,
+) error {
+	if admission == nil {
+		return nameNoUpdateWriter("MarkAssessedPRTCorrupted", repository.ErrNoUpdate)
+	}
+	message := fmt.Sprintf(reason, args...)
+	err := appstatus.RecordCorruption(ctx, s.Logger, assessedStatusWriter{s.repository, *admission}, app, message)
+	if err == nil {
+		prtprotection.ReportStop(ctx, s.Logger, s.repository, app, 0, errors.New(message))
+	}
+	return errors.Join(err, errors.New(message))
 }
 
 func (s *Service) readTournament(
@@ -405,6 +424,7 @@ func nameNoUpdateWriter(writer string, err error) error {
 }
 
 const (
+	reconcileEpochClaimWriter  = "ReconcileEpochClaim"
 	storeEpochSubmissionWriter = "StoreEpochSubmission"
 	storePRTChosenResultWriter = "StorePRTChosenResult"
 )
@@ -438,20 +458,21 @@ func epochWriteError(writer string, index uint64, err error) error {
 func (s *Service) reconcileAcceptedEpochs(
 	ctx context.Context, app *Application, epochs []*Epoch, consensus DaveConsensusAdapter, mostRecentBlock uint64, backfillRoot bool,
 ) error {
-	state, generation, err := s.deploymentVerdictState(ctx, app)
-	if err != nil || !deploymentAllowsVerdict(state) {
-		return err
+	deployment := s.deployments.capture(deploymentIdentity(app)).snapshot
+	if deployment.Admission == nil || !deploymentAllowsVerdict(deployment.State) {
+		return nil
 	}
+	admission := deployment.Admission
 	var errs error
 	var missingAcceptedSubmission bool
 	for _, epoch := range epochs {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(errs, err)
 		}
-		err := s.compareObservedEpoch(ctx, app, epoch, consensus, generation, mostRecentBlock, backfillRoot)
+		err := s.compareObservedEpoch(ctx, app, epoch, consensus, admission, mostRecentBlock, backfillRoot)
 		if errors.Is(err, repository.ErrEpochEvidenceConflict) {
 			return errors.Join(errs, err,
-				s.setApplicationCorrupted(ctx, app, "epoch %d result evidence conflicts: %v", epoch.Index, err))
+				s.setAssessedApplicationCorrupted(ctx, app, admission, "epoch %d result evidence conflicts: %v", epoch.Index, err))
 		}
 		errs = errors.Join(errs, err)
 		if _, wait := errors.AsType[*epochAdmissionWait](err); wait || invalidObservation(err) {
@@ -468,20 +489,21 @@ func (s *Service) reconcileAcceptedEpochs(
 	if err := ctx.Err(); err != nil {
 		return errors.Join(errs, err)
 	}
-	return errors.Join(errs, s.recoverAcceptedSubmissions(ctx, app, generation, mostRecentBlock))
+	return errors.Join(errs, s.recoverAcceptedSubmissions(ctx, app, admission, mostRecentBlock))
 }
 
 // recoverAcceptedSubmissions fills locators without reopening accepted verdicts.
-func (s *Service) recoverAcceptedSubmissions(ctx context.Context, app *Application, generation int64, head uint64) error {
+func (s *Service) recoverAcceptedSubmissions(
+	ctx context.Context, app *Application, admission *repository.DeploymentAssessment, head uint64,
+) error {
 	submissions, err := s.repository.ListAcceptedPRTSubmissions(ctx, app.ID, head)
 	if errors.Is(err, repository.ErrEpochEvidenceConflict) {
-		return errors.Join(err, s.setApplicationCorrupted(ctx, app, "Dave submission evidence conflicts: %v", err))
+		return errors.Join(err, s.setAssessedApplicationCorrupted(ctx, app, admission, "Dave submission evidence conflicts: %v", err))
 	}
 	if err != nil {
 		return err
 	}
 	var errs error
-	admission := &repository.DeploymentAssessment{Identity: deploymentIdentity(app), ResetGeneration: generation}
 	for _, submission := range submissions {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(errs, err)
@@ -490,7 +512,7 @@ func (s *Service) recoverAcceptedSubmissions(ctx context.Context, app *Applicati
 		errs = errors.Join(errs, epochWriteError(storeEpochSubmissionWriter, submission.Index, err))
 		if errors.Is(err, repository.ErrEpochEvidenceConflict) {
 			return errors.Join(errs,
-				s.setApplicationCorrupted(ctx, app, "epoch %d submission evidence conflicts: %v", submission.Index, err))
+				s.setAssessedApplicationCorrupted(ctx, app, admission, "epoch %d submission evidence conflicts: %v", submission.Index, err))
 		}
 		if errors.Is(err, repository.ErrNoUpdate) || invalidObservation(err) {
 			break
@@ -500,7 +522,8 @@ func (s *Service) recoverAcceptedSubmissions(ctx context.Context, app *Applicati
 }
 
 func (s *Service) compareObservedEpoch(
-	ctx context.Context, app *Application, epoch *Epoch, consensus DaveConsensusAdapter, generation int64, head uint64, backfillRoot bool,
+	ctx context.Context, app *Application, epoch *Epoch, consensus DaveConsensusAdapter,
+	admission *repository.DeploymentAssessment, head uint64, backfillRoot bool,
 ) error {
 	if epoch == nil || epoch.TournamentAddress == nil || epoch.LastBlock > head {
 		return nil
@@ -517,7 +540,7 @@ func (s *Service) compareObservedEpoch(
 		(epoch.MachineHash == nil || epoch.TxBufferDataBlock == nil || epoch.Commitment == nil) {
 		return fmt.Errorf("%w: epoch %d has an incomplete local result", repository.ErrEpochEvidenceConflict, epoch.Index)
 	}
-	resultErr := s.observeEpochAcceptance(ctx, app, epoch, consensus, generation, head, backfillRoot)
+	resultErr := s.observeEpochAcceptance(ctx, app, epoch, consensus, admission, head, backfillRoot)
 	_, waiting := errors.AsType[*epochAdmissionWait](resultErr)
 	if epoch.CalculatedOutputsRoot == nil || epoch.Status == EpochStatus_ClaimAccepted || epoch.SubmittedAtBlock != nil ||
 		waiting || invalidObservation(resultErr) || errors.Is(resultErr, repository.ErrEpochEvidenceConflict) ||
@@ -531,16 +554,16 @@ func (s *Service) compareObservedEpoch(
 	if err != nil || submission == nil {
 		return errors.Join(resultErr, err)
 	}
-	err = s.repository.StoreEpochSubmission(ctx, app.ID, epoch.Index, *submission,
-		&repository.DeploymentAssessment{Identity: deploymentIdentity(app), ResetGeneration: generation})
+	err = s.repository.StoreEpochSubmission(ctx, app.ID, epoch.Index, *submission, admission)
 	return errors.Join(resultErr, epochWriteError(storeEpochSubmissionWriter, epoch.Index, err))
 }
 
 func (s *Service) observeEpochAcceptance(
-	ctx context.Context, app *Application, epoch *Epoch, consensus DaveConsensusAdapter, generation int64, head uint64, backfillRoot bool,
+	ctx context.Context, app *Application, epoch *Epoch, consensus DaveConsensusAdapter,
+	admission *repository.DeploymentAssessment, head uint64, backfillRoot bool,
 ) error {
 	if epoch.CalculatedOutputsRoot != nil {
-		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, generation, head, nil, backfillRoot); err != nil {
+		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, admission, head, nil, backfillRoot); err != nil {
 			return err
 		}
 	}
@@ -553,7 +576,7 @@ func (s *Service) observeEpochAcceptance(
 		if event != nil {
 			acceptance := repository.EpochEvent{Block: event.Raw.BlockNumber, TransactionHash: event.Raw.TxHash}
 			machine, outputs := common.Hash(event.InitialMachineStateHash), common.Hash(event.OutputsMerkleRoot)
-			if err := s.repository.StorePRTChosenResult(ctx, deploymentIdentity(app), generation, epoch.Index,
+			if err := s.repository.StorePRTChosenResult(ctx, *admission, epoch.Index,
 				acceptance, machine, outputs); err != nil {
 				return epochWriteError(storePRTChosenResultWriter, epoch.Index, err)
 			}
@@ -569,7 +592,7 @@ func (s *Service) observeEpochAcceptance(
 		if epoch.Status == EpochStatus_ClaimLost {
 			s.reportDivergentAcceptanceIOR(app, epoch, acceptanceLog)
 		}
-		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, generation, head, acceptanceLog, backfillRoot); err != nil {
+		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, admission, head, acceptanceLog, backfillRoot); err != nil {
 			return err
 		}
 	}
@@ -577,14 +600,14 @@ func (s *Service) observeEpochAcceptance(
 }
 
 func (s *Service) commitObservedPRTVerdict(ctx context.Context, app *Application, epoch *Epoch,
-	consensus DaveConsensusAdapter, generation int64, head uint64, acceptanceLog *types.Log, backfillRoot bool,
+	consensus DaveConsensusAdapter, admission *repository.DeploymentAssessment, head uint64, acceptanceLog *types.Log, backfillRoot bool,
 ) error {
 	result, err := s.repository.ReconcileEpochClaim(ctx, repository.EpochClaimRequest{
 		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: head, BackfillRoot: backfillRoot,
-		Deployment: &repository.DeploymentAssessment{Identity: deploymentIdentity(app), ResetGeneration: generation},
+		Deployment: admission,
 	})
 	if err != nil || !result.Changed {
-		return err
+		return epochWriteError(reconcileEpochClaimWriter, epoch.Index, err)
 	}
 	epoch.Status = result.Status
 	var viewErr error

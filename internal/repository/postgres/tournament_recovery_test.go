@@ -49,7 +49,7 @@ func storeRecoveryRoot(
 	return epoch, repository.RootBondRecoveryCandidate{EpochIndex: index, Tournament: root.Address}
 }
 
-func TestListRecoverableRootBondsFiltersPublishedOwnedRoots(t *testing.T) {
+func TestListRecoverableRootBondsFiltersOwnedRoots(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(t.Context(), t, r)
 	otherApp := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(t.Context(), t, r)
@@ -86,25 +86,21 @@ WHERE application_id=$1 AND index=$2`,
 		storeRecoveryRoot(t, r, app, uint64(index)+4, owner, disposition, recoveryObservationBlock)
 	}
 	_, newer := storeRecoveryRoot(t, r, app, 7, owner, model.BondDispositionRecoverable, recoveryObservationBlock+1)
+	want = append(want, newer)
 	for _, test := range []struct {
-		name     string
-		appID    int64
-		claimer  common.Address
-		observed uint64
-		want     []repository.RootBondRecoveryCandidate
+		name    string
+		appID   int64
+		claimer common.Address
+		want    []repository.RootBondRecoveryCandidate
 	}{
-		{"owned published roots", app.ID, owner, recoveryObservationBlock, want},
-		{"other signer", app.ID, otherOwner, recoveryObservationBlock, []repository.RootBondRecoveryCandidate{foreignOwned}},
-		{"other application", otherApp.ID, owner, recoveryObservationBlock, []repository.RootBondRecoveryCandidate{otherApplication}},
-		{"unknown application", otherApp.ID + 1, owner, recoveryObservationBlock, nil},
-		{"zero publication cursor", app.ID, owner, 0, nil},
-		{"older observation head", app.ID, owner, recoveryObservationBlock - 1, nil},
-		{"publication catches up", app.ID, owner, recoveryObservationBlock + 1,
-			append(append([]repository.RootBondRecoveryCandidate{}, want...), newer)},
+		{"owned roots", app.ID, owner, want},
+		{"other signer", app.ID, otherOwner, []repository.RootBondRecoveryCandidate{foreignOwned}},
+		{"separate application", otherApp.ID, owner, []repository.RootBondRecoveryCandidate{otherApplication}},
+		{"unknown application", otherApp.ID + 1, owner, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, err := r.ListRecoverableRootBonds(t.Context(), test.appID, test.claimer,
-				test.observed, nil, math.MaxUint64, 10)
+				nil, math.MaxUint64, 10)
 			require.NoError(t, err)
 			require.Equal(t, test.want, got)
 		})
@@ -129,7 +125,7 @@ func TestListRecoverableRootBondsExcludesInnerTournament(t *testing.T) {
 	require.NoError(t, r.StoreTournamentEvents(t.Context(), app.ID,
 		[]*repository.TournamentEventBatch{{Tournament: child}}, recoveryObservationBlock))
 	got, err := r.ListRecoverableRootBonds(t.Context(), app.ID, owner,
-		recoveryObservationBlock, nil, math.MaxUint64, 10)
+		nil, math.MaxUint64, 10)
 	require.NoError(t, err)
 	require.Empty(t, got)
 }
@@ -163,7 +159,7 @@ func TestListRecoverableRootBondsKeysetPagination(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, err := r.ListRecoverableRootBonds(t.Context(), app.ID, owner,
-				recoveryObservationBlock, test.after, test.through, test.limit)
+				test.after, test.through, test.limit)
 			require.NoError(t, err)
 			require.Equal(t, test.want, got)
 		})
@@ -173,7 +169,7 @@ func TestListRecoverableRootBondsKeysetPagination(t *testing.T) {
 func TestListRecoverableRootBondsRejectsUnboundedLimit(t *testing.T) {
 	r := &PostgresRepository{}
 	for _, limit := range []uint64{0, uint64(math.MaxInt64) + 1, math.MaxUint64} {
-		_, err := r.ListRecoverableRootBonds(t.Context(), 1, common.Address{}, 100, nil, 0, limit)
+		_, err := r.ListRecoverableRootBonds(t.Context(), 1, common.Address{}, nil, 0, limit)
 		require.ErrorContains(t, err, "root bond recovery limit must be between")
 	}
 }

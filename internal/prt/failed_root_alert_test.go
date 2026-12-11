@@ -64,7 +64,7 @@ func TestFailedRootAlertRepeatsAcrossTicksRestartAndForeclosure(t *testing.T) {
 				}
 				if turn == 3 {
 					f.app.ForecloseBlock, f.app.LastInputCheckBlock, f.app.LastEpochCheckBlock = 100, 100, 100
-					expectMarkForeclosed(f.repo.prtRepositoryMock, f.app, head, 1, repository.ForeclosureResult{
+					expectMarkForeclosed(f.repo.prtRepositoryMock, f.app, head, repository.ForeclosureResult{
 						Ready: true, Block: 100, InputCoverage: 100, ConsensusCoverage: 100,
 					}, nil)
 				}

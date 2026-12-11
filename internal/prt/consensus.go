@@ -133,7 +133,9 @@ func (s *Service) recordTournamentResult(
 ) error {
 	sealed := snapshot.sealed
 	if !matchesCurrentSeal(epoch, sealed) {
-		return s.setApplicationCorrupted(ctx, app, "epoch %d has inconsistent Dave root identity or input bounds", epoch.Index)
+		admission := s.deployments.capture(deploymentIdentity(app)).snapshot.Admission
+		return s.setAssessedApplicationCorrupted(ctx, app, admission,
+			"epoch %d has inconsistent Dave root identity or input bounds", epoch.Index)
 	}
 	if snapshot.stage.IsTournamentFailed {
 		return nil

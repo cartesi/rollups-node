@@ -43,7 +43,8 @@ func (s *SealedEpochsSuite) TestDaveScanWaitsForDeploymentAndResumes() {
 	other := appContracts{
 		application: &model.Application{
 			ID: 2, Name: "existing-app", Status: model.ApplicationStatus_OK,
-			IApplicationAddress: app2Addr, LastEpochCheckBlock: beforeDeployment,
+			IApplicationAddress: app2Addr, IConsensusAddress: consensusAddr, IInputBoxAddress: inputBoxAddr,
+			LastEpochCheckBlock: beforeDeployment,
 			LastInputCheckBlock: beforeDeployment - 1,
 		},
 		inputSource: otherInputBox,
@@ -60,7 +61,8 @@ func (s *SealedEpochsSuite) TestDaveScanWaitsForDeploymentAndResumes() {
 	s.repository.On("CreateEpochsAndInputs", s.ctx, app2Addr.Hex(), mock.Anything, beforeDeployment).
 		Return(nil).Once()
 
-	s.True(s.evmReader.scanDaveConsensusEpochsAndInputs(s.ctx, []appContracts{app, other}, beforeDeployment))
+	apps := []appContracts{withDaveSourceFixture(app), withDaveSourceFixture(other)}
+	s.True(s.evmReader.scanDaveConsensusEpochsAndInputs(s.ctx, apps, beforeDeployment))
 	s.Equal(model.ApplicationStatus_OK, app.application.Status)
 	s.Zero(app.application.LastEpochCheckBlock)
 	s.Zero(app.application.LastInputCheckBlock)
@@ -111,7 +113,7 @@ func (s *SealedEpochsSuite) TestDaveScanWaitsForDeploymentAndResumes() {
 			return false
 		}), deploymentBlock).Return(nil).Once()
 
-	s.True(s.evmReader.scanDaveConsensusEpochsAndInputs(s.ctx, []appContracts{app}, deploymentBlock))
+	s.True(s.evmReader.scanDaveConsensusEpochsAndInputs(s.ctx, []appContracts{withDaveSourceFixture(app)}, deploymentBlock))
 	s.Equal(model.ApplicationStatus_OK, app.application.Status)
 	s.repository.AssertNumberOfCalls(s.T(), "UpdateApplicationStatus", 0)
 	s.repository.AssertExpectations(s.T())
@@ -144,7 +146,7 @@ func TestFailedSealedInitializationWaitsForDeploymentAgain(t *testing.T) {
 			dave.On("RetrieveSealedEpochs", filter).
 				Return([]*idaveconsensus.IDaveConsensusEpochSealed{}, errors.New("log retrieval interrupted")).Once()
 
-			require.False(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{app}, deploymentBlock))
+			require.False(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{withDaveSourceFixture(app)}, deploymentBlock))
 			require.Empty(t, repo.Calls, "a failed first scan must not persist the deployment floor")
 			require.Zero(t, app.application.LastEpochCheckBlock)
 			require.NotContains(t, output.String(), "sync initialized")
@@ -153,7 +155,7 @@ func TestFailedSealedInitializationWaitsForDeploymentAgain(t *testing.T) {
 
 			dave.On("GetDeploymentBlockNumber", blockRange(regressedHead, regressedHead+1)).
 				Return(new(big.Int), bind.ErrNoCode).Once()
-			require.True(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{app}, regressedHead))
+			require.True(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{withDaveSourceFixture(app)}, regressedHead))
 			require.Empty(t, repo.Calls, "the open scan must not run before deployment is visible again")
 			require.Zero(t, app.application.LastEpochCheckBlock)
 			require.Equal(t, model.ApplicationStatus_OK, app.application.Status)
@@ -175,7 +177,7 @@ func TestFailedSealedInitializationWaitsForDeploymentAgain(t *testing.T) {
 				Return(new(big.Int), nil).Once()
 			repo.On("CreateEpochsAndInputs", t.Context(), app1Addr.Hex(), mock.Anything, deploymentBlock).Return(nil).Once()
 
-			require.True(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{app}, deploymentBlock))
+			require.True(t, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{withDaveSourceFixture(app)}, deploymentBlock))
 			require.Equal(t, model.ApplicationStatus_OK, app.application.Status)
 			require.Contains(t, output.String(), "sync initialized")
 			require.NotContains(t, output.String(), "level=ERROR")
@@ -250,7 +252,7 @@ func TestEpochZeroStartsAtEarlierDeployment(t *testing.T) {
 			repo.On("StoreSealedEpochs", t.Context(), app.application.ID, tc.consensus, head,
 				[]repository.SealedEpoch(nil)).Return(nil).Once()
 
-			require.NoError(t, r.processApplicationSealedEpochs(t.Context(), app, head))
+			require.NoError(t, r.processApplicationSealedEpochs(t.Context(), withCheckedDaveSource(app), head))
 			require.NotNil(t, stored)
 			require.Equal(t, tc.want, stored.Epoch.FirstBlock)
 			require.Equal(t, tc.consensus, stored.Epoch.LastBlock)
@@ -308,7 +310,8 @@ func TestEpochZeroWaitsForApplicationDeployment(t *testing.T) {
 			dave.On("GetDeploymentBlockNumber", blockRange(head, head+1)).
 				Return(new(big.Int).SetUint64(consensus), nil).Once()
 
-			require.Equal(t, tc.scanOK, r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{app}, head))
+			require.Equal(t, tc.scanOK,
+				r.scanDaveConsensusEpochsAndInputs(t.Context(), []appContracts{withDaveSourceFixture(app)}, head))
 			require.Empty(t, repo.Calls, "no seal, epoch or input is read or stored before epoch 0 has a first block")
 			require.Empty(t, inputBox.Calls)
 			dave.AssertNotCalled(t, "GetCurrentSealedEpoch", mock.Anything)

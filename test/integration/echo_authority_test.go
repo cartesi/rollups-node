@@ -66,6 +66,10 @@ func (s *EchoAuthoritySuite) TestEchoAuthorityLifecycle() {
 		Payload:  "hello cartesi",
 	})
 
+	versionCheckDone := timed(s.T(), "Authority runtime version assertion")
+	requireRuntimeValidationStartupVersion(s.ctx, s.T(), runtimeValidationRPCClient())
+	versionCheckDone()
+
 	s.T().Log("=== Authority lifecycle complete: L1 → Machine → Proofs → L1 execution verified ===")
 }
 

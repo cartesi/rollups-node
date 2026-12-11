@@ -85,6 +85,39 @@ func TestBuildBlockScanPlan_RoutesScannerTargets(t *testing.T) {
 			wantPostForeclosure: []int64{71},
 		},
 		{
+			name: "foreclosed DaveConsensus app with both cursors at foreclose block leaves the epoch scan",
+			apps: []appContracts{planApp(72, planAppConfig{
+				consensus:           Consensus_PRT,
+				forecloseBlock:      100,
+				lastEpochCheckBlock: 100,
+				lastInputCheckBlock: 100,
+			})},
+			wantOutput:          []int64{72},
+			wantPostForeclosure: []int64{72},
+		},
+		{
+			name: "foreclosed DaveConsensus app keeps the link check while a registration mismatch is stored",
+			apps: []appContracts{
+				planApp(73, planAppConfig{
+					consensus:           Consensus_PRT,
+					forecloseBlock:      100,
+					lastEpochCheckBlock: 100,
+					lastInputCheckBlock: 100,
+					registration:        &ApplicationVerification{Result: VerificationMismatch, Cause: new("input_box"), Block: 90},
+				}),
+				planApp(74, planAppConfig{
+					consensus:           Consensus_PRT,
+					forecloseBlock:      100,
+					lastEpochCheckBlock: 100,
+					lastInputCheckBlock: 100,
+					registration:        &ApplicationVerification{Result: VerificationVerified, Block: 90},
+				}),
+			},
+			wantDaveEpoch:       []int64{73},
+			wantOutput:          []int64{73, 74},
+			wantPostForeclosure: []int64{73, 74},
+		},
+		{
 			name: "foreclosed diverged app still catches up pre-foreclosure work",
 			apps: []appContracts{planApp(8, planAppConfig{
 				status:              ApplicationStatus_Diverged,
@@ -168,6 +201,7 @@ type planAppConfig struct {
 	forecloseBlock      uint64
 	lastInputCheckBlock uint64
 	lastEpochCheckBlock uint64
+	registration        *ApplicationVerification
 }
 
 func planApp(id int64, cfg planAppConfig) appContracts {
@@ -188,6 +222,7 @@ func planApp(id int64, cfg planAppConfig) appContracts {
 		ForecloseBlock:      cfg.forecloseBlock,
 		LastInputCheckBlock: cfg.lastInputCheckBlock,
 		LastEpochCheckBlock: cfg.lastEpochCheckBlock,
+		Verification:        ApplicationVerifications{Registration: cfg.registration},
 	}}
 }
 

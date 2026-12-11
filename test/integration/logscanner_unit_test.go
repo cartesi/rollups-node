@@ -111,10 +111,14 @@ func testPrtProtectionStopReporter(t *testing.T) {
 		for _, tc := range []struct {
 			name, source string
 			available    bool
+			fields       []any
 		}{
-			{name: "pinned", source: prtPinnedClockSource, available: true},
+			{name: "pinned", source: prtPinnedClockSource, available: true, fields: []any{"observation_block", uint64(90)}},
 			{name: "stored", source: prtStoredClockSource, available: true},
-			{name: "committed", source: prtCommittedClockSource, available: true},
+			{
+				name: "committed", source: prtCommittedClockSource, available: true,
+				fields: []any{"observation_block", uint64(91), "block", uint64(89), "block_hash", common.Hash{1}, "reason", "marchid"},
+			},
 			{name: "stored before projection", source: prtStoredClockSource},
 		} {
 			t.Run(fmt.Sprintf("%s/color=%t", tc.name, color), func(t *testing.T) {
@@ -134,7 +138,7 @@ func testPrtProtectionStopReporter(t *testing.T) {
 					clock.Err = errors.New("root descriptor is not stored")
 				}
 				now := time.Now().Truncate(time.Millisecond)
-				prtprotection.ReportClock(logger, app, clock, errors.New(cause))
+				prtprotection.ReportClock(logger, app, clock, errors.New(cause), tc.fields...)
 				path := filepath.Join(t.TempDir(), "node.log")
 				require.NoError(t, os.WriteFile(path, output.Bytes(), 0600))
 				t.Setenv("CARTESI_TEST_NODE_LOG_FILE", path)
@@ -161,13 +165,16 @@ func testPrtProtectionStopLogs(t *testing.T) {
 	committed := ` clock_source="committed root descriptor at block 90"`
 	available := ` clock_available=true join_close_block=123`
 	missing := ` clock_available=false clock_error="root descriptor is not stored"`
+	const observation = ` observation_block=90`
 	for _, tc := range []struct {
 		name   string
 		source string
 		line   string
 		valid  bool
 	}{
-		{name: "pinned exact end", line: line + pinned + available, valid: true},
+		{name: "pinned exact end", line: line + pinned + available + observation, valid: true},
+		{name: "observer wrong close with matching prefix", line: line + pinned + available + "4" + observation},
+		{name: "observer nonnumeric observation block", line: line + pinned + available + ` observation_block=unknown`},
 		{name: "stored exact end", source: prtStoredClockSource, line: line + stored + available, valid: true},
 		{name: "committed exact end", source: prtCommittedClockSource, line: line + committed + available, valid: true},
 		{name: "committed missing block", source: prtCommittedClockSource,

@@ -46,8 +46,7 @@ func (s *Service) reportSealBacklog(app *model.Application, target protectionTar
 	if target.epoch != nil {
 		status = target.epoch.Status.String()
 	}
-	identity := protectionClockIdentity(protectionNoticeIdentity{cause: status, epoch: clock.EpochIndex,
-		generation: s.deployments.capture(deploymentIdentity(app)).snapshot.ResetGeneration}, clock, facts)
+	identity := protectionClockIdentity(protectionNoticeIdentity{cause: status, epoch: clock.EpochIndex}, clock, facts)
 	if !s.protectionNoticeDue(app.ID, key, identity) {
 		return
 	}

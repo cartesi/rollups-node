@@ -20,6 +20,9 @@ import (
 	"unsafe"
 )
 
+// BuildVersion is the encoded version from the emulator build header.
+const BuildVersion = uint64(C.CM_VERSION_NUM)
+
 // GetVersion returns the linked library's encoded runtime semantic version.
 func GetVersion() uint64 {
 	return uint64(C.cm_get_version())

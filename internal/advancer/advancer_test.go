@@ -1741,7 +1741,6 @@ func newTestAdvancer(c *CreateInfo) (*Service, error) {
 	c.Machines = manager.NewMachineManager(
 		c.Repository,
 		logger,
-		c.Config.FeatureMachineHashCheckEnabled,
 		c.Config.AdvancerInputBatchSize,
 	)
 	c.Supervisor = newMockSupervisor()

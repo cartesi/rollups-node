@@ -33,8 +33,9 @@ WITH observation AS MATERIALIZED (
                       AND value->>'DefaultBlock' = 'FINALIZED') THEN 'observation_policy'
                WHEN a.consensus_type = 'PRT' AND (
                     a.iapplication_address IS DISTINCT FROM $3::bytea OR a.iconsensus_address IS DISTINCT FROM $4::bytea
-                    OR NOT EXISTS (SELECT FROM deployment_admission_state d WHERE d.application_id = a.id
-                        AND d.reset_generation = $5 AND d.confirmed_tier IS DISTINCT FROM 'generation')
+                    OR NOT EXISTS (SELECT FROM application_verification d, node_config machine
+                        WHERE d.application_id=a.id AND d.kind='DISPUTE_DEPLOYMENT' AND d.result='VERIFIED'
+                          AND machine.key='advancer-machine-identity' AND machine.value=$5::jsonb)
                ) THEN 'deployment_admission'
                WHEN a.last_input_check_block < a.foreclose_block THEN 'input_coverage'
                WHEN (CASE WHEN a.consensus_type = 'PRT' THEN a.last_epoch_check_block ELSE a.last_claim_fact_check_block END)
@@ -59,13 +60,14 @@ func (r *PostgresRepository) MarkForeclosedEpochs(
 	ctx, cancel := beginDatabaseOperation(ctx)
 	defer cancel()
 
-	var appAddress, consensusAddress []byte
+	var appAddress, consensusAddress, measuredIdentity []byte
 	if request.Deployment != nil {
-		if request.Deployment.ApplicationID != request.ApplicationID {
+		if request.Deployment.Identity.ApplicationID != request.ApplicationID {
 			return result, repository.ErrNoUpdate
 		}
-		appAddress = request.Deployment.ApplicationAddress.Bytes()
-		consensusAddress = request.Deployment.ConsensusAddress.Bytes()
+		appAddress = request.Deployment.Identity.ApplicationAddress.Bytes()
+		consensusAddress = request.Deployment.Identity.ConsensusAddress.Bytes()
+		measuredIdentity = request.Deployment.MachineIdentity
 	}
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -78,7 +80,7 @@ func (r *PostgresRepository) MarkForeclosedEpochs(
 	// The application and coverage use the UPDATE's snapshot. Never lock the
 	// application row while waiting for an epoch's validator transaction.
 	err = tx.QueryRow(ctx, markForeclosedEpochsSQL, request.ApplicationID, unsignedText(request.ObservedBlock),
-		appAddress, consensusAddress, request.ResetGeneration).
+		appAddress, consensusAddress, measuredIdentity).
 		Scan(&result.WaitCause, &result.ApplicationStatus, &result.Block, &result.TransactionHash, &result.InputCoverage,
 			&result.ConsensusCoverage, &result.Changed)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -134,14 +136,13 @@ func (r *PostgresRepository) StoreEpochSubmission(ctx context.Context, appID int
 	if event.Block == 0 || event.TransactionHash == (common.Hash{}) {
 		return fmt.Errorf("%w: invalid submission locator", repository.ErrEpochEvidenceConflict)
 	}
-	var address, consensus []byte
-	var generation int64
+	var address, consensus, measuredIdentity []byte
 	if deployment != nil {
 		if deployment.Identity.ApplicationID != appID {
 			return repository.ErrNoUpdate
 		}
 		address, consensus = deployment.Identity.ApplicationAddress.Bytes(), deployment.Identity.ConsensusAddress.Bytes()
-		generation = deployment.ResetGeneration
+		measuredIdentity = deployment.MachineIdentity
 	}
 	var admitted bool
 	err := r.db.QueryRow(ctx, `
@@ -152,8 +153,9 @@ func (r *PostgresRepository) StoreEpochSubmission(ctx context.Context, appID int
               AND a.enabled AND a.status NOT IN ('FAILED','CORRUPTED')
               AND (a.consensus_type!='PRT' AND $5::bytea IS NULL OR
                 a.consensus_type='PRT' AND a.iapplication_address=$5 AND a.iconsensus_address=$6 AND EXISTS (
-                    SELECT FROM deployment_admission_state d WHERE d.application_id=a.id
-                      AND d.reset_generation=$7 AND d.confirmed_tier IS DISTINCT FROM 'generation'))
+                    SELECT FROM application_verification d, node_config machine
+                    WHERE d.application_id=a.id AND d.kind='DISPUTE_DEPLOYMENT' AND d.result='VERIFIED'
+                      AND machine.key='advancer-machine-identity' AND machine.value=$7::jsonb))
         ), written AS (
             UPDATE epoch e SET submitted_at_block=$3::text::uint64,submitted_transaction_hash=$4
             FROM source s WHERE e.application_id=s.application_id AND e.index=s.index
@@ -162,7 +164,7 @@ func (r *PostgresRepository) StoreEpochSubmission(ctx context.Context, appID int
             RETURNING e.index
         )
         SELECT EXISTS(SELECT FROM source) OR EXISTS(SELECT FROM written)`,
-		appID, unsignedText(index), unsignedText(event.Block), event.TransactionHash.Bytes(), address, consensus, generation).
+		appID, unsignedText(index), unsignedText(event.Block), event.TransactionHash.Bytes(), address, consensus, measuredIdentity).
 		Scan(&admitted)
 	if err != nil {
 		return epochEvidenceError(err)
@@ -246,7 +248,7 @@ func (r *PostgresRepository) ListAcceptedPRTSubmissions(
 }
 
 func (r *PostgresRepository) StorePRTChosenResult(
-	ctx context.Context, deployment repository.DeploymentIdentity, generation int64, index uint64,
+	ctx context.Context, deployment repository.DeploymentAssessment, index uint64,
 	acceptance repository.EpochEvent, machine, outputs common.Hash,
 ) error {
 	ctx, cancel := beginDatabaseOperation(ctx)
@@ -256,12 +258,13 @@ func (r *PostgresRepository) StorePRTChosenResult(
         WITH source AS MATERIALIZED (
             SELECT e.application_id,e.index FROM epoch e
             JOIN application a ON a.id=e.application_id
-            JOIN deployment_admission_state d ON d.application_id=a.id
+            JOIN application_verification d ON d.application_id=a.id AND d.kind='DISPUTE_DEPLOYMENT' AND d.result='VERIFIED'
+            JOIN node_config measured ON measured.key='advancer-machine-identity'
             WHERE a.id=$1 AND e.index=$2::text::uint64
               AND a.iapplication_address=$3 AND a.iconsensus_address=$4 AND a.consensus_type='PRT'
               AND a.enabled AND a.status NOT IN ('FAILED','CORRUPTED')
               AND e.accepted_at_block=$5::text::uint64 AND e.accepted_transaction_hash=$6
-              AND d.reset_generation=$9 AND d.confirmed_tier IS DISTINCT FROM 'generation'
+              AND measured.value=$9::jsonb
         ), written AS (
             UPDATE epoch e SET chain_machine_hash=$7,chain_outputs_root=$8
             FROM source s WHERE e.application_id=s.application_id AND e.index=s.index
@@ -269,8 +272,10 @@ func (r *PostgresRepository) StorePRTChosenResult(
             RETURNING e.index
         )
         SELECT EXISTS(SELECT FROM source) OR EXISTS(SELECT FROM written)`,
-		deployment.ApplicationID, unsignedText(index), deployment.ApplicationAddress.Bytes(), deployment.ConsensusAddress.Bytes(),
-		unsignedText(acceptance.Block), acceptance.TransactionHash.Bytes(), machine.Bytes(), outputs.Bytes(), generation).Scan(&admitted)
+		deployment.Identity.ApplicationID, unsignedText(index), deployment.Identity.ApplicationAddress.Bytes(),
+		deployment.Identity.ConsensusAddress.Bytes(),
+		unsignedText(acceptance.Block), acceptance.TransactionHash.Bytes(), machine.Bytes(), outputs.Bytes(), deployment.MachineIdentity).
+		Scan(&admitted)
 	if err != nil {
 		return epochEvidenceError(err)
 	}
@@ -314,23 +319,6 @@ func (r *PostgresRepository) ReconcileEpochClaim(
 		return result, nil
 	}
 
-	if consensus == model.Consensus_PRT {
-		if request.Deployment == nil || request.Deployment.Identity.ApplicationID != appID {
-			return result, repository.ErrNoUpdate
-		}
-		admitted, err := prtEpochAdmission(ctx, tx, *request.Deployment)
-		if err != nil || !admitted {
-			return result, err
-		}
-		// A root can have completed while admission was pending. Use its
-		// committed interval to fill the same evidence after admission.
-		if request.BackfillRoot {
-			if err := storeObservedRootResult(ctx, tx, *request.Deployment, index, request.ObservedBlock); err != nil {
-				return result, err
-			}
-		}
-	}
-
 	var e model.Epoch
 	err = tx.QueryRow(ctx, `
         SELECT status,machine_hash,tx_buffer_data_block,calculated_outputs_root,
@@ -344,6 +332,31 @@ func (r *PostgresRepository) ReconcileEpochClaim(
 	if err != nil {
 		return result, err
 	}
+	if consensus == model.Consensus_PRT {
+		if request.Deployment == nil || request.Deployment.Identity.ApplicationID != appID {
+			return result, repository.ErrNoUpdate
+		}
+		admitted, err := prtEpochAdmission(ctx, tx, *request.Deployment)
+		if err != nil {
+			return result, err
+		}
+		if !admitted {
+			return result, repository.ErrNoUpdate
+		}
+		// A root can have completed while admission was pending. Use its
+		// committed interval to fill the same evidence after admission.
+		if request.BackfillRoot {
+			if err := storeObservedRootResult(ctx, tx, *request.Deployment, index, request.ObservedBlock); err != nil {
+				return result, err
+			}
+			err = tx.QueryRow(ctx, `SELECT chain_machine_hash FROM epoch WHERE application_id=$1 AND index=$2::text::uint64`,
+				appID, unsignedText(index)).Scan(&e.ChainMachineHash)
+			if err != nil {
+				return result, err
+			}
+		}
+	}
+
 	// The evidence on this row can have come from a newer observation.
 	// A lagging or reorganized reader must wait for its own view to cover it.
 	head := request.ObservedBlock
@@ -432,25 +445,28 @@ func observedEpochStatus(e *model.Epoch, consensus model.Consensus) model.EpochS
 func prtEpochAdmission(ctx context.Context, tx pgx.Tx, assessment repository.DeploymentAssessment) (bool, error) {
 	var admitted bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS(
-        SELECT FROM application a JOIN deployment_admission_state d ON d.application_id=a.id
+        SELECT FROM application a JOIN application_verification d
+          ON d.application_id=a.id AND d.kind='DISPUTE_DEPLOYMENT' AND d.result='VERIFIED'
+            JOIN node_config measured ON measured.key='advancer-machine-identity'
         WHERE a.id=$1 AND a.iapplication_address=$2 AND a.iconsensus_address=$3 AND a.enabled AND a.consensus_type='PRT'
-          AND a.status NOT IN ('FAILED','CORRUPTED') AND d.reset_generation=$4 AND d.confirmed_tier IS DISTINCT FROM 'generation'
+          AND a.status NOT IN ('FAILED','CORRUPTED') AND measured.value=$4::jsonb
         )`, assessment.Identity.ApplicationID, assessment.Identity.ApplicationAddress.Bytes(),
-		assessment.Identity.ConsensusAddress.Bytes(), assessment.ResetGeneration).Scan(&admitted)
+		assessment.Identity.ConsensusAddress.Bytes(), assessment.MachineIdentity).Scan(&admitted)
 	return admitted, err
 }
 
 func storeObservedRootResult(ctx context.Context, tx pgx.Tx, assessment repository.DeploymentAssessment, index, through uint64) error {
 	_, err := tx.Exec(ctx, `UPDATE epoch e SET chain_machine_hash=t.final_state_hash
         FROM tournaments t JOIN application a ON a.id=t.application_id
-        JOIN deployment_admission_state d ON d.application_id=a.id
+        JOIN application_verification d ON d.application_id=a.id AND d.kind='DISPUTE_DEPLOYMENT' AND d.result='VERIFIED'
+            JOIN node_config measured ON measured.key='advancer-machine-identity'
         WHERE e.application_id=$1 AND e.index=$2::text::uint64 AND a.id=e.application_id AND t.epoch_index=e.index
           AND a.iapplication_address=$3 AND a.iconsensus_address=$4 AND a.consensus_type='PRT'
-          AND d.reset_generation=$5 AND d.confirmed_tier IS DISTINCT FROM 'generation'
+          AND measured.value=$5::jsonb
           AND a.enabled AND a.status NOT IN ('FAILED','CORRUPTED') AND t.level=0 AND t.address=e.tournament_address
           AND t.standing='ROOT_WINNER' AND t.as_of_block<=$6::text::uint64
           AND e.chain_machine_hash IS DISTINCT FROM t.final_state_hash`,
 		assessment.Identity.ApplicationID, unsignedText(index), assessment.Identity.ApplicationAddress.Bytes(),
-		assessment.Identity.ConsensusAddress.Bytes(), assessment.ResetGeneration, unsignedText(through))
+		assessment.Identity.ConsensusAddress.Bytes(), assessment.MachineIdentity, unsignedText(through))
 	return epochEvidenceError(err)
 }

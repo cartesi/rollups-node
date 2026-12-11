@@ -37,6 +37,7 @@ type ApplicationContractAdapter interface {
 	GetNumberOfExecutedOutputs(opts *bind.CallOpts) (*big.Int, error)
 	GetNumberOfWithdrawals(opts *bind.CallOpts) (*big.Int, error)
 	IsForeclosed(opts *bind.CallOpts) (bool, error)
+	GetOutputsMerkleRootValidator(opts *bind.CallOpts) (common.Address, error)
 }
 
 // IApplication Wrapper
@@ -202,4 +203,8 @@ func (a *ApplicationContractAdapterImpl) RetrieveAccountsDriveProvedEvents(
 		MonitoredEvent_AccountsDriveMerkleRootProved,
 		a.application.ParseAccountsDriveMerkleRootProved,
 	)
+}
+
+func (a *ApplicationContractAdapterImpl) GetOutputsMerkleRootValidator(opts *bind.CallOpts) (common.Address, error) {
+	return a.application.GetOutputsMerkleRootValidator(opts)
 }

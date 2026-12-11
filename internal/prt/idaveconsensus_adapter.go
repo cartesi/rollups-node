@@ -73,6 +73,18 @@ func (a *DaveConsensusAdapterImpl) IsApplicationForeclosed(ctx context.Context, 
 	return foreclosed, nil
 }
 
+func (a *DaveConsensusAdapterImpl) CheckDaveApplication(ctx context.Context, app common.Address, head txsender.BlockRef) error {
+	opts := pinnedCallOpts(withLiveBlock(ctx, head.Number, head.Hash), head.Number)
+	linkedApp, err := a.consensus.GetApplicationContract(opts)
+	if err != nil {
+		return fmt.Errorf("reading Dave application: %w", err)
+	}
+	if linkedApp != app {
+		return &model.DeploymentRefusal{Cause: fmt.Sprintf("Dave app %s differs from %s", linkedApp, app)}
+	}
+	return nil
+}
+
 // Query only the exact accepting block, consensus and next-epoch event. A lost
 // publication race must not require one receipt RPC per unrelated transaction.
 func (a *DaveConsensusAdapterImpl) EpochSealedAt(

@@ -237,7 +237,7 @@ func (f *observerCheckpointFixture) acceptance(epoch *Epoch, writeError error) *
 		EpochNumber: new(big.Int).SetUint64(epoch.Index + 1), InitialMachineStateHash: *epoch.MachineHash,
 		OutputsMerkleRoot: *epoch.TxBufferDataBlock, Raw: log,
 	}, nil).Once()
-	return f.repo.On("StorePRTChosenResult", mock.Anything, deploymentIdentity(f.app), int64(1), epoch.Index,
+	return f.repo.On("StorePRTChosenResult", mock.Anything, *fixtureAdmission(f.app), epoch.Index,
 		repository.EpochEvent{Block: log.BlockNumber, TransactionHash: log.TxHash}, *epoch.MachineHash, *epoch.TxBufferDataBlock).
 		Run(func(mock.Arguments) { require.Equal(f.t, uint64(100), f.app.LastTournamentCheckBlock) }).Return(writeError).Once()
 

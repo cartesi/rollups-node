@@ -64,9 +64,8 @@ func TestPRTCompletesTerminalEpochPrefix(t *testing.T) {
 				require.Nil(t, callAtCut)
 				report, err = f.d.sender.PublishNext(t.Context(), f.d)
 				require.NoError(t, err)
-				require.True(t, report.Current.Neutral, "positive cutoff evidence makes the held action obsolete")
-				require.Len(t, f.backend.published, 3)
-				require.Empty(t, f.backend.published[2].Data())
+				require.False(t, report.Current.Neutral, "a local cutoff supplies no canonical proof of obsolescence")
+				require.Len(t, f.backend.published, 2)
 				require.Equal(t, status, f.app.Status)
 			})
 		}

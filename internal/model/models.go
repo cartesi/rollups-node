@@ -20,38 +20,39 @@ import (
 )
 
 type Application struct {
-	ID                                int64               `sql:"primary_key" json:"-"`
-	Name                              string              `json:"name"`
-	IApplicationAddress               common.Address      `json:"iapplication_address"`
-	IConsensusAddress                 common.Address      `json:"iconsensus_address"`
-	IInputBoxAddress                  common.Address      `json:"iinputbox_address"`
-	TemplateHash                      common.Hash         `json:"template_hash"`
-	TemplateURI                       string              `json:"-"`
-	EpochLength                       uint64              `json:"epoch_length"`
-	ClaimStagingPeriod                uint64              `json:"claim_staging_period"`
-	WithdrawalConfig                  WithdrawalConfig    `json:"withdrawal_config"`
-	ConsensusType                     Consensus           `json:"consensus_type"`
-	Enabled                           bool                `json:"enabled"`
-	Status                            ApplicationStatus   `json:"status"`
-	Reason                            *string             `json:"reason"`
-	MachineStop                       *ApplicationProblem `json:"machine_stop"`
-	IInputBoxBlock                    uint64              `json:"iinputbox_block"`
-	LastEpochCheckBlock               uint64              `json:"last_epoch_check_block"`
-	LastInputCheckBlock               uint64              `json:"last_input_check_block"`
-	LastOutputCheckBlock              uint64              `json:"last_output_check_block"`
-	LastTournamentCheckBlock          uint64              `json:"last_tournament_check_block"`
-	LastForecloseCheckBlock           uint64              `json:"last_foreclose_check_block"`
-	LastAccountsDriveProvedCheckBlock uint64              `json:"last_accounts_drive_proved_check_block"`
-	LastWithdrawalCheckBlock          uint64              `json:"last_withdrawal_check_block"`
-	ProcessedInputs                   uint64              `json:"processed_inputs"`
-	ForecloseBlock                    uint64              `json:"foreclose_block"`
-	ForecloseTransaction              *common.Hash        `json:"foreclose_transaction"`
-	AccountsDriveProvedBlock          uint64              `json:"accounts_drive_proved_block"`
-	AccountsDriveProvedTransaction    *common.Hash        `json:"accounts_drive_proved_transaction"`
-	AccountsDriveMerkleRoot           *common.Hash        `json:"accounts_drive_merkle_root"`
-	CreatedAt                         time.Time           `json:"created_at"`
-	UpdatedAt                         time.Time           `json:"updated_at"`
-	ExecutionParameters               ExecutionParameters `json:"execution_parameters"`
+	ID                                int64                    `sql:"primary_key" json:"-"`
+	Name                              string                   `json:"name"`
+	IApplicationAddress               common.Address           `json:"iapplication_address"`
+	IConsensusAddress                 common.Address           `json:"iconsensus_address"`
+	IInputBoxAddress                  common.Address           `json:"iinputbox_address"`
+	TemplateHash                      common.Hash              `json:"template_hash"`
+	TemplateURI                       string                   `json:"-"`
+	EpochLength                       uint64                   `json:"epoch_length"`
+	ClaimStagingPeriod                uint64                   `json:"claim_staging_period"`
+	WithdrawalConfig                  WithdrawalConfig         `json:"withdrawal_config"`
+	ConsensusType                     Consensus                `json:"consensus_type"`
+	Enabled                           bool                     `json:"enabled"`
+	Status                            ApplicationStatus        `json:"status"`
+	Reason                            *string                  `json:"reason"`
+	MachineStop                       *ApplicationProblem      `json:"machine_stop"`
+	Verification                      ApplicationVerifications `json:"verification"`
+	IInputBoxBlock                    uint64                   `json:"iinputbox_block"`
+	LastEpochCheckBlock               uint64                   `json:"last_epoch_check_block"`
+	LastInputCheckBlock               uint64                   `json:"last_input_check_block"`
+	LastOutputCheckBlock              uint64                   `json:"last_output_check_block"`
+	LastTournamentCheckBlock          uint64                   `json:"last_tournament_check_block"`
+	LastForecloseCheckBlock           uint64                   `json:"last_foreclose_check_block"`
+	LastAccountsDriveProvedCheckBlock uint64                   `json:"last_accounts_drive_proved_check_block"`
+	LastWithdrawalCheckBlock          uint64                   `json:"last_withdrawal_check_block"`
+	ProcessedInputs                   uint64                   `json:"processed_inputs"`
+	ForecloseBlock                    uint64                   `json:"foreclose_block"`
+	ForecloseTransaction              *common.Hash             `json:"foreclose_transaction"`
+	AccountsDriveProvedBlock          uint64                   `json:"accounts_drive_proved_block"`
+	AccountsDriveProvedTransaction    *common.Hash             `json:"accounts_drive_proved_transaction"`
+	AccountsDriveMerkleRoot           *common.Hash             `json:"accounts_drive_merkle_root"`
+	CreatedAt                         time.Time                `json:"created_at"`
+	UpdatedAt                         time.Time                `json:"updated_at"`
+	ExecutionParameters               ExecutionParameters      `json:"execution_parameters"`
 }
 
 // IsForeclosed reports whether the node has observed an on-chain Foreclosure

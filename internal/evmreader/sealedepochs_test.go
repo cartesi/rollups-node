@@ -153,7 +153,7 @@ func (s *SealedEpochsSuite) TestProcessSealedEpochFindsInputAtOverlapBlock() {
 			storedInputs = seals[0].Inputs
 		}).Return(nil).Once()
 
-	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, sealBlock1)
+	err := s.evmReader.processApplicationSealedEpochs(s.ctx, withCheckedDaveSource(app), sealBlock1)
 	s.Require().NoError(err)
 	s.Require().Len(storedInputs, 1, "should find exactly one input")
 	s.Require().Equal(uint64(3), storedInputs[0].Index, "input should have index 3")
@@ -186,7 +186,7 @@ func (s *SealedEpochsSuite) TestCatchUpForeclosedSealedEpochsAdvancesCursor() {
 	s.repository.On("StoreSealedEpochs", s.ctx, app.application.ID, lastEpochCheckBlock, forecloseBlock,
 		[]repository.SealedEpoch(nil)).Return(nil).Once()
 
-	s.evmReader.scanDaveConsensusEpochsAndInputs(s.ctx, []appContracts{app}, forecloseBlock+10)
+	s.evmReader.scanDaveConsensusEpochsAndInputs(s.ctx, []appContracts{withDaveSourceFixture(app)}, forecloseBlock+10)
 
 	s.repository.AssertExpectations(s.T())
 	s.dave.AssertExpectations(s.T())
@@ -239,7 +239,7 @@ func (s *SealedEpochsSuite) TestTerminalDaveConsensusAppProcessesOpenEpochToFore
 		forecloseBlock,
 	).Return(nil).Once()
 
-	s.evmReader.scanDaveConsensusEpochsAndInputs(s.ctx, []appContracts{app}, forecloseBlock+10)
+	s.evmReader.scanDaveConsensusEpochsAndInputs(s.ctx, []appContracts{withDaveSourceFixture(app)}, forecloseBlock+10)
 
 	s.repository.AssertExpectations(s.T())
 	s.inputBox.AssertExpectations(s.T())
@@ -295,7 +295,7 @@ func (s *SealedEpochsSuite) TestSealedEpochAtFirstBlockPublishesInitialSeal() {
 			s.Empty(seals[0].Inputs)
 			s.Nil(seals[0].Acceptance)
 		}).Return(nil).Once()
-	s.Require().NoError(s.evmReader.processApplicationSealedEpochs(s.ctx, app, 1))
+	s.Require().NoError(s.evmReader.processApplicationSealedEpochs(s.ctx, withCheckedDaveSource(app), 1))
 	s.EqualValues(1, app.application.LastEpochCheckBlock)
 	s.repository.AssertExpectations(s.T())
 }

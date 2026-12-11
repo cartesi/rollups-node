@@ -263,7 +263,7 @@ func (s *Service) serveLoops(ctx context.Context) error {
 }
 
 func (s *Service) markForeclosedEpochs(
-	ctx context.Context, app *Application, mostRecentBlock uint64, generation int64,
+	ctx context.Context, app *Application, mostRecentBlock uint64, admission *repository.DeploymentAssessment,
 ) error {
 	result := repository.ForeclosureResult{
 		WaitCause: repository.ForeclosureObservationPolicy,
@@ -271,13 +271,12 @@ func (s *Service) markForeclosedEpochs(
 		InputCoverage: app.LastInputCheckBlock, ConsensusCoverage: app.LastEpochCheckBlock, ApplicationStatus: app.Status,
 	}
 	if s.defaultBlock == DefaultBlock_Finalized {
-		identity := deploymentIdentity(app)
 		var err error
 		result, err = s.repository.MarkForeclosedEpochs(ctx, repository.ForeclosureRequest{
-			ApplicationID: app.ID, ObservedBlock: mostRecentBlock, Deployment: &identity, ResetGeneration: generation,
+			ApplicationID: app.ID, ObservedBlock: mostRecentBlock, Deployment: admission,
 		})
 		if err != nil {
-			return err
+			return nameNoUpdateWriter("MarkForeclosedEpochs", err)
 		}
 	}
 	const foreclosureBlockField = "foreclose_block"
@@ -288,7 +287,7 @@ func (s *Service) markForeclosedEpochs(
 	key := protectionNoticeKey{kind: protectionForeclosureWait}
 	previous, wasWaiting := s.protectionNotices[app.ID][key]
 	if !result.Ready {
-		identity := protectionNoticeIdentity{cause: string(result.WaitCause), generation: generation, close: result.Block}
+		identity := protectionNoticeIdentity{cause: string(result.WaitCause), close: result.Block}
 		repeat := result.WaitCause != repository.ForeclosureObservationPolicy
 		if (repeat || !wasWaiting || previous.identity != identity) && s.protectionNoticeDue(app.ID, key, identity) {
 			s.Logger.Warn("Waiting to classify foreclosed epochs", append(fields, "cause", result.WaitCause)...)

@@ -4,10 +4,8 @@
 package prt
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -16,112 +14,58 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDeploymentStartupRetainsSavedRestrictionUntilFreshRecovery(t *testing.T) {
-	for _, tier := range []model.DeploymentTier{model.DeploymentTierGeneration, model.DeploymentTierTable} {
-		t.Run(string(tier), func(t *testing.T) {
-			s := newDeploymentObserverService()
-			repo := s.repository.(*prtRepositoryMock)
-			app := prtRevertTestApp()
-			repo.deploymentRows = map[int64]model.DeploymentAdmissionState{app.ID: {ApplicationID: app.ID,
-				ResetGeneration: 7, ConfirmedTier: new(tier), DeploymentReason: new("saved evidence")}}
-			var logs bytes.Buffer
-			s.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-			cause := errors.New("temporary deployment read")
-			reader := &daveConsensusAdapterMock{deploymentRead: func(_ context.Context, head txsender.BlockRef) (
-				DeploymentEvidence, error,
-			) {
-				return DeploymentEvidence{Head: head, Consensus: app.IConsensusAddress, Candidate: deploymentNone}, cause
-			}}
-			first, err := s.observeDeployment(t.Context(), app, reader, deploymentTestHead(100))
-			require.ErrorIs(t, err, cause)
-			require.Equal(t, int64(8), first.ResetGeneration)
-			require.Equal(t, deploymentNone, first.Assessment.State)
-			require.NotNil(t, repo.deploymentRows[app.ID].ConfirmedTier)
-			require.Equal(t, tier, *repo.deploymentRows[app.ID].ConfirmedTier)
-			second, err := s.observeDeployment(t.Context(), app, reader, deploymentTestHead(101))
-			require.ErrorIs(t, err, cause)
-			require.Equal(t, int64(8), second.ResetGeneration, "transient retries do not start another episode")
-			reader.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
-				return compatibleDeploymentEvidence(head), nil
-			}
-			current, err := s.observeDeployment(t.Context(), app, reader, deploymentTestHead(102))
-			require.NoError(t, err)
-			require.Equal(t, deploymentCompatible, current.Assessment.State)
-			require.Nil(t, repo.deploymentRows[app.ID].ConfirmedTier)
-			require.Nil(t, repo.deploymentRows[app.ID].DeploymentReason)
-			require.Contains(t, logs.String(), "Recovered saved PRT deployment restriction")
-			require.Equal(t, model.ApplicationStatus_OK, app.Status)
-			require.False(t, s.publicationStopped())
-		})
+func TestDeploymentStartupRequiresFreshVerification(t *testing.T) {
+	f := newObserverCheckpointFixture(t)
+	f.s.deployments = deploymentCache{}
+	require.NotNil(t, f.app.Verification.DisputeDeployment)
+	cause := errors.New("policy RPC unavailable")
+	f.consensus.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
+		return DeploymentEvidence{Head: head}, cause
 	}
-}
-
-func TestDeploymentStalePendingPublicationCannotCarryAcrossReset(t *testing.T) {
-	s := newDeploymentObserverService()
-	repo := s.repository.(*prtRepositoryMock)
-	app := prtRevertTestApp()
-	reset := true
-	reader := &daveConsensusAdapterMock{deploymentRead: func(_ context.Context, head txsender.BlockRef) (
-		DeploymentEvidence, error,
-	) {
-		if reset {
-			row := repo.deploymentRows[app.ID]
-			row.ResetGeneration++
-			repo.deploymentRows[app.ID] = row
-			reset = false
-		}
-		return tableDeploymentEvidence(head), nil
-	}}
-	_, err := s.observeDeployment(t.Context(), app, reader, deploymentTestHead(100))
-	require.NoError(t, err)
-	captured := s.deployments.capture(deploymentIdentity(app))
-	require.Equal(t, int64(1), captured.snapshot.ResetGeneration)
-	require.Equal(t, deploymentPending, captured.snapshot.Assessment.State)
-	next, err := s.observeDeployment(t.Context(), app, reader, deploymentTestHead(101))
-	require.NoError(t, err)
-	require.Equal(t, int64(2), next.ResetGeneration)
-	require.Equal(t, deploymentPending, next.Assessment.State)
-	require.Equal(t, deploymentTestHead(101), next.Assessment.PendingEvidence.Head)
-	require.Nil(t, repo.deploymentRows[app.ID].ConfirmedTier)
-}
-
-func TestDeploymentFailedAcknowledgmentDoesNotPublishCandidate(t *testing.T) {
-	s := newDeploymentObserverService()
-	repo := s.repository.(*prtRepositoryMock)
-	app := prtRevertTestApp()
-	_, err := s.deploymentEpisode(t.Context(), app)
-	require.NoError(t, err)
-	before := s.deployments.capture(deploymentIdentity(app))
-	cause := errors.New("ambiguous assessment commit")
-	repo.deploymentAck = func(context.Context, repository.DeploymentAssessment) (*model.DeploymentAdmissionState, error) {
-		return nil, cause
-	}
-	reader := newCompatibleDaveConsensusAdapterMock()
-	_, err = s.observeDeployment(t.Context(), app, reader, deploymentTestHead(100))
+	state, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
 	require.ErrorIs(t, err, cause)
-	require.True(t, s.deployments.same(deploymentIdentity(app), before))
-	require.Equal(t, deploymentNone, before.snapshot.Assessment.State)
+	require.Nil(t, state.Admission)
 }
 
-func TestDeploymentUnknownEscalationCountsDistinctHeads(t *testing.T) {
-	s := newDeploymentObserverService()
-	app := prtRevertTestApp()
-	var logs bytes.Buffer
-	s.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	reader := &daveConsensusAdapterMock{deploymentRead: func(_ context.Context, head txsender.BlockRef) (
-		DeploymentEvidence, error,
-	) {
-		return DeploymentEvidence{Head: head, Consensus: app.IConsensusAddress, Candidate: deploymentNone}, nil
-	}}
-	for repeat := range 6 {
-		_, err := s.observeDeployment(t.Context(), app, reader, deploymentTestHead(100+uint64(repeat%2)))
-		require.NoError(t, err)
+func TestDeploymentObservedDisableRequiresFreshPolicy(t *testing.T) {
+	f := newObserverCheckpointFixture(t)
+	key := deploymentIdentity(f.app)
+	captured := f.s.deployments.capture(key)
+	f.s.deployments.removeInactive(nil)
+	require.False(t, f.s.deployments.same(key, captured))
+	reads := 0
+	f.consensus.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
+		reads++
+		return compatibleDeploymentEvidence(head), nil
 	}
-	require.NotContains(t, logs.String(), "level=ERROR")
-	for head := uint64(102); head < 105; head++ {
-		_, err := s.observeDeployment(t.Context(), app, reader, deploymentTestHead(head))
-		require.NoError(t, err)
+	state, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
+	require.NoError(t, err)
+	require.Equal(t, deploymentCompatible, state.State)
+	require.Equal(t, 1, reads)
+}
+
+func TestDeploymentFailedVerificationDoesNotPublishCandidate(t *testing.T) {
+	f := newObserverCheckpointFixture(t)
+	f.s.deployments = deploymentCache{}
+	cause := errors.New("application verification row locked")
+	f.repo.deploymentWrite = func(_ context.Context, req repository.DisputeDeploymentVerification) error {
+		require.Equal(t, model.VerificationVerified, req.Result)
+		require.Nil(t, req.Cause)
+		require.Equal(t, testedMachineIdentityJSON, []byte(req.MachineIdentity))
+		return cause
 	}
-	require.Contains(t, logs.String(), "level=ERROR")
-	require.Contains(t, logs.String(), "distinct_heads=5")
+	state, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
+	require.ErrorIs(t, err, cause)
+	require.Equal(t, deploymentNone, state.State)
+	require.Nil(t, f.s.deployments.capture(deploymentIdentity(f.app)).snapshot.Admission)
+}
+
+func TestDeploymentMissingVerificationRefreshesExistingAssessment(t *testing.T) {
+	f := newObserverCheckpointFixture(t)
+	f.app.Verification.DisputeDeployment = nil
+	delete(f.repo.verificationRows, f.app.ID)
+	state, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, observerFacts(100))
+	require.NoError(t, err)
+	require.Equal(t, deploymentCompatible, state.State)
+	require.Equal(t, model.VerificationVerified, f.repo.verificationRows[f.app.ID].Result)
 }

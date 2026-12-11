@@ -654,20 +654,13 @@ func storePRTAcceptedFixture(ctx context.Context, t *testing.T, repo repository.
 	}
 	block := next.LastBlock
 	acceptance := repository.EpochEvent{Block: block, TransactionHash: UniqueHash()}
-	require.NoError(t, repo.StoreSealedEpochs(ctx, app.ID, cursor, block, []repository.SealedEpoch{
+	require.NoError(t, repo.StoreDaveSealedEpochs(ctx, repository.NewDaveInputSource(app), cursor, block, []repository.SealedEpoch{
 		{Epoch: next, Acceptance: &acceptance},
 	}))
-	identity := repository.DeploymentIdentity{
-		ApplicationID: app.ID, ApplicationAddress: app.IApplicationAddress, ConsensusAddress: app.IConsensusAddress,
-	}
-	state, err := repo.GetDeploymentAdmissionState(ctx, identity)
-	require.NoError(t, err)
-	require.NotNil(t, state)
-	require.NoError(t, repo.StorePRTChosenResult(ctx, identity, state.ResetGeneration, epoch.Index, acceptance,
-		*epoch.MachineHash, *epoch.TxBufferDataBlock))
+	admission := VerifyDeploymentFixture(ctx, t, repo, app, block)
+	require.NoError(t, repo.StorePRTChosenResult(ctx, *admission, epoch.Index, acceptance, *epoch.MachineHash, *epoch.TxBufferDataBlock))
 	result, err := repo.ReconcileEpochClaim(ctx, repository.EpochClaimRequest{
-		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: block,
-		Deployment: &repository.DeploymentAssessment{Identity: identity, ResetGeneration: state.ResetGeneration},
+		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: block, Deployment: admission,
 	})
 	require.NoError(t, err)
 	require.Equal(t, EpochStatus_ClaimAccepted, result.Status)
@@ -687,13 +680,7 @@ func MarkForeclosedFixture(
 	role := "claimer"
 	if app.ConsensusType == Consensus_PRT {
 		role = "prt"
-		identity := repository.DeploymentIdentity{
-			ApplicationID: app.ID, ApplicationAddress: app.IApplicationAddress, ConsensusAddress: app.IConsensusAddress,
-		}
-		state, err := repo.GetDeploymentAdmissionState(ctx, identity)
-		require.NoError(t, err)
-		require.NotNil(t, state)
-		request.Deployment, request.ResetGeneration = &identity, state.ResetGeneration
+		request.Deployment = VerifyDeploymentFixture(ctx, t, repo, app, block)
 	}
 	for _, key := range []string{"evm-reader", role} {
 		require.NoError(t, repo.(NodeConfigWriter).SaveNodeConfigRaw(ctx, key, []byte("{\"DefaultBlock\":\"FINALIZED\"}")))
@@ -829,4 +816,24 @@ func Seed(ctx context.Context, t *testing.T, repo repository.Repository) *SeedRe
 		Epoch: epoch,
 		Input: input,
 	}
+}
+
+// VerifyDeploymentFixture supplies an observed runtime and a verified policy row.
+func VerifyDeploymentFixture(ctx context.Context, t *testing.T, repo repository.Repository, app *Application,
+	block uint64,
+) *repository.DeploymentAssessment {
+	t.Helper()
+	const fixtureEmulatorVersion = 22000
+	identity := AdvancerMachineIdentity{
+		MarchID: CartesiMachineMarchID, PristineHash: UarchPristineStateHash(), Version: fixtureEmulatorVersion,
+	}
+	_, err := repo.StoreAdvancerMachineIdentity(ctx, identity)
+	require.NoError(t, err)
+	_, raw, err := repository.LoadAdvancerMachineIdentity(ctx, repo)
+	require.NoError(t, err)
+	admission := repository.DeploymentAssessment{Identity: repository.NewDeploymentIdentity(app), MachineIdentity: raw}
+	require.NoError(t, repo.StoreDisputeDeploymentVerification(ctx, repository.DisputeDeploymentVerification{
+		DeploymentAssessment: admission, Block: block, Result: VerificationVerified,
+	}))
+	return &admission
 }

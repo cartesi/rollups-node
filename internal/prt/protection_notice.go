@@ -16,7 +16,7 @@ import (
 // The observer owns these notices. This pass prunes only the stopped-root
 // and backlog notices. Stage notices follow acceptance and foreclosure.
 func (s *Service) reportProtectionStops(ctx context.Context, app *model.Application, clocks []prtprotection.Clock,
-	facts txsender.BlockRef, state deploymentState, generation int64, deploymentErr error,
+	facts txsender.BlockRef, state deploymentState, deploymentErr error,
 ) {
 	if txsender.ShutdownOnly(ctx, deploymentErr) {
 		return
@@ -26,12 +26,28 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 		s.reportProtectionDiscovery(app, protectionBoundaryDiscovery, stopErr)
 	}
 	current := make(map[protectionNoticeKey]struct{})
-	assessmentCause := s.deployments.capture(deploymentIdentity(app)).snapshot.Cause
+	assessment := s.deployments.capture(deploymentIdentity(app)).snapshot
+	assessment.State = state
+	assessmentCause := assessment.Cause
+	var linkAction []any
+	if assessmentCause == deploymentCauseApplicationLinkMismatch {
+		linkAction = []any{"operator_action", "Re-register with the correct contract links"}
+	}
+	linkNotice := protectionNoticeKey{kind: protectionApplicationLinks}
+	if len(clocks) == 0 && errors.Is(deploymentErr, errApplicationLinkWait) {
+		if ctx.Err() == nil && s.protectionNoticeDue(app.ID, linkNotice, protectionNoticeIdentity{cause: string(assessmentCause)}) {
+			s.Logger.With(stageApplicationField, app.Name, "reason", assessmentCause).
+				Warn("PRT deployment verification waits for evidence", linkAction...)
+		}
+	} else {
+		delete(s.protectionNotices[app.ID], linkNotice)
+	}
 	for _, clock := range clocks {
 		current[protectionNoticeKey{root: clock.Root, kind: protectionBacklog}] = struct{}{}
 		var cause error
 		if first != nil && clock.EpochIndex >= *first {
-			if app.Status != model.ApplicationStatus_OK {
+			// Foreclosure ends the FAILED alert. Other causes can still block bond recovery.
+			if app.Status != model.ApplicationStatus_OK && (app.Status != model.ApplicationStatus_Failed || !app.IsForeclosed()) {
 				cause = fmt.Errorf("application status %s", app.Status)
 				if app.Reason != nil {
 					cause = fmt.Errorf("application status %s: %s", app.Status, *app.Reason)
@@ -41,15 +57,16 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 				cause = errors.Join(cause, s.publicationFailure())
 			}
 		}
-		identity := protectionNoticeIdentity{generation: generation, epoch: clock.EpochIndex}
+		identity := protectionNoticeIdentity{epoch: clock.EpochIndex}
 		if cause != nil {
 			identity.cause = cause.Error()
 		}
+		stopped := cause != nil || state == deploymentGeneration || assessmentCause == deploymentCauseIdentityInvalid
 		if state != deploymentCompatible {
 			identity.cause += "|deployment " + string(state)
 			identity.cause += ":" + string(assessmentCause)
 			detail := deploymentErr
-			if state == deploymentNone || state == deploymentPending {
+			if state == deploymentNone {
 				detail = errors.Join(txsender.ErrInconclusive, detail)
 			}
 			cause = errors.Join(cause, fmt.Errorf("deployment assessment %s", state), detail)
@@ -60,7 +77,16 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 		identity = protectionClockIdentity(identity, clock, facts)
 		key := protectionNoticeKey{root: clock.Root, kind: protectionRootStop}
 		if s.protectionNoticeDue(app.ID, key, identity) {
-			prtprotection.ReportClock(s.Logger, app, clock, cause)
+			fields := []any{observationBlockField, facts.Number}
+			if state != deploymentCompatible {
+				fields = append(fields, deploymentLogFields(assessment)...)
+				fields = append(fields, linkAction...)
+			}
+			if stopped {
+				prtprotection.ReportClock(s.Logger, app, clock, cause, fields...)
+			} else {
+				prtprotection.ReportClockWait(s.Logger, app, clock, cause, fields...)
+			}
 		}
 		current[key] = struct{}{}
 	}
@@ -69,6 +95,45 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 			continue
 		}
 		if _, present := current[key]; !present {
+			delete(s.protectionNotices[app.ID], key)
+		}
+	}
+	if len(s.protectionNotices[app.ID]) == 0 {
+		delete(s.protectionNotices, app.ID)
+	}
+}
+
+// Report recoverable bonds from the same stored inventory used by observation.
+func (s *Service) reportIncompatibleBonds(app *model.Application, stored []*model.Tournament, facts txsender.BlockRef,
+	assessment deploymentSnapshot,
+) {
+	current := make(map[protectionNoticeKey]struct{})
+	if assessment.State == deploymentGeneration && s.txOptsFactory != nil {
+		signer := s.txOptsFactory.From()
+		for _, root := range stored {
+			bond := root.Snapshot.BondRecovery
+			if root.Level != 0 || root.Snapshot.AsOfBlock == 0 || root.Snapshot.AsOfBlock > facts.Number ||
+				bond.Disposition != model.BondDispositionRecoverable || bond.Claimer == nil || *bond.Claimer != signer {
+				continue
+			}
+			key := protectionNoticeKey{kind: protectionBondBlocked, root: root.Address}
+			current[key] = struct{}{}
+			identity := protectionNoticeIdentity{cause: string(assessment.Cause), epoch: root.EpochIndex}
+			if s.protectionNoticeDue(app.ID, key, identity) {
+				fields := []any{stageApplicationField, app.Name, stageAddressField, app.IApplicationAddress,
+					stageEpochIndexField, root.EpochIndex, stopRootTournamentField, root.Address,
+					"bond_claimer", signer, "bond_observation_block", root.Snapshot.AsOfBlock,
+					"clock_available", false, "clock_unavailable_reason", "root bond recovery has no deadline"}
+				if root.Snapshot.WinnerCommitment != nil {
+					fields = append(fields, "commitment", *root.Snapshot.WinnerCommitment)
+				}
+				fields = append(fields, deploymentLogFields(assessment)...)
+				s.Logger.Error("PRT recoverable bond waits for a compatible deployment", fields...)
+			}
+		}
+	}
+	for key := range s.protectionNotices[app.ID] {
+		if _, present := current[key]; key.kind == protectionBondBlocked && !present {
 			delete(s.protectionNotices[app.ID], key)
 		}
 	}

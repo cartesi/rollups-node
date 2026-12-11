@@ -22,7 +22,10 @@ const (
 	protectionDifferentStopStage
 	protectionDifferentStopAccept
 	protectionForeclosureWait
+	protectionBondBlocked
 	protectionEpochAdmission
+	protectionVerificationRefresh
+	protectionApplicationLinks
 )
 
 type protectionNoticeKey struct {
@@ -33,7 +36,6 @@ type protectionNoticeKey struct {
 
 type protectionNoticeIdentity struct {
 	cause                         string
-	generation                    int64
 	epoch, close                  uint64
 	available, closed, lastChance bool
 }

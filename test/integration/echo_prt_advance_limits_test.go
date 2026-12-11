@@ -167,7 +167,7 @@ func (s *EchoPrtSuite) TestAdvanceDeadlineFailsBeforeEpochSeals() {
 	r := s.Require()
 	s.SetExpectedLogs(s.T(), anvilBlockOutOfRangeAllowlist)
 	terminalPrefixMining(s.ctx, s.T())
-	readerConfig, _, err := loadRecoveryFixtureConfig()
+	readerConfig, prtConfig, err := loadRecoveryFixtureConfig()
 	r.NoError(err)
 	dsn, err := config.GetDatabaseConnection()
 	r.NoError(err)
@@ -288,6 +288,55 @@ func (s *EchoPrtSuite) TestAdvanceDeadlineFailsBeforeEpochSeals() {
 		}
 		return counts[0] == 1 && counts[1] > 0, nil
 	}), "warn about the time limit alone and report the saved failure with the new root's exact join-close block")
+
+	r.NoError(guardianForeclose(s.ctx, s.appName, guardianIndex))
+	r.NoError(waitForApplicationForeclosed(s.ctx, s.T(), s.appName))
+	foreclosed, err := repo.GetApplication(s.ctx, s.appName)
+	r.NoError(err)
+	r.True(foreclosed.IsForeclosed())
+	r.True(foreclosed.Enabled)
+	r.Equal(model.ApplicationStatus_Failed, foreclosed.Status)
+	s.requireNoFailedStopAfterForeclosure(root, prtConfig.PrtPollingInterval)
+}
+
+func (s *EchoPrtSuite) requireNoFailedStopAfterForeclosure(root common.Address, prtPoll time.Duration) {
+	s.T().Helper()
+	rootFields := advanceAppField(s.appName) + `.*root_tournament=` + strings.ToLower(root.Hex()) + `\b`
+	expected := []ExpectedLog{
+		{
+			Pattern: regexp.MustCompile(`PRT sealed epoch is not locally ready for a root join.*` + rootFields),
+			Level:   LevelWarn,
+		},
+		{
+			Pattern: regexp.MustCompile(`PRT protection stopped.*` + rootFields + `.*application status FAILED`),
+			Level:   LevelError,
+		},
+	}
+	// Let the observer read the durable foreclosure before counting repeats.
+	timer := time.NewTimer(prtPoll)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-s.ctx.Done():
+		s.Require().NoError(s.ctx.Err())
+	}
+	const repeatInterval = 30 * time.Second
+	after := time.Now()
+	window := repeatInterval + 2*prtPoll
+	ctx, cancel := context.WithTimeout(s.ctx, window+3*prtPoll+time.Second)
+	defer cancel()
+	s.Require().NoError(pollUntil(ctx, time.Second, func() (bool, error) {
+		_, counts, err := readNodeLogMatches(after, time.Now(), expected)
+		if err != nil {
+			return false, err
+		}
+		if counts[1] > 0 {
+			return false, fmt.Errorf("repeated the FAILED protection stop after observing foreclosure")
+		}
+		// The two notices have separate timers. Seeing the backlog alone
+		// does not prove that a repeated stop would have been due.
+		return counts[0] > 0 && time.Since(after) >= window, nil
+	}), "the foreclosed application still reports its backlog, with no FAILED protection stop")
 }
 
 func advanceAppField(name string) string {

@@ -24,12 +24,8 @@ func prepareForeclosureFixture(t *testing.T, r *PostgresRepository, app *model.A
 	role := deliveryClaimerKey
 	if app.ConsensusType == model.Consensus_PRT {
 		role = deliveryPRTKey
-		identity := deploymentKey(app)
-		state, err := r.GetDeploymentAdmissionState(ctx, identity)
-		require.NoError(t, err)
-		require.NotNil(t, state)
-		request.Deployment, request.ResetGeneration = &identity, state.ResetGeneration
-		_, err = r.db.Exec(ctx, "UPDATE application SET last_epoch_check_block=$2,last_input_check_block=$2 WHERE id=$1", app.ID, head)
+		request.Deployment = repotest.VerifyDeploymentFixture(ctx, t, r, app, head)
+		_, err := r.db.Exec(ctx, "UPDATE application SET last_epoch_check_block=$2,last_input_check_block=$2 WHERE id=$1", app.ID, head)
 		require.NoError(t, err)
 	} else {
 		coverage, err := r.GetEventLastCheckBlock(ctx, app.ID, model.MonitoredEvent_ClaimFacts)
@@ -65,29 +61,30 @@ func deploymentDrainFixture(t *testing.T, computed bool) (
 }
 
 // Each term of the deployment_admission cause stops the classification: another
-// application address, another consensus address, a stale reset generation and
-// a confirmed incompatible tier.
+// application address, another consensus address, another measured identity and
+// a stored deployment mismatch.
 func TestForeclosureRejectsIncompatibleOrStaleDeployment(t *testing.T) {
 	r, app, epoch, request := deploymentDrainFixture(t, true)
-	requireDeploymentWait := func(inadmissible repository.ForeclosureRequest) {
+	requireDeploymentWait := func(deployment *repository.DeploymentAssessment) {
 		t.Helper()
+		inadmissible := request
+		inadmissible.Deployment = deployment
 		result, err := r.MarkForeclosedEpochs(t.Context(), inadmissible)
 		require.NoError(t, err)
 		require.Equal(t, repository.ForeclosureDeployment, result.WaitCause)
 		require.Zero(t, result.Changed)
 	}
-	key := *request.Deployment
-	otherApplication, otherConsensus, stale := request, request, request
-	otherApplication.Deployment = &repository.DeploymentIdentity{ApplicationID: app.ID,
-		ApplicationAddress: repotest.UniqueAddress(), ConsensusAddress: app.IConsensusAddress}
-	otherConsensus.Deployment = &repository.DeploymentIdentity{ApplicationID: app.ID,
-		ApplicationAddress: app.IApplicationAddress, ConsensusAddress: repotest.UniqueAddress()}
-	stale.ResetGeneration++
-	for _, inadmissible := range []repository.ForeclosureRequest{otherApplication, otherConsensus, stale} {
-		requireDeploymentWait(inadmissible)
+	otherApplication, otherConsensus, stale := *request.Deployment, *request.Deployment, *request.Deployment
+	otherApplication.Identity.ApplicationAddress = repotest.UniqueAddress()
+	otherConsensus.Identity.ConsensusAddress = repotest.UniqueAddress()
+	stale.MachineIdentity = []byte(`{"marchid":42}`)
+	for _, deployment := range []*repository.DeploymentAssessment{&otherApplication, &otherConsensus, &stale} {
+		requireDeploymentWait(deployment)
 	}
-	deploymentRestrict(t, r, key, request.ResetGeneration, model.DeploymentTierGeneration, "confirmed incompatible")
-	requireDeploymentWait(request)
+	require.NoError(t, r.StoreDisputeDeploymentVerification(t.Context(), repository.DisputeDeploymentVerification{
+		DeploymentAssessment: *request.Deployment, Result: model.VerificationMismatch, Block: 20, Cause: new("marchid"),
+	}))
+	requireDeploymentWait(request.Deployment)
 	after, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
 	require.NoError(t, err)
 	require.Equal(t, epoch, after)
@@ -147,10 +144,10 @@ func TestForeclosureDeferredCommitFailurePreservesEpoch(t *testing.T) {
 	require.Equal(t, epoch, current)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	require.NoError(t, r.EnableApplicationAndResetDeployment(ctx, app.ID, false))
+	require.NoError(t, r.EnableApplication(ctx, app.ID, false))
 }
 
-func TestForeclosureSnapshotDoesNotBlockDeploymentReset(t *testing.T) {
+func TestForeclosureSnapshotDoesNotBlockDeploymentVerification(t *testing.T) {
 	r, app, epoch, request := deploymentDrainFixture(t, false)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -178,7 +175,9 @@ func TestForeclosureSnapshotDoesNotBlockDeploymentReset(t *testing.T) {
 	waitDeploymentEpochBlocker(t, r, control.PgConn().PID())
 	resetCtx, stopReset := context.WithTimeout(ctx, time.Second)
 	defer stopReset()
-	require.NoError(t, r.EnableApplicationAndResetDeployment(resetCtx, app.ID, false),
+	require.NoError(t, r.StoreDisputeDeploymentVerification(resetCtx, repository.DisputeDeploymentVerification{
+		DeploymentAssessment: *request.Deployment, Result: model.VerificationMismatch, Block: 20, Cause: new("marchid"),
+	}),
 		"waiting on the epoch acquires neither application nor deployment-control lock")
 	require.NoError(t, lock.Commit(ctx))
 	first := <-done
@@ -191,6 +190,6 @@ func TestForeclosureSnapshotDoesNotBlockDeploymentReset(t *testing.T) {
 
 	retry, err := r.MarkForeclosedEpochs(ctx, request)
 	require.NoError(t, err)
-	require.False(t, retry.Ready, "a new statement observes the reset and disable")
+	require.False(t, retry.Ready, "a new statement observes the committed mismatch")
 	require.Zero(t, retry.Changed)
 }

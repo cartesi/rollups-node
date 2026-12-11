@@ -7,105 +7,94 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
-	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/ethereum/go-ethereum/common"
 )
 
-const deploymentUnknownHeadLimit = 5
-
 func deploymentIdentity(app *model.Application) repository.DeploymentIdentity {
-	return repository.DeploymentIdentity{ApplicationID: app.ID,
-		ApplicationAddress: app.IApplicationAddress, ConsensusAddress: app.IConsensusAddress}
-}
-
-// A process acknowledges its startup fence before reading fresh evidence.
-// Later explicit resets already advanced that fence and request a new episode.
-func (s *Service) deploymentEpisode(ctx context.Context, app *model.Application) (deploymentCapture, error) {
-	identity := deploymentIdentity(app)
-	captured := s.deployments.capture(identity)
-	row, err := s.repository.GetDeploymentAdmissionState(ctx, identity)
-	if err != nil {
-		return captured, err
-	}
-	if row == nil {
-		return captured, fmt.Errorf("deployment control is unavailable: %w", txsender.ErrInconclusive)
-	}
-	if captured.snapshot.Acknowledged && captured.snapshot.ResetGeneration == row.ResetGeneration {
-		return captured, nil
-	}
-	if !captured.snapshot.Acknowledged {
-		row, err = s.repository.BeginDeploymentStartup(ctx, identity, row.ResetGeneration)
-	}
-	if err != nil {
-		return captured, err
-	}
-	if row == nil {
-		return captured, fmt.Errorf("deployment episode was not acknowledged: %w", txsender.ErrInconclusive)
-	}
-	fresh := deploymentSnapshot{Acknowledged: true, ResetGeneration: row.ResetGeneration, Recovery: true,
-		Assessment:  deploymentAssessment{State: deploymentNone},
-		Alpha6Shape: captured.snapshot.Alpha6Shape, ShapeFactory: captured.snapshot.ShapeFactory}
-	s.deployments.publish(identity, fresh)
-	return s.deployments.capture(identity), nil
-}
-
-func (s *Service) persistDeployment(ctx context.Context, app *model.Application, next deploymentSnapshot) error {
-	request := repository.DeploymentAssessment{Identity: deploymentIdentity(app), ResetGeneration: next.ResetGeneration}
-	if next.Assessment.confirmed() {
-		request.ConfirmedTier = new(model.DeploymentTier(next.Assessment.State))
-		request.Reason = string(next.Cause)
-	} else if next.Assessment.State != deploymentCompatible || !next.Recovery {
-		return nil
-	}
-	previous, err := s.repository.AcknowledgeDeploymentAssessment(ctx, request)
-	if err != nil {
-		return err
-	}
-	if request.ConfirmedTier == nil && previous.ConfirmedTier != nil {
-		s.Logger.Info("Recovered saved PRT deployment restriction", "application", app.Name,
-			"address", app.IApplicationAddress, "reset_generation", request.ResetGeneration,
-			"previous_tier", *previous.ConfirmedTier, "reason", next.Cause)
-	}
-	return nil
+	return repository.NewDeploymentIdentity(app)
 }
 
 func (s *Service) deploymentNotice(ctx context.Context, app *model.Application,
-	previous deploymentSnapshot, next *deploymentSnapshot, evidence DeploymentEvidence, cause error,
+	previous deploymentSnapshot, next *deploymentSnapshot, cause error,
 ) {
-	if txsender.ShutdownOnly(ctx, cause) {
+	changed := previous.State != next.State || previous.Cause != next.Cause
+	if !changed && !warningDue(previous.LastNotice) {
 		return
 	}
-	head := evidence.Head
-	state := next.Assessment.State
-	if state == deploymentNone {
-		if head.Hash == (common.Hash{}) || slices.Contains(next.UnknownHeadIDs[:next.UnknownHeads], head.Hash) {
-			return
+	next.LastNotice = time.Now()
+	fields := append([]any{stageApplicationField, app.Name, stageAddressField, app.IApplicationAddress}, deploymentLogFields(*next)...)
+	switch next.State {
+	case deploymentNone:
+		if ctx.Err() == nil {
+			level := slog.LevelWarn
+			if next.Cause == deploymentCauseIdentityInvalid {
+				level = slog.LevelError
+			}
+			s.Logger.Log(ctx, level, "PRT deployment verification waits for evidence", append(fields, "error", cause)...)
 		}
-		firstError := false
-		if next.UnknownHeads < deploymentUnknownHeadLimit {
-			next.UnknownHeadIDs[next.UnknownHeads] = head.Hash
-			next.UnknownHeads++
-			firstError = next.UnknownHeads == deploymentUnknownHeadLimit
+	case deploymentGeneration:
+		s.Logger.Error("PRT deployment is incompatible. Run a compatible node and emulator", fields...)
+	case deploymentTable:
+		s.Logger.Warn("PRT deployment has a noncanonical table. Root join is unavailable", fields...)
+	case deploymentCompatible:
+		if changed || next.Measured.Version != previous.Measured.Version {
+			s.Logger.Info("Verified PRT deployment", fields...)
 		}
-		if !warningDue(next.LastNotice) && !firstError {
-			return
-		}
-		next.LastNotice = time.Now()
-		level := slog.LevelWarn
-		if next.UnknownHeads >= deploymentUnknownHeadLimit {
-			level = slog.LevelError
-		}
-		s.Logger.Log(ctx, level, "PRT deployment evidence is unavailable", "application", app.Name,
-			"address", app.IApplicationAddress, "block", head.Number, "block_hash", head.Hash,
-			"distinct_heads", next.UnknownHeads, "reason", evidence.Cause,
-			"factory", evidence.Factory, "state_transition", evidence.Transition, "error", cause)
-	} else if state != previous.Assessment.State {
-		s.Logger.Info("PRT deployment assessment changed", "application", app.Name, "address", app.IApplicationAddress,
-			"state", state, "reset_generation", next.ResetGeneration, "reason", next.Cause)
+	}
+}
+
+const incompatibleDeploymentRemedy = "Run a compatible node and emulator to continue protection and recover bonds"
+
+func deploymentLogFields(snapshot deploymentSnapshot) []any {
+	evidence, measured := snapshot.Evidence, snapshot.Measured
+	fields := []any{"block", evidence.Head.Number, "block_hash", evidence.Head.Hash,
+		"reason", snapshot.Cause, "factory", evidence.Factory, "state_transition", evidence.Transition}
+	if evidence.MarchID != 0 || evidence.Cause == deploymentCauseMarchID {
+		fields = append(fields, "contract_marchid", evidence.MarchID, "expected_marchid", model.CartesiMachineMarchID)
+	}
+	if evidence.Pristine != (common.Hash{}) || evidence.Cause == deploymentCausePristine {
+		fields = append(fields, "contract_pristine_hash", evidence.Pristine, "expected_pristine_hash", model.UarchPristineStateHash())
+	}
+	if measured.Validate() == nil {
+		fields = append(fields, "advancer_marchid", measured.MarchID, "advancer_pristine_hash", measured.PristineHash,
+			"emulator_version", measured.Version.String())
+	} else {
+		fields = append(fields, "advancer_identity_available", false)
+	}
+	if evidence.Count != 0 || evidence.Cause == deploymentCauseCount {
+		fields = append(fields, "contract_level_count", evidence.Count, "canonical_level_count", model.TournamentLevelCount,
+			"maximum_level_count", deploymentRulerBits)
+	}
+	if len(evidence.Rows) != 0 && (snapshot.State == deploymentGeneration || snapshot.State == deploymentTable) {
+		fields = append(fields, "contract_geometry", evidence.Rows, "geometry_rows_read", len(evidence.Rows),
+			"canonical_root_log2_step", model.Log2RootTournamentStride,
+			"canonical_root_height", model.Log2EpochComputationHashLeafCount,
+			"canonical_leaf_log2_step", 0, "canonical_leaf_height", model.Log2RootTournamentStride)
+	}
+	if evidence.Malformed != nil {
+		fields = append(fields, "malformed_call", *evidence.Malformed)
+	}
+	if snapshot.State == deploymentGeneration {
+		fields = append(fields, "operator_action", incompatibleDeploymentRemedy)
+	}
+	return fields
+}
+
+func (snapshot deploymentSnapshot) actionRefusal(kind actionKind) error {
+	return deploymentRefusal(snapshot.State, snapshot.Cause, kind)
+}
+
+func deploymentRefusal(state deploymentState, cause deploymentCause, kind actionKind) error {
+	switch {
+	case state == deploymentGeneration, state == deploymentTable && kind == joinTournament:
+		return &model.DeploymentRefusal{Conclusive: true, Cause: string(cause)}
+	case !deploymentAllowsVerdict(state):
+		return &model.DeploymentRefusal{Cause: fmt.Sprintf("PRT deployment verification awaits evidence (%s)", cause)}
+	default:
+		return nil
 	}
 }

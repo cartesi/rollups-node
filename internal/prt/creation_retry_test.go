@@ -102,7 +102,7 @@ func TestNewRootRejectsDescriptorStartDifferentFromEpochSeal(t *testing.T) {
 }
 
 func TestRootObservationNeedsNoFactoryLogAcrossVerdicts(t *testing.T) {
-	for _, state := range []deploymentState{deploymentNone, deploymentPending, deploymentTable, deploymentGeneration} {
+	for _, state := range []deploymentState{deploymentNone, deploymentTable, deploymentGeneration} {
 		t.Run(string(state), func(t *testing.T) {
 			f := newObserverCheckpointFixture(t)
 			epoch := checkpointEpoch(0, "0xa0")
@@ -112,9 +112,9 @@ func TestRootObservationNeedsNoFactoryLogAcrossVerdicts(t *testing.T) {
 			key := deploymentIdentity(f.app)
 			capture := f.s.deployments.capture(key)
 			snapshot := capture.snapshot
-			snapshot.Assessment.State = state
-			snapshot.Alpha6Shape = true
-			snapshot.ShapeFactory = common.HexToAddress("0x160")
+			snapshot.State = state
+			snapshot.Evidence.Alpha6Shape = true
+			snapshot.Evidence.Factory = common.HexToAddress("0x160")
 			f.s.deployments.publish(key, snapshot)
 			f.consensus.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
 				e := compatibleDeploymentEvidence(head)
