@@ -7,6 +7,8 @@ package claimer
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/model"
@@ -256,7 +258,10 @@ func newCapacityRepository(ctx context.Context, t *testing.T) repository.Reposit
 		defer cancel()
 		require.NoError(t, admin.Close(closeCtx))
 	})
-	name := fmt.Sprintf("claimer_capacity_%d", time.Now().UnixNano())
+	var suffix [16]byte
+	_, err = rand.Read(suffix[:])
+	require.NoError(t, err)
+	name := "claimer_capacity_" + hex.EncodeToString(suffix[:])
 	_, err = admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize())
 	require.NoError(t, err)
 	t.Cleanup(func() {

@@ -7,6 +7,8 @@ package prt
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -322,7 +324,10 @@ func newAnvilPRTRepository(ctx context.Context, t *testing.T) (repository.Reposi
 		defer cancel()
 		require.NoError(t, admin.Close(closeCtx))
 	})
-	name := fmt.Sprintf("prt_capacity_%d", time.Now().UnixNano())
+	var suffix [16]byte
+	_, err = rand.Read(suffix[:])
+	require.NoError(t, err)
+	name := "prt_capacity_" + hex.EncodeToString(suffix[:])
 	_, err = admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize())
 	require.NoError(t, err)
 	t.Cleanup(func() {
