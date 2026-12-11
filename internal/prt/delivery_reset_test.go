@@ -126,7 +126,8 @@ func TestUnknownHeldJoinYieldsToAuthorizedZeroDeadlineActions(t *testing.T) {
 			require.NotNil(t, call)
 			require.Zero(t, call.Deadline)
 			resetDeliveryAdmission(f, f.app)
-			pass := &deliveryPass{delivery: f.d, planned: true, candidates: []plannedAction{*call}}
+			pass := &deliveryPass{delivery: f.d, planned: true, candidates: []plannedAction{*call},
+				planningPolicy: f.d.observedFacts}
 			report, err := f.d.sender.PublishNext(t.Context(), pass)
 			require.NoError(t, err)
 			require.True(t, report.Attempted)

@@ -28,19 +28,27 @@ func (s *Service) validatedObservationReference(ctx context.Context, previous tx
 	if err != nil {
 		return txsender.BlockRef{}, err
 	}
-	if canonical == nil || canonical.Hash() != candidate.Hash {
-		return txsender.BlockRef{}, txsender.ErrInconclusive
+	if canonical == nil {
+		return txsender.BlockRef{}, fmt.Errorf("missing canonical header for policy block %d hash %s: %w",
+			candidate.Number, candidate.Hash, txsender.ErrInconclusive)
+	}
+	if canonicalHash := canonical.Hash(); canonicalHash != candidate.Hash {
+		return txsender.BlockRef{}, fmt.Errorf("policy block %d hash %s differs from canonical hash %s at that height: %w",
+			candidate.Number, candidate.Hash, canonicalHash, txsender.ErrInconclusive)
 	}
 	if s.defaultBlock == model.DefaultBlock_Finalized && previous.Hash != (common.Hash{}) {
 		if candidate.Number < previous.Number {
-			return txsender.BlockRef{}, txsender.ErrInconclusive
+			return txsender.BlockRef{}, fmt.Errorf("finalized policy block %d hash %s is behind saved block %d hash %s: %w",
+				candidate.Number, candidate.Hash, previous.Number, previous.Hash, txsender.ErrInconclusive)
 		}
 		old, readErr := s.client.HeaderByNumber(ctx, new(big.Int).SetUint64(previous.Number))
 		if readErr != nil {
 			return txsender.BlockRef{}, readErr
 		}
 		if old == nil {
-			return txsender.BlockRef{}, txsender.ErrInconclusive
+			return txsender.BlockRef{}, fmt.Errorf(
+				"missing canonical header for saved finalized block %d hash %s while checking policy block %d hash %s: %w",
+				previous.Number, previous.Hash, candidate.Number, candidate.Hash, txsender.ErrInconclusive)
 		}
 		if old.Hash() != previous.Hash {
 			return txsender.BlockRef{}, fmt.Errorf("%w: block %d saved_hash=%s canonical_hash=%s",

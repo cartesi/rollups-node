@@ -2847,19 +2847,12 @@
 					}
 				}
 			},
-			"SnapshotPolicy": {
-				"type": "string",
-				"enum": [
-					"NONE",
-					"EVERY_INPUT",
-					"EVERY_EPOCH"
-				]
-			},
 			"ExecutionParameters": {
 				"type": "object",
 				"properties": {
-					"snapshot_policy": {
-						"$ref": "#/components/schemas/SnapshotPolicy"
+					"snapshot_gap_inputs": {
+						"description": "Number of completed inputs between snapshots within an epoch. Zero keeps only epoch boundaries. PRT requires at least one.",
+						"$ref": "#/components/schemas/UnsignedInteger"
 					},
 					"advance_inc_cycles": {
 						"$ref": "#/components/schemas/UnsignedInteger"

@@ -11,7 +11,6 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/manager"
 	"github.com/cartesi/rollups-node/internal/model"
-	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/ethereum/go-ethereum/common"
 )
 
@@ -67,13 +66,8 @@ func (s *AdvancerSuite) TestForeclosedFinalizationFailurePreservesClosedEpoch() 
 			env.repo.GetEpochsReturn = map[common.Address][]*model.Epoch{app.IApplicationAddress: {epoch}}
 			instance := env.mm.Map[app.ID]
 			if snapshotFailure {
-				app.ExecutionParameters.SnapshotPolicy = model.SnapshotPolicy_EveryEpoch
-				env.service.snapshotsDir = s.T().TempDir()
-				last := repotest.NewInputBuilder().WithIndex(1).WithEpochIndex(epoch.Index).
-					WithStatus(model.InputCompletionStatus_Accepted).Build()
-				last.EpochApplicationID = app.ID
-				env.repo.GetLastProcessedInputReturn, env.repo.GetLastInputReturn = last, last
-				env.repo.GetEpochReturn = epoch
+				enableSnapshotTest(env, 0)
+
 				instance.createSnapshotError = errors.New("snapshot child process failed")
 				instance.destroyAfterSnapshotError = true
 			} else {
@@ -90,7 +84,7 @@ func (s *AdvancerSuite) TestForeclosedFinalizationFailurePreservesClosedEpoch() 
 			s.Nil(env.repo.PublishedStateProof)
 			s.Zero(instance.advanceCalls, "retained finalization must not execute another input")
 			s.Empty(env.repo.StoredResults)
-			s.False(env.repo.SnapshotURIUpdated)
+			s.Empty(env.repo.TestPublishedBoundary)
 			s.ErrorContains(err, "application "+app.Name+" epoch 5")
 			s.Zero(app.ForecloseBlock, "the failure diagnostic must not refresh the resident application")
 			s.Equal(uint64(80), repositoryApp.ForecloseBlock)
@@ -142,7 +136,7 @@ func (s *AdvancerSuite) TestEpochSnapshotFailureOutcomes() {
 		closedRuntime bool
 		failed        bool
 	}{
-		{name: "nonclosed error"},
+		{name: "nonclosed error", failed: true},
 		{name: "service cancellation", cancelService: true, closedRuntime: true},
 		{name: "destroyed runtime", closedRuntime: true, failed: true},
 	} {
@@ -150,18 +144,13 @@ func (s *AdvancerSuite) TestEpochSnapshotFailureOutcomes() {
 			env := s.setupOneApp()
 			var logs bytes.Buffer
 			env.service.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-			env.service.snapshotsDir = s.T().TempDir()
 			app := env.app.Application
 			app.Status, app.ForecloseBlock = model.ApplicationStatus_OK, 80
-			app.ExecutionParameters.SnapshotPolicy = model.SnapshotPolicy_EveryEpoch
+			enableSnapshotTest(env, 0)
 			app.ProcessedInputs, env.app.processedInputs = 2, 2
 			epoch := &model.Epoch{ApplicationID: app.ID, Index: 5, Status: model.EpochStatus_Closed,
 				InputIndexLowerBound: 1, InputIndexUpperBound: 2}
-			last := repotest.NewInputBuilder().WithIndex(1).WithEpochIndex(epoch.Index).
-				WithStatus(model.InputCompletionStatus_Accepted).Build()
-			last.EpochApplicationID = app.ID
-			env.repo.GetLastProcessedInputReturn, env.repo.GetLastInputReturn = last, last
-			env.repo.GetEpochReturn = epoch
+
 			failure := errors.New("snapshot admission unavailable")
 			instance := env.mm.Map[app.ID]
 			instance.createSnapshotError = failure
@@ -183,7 +172,7 @@ func (s *AdvancerSuite) TestEpochSnapshotFailureOutcomes() {
 			s.Equal(model.EpochStatus_Closed, epoch.Status)
 			s.Zero(env.repo.EpochInputsProcessedCount)
 			s.Nil(env.repo.PublishedStateProof)
-			s.False(env.repo.SnapshotURIUpdated)
+			s.Empty(env.repo.TestPublishedBoundary)
 			if test.failed {
 				s.Equal(model.ApplicationStatus_Failed, app.Status)
 				s.Equal(1, env.repo.ApplicationStatusRequests)
@@ -191,7 +180,7 @@ func (s *AdvancerSuite) TestEpochSnapshotFailureOutcomes() {
 				s.Contains(logs.String(), "repair the cause before clearing FAILED")
 			} else {
 				s.Equal(model.ApplicationStatus_OK, app.Status)
-				s.Zero(env.repo.ApplicationStatusRequests, "do not request FAILED for shutdown or a nonclosed error")
+				s.Zero(env.repo.ApplicationStatusRequests, "do not request FAILED for shutdown")
 				s.Zero(env.repo.ApplicationStatusUpdates)
 				s.Empty(env.mm.RecordedApplicationFailures)
 				s.False(env.mm.PendingApplicationFailures)

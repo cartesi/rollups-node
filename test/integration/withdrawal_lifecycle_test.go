@@ -292,11 +292,8 @@ func (s *WithdrawalLifecycleSuite) deployWithdrawalApp(
 	r.Equal(accountsDriveLog2MaxNumOfAccounts, withdrawalConfig.Log2MaxNumOfAccounts)
 	r.Equal(accountsDriveLog2LeavesPerAccount, withdrawalConfig.Log2LeavesPerAccount)
 
-	_, err = runCLI(s.ctx, "app", "execution-parameters", "set",
-		appName, "snapshot_policy", string(model.SnapshotPolicy_EveryEpoch))
-	r.NoError(err, "set snapshot policy")
 	_, err = runCLI(s.ctx, "app", "status", appName, "enabled", "--yes")
-	r.NoError(err, "enable app after setting snapshot policy")
+	r.NoError(err, "enable withdrawal app")
 
 	return withdrawalAppDeployment{
 		appName:          appName,

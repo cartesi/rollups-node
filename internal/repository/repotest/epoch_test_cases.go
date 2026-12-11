@@ -544,7 +544,7 @@ func (s *EpochSuite) TestUpdateEpochStatus() {
 
 	s.Run("NotFoundForNonExistentEpoch", func() {
 		app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
-		nonExistentEpoch := &Epoch{Index: 99, Status: EpochStatus_InputsProcessed}
+		nonExistentEpoch := &Epoch{Index: 99, Status: EpochStatus_ClaimForeclosed}
 
 		err := s.Repo.UpdateEpochStatus(
 			s.Ctx, app.IApplicationAddress.String(), nonExistentEpoch)
@@ -558,9 +558,10 @@ func (s *EpochSuite) TestUpdateEpochInputsProcessed() {
 	s.Run("MarksEpochProcessed", func() {
 		seed := Seed(s.Ctx, s.T(), s.Repo)
 		proof := DummyStateProof()
+		proof.MachineHash = seed.App.TemplateHash
 
 		err := s.Repo.UpdateEpochInputsProcessed(
-			s.Ctx, seed.App.IApplicationAddress.String(), 0, proof)
+			s.Ctx, seed.App.ID, seed.App.IApplicationAddress.String(), 0, proof, SnapshotBoundary(0))
 		s.Require().NoError(err)
 
 		got, err := s.Repo.GetEpoch(s.Ctx, seed.App.IApplicationAddress.String(), 0)
@@ -580,7 +581,7 @@ func (s *EpochSuite) TestUpdateEpochInputsProcessed() {
 		seed := Seed(s.Ctx, s.T(), s.Repo)
 
 		err := s.Repo.UpdateEpochInputsProcessed(
-			s.Ctx, seed.App.IApplicationAddress.String(), 0, &StateProof{})
+			s.Ctx, seed.App.ID, seed.App.IApplicationAddress.String(), 0, &StateProof{}, SnapshotBoundary(0))
 		s.Require().ErrorIs(err, repository.ErrInvalidStateProof)
 
 		got, err := s.Repo.GetEpoch(s.Ctx, seed.App.IApplicationAddress.String(), 0)
@@ -607,9 +608,12 @@ func (s *EpochSuite) TestUpdateEpochInputsProcessed() {
 			)
 			s.Require().NoError(err)
 
+			proof := DummyStateProof()
+			proof.MachineHash = seed.App.TemplateHash
 			err = s.Repo.UpdateEpochInputsProcessed(
-				s.Ctx, seed.App.IApplicationAddress.String(), 0, DummyStateProof())
-			s.Require().ErrorIs(err, repository.ErrNoUpdate)
+				s.Ctx, seed.App.ID, seed.App.IApplicationAddress.String(), 0, proof, SnapshotBoundary(0))
+			s.Require().ErrorIs(err, repository.ErrApplicationNotRunnable)
+			s.Require().ErrorContains(err, status.String())
 
 			got, err := s.Repo.GetEpoch(
 				s.Ctx, seed.App.IApplicationAddress.String(), 0)
@@ -618,6 +622,48 @@ func (s *EpochSuite) TestUpdateEpochInputsProcessed() {
 			s.False(got.HasCompleteStateProof())
 		})
 	}
+
+	s.Run("RejectsRemovedApplication", func() {
+		seed := Seed(s.Ctx, s.T(), s.Repo)
+		address := seed.App.IApplicationAddress.String()
+		s.Require().NoError(s.Repo.UpdateApplicationEnabled(s.Ctx, seed.App.ID, false))
+		s.Require().NoError(s.Repo.DeleteApplication(s.Ctx, seed.App.ID))
+
+		proof := DummyStateProof()
+		proof.MachineHash = seed.App.TemplateHash
+		err := s.Repo.UpdateEpochInputsProcessed(s.Ctx, seed.App.ID, address, 0, proof, SnapshotBoundary(0))
+		s.Require().ErrorIs(err, repository.ErrApplicationRemoved)
+		s.Require().NotErrorIs(err, repository.ErrNoUpdate, "a removal is not a refused epoch state")
+	})
+
+	// A publication of a removed application must not write into the rows of
+	// an application registered again at the same address. Here the new
+	// application has the same template and a closed empty first epoch, so the
+	// guarded update by address would match its epoch.
+	s.Run("RejectsApplicationRegisteredAgainAtTheAddress", func() {
+		removed := Seed(s.Ctx, s.T(), s.Repo)
+		address := removed.App.IApplicationAddress
+		s.Require().NoError(s.Repo.UpdateApplicationEnabled(s.Ctx, removed.App.ID, false))
+		s.Require().NoError(s.Repo.DeleteApplication(s.Ctx, removed.App.ID))
+		builder := NewApplicationBuilder().WithAddress(address)
+		builder.app.TemplateHash = removed.App.TemplateHash
+		registered := builder.Create(s.Ctx, s.T(), s.Repo)
+		epoch := NewEpochBuilder(registered.ID).WithIndex(0).WithStatus(EpochStatus_Closed).
+			WithBlocks(0, 9).WithInputBounds(0, 0).Build()
+		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, address.String(), map[*Epoch][]*Input{epoch: nil}, 10))
+
+		proof := DummyStateProof()
+		proof.MachineHash = removed.App.TemplateHash
+		err := s.Repo.UpdateEpochInputsProcessed(s.Ctx, removed.App.ID, address.String(), 0, proof, SnapshotBoundary(0))
+		s.Require().ErrorIs(err, repository.ErrApplicationRemoved)
+		s.Require().NotErrorIs(err, repository.ErrNoUpdate)
+
+		got, err := s.Repo.GetEpoch(s.Ctx, address.String(), 0)
+		s.Require().NoError(err)
+		s.Equal(registered.ID, got.ApplicationID)
+		s.Equal(EpochStatus_Closed, got.Status)
+		s.False(got.HasCompleteStateProof())
+	})
 
 	// The update should fail when the previous epoch is still Open
 	// (i.e., not yet past Closed). The SQL condition requires that the
@@ -663,7 +709,7 @@ func (s *EpochSuite) TestUpdateEpochInputsProcessed() {
 
 		// Try to mark epoch1 as InputsProcessed; previous epoch0 is Open
 		err = s.Repo.UpdateEpochInputsProcessed(
-			s.Ctx, app.IApplicationAddress.String(), 1, DummyStateProof())
+			s.Ctx, app.ID, app.IApplicationAddress.String(), 1, &result0.StateProof, SnapshotBoundary(epoch1.InputIndexUpperBound))
 		s.Require().ErrorIs(err, repository.ErrNoUpdate)
 
 		got, err := s.Repo.GetEpoch(s.Ctx, app.IApplicationAddress.String(), 1)
@@ -702,7 +748,7 @@ func (s *EpochSuite) TestUpdateEpochInputsProcessed() {
 
 		// Try to mark epoch as InputsProcessed; input1 is still pending
 		err = s.Repo.UpdateEpochInputsProcessed(
-			s.Ctx, app.IApplicationAddress.String(), 0, DummyStateProof())
+			s.Ctx, app.ID, app.IApplicationAddress.String(), 0, &result.StateProof, SnapshotBoundary(epoch.InputIndexUpperBound))
 		s.Require().ErrorIs(err, repository.ErrNoUpdate)
 
 		got, err := s.Repo.GetEpoch(s.Ctx, app.IApplicationAddress.String(), 0)
@@ -740,7 +786,7 @@ func (s *EpochSuite) TestUpdateEpochInputsProcessed() {
 
 		// Try to mark epoch as InputsProcessed
 		err = s.Repo.UpdateEpochInputsProcessed(
-			s.Ctx, app.IApplicationAddress.String(), 0, DummyStateProof())
+			s.Ctx, app.ID, app.IApplicationAddress.String(), 0, &result.StateProof, SnapshotBoundary(epoch.InputIndexUpperBound))
 		s.Require().ErrorIs(err, repository.ErrNoUpdate)
 
 		got, err := s.Repo.GetEpoch(s.Ctx, app.IApplicationAddress.String(), 0)
@@ -753,7 +799,7 @@ func (s *EpochSuite) TestUpdateEpochInputsProcessed() {
 		app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
 
 		err := s.Repo.UpdateEpochInputsProcessed(
-			s.Ctx, app.IApplicationAddress.String(), 99, DummyStateProof())
+			s.Ctx, app.ID, app.IApplicationAddress.String(), 99, DummyStateProof(), SnapshotBoundary(0))
 		s.Require().ErrorIs(err, repository.ErrNoUpdate)
 	})
 }
@@ -933,27 +979,6 @@ func (s *EpochSuite) TestEpochStatusTransitionTrigger() {
 		s.Contains(err.Error(), "invalid epoch status transition")
 	})
 
-	s.Run("RejectsOpenToInputsProcessed", func() {
-		app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
-
-		epoch := NewEpochBuilder(app.ID).
-			WithIndex(0).WithStatus(EpochStatus_Open).
-			WithBlocks(0, 9).WithInputBounds(0, 0).Build()
-		input := NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
-
-		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
-			map[*Epoch][]*Input{epoch: {input}}, 10)
-		s.Require().NoError(err)
-
-		// OPEN -> INPUTS_PROCESSED skips CLOSED — must fail.
-		epoch.Status = EpochStatus_InputsProcessed
-		err = s.Repo.UpdateEpochStatus(
-			s.Ctx, app.IApplicationAddress.String(), epoch)
-		s.Require().Error(err)
-		s.Contains(err.Error(), "invalid epoch status transition")
-	})
-
 	// CLAIM_COMPUTED -> CLAIM_ACCEPTED (skipping SUBMITTED) is valid for:
 	// PRT apps (no claim submission step), node syncing from scratch when
 	// the claim was already accepted, or reader-only mode with tx submission
@@ -1121,16 +1146,14 @@ func (s *EpochSuite) TestEpochStatusTransitionTrigger() {
 		s.Require().NoError(err)
 	})
 
-	// Verify the schema rejects publication when proof fields are missing.
-	s.Run("RejectsInputsProcessedWithoutProofFields", func() {
+	// Publication must go through the dedicated proof and snapshot writer.
+	s.Run("RejectsInputsProcessedThroughGenericSetter", func() {
 		seed := Seed(s.Ctx, s.T(), s.Repo)
 
-		// Bypass the atomic publication API and try CLOSED ->
-		// INPUTS_PROCESSED without the three proof leaves.
 		seed.Epoch.Status = EpochStatus_InputsProcessed
 		err := s.Repo.UpdateEpochStatus(
 			s.Ctx, seed.App.IApplicationAddress.String(), seed.Epoch)
-		s.Require().Error(err)
+		s.Require().ErrorIs(err, repository.ErrSnapshotBoundaryRequired)
 
 		got, err := s.Repo.GetEpoch(
 			s.Ctx, seed.App.IApplicationAddress.String(), seed.Epoch.Index)
@@ -1174,8 +1197,9 @@ func (s *EpochSuite) TestEpochStatusTransitionTrigger() {
 
 		// Publish the machine proof but not the PRT commitment.
 		proof := DummyStateProof()
+		proof.MachineHash = app.TemplateHash
 		err = s.Repo.UpdateEpochInputsProcessed(
-			s.Ctx, app.IApplicationAddress.String(), epoch.Index, proof,
+			s.Ctx, app.ID, app.IApplicationAddress.String(), epoch.Index, proof, SnapshotBoundary(0),
 		)
 		s.Require().NoError(err)
 		epoch.Status = EpochStatus_InputsProcessed

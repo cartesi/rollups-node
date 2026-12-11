@@ -150,7 +150,7 @@ type shutdownMachineManager struct {
 	update func(context.Context) error
 }
 
-func (m *shutdownMachineManager) UpdateMachines(ctx context.Context) error {
+func (m *shutdownMachineManager) UpdateMachines(ctx context.Context, _ func(context.Context, *model.Application) error) error {
 	return m.update(ctx)
 }
 

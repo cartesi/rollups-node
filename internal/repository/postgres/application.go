@@ -24,7 +24,7 @@ import (
 func (r *PostgresRepository) CreateApplication(
 	ctx context.Context,
 	app *model.Application,
-	withExecutionParameters bool,
+	options repository.ApplicationCreateOptions,
 ) (int64, error) {
 
 	insertStmt := table.Application.
@@ -107,32 +107,38 @@ func (r *PostgresRepository) CreateApplication(
 		return 0, fmt.Errorf("unable to create database application: %w", err)
 	}
 
+	gap := app.ConsensusType.DefaultSnapshotGapInputs()
+	if options.WithExecutionParameters {
+		gap = app.ExecutionParameters.SnapshotGapInputs
+	}
+	if options.SnapshotGapInputs != nil {
+		gap = *options.SnapshotGapInputs
+	}
+
 	switch {
-	case !withExecutionParameters && app.ConsensusType == model.Consensus_PRT:
+	case !options.WithExecutionParameters && app.IsDaveConsensus():
 		sqlStr, args = table.ExecutionParameters.
 			INSERT(
 				table.ExecutionParameters.ApplicationID,
 				table.ExecutionParameters.AdvanceIncDeadline,
 				table.ExecutionParameters.AdvanceMaxDeadline,
+				table.ExecutionParameters.SnapshotGapInputs,
 			).
 			VALUES(
 				newID,
 				model.PrtAdvanceIncDeadline,
 				model.PrtAdvanceMaxDeadline,
+				gap,
 			).Sql()
-	case !withExecutionParameters:
+	case !options.WithExecutionParameters:
 		sqlStr, args = table.ExecutionParameters.
-			INSERT(
-				table.ExecutionParameters.ApplicationID,
-			).
-			VALUES(
-				newID,
-			).Sql()
+			INSERT(table.ExecutionParameters.ApplicationID, table.ExecutionParameters.SnapshotGapInputs).
+			VALUES(newID, gap).Sql()
 	default:
 		sqlStr, args = table.ExecutionParameters.
 			INSERT(
 				table.ExecutionParameters.ApplicationID,
-				table.ExecutionParameters.SnapshotPolicy,
+				table.ExecutionParameters.SnapshotGapInputs,
 				table.ExecutionParameters.AdvanceIncCycles,
 				table.ExecutionParameters.AdvanceMaxCycles,
 				table.ExecutionParameters.InspectIncCycles,
@@ -148,7 +154,7 @@ func (r *PostgresRepository) CreateApplication(
 			).
 			VALUES(
 				newID,
-				app.ExecutionParameters.SnapshotPolicy,
+				gap,
 				app.ExecutionParameters.AdvanceIncCycles,
 				app.ExecutionParameters.AdvanceMaxCycles,
 				app.ExecutionParameters.InspectIncCycles,
@@ -235,7 +241,7 @@ func getApplication(
 			table.Application.CreatedAt,
 			table.Application.UpdatedAt,
 			table.ExecutionParameters.ApplicationID,
-			table.ExecutionParameters.SnapshotPolicy,
+			table.ExecutionParameters.SnapshotGapInputs,
 			table.ExecutionParameters.AdvanceIncCycles,
 			table.ExecutionParameters.AdvanceMaxCycles,
 			table.ExecutionParameters.InspectIncCycles,
@@ -302,7 +308,7 @@ func getApplication(
 		&app.CreatedAt,
 		&app.UpdatedAt,
 		&app.ExecutionParameters.ApplicationID,
-		&app.ExecutionParameters.SnapshotPolicy,
+		&app.ExecutionParameters.SnapshotGapInputs,
 		&app.ExecutionParameters.AdvanceIncCycles,
 		&app.ExecutionParameters.AdvanceMaxCycles,
 		&app.ExecutionParameters.InspectIncCycles,
@@ -773,71 +779,6 @@ func (r *PostgresRepository) UpdateEventLastCheckBlock(
 	return err
 }
 
-// GetLastSnapshot retrieves the most recent input with a snapshot for the given application
-func (r *PostgresRepository) GetLastSnapshot(ctx context.Context, nameOrAddress string) (*model.Input, error) {
-	whereClause := getWhereClauseFromNameOrAddress(nameOrAddress)
-
-	sel := table.Input.
-		SELECT(
-			table.Input.EpochApplicationID,
-			table.Input.EpochIndex,
-			table.Input.Index,
-			table.Input.BlockNumber,
-			table.Input.RawData,
-			table.Input.Status,
-			table.Input.ExceptionData,
-			table.Input.MachineHash,
-			table.Input.TxBufferDataBlock,
-			table.Input.TransactionHash,
-			table.Input.LogIndex,
-			table.Input.SnapshotURI,
-			table.Input.CreatedAt,
-			table.Input.UpdatedAt,
-		).
-		FROM(
-			table.Input.
-				INNER_JOIN(table.Application,
-					table.Input.EpochApplicationID.EQ(table.Application.ID),
-				),
-		).
-		WHERE(
-			whereClause.
-				AND(table.Input.Status.EQ(postgres.NewEnumValue(model.InputCompletionStatus_Accepted.String()))).
-				AND(table.Input.SnapshotURI.IS_NOT_NULL()),
-		).
-		ORDER_BY(table.Input.Index.DESC()).
-		LIMIT(1)
-
-	sqlStr, args := sel.Sql()
-	row := r.db.QueryRow(ctx, sqlStr, args...)
-
-	var inp model.Input
-	err := row.Scan(
-		&inp.EpochApplicationID,
-		&inp.EpochIndex,
-		&inp.Index,
-		&inp.BlockNumber,
-		&inp.RawData,
-		&inp.Status,
-		&inp.ExceptionData,
-		&inp.MachineHash,
-		&inp.TxBufferDataBlock,
-		&inp.TransactionHash,
-		&inp.LogIndex,
-		&inp.SnapshotURI,
-		&inp.CreatedAt,
-		&inp.UpdatedAt,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &inp, nil
-}
-
-// ListApplications queries multiple apps with optional filters & pagination.
 func (r *PostgresRepository) ListApplications(
 	ctx context.Context,
 	f repository.ApplicationFilter,
@@ -928,7 +869,7 @@ func (r *PostgresRepository) listApplications(
 			table.Application.CreatedAt,
 			table.Application.UpdatedAt,
 			table.ExecutionParameters.ApplicationID,
-			table.ExecutionParameters.SnapshotPolicy,
+			table.ExecutionParameters.SnapshotGapInputs,
 			table.ExecutionParameters.AdvanceIncCycles,
 			table.ExecutionParameters.AdvanceMaxCycles,
 			table.ExecutionParameters.InspectIncCycles,
@@ -1012,7 +953,7 @@ func (r *PostgresRepository) listApplications(
 			&app.CreatedAt,
 			&app.UpdatedAt,
 			&app.ExecutionParameters.ApplicationID,
-			&app.ExecutionParameters.SnapshotPolicy,
+			&app.ExecutionParameters.SnapshotGapInputs,
 			&app.ExecutionParameters.AdvanceIncCycles,
 			&app.ExecutionParameters.AdvanceMaxCycles,
 			&app.ExecutionParameters.InspectIncCycles,
@@ -1051,7 +992,7 @@ func (r *PostgresRepository) GetExecutionParameters(
 	stmt := table.ExecutionParameters.
 		SELECT(
 			table.ExecutionParameters.ApplicationID,
-			table.ExecutionParameters.SnapshotPolicy,
+			table.ExecutionParameters.SnapshotGapInputs,
 			table.ExecutionParameters.AdvanceIncCycles,
 			table.ExecutionParameters.AdvanceMaxCycles,
 			table.ExecutionParameters.InspectIncCycles,
@@ -1075,7 +1016,7 @@ func (r *PostgresRepository) GetExecutionParameters(
 	var ep model.ExecutionParameters
 	err := row.Scan(
 		&ep.ApplicationID,
-		&ep.SnapshotPolicy,
+		&ep.SnapshotGapInputs,
 		&ep.AdvanceIncCycles,
 		&ep.AdvanceMaxCycles,
 		&ep.InspectIncCycles,
@@ -1107,7 +1048,7 @@ func (r *PostgresRepository) UpdateExecutionParameters(
 
 	upd := table.ExecutionParameters.
 		UPDATE(
-			table.ExecutionParameters.SnapshotPolicy,
+			table.ExecutionParameters.SnapshotGapInputs,
 			table.ExecutionParameters.AdvanceIncCycles,
 			table.ExecutionParameters.AdvanceMaxCycles,
 			table.ExecutionParameters.InspectIncCycles,
@@ -1122,7 +1063,7 @@ func (r *PostgresRepository) UpdateExecutionParameters(
 			table.ExecutionParameters.MaxConcurrentInspects,
 		).
 		SET(
-			ep.SnapshotPolicy,
+			ep.SnapshotGapInputs,
 			ep.AdvanceIncCycles,
 			ep.AdvanceMaxCycles,
 			ep.InspectIncCycles,

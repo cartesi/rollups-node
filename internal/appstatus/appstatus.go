@@ -135,6 +135,11 @@ func SetCorruptedf(
 	return SetCorrupted(ctx, logger, repo, app, fmt.Sprintf(reasonFmt, args...))
 }
 
+// RecordCorruption persists CORRUPTED and returns any persistence error.
+func RecordCorruption(ctx context.Context, logger *slog.Logger, repo Repository, app *Application, reason string) error {
+	return writeTerminalStatus(ctx, logger, repo, app, ApplicationStatus_Corrupted, reason)
+}
+
 // setTerminalStatus persists a terminal health status
 // and returns a non-nil error containing the reason (joined with the DB error
 // if the update failed), so callers always have a value to propagate or log.
@@ -146,9 +151,16 @@ func setTerminalStatus(
 	status ApplicationStatus,
 	reason string,
 ) error {
-	reason = NormalizeReason(reason)
-	reasonErr := errors.New(reason)
+	reasonErr := errors.New(NormalizeReason(reason))
+	if err := writeTerminalStatus(ctx, logger, repo, app, status, reason); err != nil {
+		return errors.Join(reasonErr, err)
+	}
+	return reasonErr
+}
 
+func writeTerminalStatus(
+	ctx context.Context, logger *slog.Logger, repo Repository, app *Application, status ApplicationStatus, reason string,
+) error {
 	// A genuine integrity finding must veto earlier work reopened under an
 	// execution/root stop. Its reason replaces the earlier reason; the typed
 	// stop boundary is retained. The database trigger also preserves the first
@@ -162,14 +174,9 @@ func setTerminalStatus(
 			"address", app.IApplicationAddress.String(),
 			"current_status", app.Status,
 			"requested_status", status)
-		return reasonErr
+		return nil
 	}
-
-	dbErr := setApplicationStatus(ctx, logger, repo, app, status, reason)
-	if dbErr != nil {
-		return errors.Join(reasonErr, dbErr)
-	}
-	return reasonErr
+	return setApplicationStatus(ctx, logger, repo, app, status, reason)
 }
 
 // NormalizeReason returns the exact reason representation persisted by status

@@ -23,6 +23,7 @@ type epochTable struct {
 	LastBlock             postgres.ColumnFloat
 	InputIndexLowerBound  postgres.ColumnFloat
 	InputIndexUpperBound  postgres.ColumnFloat
+	SnapshotGapInputs     postgres.ColumnFloat
 	MachineHash           postgres.ColumnBytea
 	TxBufferDataBlock     postgres.ColumnBytea
 	CalculatedOutputsRoot postgres.ColumnBytea
@@ -88,6 +89,7 @@ func newEpochTableImpl(schemaName, tableName, alias string) epochTable {
 		LastBlockColumn             = postgres.FloatColumn("last_block")
 		InputIndexLowerBoundColumn  = postgres.FloatColumn("input_index_lower_bound")
 		InputIndexUpperBoundColumn  = postgres.FloatColumn("input_index_upper_bound")
+		SnapshotGapInputsColumn     = postgres.FloatColumn("snapshot_gap_inputs")
 		MachineHashColumn           = postgres.ByteaColumn("machine_hash")
 		TxBufferDataBlockColumn     = postgres.ByteaColumn("tx_buffer_data_block")
 		CalculatedOutputsRootColumn = postgres.ByteaColumn("calculated_outputs_root")
@@ -106,8 +108,8 @@ func newEpochTableImpl(schemaName, tableName, alias string) epochTable {
 		VirtualIndexColumn          = postgres.FloatColumn("virtual_index")
 		CreatedAtColumn             = postgres.TimestampzColumn("created_at")
 		UpdatedAtColumn             = postgres.TimestampzColumn("updated_at")
-		allColumns                  = postgres.ColumnList{ApplicationIDColumn, IndexColumn, FirstBlockColumn, LastBlockColumn, InputIndexLowerBoundColumn, InputIndexUpperBoundColumn, MachineHashColumn, TxBufferDataBlockColumn, CalculatedOutputsRootColumn, TxBufferProofColumn, IflagsYDataBlockColumn, IflagsYProofColumn, HtifTohostDataBlockColumn, HtifTohostProofColumn, CommitmentColumn, CommitmentProofColumn, TournamentAddressColumn, ClaimTransactionHashColumn, StatusColumn, ClaimValidatedColumn, StagedAtBlockColumn, VirtualIndexColumn, CreatedAtColumn, UpdatedAtColumn}
-		mutableColumns              = postgres.ColumnList{FirstBlockColumn, LastBlockColumn, InputIndexLowerBoundColumn, InputIndexUpperBoundColumn, MachineHashColumn, TxBufferDataBlockColumn, CalculatedOutputsRootColumn, TxBufferProofColumn, IflagsYDataBlockColumn, IflagsYProofColumn, HtifTohostDataBlockColumn, HtifTohostProofColumn, CommitmentColumn, CommitmentProofColumn, TournamentAddressColumn, ClaimTransactionHashColumn, StatusColumn, ClaimValidatedColumn, StagedAtBlockColumn, VirtualIndexColumn, CreatedAtColumn, UpdatedAtColumn}
+		allColumns                  = postgres.ColumnList{ApplicationIDColumn, IndexColumn, FirstBlockColumn, LastBlockColumn, InputIndexLowerBoundColumn, InputIndexUpperBoundColumn, SnapshotGapInputsColumn, MachineHashColumn, TxBufferDataBlockColumn, CalculatedOutputsRootColumn, TxBufferProofColumn, IflagsYDataBlockColumn, IflagsYProofColumn, HtifTohostDataBlockColumn, HtifTohostProofColumn, CommitmentColumn, CommitmentProofColumn, TournamentAddressColumn, ClaimTransactionHashColumn, StatusColumn, ClaimValidatedColumn, StagedAtBlockColumn, VirtualIndexColumn, CreatedAtColumn, UpdatedAtColumn}
+		mutableColumns              = postgres.ColumnList{FirstBlockColumn, LastBlockColumn, InputIndexLowerBoundColumn, InputIndexUpperBoundColumn, SnapshotGapInputsColumn, MachineHashColumn, TxBufferDataBlockColumn, CalculatedOutputsRootColumn, TxBufferProofColumn, IflagsYDataBlockColumn, IflagsYProofColumn, HtifTohostDataBlockColumn, HtifTohostProofColumn, CommitmentColumn, CommitmentProofColumn, TournamentAddressColumn, ClaimTransactionHashColumn, StatusColumn, ClaimValidatedColumn, StagedAtBlockColumn, VirtualIndexColumn, CreatedAtColumn, UpdatedAtColumn}
 		defaultColumns              = postgres.ColumnList{ClaimValidatedColumn, CreatedAtColumn, UpdatedAtColumn}
 	)
 
@@ -121,6 +123,7 @@ func newEpochTableImpl(schemaName, tableName, alias string) epochTable {
 		LastBlock:             LastBlockColumn,
 		InputIndexLowerBound:  InputIndexLowerBoundColumn,
 		InputIndexUpperBound:  InputIndexUpperBoundColumn,
+		SnapshotGapInputs:     SnapshotGapInputsColumn,
 		MachineHash:           MachineHashColumn,
 		TxBufferDataBlock:     TxBufferDataBlockColumn,
 		CalculatedOutputsRoot: CalculatedOutputsRootColumn,
