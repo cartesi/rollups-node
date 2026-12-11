@@ -93,6 +93,144 @@ An Advancer instance keeps the parameters that it loaded. Stop and start
 the Advancer to load new values for an active instance. For a `FAILED`
 application, follow [the recovery procedure](#respond-to-a-limit-failure).
 
+## Warning for long PRT inputs
+
+Dave sizes the dispute clocks for inputs inside its per-input compute
+contract. The contracts do not enforce this contract: the application
+developer must keep each input inside it. A dispute response that needs
+states inside an input loads the last snapshot before that input. It
+replays the inputs from that snapshot to the disputed input. Then it runs
+the disputed input without hash collection to the start of the group of
+states that the response needs, and it collects the hashes of that group.
+Dave halves the 300 s response budget of its canonical tables for
+hardware slack, so this work must fit in 150 s.
+
+For a PRT application, the Advancer adds the advance times of the inputs
+after the last confirmed snapshot, with the input that runs now. When the
+sum is more than 150 s, it logs one WARN with
+`condition=prt_long_input_window`. The WARN can come while the input
+runs. It gives the application name and address, the epoch, the input,
+`input_running`, `window_inputs`, `advance_time`, `limit`,
+`snapshot_gap_inputs` and `sum_partial`. The next confirmed snapshot, at
+the snapshot interval or at the end of an epoch, starts a new sum. The
+limit is fixed in the node. No parameter changes it.
+
+The WARN does not change the application status or the admission of
+inputs, and it does not stop the advance. Authority and Quorum
+applications do not get it.
+
+How to read the WARN:
+
+- `index` is the input at which the sum passed the limit. It is not
+  always the longest input.
+- With `input_running=true`, the WARN came while that input ran, and
+  `advance_time` is only just above `limit`. The node does not log the
+  final sum. The timestamps of the `Processing input` and
+  `Processing input finished` messages give the time of each input.
+- `limit` uses the Go duration format: 150 s prints as `2m30s`.
+
+What the sum measures:
+
+- The advance time of each input on this host, with the hash collection
+  that PRT uses.
+- Only the inputs that this machine instance executed. The node starts a
+  new machine instance after a restart, and when an application becomes
+  executable again, for example when you enable it again. Before the new
+  instance advances an input, it replays the inputs after the last
+  snapshot. The Advancer does not measure this replay. The sum is then
+  partial until the next confirmed snapshot, and the WARN has
+  `sum_partial=true`. If the last snapshot is at the last processed
+  input, the instance replays no input and the sum is complete.
+
+The sum is an estimate of the work of one dispute response. It is not
+exact.
+
+These differences make the dispute work shorter than the sum, so the WARN
+can come early:
+
+- The Advancer collects state hashes during all of each input. The
+  dispute replays the earlier inputs without hash collection. On one Dave
+  stress workload and one host, a run with hash collection took about 1.7
+  to 3.2 times as long as a run without it. The factor depends on the
+  application.
+- The sum includes the time of a rejected input, but the dispute replay
+  does not execute a rejected input again before the disputed input. The
+  time of such a rejected input can make the WARN come early, never late.
+- The time includes the copy of the machine and the state proofs of each
+  input.
+
+These differences make the dispute work longer than the sum, so the WARN
+can come late or not come:
+
+- The snapshot load. `load_deadline` is 300 s by default, so a slow load
+  alone can use more than 150 s.
+- A cold replay in a different emulator process.
+- A missing snapshot directory. The dispute then starts from an earlier
+  snapshot or from the template. A snapshot that does not load or that
+  has a different root stops the preparation.
+- Less CPU and a queue. The dispute runs at the same time as the
+  Advancer. One replay machine does the disputes of all PRT applications
+  of the node, one preparation at a time, so a preparation can wait for
+  another one.
+- A rejected disputed input. Each preparation that positions the machine
+  after its rejection, for a child span or for the leaf step, loads the
+  snapshot and replays the inputs two times.
+- The response that seals a match also needs the last state on which the
+  two sides agree. If the first different state starts a group of 64
+  states, that agreed state is in the previous group. The node then
+  prepares the machine two times in the same response. If the disputed
+  input is the first input after a snapshot, the second preparation
+  starts from the snapshot before it, and it replays the previous window
+  and all of the previous input. The rival can choose this position.
+- A partial sum. The inputs that the instance replayed without a
+  measurement are not in the sum, so the sum can stay below the limit and
+  no WARN comes.
+- A slower host. Another operator that defends the same application can
+  need more time.
+- Blocks that come faster than the block time that the deployment
+  assumed. The contracts keep the response budget in blocks. The Dave
+  deployment assumes 12 s for Ethereum, Sepolia and the devnet chain IDs
+  31337 and 13370. It assumes 2 s for OP Mainnet, Base, OP Sepolia and
+  Base Sepolia. On a devnet that makes one block each second, the budget
+  is 25 s. The limit of the WARN stays 150 s there.
+
+The other 150 s of the response budget are the margin for a slower host.
+The polling interval, the signature and the inclusion of the response
+transaction also use this margin.
+
+Each response has its own budget. In one descent through the two
+tournament levels, these responses of this node can replay the window:
+three or four root responses, one or two inner-match responses (more
+after a restart) and the leaf proof, each with the response budget `G`,
+and the inner join, with the commitment budget `T` plus `G`. Each new
+rival starts a new match. A response that takes more than its budget
+uses the extra time from the reserve `C` of the clock of this node. `C`
+is one reserve for the root dispute of an epoch and all of its inner
+tournaments, and it does not refill. Outages, restarts and censorship
+also use it. `C` is one week on a mainnet (Ethereum, OP Mainnet and
+Base), 8 hours on a testnet and zero on a devnet. The
+`Dispute preparation` INFO messages give the time of each phase
+(`snapshot_load`, `prefix_replay`, `disputed_input`) on this host.
+
+If the WARN comes, measure the inputs, make them faster, or lower
+`snapshot_gap_inputs` so that a dispute replays fewer inputs. If
+`window_inputs` is 1, one input alone passes the limit, and a smaller
+interval does not help. Each snapshot is a full image, so a smaller
+interval uses more disk space (see [Snapshots](snapshots.md)). Lower the
+interval only as much as the measurements require. An epoch keeps the
+interval that the Advancer read when it started the first input of the
+epoch, so a new interval applies to the epochs whose first input the
+Advancer starts after the change. You do not have to restart the
+Advancer. A dispute of an epoch uses the snapshots of that epoch first.
+The Advancer can execute the inputs of an epoch before the epoch seals,
+so in PRT the epoch that is open at the change can keep the old
+interval. That epoch seals at least one root allowance after the
+previous seal, and its tournament continues for at least one root
+allowance after its own seal. So disputes can replay the old windows
+until that tournament ends, which can be more than two weeks after the
+change on Ethereum. The WARN shows the interval of its epoch. Else
+accept the risk that a dispute response exceeds its budget.
+
 ## Stop a long input
 
 The Advancer executes applications in sequence. One long input delays the
@@ -114,17 +252,77 @@ to act on a staged claim in any consensus type.
 
 Set limits from measurements for every application on a shared node. A
 limit applies to one input. A series of inputs that each finish just
-before the limit can still delay other applications. One input that
-reaches a limit on a PRT application can stop the PRT actions for that
-application. To remove the delay that other applications cause, run the
+before the limit can still delay other applications. One input that reaches a limit can stop new root joins, stages and
+accepts for the PRT application. See the [FAILED rules](#respond-to-a-limit-failure). To remove the delay that other applications cause, run the
 PRT application on a node with no other applications.
+
+### PRT defense of long inputs
+
+The maximum input that this node can defend depends on the speed of the
+host, the disputed position and the remaining tournament clock. The
+worker uses one replay machine for all PRT applications. It estimates
+each preparation at two blocks by default. One descent can require a
+preparation for each of three or four root responses, the inner join,
+one or two inner-match responses and the leaf proof. A preempted
+preparation starts again from its verified boundary.
+
+Measurements on an Apple M3 Max at load averages from 3 to 10 project
+5.5 days for the end of a full input span with a busy Linux guest.
+The projection is 6.5 to 6.9 days for an idle guest, 8.2 to 10.7 days
+for a memory-heavy guest and 16.1 to 16.7 days for a syscall-heavy
+guest. These times are for one replay. At 12 s per block, they use
+about 77% to 235% of the mainnet root allowance of 7.1 days. They
+exceed the mainnet match clock of 120 min. A dispute at a deep position
+can expire before this node can prepare the move.
+
+A dispute preparation is the work for one match or for one step of a child
+collection, not for a whole tournament.
+It has no time limit of its own. These machine requests have no time limit: a
+request that runs the guest or the microarchitecture, and a root read that
+hashes the pages that changed after the last root read. Register reads and
+input delivery use `fast_deadline`. The machine load uses `load_deadline`. A
+root read with no change after the load or after the last root read also uses
+`load_deadline`.
+
+The replay of the inputs that the Advancer completed does not use
+`advance_inc_deadline`, `advance_max_deadline` or `advance_max_cycles`. The
+replay checks the status and the root of each input. Thus a change of
+`advance_max_deadline` or `advance_max_cycles` does not change the defense of
+these inputs.
+
+These events end a preparation. Each one stops the replay process and frees
+the replay slot:
+
+- Another preparation takes the replay slot. By the estimate, it must fit
+  before its own deadline. It takes the slot when it is more urgent and cannot
+  wait for the estimated end of the running preparation. It also takes the
+  slot when the running preparation passed its estimate and its last useful
+  block. A preparation that failed two times in sequence does not take the
+  slot.
+- The latest block no longer permits a move before the deadline of the
+  preparation. A child collection does not end at its deadline.
+- The application no longer permits dispute work, or the operator removes it.
+- The move of the preparation is no longer necessary.
+- Publication stops after a sender failure, or the PRT service stops. After a
+  restart of the PRT service, the next preparation starts again from its
+  snapshot.
+
+`CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS` is the estimate of each
+preparation in blocks. The planner adds the publication estimate. While a
+preparation runs, the WARN `prt_replay_deadline` comes one time. It comes when
+the latest block passes the last block that is useful for the move, or the end
+of the free budget of the preparation (`free_budget_end`).
+
+### Stop the Advancer
 
 **Keep the application enabled.** This procedure applies to Authority,
 Quorum and PRT.
 
 1. Set a positive `advance_max_deadline`. Select a value greater than the
    time of the longest normal input. The new limit also applies when
-   the Advancer replays completed inputs at startup.
+   the Advancer replays completed inputs at startup. It does not apply when
+   a PRT dispute preparation replays these inputs. See
+   [PRT defense of long inputs](#prt-defense-of-long-inputs).
 2. Set the grace period and stop the service as described in
    [Wait for the service to stop](#wait-for-the-service-to-stop). For a
    standalone node, stop the node. For a split deployment, stop the Advancer.
@@ -169,13 +367,23 @@ staged for that epoch, the Claimer can log the WARN
 For Authority and Quorum, you can disable the application after the node
 observes the foreclosure.
 
-A `FAILED` PRT application cannot join, stage or accept any epoch of that
-application. The PRT service can still report the join-close block for an
-open root, also when that root seals after the failure. The ERROR
-`PRT protection stopped` with cause `application status FAILED` ends when
-the node observes foreclosure. If you disable the application, the EVM
-Reader stops its chain reads and the PRT service
-stops its observation, alerts and actions, including bond recovery.
+In this version, the node sends no new root join, stage or accept for any
+epoch of a `FAILED` PRT application. A transaction that the node sent before the
+failure can still land. The node continues eligible moves, child joins
+with their bonds, cleanup calls and bond recovery for a commitment that
+it computed and checked. Any party can have joined that commitment.
+Cleanup can also continue for eligible roots without that commitment.
+This limit ends when you clear `FAILED`. Then the node plans root joins,
+stages and accepts again, as for an `OK` application.
+
+The ERROR `PRT protection stopped` with cause `application status FAILED`
+only names roots without that commitment. If the clock is known, the
+PRT service gives the join-close block for those roots. It can report a
+root that seals after the failure. This ERROR ends when the node
+observes foreclosure or when you clear `FAILED`. If you disable the
+application, the EVM Reader
+stops its chain reads and the PRT service stops observation, alerts and
+actions, including bond recovery.
 Before you disable a PRT application, make sure the node has observed
 foreclosure and has recovered its bonds, or that no bond is owed to its
 signer. Check `bond_recovery.disposition` or the `BOND_RECOVERED` event in
@@ -183,9 +391,9 @@ signer. Check `bond_recovery.disposition` or the `BOND_RECOVERED` event in
 only that the node sent it. The backlog WARN can continue after foreclosure.
 
 If the application is wrong, do not clear `FAILED`. Ask the guardian to
-foreclose before the contracts accept a false result. Use the block that
-the PRT alert gives in `join_close_block` or `commitment_close_block` to
-plan the action.
+foreclose before the contracts accept a false result. Use `join_close_block`
+from the PRT alert. For a staged result, check `staged_at_block` and
+`accepted_at_block` with `cartesi_getEpoch`.
 
 If the application is correct, follow these steps.
 
@@ -208,11 +416,12 @@ disabled. No one can foreclose in that case.
 
 | Level | Message | Service | Block field |
 | --- | --- | --- | --- |
-| ERROR | `PRT protection stopped` | Advancer and PRT | `join_close_block` for a root without a join, `commitment_close_block` for a joined commitment |
+| ERROR | `PRT protection stopped` | Advancer and PRT | `join_close_block` for a root without the local commitment |
 | ERROR | `PRT protection deadline discovery unavailable` | Advancer and PRT | None. `clock_available=false`. |
 | WARN | `PRT sealed epoch is not locally ready for a root join` | PRT | `join_close_block` |
 | WARN or ERROR | `condition=prt_failed_result_staged` | PRT | `acceptance_from_contract_block`, `acceptance_observed_eligible_block` when observed |
 | WARN or ERROR | `condition=prt_failed_stage_finished` | PRT | `observation_block` |
+| WARN | `condition=prt_rival_without_node_join` | PRT | `join_close_block` |
 
 When a result is in stage for a stored epoch of an enabled application
 in `FAILED`, the PRT observer reports the staged machine hash and outputs
@@ -233,3 +442,66 @@ time limit, `execution_budget_ns` is that limit multiplied by the number
 of pending inputs. With zero, that field is `unbounded`. This budget only
 limits execution time. It gives no expected end time. A `FAILED`
 application does not execute those inputs.
+
+### PRT signals while the application is FAILED
+
+While an enabled PRT application is `FAILED`, the node gives some of the
+signals of an `OK` application. It writes no verdict. Use JSON-RPC to read the
+facts that have no log. A disabled application gives none of these signals.
+
+| Event | Log while `FAILED` | JSON-RPC read |
+| --- | --- | --- |
+| A root has no commitment of the node. | ERROR `PRT protection stopped`, cause `application status FAILED`, with `join_close_block`. | The status and the reason in `cartesi_getApplication`. |
+| A commitment with another final state joins a root. | INFO `prt_different_final_state_joined`. WARN `prt_rival_without_node_join` at the first observation, with `join_close_block`, when the commitment of the node is not joined. Both compare with the stored local result, so they come only for an epoch with a stored local result. The failed epoch and the later epochs give no rival log. | The commitment and its final state in `cartesi_listCommitments`. |
+| The commitment of the node leaves a tournament. | ERROR `prt_commitment_lost`. | `cartesi_listMatches` and `cartesi_listCommitments`. |
+| The root finishes with no winner. | ERROR `prt_root_no_winner`. | The standing in `cartesi_getTournament`. |
+| The root has a winner with another result, and no result is staged. | No log of its own. If the node joined and lost, the ERROR `prt_commitment_lost` tells this. | The winner in `cartesi_getTournament`. |
+| A result is staged. | `prt_failed_result_staged`. For an epoch with an invalid outputs root, the IOR alert `ior_result_staged`. | `staged_at_block` in `cartesi_getEpoch`. |
+| The staged result is accepted. | `prt_failed_stage_finished` with `outcome=accepted`, only if this process reported the stage. | `accepted_at_block` in `cartesi_getEpoch`. |
+| A result is accepted, and this process did not report its stage. For example, the stage and the accept came while the service was stopped. | No log, except the ERROR `ior_inputs_finalized` for an epoch with an invalid outputs root. | `accepted_at_block` in `cartesi_getEpoch`. |
+| A different result wins or is accepted. | No `DIVERGED` and no `CLAIM_LOST` while `FAILED`. | The epoch status in `cartesi_getEpoch` can be stale until you clear `FAILED`. |
+
+These logs of an `OK` application do not come while it is `FAILED`:
+`prt_winner_waiting_for_stage`, `prt_stage_waiting_for_accept`,
+`prt_lost_epoch_waiting_for_stage`, `prt_lost_epoch_staged`,
+`stop_epoch_result_differs`, `stop_epoch_won` and
+`ior_winner_settlement_withheld`. A monitor for the guardian must read
+`cartesi_listCommitments`, `cartesi_getTournament`, `staged_at_block` and
+`accepted_at_block` for each epoch of a `FAILED` application that is not
+settled.
+
+### A sealed root without the commitment of the node
+
+When an enabled PRT application is `FAILED` and a sealed root does not have
+the commitment of the node, do these steps.
+
+1. Read the `reason` of the application. Read `join_close_block` in the
+   ERROR `PRT protection stopped` or in the WARN
+   `prt_rival_without_node_join`. Read the latest block.
+2. If the application is wrong, do not clear `FAILED`. Go to step 6.
+3. If the application is correct and the latest block is below
+   `join_close_block - 1`, follow the steps for a correct application in
+   [Respond to a limit failure](#respond-to-a-limit-failure). After you
+   clear `FAILED`, the node plans the root join again, as for an `OK`
+   application.
+4. If `cartesi_getEpoch` shows the epoch as `CLAIM_COMPUTED`, the node sends
+   the join at its next PRT pass. If not, the Advancer first replays from
+   the last snapshot, runs the failed input from its start and completes
+   the epoch. Then the Validator calculates the commitment. The node gives
+   no end time for this work. Monitor `pending_execution_inputs` and
+   `execution_budget_ns` in the WARN
+   `PRT sealed epoch is not locally ready for a root join`.
+5. Make sure that the commitment of the node is in `cartesi_listCommitments`
+   for that root in a block before `join_close_block`. The WARN
+   `prt_rival_without_node_join` comes one time for each root while the
+   service runs, and no log cancels it.
+6. If the commitment of the node is not joined at the block
+   `join_close_block`, or if you did not clear `FAILED`: for an epoch with
+   a stored local result, compare `joined_final_state` with
+   `local_final_state`. If the stored local result is the true result and
+   no joined commitment has it, ask the guardian to foreclose before the
+   accept. For an epoch with no local result, the node makes no comparison.
+   Do not wait for the stage: a root with one commitment can finish at
+   `join_close_block`. The accept comes after the claim staging period, or
+   with no wait when every sentry agrees. `prt_failed_result_staged` gives
+   `acceptance_from_contract_block`.

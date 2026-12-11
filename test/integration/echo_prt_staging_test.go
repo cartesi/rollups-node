@@ -78,7 +78,6 @@ func (s *EchoPrtSuite) finalizeEpochAfterStagingPeriod(
 	staged, stageBlock, err := waitForPRTStage(stagedCtx, s.appName, epochIndex, consensus)
 	stagedCancel()
 	r.NoError(err, "wait for epoch %d staging", epochIndex)
-	r.Nil(staged.StagedAtBlock, "PRT stage is observed on chain in phase 1")
 
 	currentBlock, err := s.ethClient.BlockNumber(s.ctx)
 	r.NoError(err, "read block before claim acceptance")
@@ -125,7 +124,8 @@ func (s *EchoPrtSuite) finalizeEpochAfterStagingPeriod(
 		"mine to the PRT acceptance boundary")
 	accepted := waitForPrtEpochAcceptedAndBondRecovered(
 		s.ctx, s.T(), r, s.ethClient, s.appName, epochIndex, tournament.Address)
-	r.Nil(accepted.StagedAtBlock)
+	r.Equal(staged.StagedAtBlock, accepted.StagedAtBlock)
+	r.Equal(staged.StagedTransactionHash, accepted.StagedTransactionHash)
 
 	receipt, err := s.ethClient.TransactionReceipt(s.ctx, *accepted.AcceptedTransactionHash)
 	r.NoError(err, "read the node acceptance receipt")

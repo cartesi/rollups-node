@@ -75,6 +75,9 @@ type ApplicationFilter struct {
 	// recorded by the evmreader; when non-nil and false, returns only apps
 	// without a recorded foreclosure.
 	ForeclosureRecorded *bool
+	// HasDisputeCommitment selects applications with a locally computed root
+	// that can still need defense. Actual obligations come from the live chain.
+	HasDisputeCommitment bool
 }
 
 // ExecutableApplicationsFilter selects apps that may run normal machine work.
@@ -137,6 +140,12 @@ type TournamentFilter struct {
 // RootBondRecoveryCandidate identifies an owned root bond in a published snapshot.
 // Its current disposition must be checked on chain before sending a recovery.
 type RootBondRecoveryCandidate struct {
+	EpochIndex uint64
+	Tournament common.Address
+}
+
+// ChildBondRecoveryCandidate identifies a published child with an owned bond.
+type ChildBondRecoveryCandidate struct {
 	EpochIndex uint64
 	Tournament common.Address
 }
@@ -365,6 +374,10 @@ type StateHashRepository interface {
 	// caller's memory and must be between 1 and MaxStateHashPageSize.
 	// Processed epochs have immutable rows and can be read in separate pages.
 	ListEpochStateHashes(ctx context.Context, appID int64, epochIndex uint64, afterIndex *uint64, limit uint64) ([]EpochStateHash, error)
+	// ListEpochStateHashesInRange uses the same cursor and ordering, restricted
+	// to the inclusive range of input indices in the epoch.
+	ListEpochStateHashesInRange(ctx context.Context, appID int64, epochIndex uint64, inputs Range,
+		afterIndex *uint64, limit uint64) ([]EpochStateHash, error)
 }
 
 type TournamentRepository interface {
@@ -382,6 +395,10 @@ type TournamentRepository interface {
 	// limit must be positive and fit in a PostgreSQL signed integer. No count is read.
 	ListRecoverableRootBonds(ctx context.Context, appID int64, claimer common.Address,
 		afterEpoch *uint64, throughEpoch uint64, limit uint64) ([]RootBondRecoveryCandidate, error)
+	// ListRecoverableChildBonds visits published unpaid children by address.
+	// after is exclusive. As for roots, a fresh chain read decides whether to send.
+	ListRecoverableChildBonds(ctx context.Context, appID int64, claimer common.Address,
+		after *common.Address, limit uint64) ([]ChildBondRecoveryCandidate, error)
 }
 
 type CommitmentRepository interface {
@@ -470,9 +487,16 @@ type DaveInputRepository interface {
 }
 
 type Repository interface {
+	RootSampleRepository
 	DaveInputRepository
 	AdvancerIdentityWriter
 	DeploymentRepository
+	DisputeComputationRepository
+	ChildAttemptRepository
+	ChildArtifactRepository
+	// SweepChildPeriodChunks commits one bounded batch of terminal chunks for enabled applications.
+	// An empty result means no rows were removed. Counts are keyed by application ID.
+	SweepChildPeriodChunks(ctx context.Context) (map[int64]int64, error)
 	DeliveryRepository
 	ReplayRepository
 	SnapshotRepository

@@ -69,7 +69,10 @@ func (s *EchoPrtSuite) TestEchoPrtAcceptedBondRecoveryAfterRestart() {
 	epoch, err := repo.GetEpoch(s.ctx, s.appName, 0)
 	r.NoError(err)
 	r.NotNil(epoch)
-	r.Equal(model.EpochStatus_ClaimComputed, epoch.Status)
+	// The PRT observer stored the node's commitment, so the observation policy
+	// shows the join. The status changes to CLAIM_SUBMITTED in a later PRT
+	// pass; until that pass runs, it is CLAIM_COMPUTED.
+	r.Contains([]model.EpochStatus{model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimSubmitted}, epoch.Status)
 	r.True(epoch.HasCompleteStateProof())
 	r.NotNil(epoch.TournamentAddress)
 	r.NotNil(epoch.Commitment)
@@ -125,7 +128,7 @@ func (s *EchoPrtSuite) TestEchoPrtAcceptedBondRecoveryAfterRestart() {
 	nextEpoch, err := repo.GetEpoch(s.ctx, s.appName, 1)
 	r.NoError(err)
 	r.NotNil(nextEpoch)
-	r.Equal(model.EpochStatus_ClaimComputed, nextEpoch.Status)
+	r.Contains([]model.EpochStatus{model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimSubmitted}, nextEpoch.Status)
 	r.True(nextEpoch.HasCompleteStateProof())
 	r.NotNil(nextEpoch.Commitment)
 	nextCommitment, err := repo.GetCommitment(s.ctx, s.appName, 1, nextRoot.Address.Hex(), nextEpoch.Commitment.Hex())

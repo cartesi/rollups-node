@@ -219,10 +219,15 @@ func (f *terminalPrefixFixture) acceptClaim(name string, index uint64) *model.Ep
 	if app.IsDaveConsensus() {
 		consensus, bindErr := idaveconsensus.NewIDaveConsensus(app.IConsensusAddress, f.client)
 		require.NoError(f.t, bindErr)
-		_, stageBlock, waitErr := waitForPRTStage(f.ctx, name, index, consensus)
+		stageBlock, waitErr := waitForPRTStageBlock(f.ctx, index, consensus)
 		require.NoError(f.t, waitErr)
 		f.minePast(stageBlock + app.ClaimStagingPeriod)
-		return f.waitEpoch(name, index, func(epoch *model.Epoch) bool { return epoch.Status == model.EpochStatus_ClaimAccepted })
+		accepted := f.waitEpoch(name, index, func(epoch *model.Epoch) bool { return epoch.Status == model.EpochStatus_ClaimAccepted })
+		// Mining is paused in this fixture. Confirm the observed stage after
+		// the acceptance wait advances the observation frontier.
+		_, stageErr := waitForObservedPRTStage(f.ctx, name, index, stageBlock, consensus)
+		require.NoError(f.t, stageErr)
+		return accepted
 	}
 	staged := f.waitEpoch(name, index, func(epoch *model.Epoch) bool {
 		return epoch.StagedAtBlock != nil || epoch.Status == model.EpochStatus_ClaimAccepted
@@ -561,7 +566,11 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterInvalidOutputsRoot() {
 	s.Require().Nil(state.Application.Reason)
 	s.Require().Equal(uint64(2), state.Application.ProcessedInputs)
 	s.Require().Nil(state.Problem)
-	s.Require().Equal(model.EpochStatus_ClaimComputed, state.Epoch.Status)
+	// The PRT observer stored the node's commitment, so the observation policy
+	// shows the join. The status changes to CLAIM_SUBMITTED in a later PRT
+	// pass; until that pass runs, it is CLAIM_COMPUTED.
+	s.Require().Contains([]model.EpochStatus{model.EpochStatus_ClaimComputed, model.EpochStatus_ClaimSubmitted},
+		state.Epoch.Status)
 	s.Require().Equal(next.MachineHash, state.Epoch.MachineHash)
 	s.Require().Equal("length", state.Epoch.InvalidOutputsRootCause())
 	s.Require().Equal(state.Epoch.CalculatedOutputsRoot, state.Epoch.TxBufferDataBlock)

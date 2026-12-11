@@ -80,7 +80,7 @@ func TestPRTSlowSigningRechecksTheSameActionBeforePost(t *testing.T) {
 func TestPRTRecoverySigningRechecksRecipientAndDisposition(t *testing.T) {
 	for _, change := range []string{disabledApplicationCase,
 		"recovered", "foreign recipient", "recipient code",
-		"identity missing", "identity invalid", "conclusive mismatch", "Dave application changed",
+		"identity missing", "identity invalid", "conclusive mismatch", "Dave application changed", "different root",
 	} {
 		t.Run(change, func(t *testing.T) {
 			f := newRecoveryPortFixture(t)
@@ -97,6 +97,8 @@ func TestPRTRecoverySigningRechecksRecipientAndDisposition(t *testing.T) {
 					f.adapter.recovery.Claimer = common.HexToAddress("0x777")
 				case "recipient code":
 					f.backend.code[f.repo.signer] = []byte{1}
+				case "different root":
+					f.repo.recoveries[0].Tournament = common.HexToAddress("0x901")
 				case "identity missing":
 					f.repo.measuredIdentity = nil
 				case "identity invalid":

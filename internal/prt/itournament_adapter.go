@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 
 	"github.com/ethereum/go-ethereum"
@@ -345,7 +346,7 @@ var tournamentEventNames = [...]string{
 }
 
 func buildAllEventsFilterQuery(
-	block uint64,
+	hash common.Hash,
 	tournamentAddress common.Address,
 	contractABI *abi.ABI,
 ) (ethereum.FilterQuery, error) {
@@ -357,13 +358,11 @@ func buildAllEventsFilterQuery(
 		}
 		topics = append(topics, event.ID)
 	}
-	q := ethereum.FilterQuery{
+	return ethereum.FilterQuery{
+		BlockHash: &hash,
 		Addresses: []common.Address{tournamentAddress},
-		FromBlock: new(big.Int).SetUint64(block),
 		Topics:    [][]common.Hash{topics},
-	}
-	q.ToBlock = new(big.Int).SetUint64(block)
-	return q, nil
+	}, nil
 }
 
 func (a *ITournamentAdapterImpl) RetrieveAllEvents(ctx context.Context, query TournamentEventQuery) (*TournamentEvents, error) {
@@ -373,14 +372,39 @@ func (a *ITournamentAdapterImpl) RetrieveAllEvents(ctx context.Context, query To
 	if query.Start > query.End {
 		return nil, errors.New("tournament events require a fixed, nonempty block range")
 	}
-	blocks, err := a.findEventBlocks(ctx, query)
+	anchor := pinnedCallOpts(ctx, query.End).BlockHash
+	if anchor == (common.Hash{}) {
+		return nil, errUnpinnedTournamentRead
+	}
+	window := &tournamentEventWindow{client: a.client, hashes: map[uint64]common.Hash{query.End: anchor}}
+	blocks, err := a.findEventBlocks(ctx, query, window)
 	if err != nil {
 		return nil, err
 	}
-	return a.retrieveEventsAtBlocks(ctx, blocks)
+	references := make([]tournamentEventBlock, 0, len(blocks))
+	for _, number := range blocks {
+		hash, err := window.hashAt(ctx, number)
+		if err != nil {
+			return nil, err
+		}
+		references = append(references, tournamentEventBlock{number, hash})
+	}
+	events, err := a.retrieveEventsAtBlocks(ctx, references)
+	if err != nil {
+		return nil, err
+	}
+	if err := window.recheck(ctx); err != nil {
+		return nil, err
+	}
+	return events, nil
 }
 
-func (a *ITournamentAdapterImpl) retrieveEventsAtBlocks(ctx context.Context, blocks []uint64) (*TournamentEvents, error) {
+type tournamentEventBlock struct {
+	number uint64
+	hash   common.Hash
+}
+
+func (a *ITournamentAdapterImpl) retrieveEventsAtBlocks(ctx context.Context, blocks []tournamentEventBlock) (*TournamentEvents, error) {
 	contractABI, err := itournament.ITournamentMetaData.GetAbi()
 	if err != nil {
 		return nil, err
@@ -395,26 +419,29 @@ func (a *ITournamentAdapterImpl) retrieveEventsAtBlocks(ctx context.Context, blo
 	}
 	positions := make(map[logPosition]struct{})
 	identities := make(map[eventIdentity]struct{})
-	blockHashes := make(map[uint64]common.Hash)
 	var logs []types.Log
 	for _, block := range blocks {
-		query, err := buildAllEventsFilterQuery(block, a.tournamentAddress, contractABI)
+		query, err := buildAllEventsFilterQuery(block.hash, a.tournamentAddress, contractABI)
 		if err != nil {
 			return nil, err
 		}
 		entries, err := a.client.FilterLogs(ctx, query)
 		if err != nil {
-			return nil, fmt.Errorf("reading tournament logs at block %d: %w", block, err)
+			return nil, fmt.Errorf("reading tournament logs at block %d: %w", block.number, err)
 		}
 		for _, entry := range entries {
 			if entry.Address != a.tournamentAddress || entry.Removed {
 				return nil, errors.New("tournament event has an invalid address or removed flag")
 			}
-			if entry.BlockNumber != block {
+			if entry.BlockNumber != block.number {
 				return nil, errors.New("tournament event is outside the requested block")
 			}
 			if entry.TxHash == (common.Hash{}) || entry.BlockHash == (common.Hash{}) {
 				return nil, errors.New("tournament event has an incomplete log identity")
+			}
+			if entry.BlockHash != block.hash {
+				return nil, fmt.Errorf("tournament event block hash %s differs from requested hash %s at block %d",
+					entry.BlockHash, block.hash, block.number)
 			}
 			position := logPosition{entry.BlockNumber, entry.Index}
 			identity := eventIdentity{entry.TxHash, entry.Index}
@@ -424,12 +451,8 @@ func (a *ITournamentAdapterImpl) retrieveEventsAtBlocks(ctx context.Context, blo
 			if _, exists := identities[identity]; exists {
 				return nil, errors.New("tournament event repeats a transaction log identity")
 			}
-			if hash, exists := blockHashes[entry.BlockNumber]; exists && hash != entry.BlockHash {
-				return nil, errors.New("tournament events disagree on the block hash")
-			}
 			positions[position] = struct{}{}
 			identities[identity] = struct{}{}
-			blockHashes[entry.BlockNumber] = entry.BlockHash
 			logs = append(logs, entry)
 		}
 	}
@@ -446,6 +469,33 @@ func (a *ITournamentAdapterImpl) retrieveEventsAtBlocks(ctx context.Context, blo
 		}
 	}
 	return events, nil
+}
+
+func (a *ITournamentAdapterImpl) ChildCreatedAt(
+	ctx context.Context, block txsender.BlockRef, match common.Hash,
+) ([]*itournament.ITournamentNewInnerTournament, error) {
+	contract, err := itournament.ITournamentMetaData.GetAbi()
+	if err != nil {
+		return nil, err
+	}
+	topic := contract.Events["NewInnerTournament"].ID
+	logs, err := a.client.FilterLogs(ctx, ethereum.FilterQuery{BlockHash: &block.Hash,
+		Addresses: []common.Address{a.tournamentAddress}, Topics: [][]common.Hash{{topic}, {match}}})
+	if err != nil {
+		return nil, err
+	}
+	events := &TournamentEvents{}
+	for _, log := range logs {
+		if log.Removed || log.BlockNumber != block.Number || log.BlockHash != block.Hash ||
+			log.Address != a.tournamentAddress || log.TxHash == (common.Hash{}) ||
+			len(log.Topics) < 2 || log.Topics[0] != topic || log.Topics[1] != match {
+			return nil, fmt.Errorf("%w: child creation event belongs to a different block or parent", txsender.ErrInconclusive)
+		}
+		if err := a.appendTournamentEvent(contract, log, events); err != nil {
+			return nil, err
+		}
+	}
+	return events.NewInnerTournament, nil
 }
 
 func (a *ITournamentAdapterImpl) appendTournamentEvent(contractABI *abi.ABI, entry types.Log, events *TournamentEvents) error {

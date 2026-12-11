@@ -90,6 +90,7 @@ services:
         condition: service_healthy
     volumes:
       - node_data:/var/lib/cartesi-rollups-node/data
+      - node_snapshots:/var/lib/cartesi-rollups-node/snapshots
     networks:
       - devnet
     ports:
@@ -153,11 +154,15 @@ services:
   prt:
     image: cartesi/rollups-node:devel
     command: cartesi-rollups-prt
+    init: true
     depends_on:
       database:
         condition: service_healthy
       ethereum_provider:
         condition: service_healthy
+    volumes:
+      - node_data:/var/lib/cartesi-rollups-node/data:ro
+      - node_snapshots:/var/lib/cartesi-rollups-node/snapshots:ro
     networks:
       - devnet
     ports:
@@ -198,6 +203,7 @@ services:
       <<: *env
 volumes:
   node_data:
+  node_snapshots:
 
 networks:
   devnet:

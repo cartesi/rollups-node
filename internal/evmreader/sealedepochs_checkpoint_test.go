@@ -5,6 +5,7 @@ package evmreader
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -41,8 +42,10 @@ func TestDaveInputCheckpointAfterFailedOpenScan(t *testing.T) {
 		name        string
 		sealedSizes []uint64
 		cancelWrite bool
+		stageFails  bool
 	}{
 		{name: "empty seal then RPC failure", sealedSizes: []uint64{0}},
+		{name: "failed historical stage does not stop input coverage", sealedSizes: []uint64{0}, stageFails: true},
 		{name: "input seal input then RPC failure", sealedSizes: []uint64{1}},
 		{name: "two seals then cancelled write", sealedSizes: []uint64{1, 1}, cancelWrite: true},
 	} {
@@ -160,9 +163,26 @@ func TestDaveInputCheckpointAfterFailedOpenScan(t *testing.T) {
 			inputBox.On("RetrieveInputs", inputBlock, []common.Address{app.IApplicationAddress}, mock.Anything).
 				Return(inputEvents, nil).Once()
 			contracts.application = app
+			for i := range events {
+				from := previousSealBlock
+				if i != 0 {
+					from = forecloseBlock
+				}
+				window := repository.PRTStageWindow{
+					Index: uint64(i), From: from, Through: forecloseBlock, AcceptanceTx: events[i].Raw.TxHash,
+				}
+				stage := &repository.PRTEpochStage{Index: uint64(i),
+					Event: repository.EpochEvent{Block: forecloseBlock, TransactionHash: repotest.UniqueHash()}}
+				if test.stageFails {
+					dave.On("ReadStageWindow", mock.Anything, window).Return(nil, errors.New("stage receipt unavailable")).Once()
+				} else {
+					dave.On("ReadStageWindow", mock.Anything, window).Return(stage, nil).Once()
+				}
+			}
 			reader = &Service{client: canonicalTestClient{}, repository: repo}
 			reader.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-			reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{withDaveSourceFixture(contracts)}, forecloseBlock+10)
+			checked := withDaveSourceFixture(contracts)
+			require.True(t, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{checked}, forecloseBlock+10))
 
 			input, err := repo.GetInput(ctx, address, sealedInputs)
 			require.NoError(t, err)
@@ -177,6 +197,18 @@ func TestDaveInputCheckpointAfterFailedOpenScan(t *testing.T) {
 			assert.Equal(t, sealedInputs, openEpoch.InputIndexLowerBound)
 			assert.Equal(t, sealedInputs+1, openEpoch.InputIndexUpperBound)
 			assert.Equal(t, EpochStatus_Open, openEpoch.Status)
+			for i := range events {
+				accepted, err := repo.GetEpoch(ctx, address, uint64(i))
+				require.NoError(t, err)
+				require.NotNil(t, accepted)
+				if test.stageFails {
+					assert.Nil(t, accepted.StagedAtBlock)
+					continue
+				}
+				require.NotNil(t, accepted.StagedAtBlock)
+				assert.Equal(t, forecloseBlock, *accepted.StagedAtBlock)
+				assert.NotNil(t, accepted.StagedTransactionHash)
+			}
 			app, err = repo.GetApplication(ctx, address)
 			require.NoError(t, err)
 			assert.Equal(t, forecloseBlock, app.LastInputCheckBlock)

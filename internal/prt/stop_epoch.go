@@ -68,10 +68,15 @@ func (s *Service) reportDifferentRootJoins(
 		if !slices.Contains(nonTerminal, epoch.Status) {
 			key := rivalRoot{app.ID, address}
 			delete(s.reportedRivalJoins, key)
-			delete(s.warnedRivalWithoutJoin, key)
+			delete(s.rivalJoinWarnings, key)
+			for notice := range s.protectionNotices[app.ID] {
+				if notice.root == address && notice.kind == protectionEqualResultRivalJoin {
+					delete(s.protectionNotices[app.ID], notice)
+				}
+			}
 			continue
 		}
-		if epoch.Status != model.EpochStatus_ClaimComputed || epoch.MachineHash == nil ||
+		if !pendingTournamentResult(epoch) || epoch.MachineHash == nil ||
 			epoch.Commitment == nil || epoch.CalculatedOutputsRoot == nil {
 			continue
 		}
@@ -118,18 +123,38 @@ func (s *Service) reportRootJoinDifferences(
 		}
 		if commitment.Commitment == *epoch.Commitment {
 			ownJoined = true
+			continue
 		}
-		if commitment.FinalStateHash != *epoch.MachineHash {
+		if commitment.FinalStateHash == *epoch.MachineHash {
+			s.reportEqualResultRivalJoin(app, epoch, root, commitment, observed)
+		} else {
 			s.reportDifferentJoin(app, epoch, root, commitment, observed)
 			if rival == nil {
 				rival = commitment
 			}
 		}
 	}
-	if rival != nil && !ownJoined {
-		s.warnRivalWithoutJoin(app, epoch, root, rival)
+	if ownJoined {
+		return nil
 	}
-	return nil
+	return s.warnRivalWithoutJoin(ctx, app, epoch, root, rival, observed)
+}
+
+func (s *Service) reportEqualResultRivalJoin(
+	app *model.Application, epoch *model.Epoch, root *model.Tournament, commitment *model.Commitment, observed txsender.BlockRef,
+) {
+	key := protectionNoticeKey{root: root.Address, kind: protectionEqualResultRivalJoin, commitment: commitment.Commitment}
+	identity := protectionNoticeIdentity{epoch: epoch.Index, cause: fmt.Sprintf("%s/%d", commitment.TxHash, commitment.LogIndex)}
+	if previous, ok := s.protectionNotices[app.ID][key]; ok && previous.identity == identity {
+		return
+	}
+	s.protectionNoticeDue(app.ID, key, identity)
+	s.Logger.Info("A different PRT commitment joined with the local final state",
+		stopNoticeConditionField, "prt_equal_final_state_rival_joined", stageApplicationField, app.Name,
+		stageAddressField, app.IApplicationAddress, stageEpochIndexField, epoch.Index, stopRootTournamentField, root.Address,
+		"local_commitment", epoch.Commitment, "commitment", commitment.Commitment,
+		"final_state_hash", commitment.FinalStateHash, "join_block", commitment.BlockNumber, "join_tx", commitment.TxHash,
+		"join_log_index", commitment.LogIndex, "observation_block", observed.Number, "observation_hash", observed.Hash)
 }
 
 type rivalRoot struct {
@@ -181,7 +206,7 @@ func (s *Service) reportDifferentStoppedResult(
 	if snapshot.sealed.IsTournamentResultStaged {
 		identity.close = snapshot.sealed.StagingBlockNumber
 	}
-	if previous, ok := s.protectionNotices[app.ID][key]; ok && previous.identity == identity {
+	if previous, ok := s.protectionNotices[app.ID][key]; ok && previous.identity == identity && app.IsForeclosed() {
 		return
 	}
 	if !s.protectionNoticeDue(app.ID, key, identity) {
@@ -192,6 +217,9 @@ func (s *Service) reportDifferentStoppedResult(
 		from := new(big.Int).Add(new(big.Int).SetUint64(block), new(big.Int).SetUint64(app.ClaimStagingPeriod))
 		attrs = append(attrs, "staged_at_block", block, "staged_outputs_root", snapshot.sealed.StagedPostEpochOutputsMerkleRoot,
 			"acceptance_from_contract_block", from.String(), "sentries_agree", snapshot.accept.DoAllSentriesAgreeWithStagedTournamentResult)
+		if snapshot.stageEvent != nil {
+			attrs = append(attrs, "staged_transaction_hash", snapshot.stageEvent.TransactionHash)
+		}
 		if snapshot.accept.DoAllSentriesAgreeWithStagedTournamentResult || snapshot.accept.IsClaimStagingPeriodOver {
 			attrs = append(attrs, "acceptance_observed_eligible_block", observed.Number)
 		}

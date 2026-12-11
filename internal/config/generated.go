@@ -80,9 +80,15 @@ const (
 	BLOCKCHAIN_HTTP_RETRY_MIN_WAIT                    = "CARTESI_BLOCKCHAIN_HTTP_RETRY_MIN_WAIT"
 	BLOCKCHAIN_MAX_BLOCK_RANGE                        = "CARTESI_BLOCKCHAIN_MAX_BLOCK_RANGE"
 	CLAIMER_POLLING_INTERVAL                          = "CARTESI_CLAIMER_POLLING_INTERVAL"
+	EVM_READER_FINALIZED_BLOCK_MAX_AGE                = "CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE"
+	EVM_READER_LATEST_BLOCK_MAX_AGE                   = "CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE"
 	EVM_READER_POLLING_INTERVAL                       = "CARTESI_EVM_READER_POLLING_INTERVAL"
 	EVM_READER_READY_MAX_STALENESS                    = "CARTESI_EVM_READER_READY_MAX_STALENESS"
 	MAX_STARTUP_TIME                                  = "CARTESI_MAX_STARTUP_TIME"
+	PRT_DISPUTE_PROOF_PREPARATION_BLOCKS              = "CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS"
+	PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS              = "CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS"
+	PRT_DISPUTE_READ_TIMEOUT                          = "CARTESI_PRT_DISPUTE_READ_TIMEOUT"
+	PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS            = "CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS"
 	PRT_POLLING_INTERVAL                              = "CARTESI_PRT_POLLING_INTERVAL"
 	VALIDATOR_POLLING_INTERVAL                        = "CARTESI_VALIDATOR_POLLING_INTERVAL"
 	SNAPSHOTS_DIR                                     = "CARTESI_SNAPSHOTS_DIR"
@@ -225,12 +231,24 @@ func DeclaredDefault(name string) (string, bool) {
 		return "2000", true
 	case CLAIMER_POLLING_INTERVAL:
 		return "3", true
+	case EVM_READER_FINALIZED_BLOCK_MAX_AGE:
+		return "3600", true
+	case EVM_READER_LATEST_BLOCK_MAX_AGE:
+		return "300", true
 	case EVM_READER_POLLING_INTERVAL:
 		return "12", true
 	case EVM_READER_READY_MAX_STALENESS:
 		return "0", true
 	case MAX_STARTUP_TIME:
 		return "15", true
+	case PRT_DISPUTE_PROOF_PREPARATION_BLOCKS:
+		return "2", true
+	case PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS:
+		return "3", true
+	case PRT_DISPUTE_READ_TIMEOUT:
+		return "30", true
+	case PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS:
+		return "2", true
 	case PRT_POLLING_INTERVAL:
 		return "3", true
 	case VALIDATOR_POLLING_INTERVAL:
@@ -363,11 +381,23 @@ func SetDefaults() {
 
 	viper.SetDefault(CLAIMER_POLLING_INTERVAL, "3")
 
+	viper.SetDefault(EVM_READER_FINALIZED_BLOCK_MAX_AGE, "3600")
+
+	viper.SetDefault(EVM_READER_LATEST_BLOCK_MAX_AGE, "300")
+
 	viper.SetDefault(EVM_READER_POLLING_INTERVAL, "12")
 
 	viper.SetDefault(EVM_READER_READY_MAX_STALENESS, "0")
 
 	viper.SetDefault(MAX_STARTUP_TIME, "15")
+
+	viper.SetDefault(PRT_DISPUTE_PROOF_PREPARATION_BLOCKS, "2")
+
+	viper.SetDefault(PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS, "3")
+
+	viper.SetDefault(PRT_DISPUTE_READ_TIMEOUT, "30")
+
+	viper.SetDefault(PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS, "2")
 
 	viper.SetDefault(PRT_POLLING_INTERVAL, "3")
 
@@ -830,6 +860,20 @@ type EvmreaderConfig struct {
 	// PRT reads individual event blocks and does not use this setting.
 	BlockchainMaxBlockRange uint64 `mapstructure:"CARTESI_BLOCKCHAIN_MAX_BLOCK_RANGE"`
 
+	// Maximum age in seconds of the observation policy block with the safe or finalized policy. The EVM
+	// reader compares the block timestamp with the host clock at each poll when the latest block is below
+	// CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE or that check is off. A policy block at or above its age limit
+	// gives an ERROR with the block number. The ERROR repeats every 10 minutes while the block stays old.
+	// The log does not stop the node and does not change readiness. Zero turns off this check. Negative
+	// values are invalid.
+	EvmReaderFinalizedBlockMaxAge Duration `mapstructure:"CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE"`
+
+	// Maximum age in seconds of the latest block. The EVM reader compares the block timestamp with the
+	// host clock at each poll. An older latest block gives one ERROR log, then one more every minute
+	// while the block stays old. The log does not stop the node and does not change readiness. Zero turns
+	// off this check; negative values are invalid. Use zero for a chain that mines blocks only on demand.
+	EvmReaderLatestBlockMaxAge Duration `mapstructure:"CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE"`
+
 	// Time in seconds to wait before checking for a new block header. The default (12s) is tuned for mainnet. Reduce for faster chains or devnets.
 	EvmReaderPollingInterval Duration `mapstructure:"CARTESI_EVM_READER_POLLING_INTERVAL"`
 
@@ -940,6 +984,20 @@ func LoadEvmreaderConfig() (*EvmreaderConfig, error) {
 		return nil, fmt.Errorf("failed to get CARTESI_BLOCKCHAIN_MAX_BLOCK_RANGE: %w", err)
 	} else if err == ErrNotDefined {
 		return nil, fmt.Errorf("CARTESI_BLOCKCHAIN_MAX_BLOCK_RANGE is required for the evmreader service: %w", err)
+	}
+
+	cfg.EvmReaderFinalizedBlockMaxAge, err = GetEvmReaderFinalizedBlockMaxAge()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE is required for the evmreader service: %w", err)
+	}
+
+	cfg.EvmReaderLatestBlockMaxAge, err = GetEvmReaderLatestBlockMaxAge()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE is required for the evmreader service: %w", err)
 	}
 
 	cfg.EvmReaderPollingInterval, err = GetEvmReaderPollingInterval()
@@ -1209,6 +1267,20 @@ type NodeConfig struct {
 	// How many seconds the node will wait before querying the database for new claims.
 	ClaimerPollingInterval Duration `mapstructure:"CARTESI_CLAIMER_POLLING_INTERVAL"`
 
+	// Maximum age in seconds of the observation policy block with the safe or finalized policy. The EVM
+	// reader compares the block timestamp with the host clock at each poll when the latest block is below
+	// CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE or that check is off. A policy block at or above its age limit
+	// gives an ERROR with the block number. The ERROR repeats every 10 minutes while the block stays old.
+	// The log does not stop the node and does not change readiness. Zero turns off this check. Negative
+	// values are invalid.
+	EvmReaderFinalizedBlockMaxAge Duration `mapstructure:"CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE"`
+
+	// Maximum age in seconds of the latest block. The EVM reader compares the block timestamp with the
+	// host clock at each poll. An older latest block gives one ERROR log, then one more every minute
+	// while the block stays old. The log does not stop the node and does not change readiness. Zero turns
+	// off this check; negative values are invalid. Use zero for a chain that mines blocks only on demand.
+	EvmReaderLatestBlockMaxAge Duration `mapstructure:"CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE"`
+
 	// Time in seconds to wait before checking for a new block header. The default (12s) is tuned for mainnet. Reduce for faster chains or devnets.
 	EvmReaderPollingInterval Duration `mapstructure:"CARTESI_EVM_READER_POLLING_INTERVAL"`
 
@@ -1222,7 +1294,19 @@ type NodeConfig struct {
 	// How many seconds the node expects services take initializing before aborting.
 	MaxStartupTime Duration `mapstructure:"CARTESI_MAX_STARTUP_TIME"`
 
-	// How many seconds the node will wait before trying to finish epochs for all applications.
+	// Estimated blocks for one dispute preparation that is not ready, for example a sample bundle or a leaf proof. The planner adds the publication estimate of the move.
+	PrtDisputeProofPreparationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS"`
+
+	// Estimated blocks to check, sign, publish and include a ready leaf proof. Set this estimate from measurements on the target network.
+	PrtDisputeProofPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS"`
+
+	// Time limit in seconds for each PRT defense read and each application join or bond recovery plan that has a read limit. It also limits the PostgreSQL read of the disputed input at the start of child replay. The value must be positive. The default of 30 seconds has no measurements from a live RPC provider. A pass can perform several reads in sequence.
+	PrtDisputeReadTimeout Duration `mapstructure:"CARTESI_PRT_DISPUTE_READ_TIMEOUT"`
+
+	// Estimated blocks from the first legal timeout head through inclusion. Include poll, signing, queue and nonce replacement delays.
+	PrtDisputeTimeoutPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS"`
+
+	// Seconds between PRT passes. A refused candidate comes back at the next pass, which a finished dispute preparation can start earlier. The interval also limits the child chunk cleanup and sets the cadence for replay retries and receipt polling.
 	PrtPollingInterval Duration `mapstructure:"CARTESI_PRT_POLLING_INTERVAL"`
 
 	// How many seconds the node will wait before trying to finish epochs for all applications.
@@ -1435,6 +1519,20 @@ func LoadNodeConfig() (*NodeConfig, error) {
 		return nil, fmt.Errorf("CARTESI_CLAIMER_POLLING_INTERVAL is required for the node service: %w", err)
 	}
 
+	cfg.EvmReaderFinalizedBlockMaxAge, err = GetEvmReaderFinalizedBlockMaxAge()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE is required for the node service: %w", err)
+	}
+
+	cfg.EvmReaderLatestBlockMaxAge, err = GetEvmReaderLatestBlockMaxAge()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE is required for the node service: %w", err)
+	}
+
 	cfg.EvmReaderPollingInterval, err = GetEvmReaderPollingInterval()
 	if err != nil && err != ErrNotDefined {
 		return nil, fmt.Errorf("failed to get CARTESI_EVM_READER_POLLING_INTERVAL: %w", err)
@@ -1454,6 +1552,34 @@ func LoadNodeConfig() (*NodeConfig, error) {
 		return nil, fmt.Errorf("failed to get CARTESI_MAX_STARTUP_TIME: %w", err)
 	} else if err == ErrNotDefined {
 		return nil, fmt.Errorf("CARTESI_MAX_STARTUP_TIME is required for the node service: %w", err)
+	}
+
+	cfg.PrtDisputeProofPreparationBlocks, err = GetPrtDisputeProofPreparationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS is required for the node service: %w", err)
+	}
+
+	cfg.PrtDisputeProofPublicationBlocks, err = GetPrtDisputeProofPublicationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS is required for the node service: %w", err)
+	}
+
+	cfg.PrtDisputeReadTimeout, err = GetPrtDisputeReadTimeout()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_READ_TIMEOUT: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_READ_TIMEOUT is required for the node service: %w", err)
+	}
+
+	cfg.PrtDisputeTimeoutPublicationBlocks, err = GetPrtDisputeTimeoutPublicationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS is required for the node service: %w", err)
 	}
 
 	cfg.PrtPollingInterval, err = GetPrtPollingInterval()
@@ -1559,7 +1685,19 @@ type PrtConfig struct {
 	// How many seconds the node expects services take initializing before aborting.
 	MaxStartupTime Duration `mapstructure:"CARTESI_MAX_STARTUP_TIME"`
 
-	// How many seconds the node will wait before trying to finish epochs for all applications.
+	// Estimated blocks for one dispute preparation that is not ready, for example a sample bundle or a leaf proof. The planner adds the publication estimate of the move.
+	PrtDisputeProofPreparationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS"`
+
+	// Estimated blocks to check, sign, publish and include a ready leaf proof. Set this estimate from measurements on the target network.
+	PrtDisputeProofPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS"`
+
+	// Time limit in seconds for each PRT defense read and each application join or bond recovery plan that has a read limit. It also limits the PostgreSQL read of the disputed input at the start of child replay. The value must be positive. The default of 30 seconds has no measurements from a live RPC provider. A pass can perform several reads in sequence.
+	PrtDisputeReadTimeout Duration `mapstructure:"CARTESI_PRT_DISPUTE_READ_TIMEOUT"`
+
+	// Estimated blocks from the first legal timeout head through inclusion. Include poll, signing, queue and nonce replacement delays.
+	PrtDisputeTimeoutPublicationBlocks uint64 `mapstructure:"CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS"`
+
+	// Seconds between PRT passes. A refused candidate comes back at the next pass, which a finished dispute preparation can start earlier. The interval also limits the child chunk cleanup and sets the cadence for replay retries and receipt polling.
 	PrtPollingInterval Duration `mapstructure:"CARTESI_PRT_POLLING_INTERVAL"`
 
 	// Path to the directory where the snapshots will be written.
@@ -1683,6 +1821,34 @@ func LoadPrtConfig() (*PrtConfig, error) {
 		return nil, fmt.Errorf("failed to get CARTESI_MAX_STARTUP_TIME: %w", err)
 	} else if err == ErrNotDefined {
 		return nil, fmt.Errorf("CARTESI_MAX_STARTUP_TIME is required for the prt service: %w", err)
+	}
+
+	cfg.PrtDisputeProofPreparationBlocks, err = GetPrtDisputeProofPreparationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS is required for the prt service: %w", err)
+	}
+
+	cfg.PrtDisputeProofPublicationBlocks, err = GetPrtDisputeProofPublicationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS is required for the prt service: %w", err)
+	}
+
+	cfg.PrtDisputeReadTimeout, err = GetPrtDisputeReadTimeout()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_READ_TIMEOUT: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_READ_TIMEOUT is required for the prt service: %w", err)
+	}
+
+	cfg.PrtDisputeTimeoutPublicationBlocks, err = GetPrtDisputeTimeoutPublicationBlocks()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS is required for the prt service: %w", err)
 	}
 
 	cfg.PrtPollingInterval, err = GetPrtPollingInterval()
@@ -1833,20 +1999,22 @@ func (c *NodeConfig) ToClaimerConfig() *ClaimerConfig {
 // ToEvmreaderConfig converts a NodeConfig to a EvmreaderConfig.
 func (c *NodeConfig) ToEvmreaderConfig() *EvmreaderConfig {
 	return &EvmreaderConfig{
-		BlockchainDefaultBlock:       c.BlockchainDefaultBlock,
-		BlockchainHttpEndpoint:       c.BlockchainHttpEndpoint,
-		BlockchainId:                 c.BlockchainId,
-		DatabaseConnection:           c.DatabaseConnection,
-		LogColor:                     c.LogColor,
-		LogLevel:                     c.LogLevel,
-		BlockchainHttpMaxRetries:     c.BlockchainHttpMaxRetries,
-		BlockchainHttpRequestTimeout: c.BlockchainHttpRequestTimeout,
-		BlockchainHttpRetryMaxWait:   c.BlockchainHttpRetryMaxWait,
-		BlockchainHttpRetryMinWait:   c.BlockchainHttpRetryMinWait,
-		BlockchainMaxBlockRange:      c.BlockchainMaxBlockRange,
-		EvmReaderPollingInterval:     c.EvmReaderPollingInterval,
-		EvmReaderReadyMaxStaleness:   c.EvmReaderReadyMaxStaleness,
-		MaxStartupTime:               c.MaxStartupTime,
+		BlockchainDefaultBlock:        c.BlockchainDefaultBlock,
+		BlockchainHttpEndpoint:        c.BlockchainHttpEndpoint,
+		BlockchainId:                  c.BlockchainId,
+		DatabaseConnection:            c.DatabaseConnection,
+		LogColor:                      c.LogColor,
+		LogLevel:                      c.LogLevel,
+		BlockchainHttpMaxRetries:      c.BlockchainHttpMaxRetries,
+		BlockchainHttpRequestTimeout:  c.BlockchainHttpRequestTimeout,
+		BlockchainHttpRetryMaxWait:    c.BlockchainHttpRetryMaxWait,
+		BlockchainHttpRetryMinWait:    c.BlockchainHttpRetryMinWait,
+		BlockchainMaxBlockRange:       c.BlockchainMaxBlockRange,
+		EvmReaderFinalizedBlockMaxAge: c.EvmReaderFinalizedBlockMaxAge,
+		EvmReaderLatestBlockMaxAge:    c.EvmReaderLatestBlockMaxAge,
+		EvmReaderPollingInterval:      c.EvmReaderPollingInterval,
+		EvmReaderReadyMaxStaleness:    c.EvmReaderReadyMaxStaleness,
+		MaxStartupTime:                c.MaxStartupTime,
 	}
 }
 
@@ -1866,22 +2034,26 @@ func (c *NodeConfig) ToJsonrpcConfig() *JsonrpcConfig {
 // ToPrtConfig converts a NodeConfig to a PrtConfig.
 func (c *NodeConfig) ToPrtConfig() *PrtConfig {
 	return &PrtConfig{
-		BlockchainDefaultBlock:        c.BlockchainDefaultBlock,
-		BlockchainHttpEndpoint:        c.BlockchainHttpEndpoint,
-		BlockchainId:                  c.BlockchainId,
-		BlockchainLegacyEnabled:       c.BlockchainLegacyEnabled,
-		BlockchainTxMaxFeePerGas:      c.BlockchainTxMaxFeePerGas,
-		DatabaseConnection:            c.DatabaseConnection,
-		FeatureClaimSubmissionEnabled: c.FeatureClaimSubmissionEnabled,
-		LogColor:                      c.LogColor,
-		LogLevel:                      c.LogLevel,
-		BlockchainHttpMaxRetries:      c.BlockchainHttpMaxRetries,
-		BlockchainHttpRequestTimeout:  c.BlockchainHttpRequestTimeout,
-		BlockchainHttpRetryMaxWait:    c.BlockchainHttpRetryMaxWait,
-		BlockchainHttpRetryMinWait:    c.BlockchainHttpRetryMinWait,
-		MaxStartupTime:                c.MaxStartupTime,
-		PrtPollingInterval:            c.PrtPollingInterval,
-		SnapshotsDir:                  c.SnapshotsDir,
+		BlockchainDefaultBlock:             c.BlockchainDefaultBlock,
+		BlockchainHttpEndpoint:             c.BlockchainHttpEndpoint,
+		BlockchainId:                       c.BlockchainId,
+		BlockchainLegacyEnabled:            c.BlockchainLegacyEnabled,
+		BlockchainTxMaxFeePerGas:           c.BlockchainTxMaxFeePerGas,
+		DatabaseConnection:                 c.DatabaseConnection,
+		FeatureClaimSubmissionEnabled:      c.FeatureClaimSubmissionEnabled,
+		LogColor:                           c.LogColor,
+		LogLevel:                           c.LogLevel,
+		BlockchainHttpMaxRetries:           c.BlockchainHttpMaxRetries,
+		BlockchainHttpRequestTimeout:       c.BlockchainHttpRequestTimeout,
+		BlockchainHttpRetryMaxWait:         c.BlockchainHttpRetryMaxWait,
+		BlockchainHttpRetryMinWait:         c.BlockchainHttpRetryMinWait,
+		MaxStartupTime:                     c.MaxStartupTime,
+		PrtDisputeProofPreparationBlocks:   c.PrtDisputeProofPreparationBlocks,
+		PrtDisputeProofPublicationBlocks:   c.PrtDisputeProofPublicationBlocks,
+		PrtDisputeReadTimeout:              c.PrtDisputeReadTimeout,
+		PrtDisputeTimeoutPublicationBlocks: c.PrtDisputeTimeoutPublicationBlocks,
+		PrtPollingInterval:                 c.PrtPollingInterval,
+		SnapshotsDir:                       c.SnapshotsDir,
 	}
 }
 
@@ -2719,6 +2891,32 @@ func GetClaimerPollingInterval() (Duration, error) {
 	return notDefinedDuration(), fmt.Errorf("%s: %w", CLAIMER_POLLING_INTERVAL, ErrNotDefined)
 }
 
+// GetEvmReaderFinalizedBlockMaxAge returns the value for the environment variable CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE.
+func GetEvmReaderFinalizedBlockMaxAge() (Duration, error) {
+	s := viper.GetString(EVM_READER_FINALIZED_BLOCK_MAX_AGE)
+	if s != "" {
+		v, err := toDuration(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", EVM_READER_FINALIZED_BLOCK_MAX_AGE, err)
+		}
+		return v, nil
+	}
+	return notDefinedDuration(), fmt.Errorf("%s: %w", EVM_READER_FINALIZED_BLOCK_MAX_AGE, ErrNotDefined)
+}
+
+// GetEvmReaderLatestBlockMaxAge returns the value for the environment variable CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE.
+func GetEvmReaderLatestBlockMaxAge() (Duration, error) {
+	s := viper.GetString(EVM_READER_LATEST_BLOCK_MAX_AGE)
+	if s != "" {
+		v, err := toDuration(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", EVM_READER_LATEST_BLOCK_MAX_AGE, err)
+		}
+		return v, nil
+	}
+	return notDefinedDuration(), fmt.Errorf("%s: %w", EVM_READER_LATEST_BLOCK_MAX_AGE, ErrNotDefined)
+}
+
 // GetEvmReaderPollingInterval returns the value for the environment variable CARTESI_EVM_READER_POLLING_INTERVAL.
 func GetEvmReaderPollingInterval() (Duration, error) {
 	s := viper.GetString(EVM_READER_POLLING_INTERVAL)
@@ -2756,6 +2954,58 @@ func GetMaxStartupTime() (Duration, error) {
 		return v, nil
 	}
 	return notDefinedDuration(), fmt.Errorf("%s: %w", MAX_STARTUP_TIME, ErrNotDefined)
+}
+
+// GetPrtDisputeProofPreparationBlocks returns the value for the environment variable CARTESI_PRT_DISPUTE_PROOF_PREPARATION_BLOCKS.
+func GetPrtDisputeProofPreparationBlocks() (uint64, error) {
+	s := viper.GetString(PRT_DISPUTE_PROOF_PREPARATION_BLOCKS)
+	if s != "" {
+		v, err := toUint64(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", PRT_DISPUTE_PROOF_PREPARATION_BLOCKS, err)
+		}
+		return v, nil
+	}
+	return notDefineduint64(), fmt.Errorf("%s: %w", PRT_DISPUTE_PROOF_PREPARATION_BLOCKS, ErrNotDefined)
+}
+
+// GetPrtDisputeProofPublicationBlocks returns the value for the environment variable CARTESI_PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS.
+func GetPrtDisputeProofPublicationBlocks() (uint64, error) {
+	s := viper.GetString(PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS)
+	if s != "" {
+		v, err := toUint64(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS, err)
+		}
+		return v, nil
+	}
+	return notDefineduint64(), fmt.Errorf("%s: %w", PRT_DISPUTE_PROOF_PUBLICATION_BLOCKS, ErrNotDefined)
+}
+
+// GetPrtDisputeReadTimeout returns the value for the environment variable CARTESI_PRT_DISPUTE_READ_TIMEOUT.
+func GetPrtDisputeReadTimeout() (Duration, error) {
+	s := viper.GetString(PRT_DISPUTE_READ_TIMEOUT)
+	if s != "" {
+		v, err := toDuration(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", PRT_DISPUTE_READ_TIMEOUT, err)
+		}
+		return v, nil
+	}
+	return notDefinedDuration(), fmt.Errorf("%s: %w", PRT_DISPUTE_READ_TIMEOUT, ErrNotDefined)
+}
+
+// GetPrtDisputeTimeoutPublicationBlocks returns the value for the environment variable CARTESI_PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS.
+func GetPrtDisputeTimeoutPublicationBlocks() (uint64, error) {
+	s := viper.GetString(PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS)
+	if s != "" {
+		v, err := toUint64(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS, err)
+		}
+		return v, nil
+	}
+	return notDefineduint64(), fmt.Errorf("%s: %w", PRT_DISPUTE_TIMEOUT_PUBLICATION_BLOCKS, ErrNotDefined)
 }
 
 // GetPrtPollingInterval returns the value for the environment variable CARTESI_PRT_POLLING_INTERVAL.

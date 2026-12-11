@@ -5,18 +5,21 @@ package prt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 )
 
 type daveConsensusSnapshot struct {
-	sealed CurrentSealedEpoch
-	stage  CanStageTournamentResult
-	accept CanAcceptStagedTournamentResult
+	sealed     CurrentSealedEpoch
+	stage      CanStageTournamentResult
+	accept     CanAcceptStagedTournamentResult
+	stageEvent *repository.EpochEvent
 }
 
 func readDaveConsensusSnapshot(
@@ -86,12 +89,13 @@ func validateDaveConsensusSnapshot(snapshot daveConsensusSnapshot, mostRecentBlo
 }
 
 func pendingTournamentResult(epoch *model.Epoch) bool {
-	return epoch != nil && (epoch.Status == model.EpochStatus_ClaimComputed || epoch.Status == model.EpochStatus_ClaimStaged)
+	return epoch != nil && (epoch.Status == model.EpochStatus_ClaimComputed || epoch.Status == model.EpochStatus_ClaimSubmitted ||
+		epoch.Status == model.EpochStatus_ClaimWon || epoch.Status == model.EpochStatus_ClaimStaged)
 }
 
 func (s *Service) observeCurrentStage(
 	ctx context.Context, app *model.Application, epochs []*model.Epoch, consensus DaveConsensusAdapter,
-	at txsender.BlockRef,
+	at txsender.BlockRef, admission *repository.DeploymentAssessment,
 ) error {
 	for _, epoch := range epochs {
 		if epoch.CalculatedOutputsRoot != nil && epoch.AcceptedAtBlock == nil && epoch.LastBlock <= at.Number {
@@ -115,7 +119,26 @@ func (s *Service) observeCurrentStage(
 					return nil
 				}
 			}
-			return s.recordTournamentResult(ctx, app, current, view, at)
+			var compareErr error
+			if view.sealed.IsTournamentResultStaged && matchesCurrentSeal(current, view.sealed) {
+				view.stageEvent, compareErr = s.compareCurrentStage(ctx, app, current, consensus, view, at, admission)
+				if errors.Is(compareErr, repository.ErrEpochEvidenceConflict) {
+					return errors.Join(compareErr,
+						s.setAssessedApplicationCorrupted(ctx, app, admission,
+							"epoch %d stage evidence conflicts: %v", current.Index, compareErr))
+				}
+				if errors.Is(compareErr, txsender.ErrFinality) || ctx.Err() != nil {
+					return errors.Join(compareErr, ctx.Err())
+				}
+				if invalidObservation(compareErr) {
+					// A receipt failure does not invalidate the protected stage
+					// view. Recheck its head before reporting without a locator.
+					if err := s.validateObservationBlock(ctx, at); err != nil {
+						return errors.Join(compareErr, err)
+					}
+				}
+			}
+			return errors.Join(compareErr, s.recordTournamentResult(ctx, app, current, view, at))
 		}
 	}
 	return nil
@@ -142,9 +165,11 @@ func (s *Service) recordTournamentResult(
 	}
 	if err := matchConsensusSnapshotToEpoch(epoch, snapshot); err != nil {
 		s.reportDifferentStoppedResult(app, epoch, snapshot, at)
+		s.reportLostEpochStage(app, epoch, snapshot, at)
 		return nil
 	}
 	s.reportStopWinner(app, epoch, snapshot, at)
+	s.reportSettlementWait(app, epoch, snapshot, at)
 	if !sealed.IsTournamentResultStaged {
 		s.reportUnstagedIORWinner(app, epoch, snapshot, at)
 		return nil

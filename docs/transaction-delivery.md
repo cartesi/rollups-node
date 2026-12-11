@@ -245,6 +245,13 @@ cause, which can be `execution reverted`, and gives no funding ERROR. A
 successful estimate lets the node check the balance against the padded gas
 allowance and report a funding ERROR if that check fails.
 
+For a dispute move, the sender estimates gas with the real fee quote first.
+If the provider refuses that estimate, the sender estimates once with zero
+fees at the same block number. If that estimate succeeds and the balance cannot
+pay the padded gas at the fee cap plus the value, the node logs the funding
+ERROR `prt_dispute_insufficient_funds` with the deadline and the missing
+amount. In each other case, the node reports the refusal.
+
 To check whether the endpoint accepts zero-fee estimates, use this read-only
 command with the configured signer EOA. Set `RPC_URL` to the endpoint and
 `SIGNER` to its address.
@@ -261,12 +268,35 @@ accepts this simple estimate. It does not prove that a join is eligible or that
 all estimates with zero fees will succeed. The command does not sign or send a
 transaction. Repeat the check when you change the endpoint.
 
-PRT logs each refused join funding check at ERROR with amounts and the deadline.
-The field `retained_attempt` is true when the sender holds an earlier signed
-transaction for the same join. This does not show that a pool has that
-transaction or that it can be included at the current base fee. The node does
-not send it again while the replacement is not funded. Fund the signer in both
-cases. PRT repeats join planning warnings without changing application health.
+### Fund the PRT signer
+
+Calculate the balance to keep available before a defense starts.
+
+1. Add the root and child bonds the signer can still have to pay before it can receive a refund.
+   Read the bond amounts from the applicable tournaments.
+2. Count the transactions that can be included before the next time you can fund the signer.
+   Include failed transactions that can be included during that period. A different participant
+   can finish a match before your leaf proof is included, and the proof transaction can revert.
+3. For each transaction, multiply its padded gas limit by the maximum fee per gas you plan to pay.
+   Add these amounts and the total for the bonds. Apply this calculation to the simultaneous
+   defenses assigned to the signer. If you configure no fee ceiling, monitor price changes and
+   update the calculation.
+
+A bond in a live tournament is already outside the signer's balance. Count it again only if
+the signer can have to pay another bond of that amount. You can use a refund to reduce the
+funding requirement after it reaches the signer.
+
+For a refused funding check for a join or a dispute move, read the ERROR for the signer,
+deadline, balance, required amount and shortfall. The field `retained_attempt`
+is true when the sender holds an earlier signed transaction for the same action.
+This does not show that a pool has that transaction or that it can be included
+at the current base fee. The node does not send it again while the replacement
+is not funded. Fund the signer in both cases. A check before gas estimation
+gives a lower bound on the required amount. If the provider rejects the
+zero-fee estimate and its balance check also rejects the real-fee estimate, the
+node logs the WARN described above and no funding ERROR. For a child join, look
+for `PRT dispute action could not publish` and use the dispute deadline. Fund
+the signer before the deadline and check the next publication result.
 
 Ordinary contract calls add the greater of fifty percent or 150,000 gas to the
 estimate. A value-bearing join adds the greater of the full estimate or 150,000
@@ -363,11 +393,14 @@ ordering across all applications. The sixteen-candidate pass budget bounds
 planning attempts, not RPC count, inclusion delay or unlimited backlog capacity.
 New arrivals do not reset the positions of applications already being visited.
 
-A failed preflight candidate gets a bounded cooldown and the publisher can try
-another candidate. Normal protocol maturity waits stay quiet. Persistent named
-refusals report the application and cause. A contract race after simulation can
-still revert on chain and cost gas. The publisher has no application-wide
-cumulative execution stop and provides no total spending guarantee.
+A failed preflight candidate waits, and the publisher can try another candidate.
+In the Claimer, the candidate waits for a bounded cooldown. In PRT, it waits for
+the next publication pass. The polling interval starts a PRT pass, and a
+finished dispute preparation can also start one. Normal protocol maturity waits
+stay quiet. Persistent named refusals report the application and cause. A
+contract race after simulation can still revert on chain and cost gas. The
+publisher has no application-wide cumulative execution stop and provides no
+total spending guarantee.
 
 A useful current action keeps its nonce while simulation fails or required funds
 are absent. Other applications on that role can wait behind it. A failed read
@@ -375,8 +408,13 @@ does not prove the action obsolete. PRT can still choose a verified earlier-dead
 join according to its priority rule.
 
 PRT discovers its bounded candidate list once per publication pass. A refused
-preparation consumes that candidate's turn. Every selected action still receives
-fresh protected validation before POST, including after a head change.
+preparation consumes that candidate's turn. A pass tries candidates with an
+earlier deadline first, and the sixteen-candidate pass budget limits its turns.
+Thus if sixteen or more candidates with an earlier deadline are refused, a later
+candidate gets no turn in that pass. Each pass tries the refused candidates
+again, so a later candidate can wait for as long as those refusals continue.
+Repair the cause of these refusals. Every selected action still receives fresh
+protected validation before POST, including after a head change.
 
 ## Size observation and deadline capacity
 
@@ -405,6 +443,16 @@ common restart point.
 
 The publisher checks the seal and contract state for each action. A root
 join, stage or accept can proceed without a saved root projection.
+For a tournament window, the publisher uses events through the lower of its
+read block and the stored cursor. It reads the remaining window and compares
+each of the six event counts with its contract counter at the read block hash.
+It checks that hash again after the read.
+
+The observer reports a closed root join window when the policy view shows
+that the exact eligible local commitment is absent. The record gives the
+exclusive close block and the policy block. A verified foreclosure before
+the close is an exception. The observer does not wait for the EVM Reader's
+cursor. See [PRT disputes](prt-disputes.md) for the read limit and closure alerts.
 
 PRT finds event blocks with six cumulative contract counters and FindTransitions.
 It fetches all monitored topics once for each tournament address and discovered
@@ -611,8 +659,9 @@ An execution stop (`GUEST_EXCEPTION`, `MACHINE_HALTED`, `MCYCLE_OVERFLOW` or
 An enabled application can still validate and complete a valid, complete epoch
 before P: Authority/Quorum submit or accept, and PRT join, stage or accept.
 The earlier work still needs valid proofs, signer authorization, time for
-inclusion, and all foreclosure and protocol checks. This does not provide active
-dispute defense or discovery of every other party's claim.
+inclusion, and all foreclosure and protocol checks. In PRT, the node
+defends its commitment of that epoch with dispute moves, also when another
+account joined it. This work does not discover every claim of other parties.
 
 A failed runtime closes. During epoch finalization, a snapshot failure that
 closes the runtime requires `FAILED`, unless shutdown cancellation was observed. These Advancer rules apply to Authority, Quorum and PRT.
@@ -781,6 +830,7 @@ It is ignored; there is no cumulative application revert breaker.
 | Waiting for observer registration; service unready | Restore database access or start the contributing observer with compatible chain and observation settings; the service retries |
 | Protected RPC read failed or unsupported | Restore a compatible provider; the next iteration retries protected reads |
 | Stalled nonce or frozen head | Check provider progress, fees and inclusion |
+| `latest_block_old`, `safe_block_old` or `finalized_block_old` | ERROR from the EVM Reader. At each poll, the reader compares the timestamp of a block with the host clock. `latest_block_old`: the age of the latest block is `CARTESI_EVM_READER_LATEST_BLOCK_MAX_AGE` (default 300 seconds) or more. The node does not see new moves of an opponent while the dispute clocks run, and claims wait. The provider does not follow the chain, the chain stopped, or the host clock is ahead. Point the node at a provider that follows the chain. This ERROR comes one time when the age of the latest block reaches the limit. Then it comes every minute while the age stays at the limit or more, so an alert rule with a window of a few minutes stays active. With the `safe` or `finalized` policy, the reader also checks the timestamp of its policy block when the latest block is below its limit or the latest check is off. The policy limit is `CARTESI_EVM_READER_FINALIZED_BLOCK_MAX_AGE` (default 3600 seconds). The reader reports `safe_block_old` or `finalized_block_old` with the block number when its age reaches that limit. Input reading, tournament joins and epoch completion wait for a new block under that policy. Check that the provider advances the selected head. A stalled `finalized` head on Ethereum indicates a finality incident. The policy ERROR comes one time when the age reaches the limit. It repeats every 10 minutes while the age stays at the limit or more. The latest and policy ERRORs have different timers. The policy ERROR can come immediately after the latest block moves again. The check depends on the host clock: a host clock that is ahead gives a false ERROR, and a host clock that is behind delays the ERROR. Zero turns off a check. Use zero for a chain that mines blocks only on demand. The ERROR does not stop the node and does not change readiness |
 | Named gas, balance or price limit | Inspect the required and available amounts |
 | Claim publication waiting for funding or a policy limit | Check the named gas, balance or price limit. A funding amount before estimation is a lower bound |
 | Same action still needed after nonce advancement | Check contract state and accidental wallet sharing. This symptom does not prove another publisher exists or that our transaction reverted |
@@ -790,7 +840,7 @@ It is ignored; there is no cumulative application revert breaker.
 | Gas estimate refused | Check the returned cause: contract state, gas allowance, signer balance or provider support. This is not necessarily an estimator outage |
 | Join near its deadline | Check observation lag, backlog, signing and inclusion time |
 | `prt_different_final_state_joined` | This INFO identifies a different commitment and its join event. See [Machine stop and foreclosure](stop-epoch.md) for the separate defense warning and guardian procedure. |
-| `prt_rival_without_node_join` | When a joined commitment has another final state and the commitment of the node is not joined, the PRT service also logs one WARN for that root, one time while the service runs, for an application that is not foreclosed. The WARN gives the block at which the join window closes and tells that the guardian must foreclose before the accept if the node does not join. The WARN also comes while the join of the node waits for inclusion or for the observation policy. Make sure that the join of the node appears before the join-close block. While the application is `FAILED`, the node sends no root join, and the WARN compares the rival with the stored local result. The WARN does not come for a root whose winner has the local final state. The order holds when the root observation of the node covers the join. If that observation fails and the chosen result comes from the accept or from a stored winner, `DIVERGED` can come first, and the INFO and the WARN do not come for that root. See [Epoch settlement monitoring](epoch-settlement.md#monitoring). |
+| `prt_rival_without_node_join` | When a joined commitment has another final state and the commitment of the node is not joined, the PRT service also logs one WARN for that root, one time while the service runs, for an application that is not foreclosed. The WARN gives the block at which the join window closes and tells that the guardian must foreclose before the accept if the node does not join. When the node sends transactions, the WARN comes only when a root observation at or after the block A + G has no commitment of the node. A is the latest block at the first observation, in this run of the service, that has the root and the local result of the epoch without the commitment of the node. G is the response budget of the root tournament, which the WARN gives in `response_budget`. It is the margin that the node allows for its root join to land. The WARN is not final: a join later than its margin can land after it. In reader mode, and while the application is `FAILED`, the WARN comes at the first observation of the rival. Under `FAILED` the node sends no root join, and the WARN compares the rival with the stored local result. The WARN does not come for a root whose winner has the local final state. The order holds when the root observation of the node covers the join. There is one more case when the node sends transactions: if the first observation is closer than G to the end of the root tournament, a rival can win before the block A + G. `DIVERGED` then comes first, and the WARN does not come for that root. If that observation fails and the chosen result comes from the accept or from a stored winner, `DIVERGED` can come first, and the INFO and the WARN do not come for that root. Check the join and transaction before the close as described in [Epoch settlement monitoring](epoch-settlement.md#monitoring). |
 | Claim candidate refused; retrying after cooldown | Check the named signer against the Authority owner or Quorum validator membership |
 | Claim or PRT publication deferred | Check the named cause; recoverable failures produce rate-limited warnings and retry |
 | PRT transaction could not publish; planning will retry | Check the named action and cause. For a join, compare the remaining deadline with signing and inclusion time |
@@ -812,6 +862,8 @@ It is ignored; there is no cumulative application revert breaker.
 
 Alert on sustained publication-deferred, could-not-publish, waiting-for-funding,
 stalled-nonce or frozen-head warnings, and on join-deadline or cannot-join warnings.
+Monitor `prt_rival_without_node_join`, read timeouts and confirmed join closures
+as described in [Epoch settlement monitoring](epoch-settlement.md#monitoring).
 A single recovered read failure or normal shutdown cancellation does not need an
 operator alert. Readiness alone does not detect every persistent publication
 refusal.
@@ -822,6 +874,8 @@ memory; a restart clears it. First verify the provider and saved evidence, becau
 restarting does not repair a real contradiction.
 
 With `latest` or `safe`, a reorg can remove a saved claim or tournament fact.
+If the new branch is shorter, the sender waits for the head to reach the pending transaction's preparation height.
+
 Saved cursors can then be ahead of the canonical chain. A provider disagreement
 can cause similar symptoms, so check the canonical chain first. If stored facts
 came from an orphaned branch, stop the node and rebuild its database before
@@ -836,4 +890,5 @@ A near-deadline join warning requires an identified current join. Monitor epoch
 and tournament observation progress separately.
 The sender reads no receipts: it cannot report each included revert or its gas
 cost. A repeated-action warning is only a symptom that the protocol still needs
-that action after nonce advancement.
+that action after nonce advancement. The PRT observer reads chain receipts
+to verify observed stage and successor-seal evidence independently of the sender.

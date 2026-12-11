@@ -11,11 +11,33 @@ import (
 
 	. "github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/enum"
 	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/table"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/go-jet/jet/v2/postgres"
 	"github.com/jackc/pgx/v5"
 )
+
+func (r *PostgresRepository) HasTournamentBondRecovered(
+	ctx context.Context, applicationID int64, epochIndex uint64, tournament common.Address, throughBlock uint64,
+) (bool, error) {
+	ctx, cancel := beginDatabaseOperation(ctx)
+	defer cancel()
+
+	events := table.BondEvents
+	recovered := events.SELECT(events.ApplicationID).WHERE(
+		events.ApplicationID.EQ(postgres.Int64(applicationID)).
+			AND(events.EpochIndex.EQ(uint64Expr(epochIndex))).
+			AND(events.TournamentAddress.EQ(postgres.Bytea(tournament.Bytes()))).
+			AND(events.Type.EQ(enum.BondEventType.BondRecovered)).
+			AND(events.BlockNumber.LT_EQ(uint64Expr(throughBlock))))
+	query, args := postgres.SELECT(postgres.EXISTS(recovered)).Sql()
+	var exists bool
+	if err := r.db.QueryRow(ctx, query, args...).Scan(&exists); err != nil {
+		return false, fmt.Errorf("reading tournament %s bond recovery through block %d: %w", tournament, throughBlock, err)
+	}
+	return exists, nil
+}
 
 func (r *PostgresRepository) GetBondEvent(
 	ctx context.Context, nameOrAddress string, txHash common.Hash, logIndex uint64,

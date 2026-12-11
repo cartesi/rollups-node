@@ -17,7 +17,6 @@ import (
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -155,9 +154,8 @@ func TestTournamentEventDecoderChecksStatelessFields(t *testing.T) {
 	}
 }
 
-type tournamentRangeQuery struct {
-	FromBlock *hexutil.Big    `json:"fromBlock"`
-	ToBlock   *hexutil.Big    `json:"toBlock"`
+type tournamentHashQuery struct {
+	BlockHash common.Hash     `json:"blockHash"`
 	Topics    [][]common.Hash `json:"topics"`
 }
 
@@ -166,19 +164,23 @@ type segmentedTournamentLogs struct {
 	logs    []types.Log
 	queries [][2]uint64
 	failAt  *uint64
+	numbers map[common.Hash]uint64
 }
 
-func (s *segmentedTournamentLogs) GetLogs(_ context.Context, query tournamentRangeQuery) ([]types.Log, error) {
-	from, to := query.FromBlock.ToInt().Uint64(), query.ToBlock.ToInt().Uint64()
+func (s *segmentedTournamentLogs) GetLogs(_ context.Context, query tournamentHashQuery) ([]types.Log, error) {
 	s.mu.Lock()
-	s.queries = append(s.queries, [2]uint64{from, to})
-	s.mu.Unlock()
-	if s.failAt != nil && from <= *s.failAt && *s.failAt <= to {
+	defer s.mu.Unlock()
+	number, known := s.numbers[query.BlockHash]
+	if !known {
+		return nil, errors.New("log query did not pin a known block hash")
+	}
+	s.queries = append(s.queries, [2]uint64{number, number})
+	if s.failAt != nil && number == *s.failAt {
 		return nil, errors.New("interval unavailable")
 	}
 	logs := []types.Log{}
 	for _, entry := range s.logs {
-		if from <= entry.BlockNumber && entry.BlockNumber <= to && slices.Contains(query.Topics[0], entry.Topics[0]) {
+		if number == entry.BlockNumber && slices.Contains(query.Topics[0], entry.Topics[0]) {
 			logs = append(logs, entry)
 		}
 	}
@@ -186,7 +188,9 @@ func (s *segmentedTournamentLogs) GetLogs(_ context.Context, query tournamentRan
 }
 
 func TestRetrieveTournamentEventsRetainsEverySliceAcrossBlocks(t *testing.T) {
-	source := &segmentedTournamentLogs{}
+	hash10 := common.BigToHash(big.NewInt(10))
+	hash12 := common.BigToHash(big.NewInt(12))
+	source := &segmentedTournamentLogs{numbers: map[common.Hash]uint64{hash10: 10, hash12: 12}}
 	for _, block := range []uint64{12, 10} {
 		for _, entry := range currentTournamentLogs(t) {
 			entry.BlockNumber = block
@@ -202,7 +206,7 @@ func TestRetrieveTournamentEventsRetainsEverySliceAcrossBlocks(t *testing.T) {
 	t.Cleanup(client.Close)
 	adapter, err := NewITournamentAdapter(common.HexToAddress("0x1234"), client)
 	require.NoError(t, err)
-	events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []uint64{10, 12})
+	events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []tournamentEventBlock{{10, hash10}, {12, hash12}})
 	require.NoError(t, err)
 	fields := reflect.ValueOf(events).Elem()
 	for index := range fields.NumField() {
@@ -218,7 +222,9 @@ func TestRetrieveTournamentEventsRetainsEverySliceAcrossBlocks(t *testing.T) {
 }
 
 func TestRetrieveTournamentEventsRejectsLaterBlockError(t *testing.T) {
-	source := &segmentedTournamentLogs{logs: currentTournamentLogs(t), failAt: new(uint64(11))}
+	logs := currentTournamentLogs(t)
+	hash10, hash11 := logs[0].BlockHash, common.HexToHash("0x11")
+	source := &segmentedTournamentLogs{logs: logs, failAt: new(uint64(11)), numbers: map[common.Hash]uint64{hash10: 10, hash11: 11}}
 	server := rpc.NewServer()
 	require.NoError(t, server.RegisterName("eth", source))
 	t.Cleanup(server.Stop)
@@ -226,7 +232,7 @@ func TestRetrieveTournamentEventsRejectsLaterBlockError(t *testing.T) {
 	t.Cleanup(client.Close)
 	adapter, err := NewITournamentAdapter(common.HexToAddress("0x1234"), client)
 	require.NoError(t, err)
-	events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []uint64{10, 11})
+	events, err := adapter.(*ITournamentAdapterImpl).retrieveEventsAtBlocks(t.Context(), []tournamentEventBlock{{10, hash10}, {11, hash11}})
 	require.ErrorContains(t, err, "interval unavailable")
 	require.Nil(t, events)
 }

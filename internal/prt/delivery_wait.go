@@ -13,7 +13,7 @@ import (
 // Local deferrals and changed eligibility or publication snapshots are ordinary
 // waits only when every cause agrees. A joined RPC/database failure remains an error.
 func deliveryWaitOnly(err error) bool {
-	return txsender.WaitOnly(err, repository.ErrTournamentIntervalStale, txsender.ErrLimit)
+	return txsender.WaitOnly(err, repository.ErrTournamentIntervalStale, txsender.ErrLimit, errProtocolWait)
 }
 
 func (s *Service) logDeliveryWait(err error) {

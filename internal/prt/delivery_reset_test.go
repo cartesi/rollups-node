@@ -30,7 +30,7 @@ func TestRetainedResetKeepsIndependentJoinSelection(t *testing.T) {
 				f, held, _ := preparePRTAction(t, stageTournament)
 				before := submitPRTAction(t, f, held)
 				sibling := addDeliveryJoinCandidate(f, 8, 290)
-				join, err := f.d.planAction(t.Context(), sibling, joinTournament, f.block, observerFacts(100))
+				join, err := f.d.planAction(t.Context(), sibling, joinTournament, f.block, f.chainRef(100))
 				require.NoError(t, err)
 				require.NotNil(t, join)
 				f.app.Enabled = enabled
@@ -87,7 +87,7 @@ func TestUnknownHeldJoinRetainsNonceAgainstLaterAuthorizedSibling(t *testing.T) 
 	f, held, _ := preparePRTAction(t, joinTournament)
 	before := submitPRTAction(t, f, held)
 	sibling := addDeliveryJoinCandidate(f, 8, 290)
-	join, err := f.d.planAction(t.Context(), sibling, joinTournament, f.block, observerFacts(100))
+	join, err := f.d.planAction(t.Context(), sibling, joinTournament, f.block, f.chainRef(100))
 	require.NoError(t, err)
 	require.NotNil(t, join)
 	require.Greater(t, join.Deadline, held.Deadline)
@@ -117,13 +117,13 @@ func TestUnknownHeldJoinRetainsNonceAgainstAuthorizedZeroDeadlineActions(t *test
 				f.repo.recoveries = []repository.RootBondRecoveryCandidate{{EpochIndex: epoch, Tournament: target}}
 				call, err = f.d.recoveryCall(t.Context(), sibling, epoch, target, f.block)
 			} else {
-				call, err = f.d.planAction(t.Context(), sibling, kind, f.block, observerFacts(100))
+				call, err = f.d.planAction(t.Context(), sibling, kind, f.block, f.chainRef(100))
 			}
 			require.NoError(t, err)
 			require.NotNil(t, call)
 			require.Zero(t, call.Deadline)
 			resetDeliveryAdmission(f, f.app)
-			pass := &deliveryPass{delivery: f.d, planned: true, candidates: []plannedAction{*call},
+			pass := &deliveryPass{delivery: f.d, planned: true, plannedAt: f.block, candidates: []plannedAction{*call},
 				planningPolicy: f.d.observedFacts}
 			report, err := f.d.sender.PublishNext(t.Context(), pass)
 			require.NoError(t, err)

@@ -1085,10 +1085,10 @@ func (s *EpochSuite) TestEpochStatusTransitionTrigger() {
 		s.Nil(epochs[0].SubmittedAtBlock)
 		s.Nil(epochs[0].SubmittedTransactionHash)
 	})
-	s.Run("PRTDoesNotExposeStagedStatus", func() {
+	s.Run("PRTStageRequiresMatchingResult", func() {
 		app, epoch := newPRTComputedEpoch()
 		epoch.Status = EpochStatus_ClaimStaged
-		s.ErrorContains(s.Repo.UpdateEpochStatus(s.Ctx, app.Name, epoch), "unavailable for consensus PRT")
+		s.ErrorContains(s.Repo.UpdateEpochStatus(s.Ctx, app.Name, epoch), "epoch_matching_result_check")
 	})
 }
 

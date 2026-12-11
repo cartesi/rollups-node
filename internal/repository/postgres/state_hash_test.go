@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/go-jet/jet/v2/postgres"
 	"github.com/stretchr/testify/require"
@@ -63,4 +65,35 @@ func TestPostgresEpochStateHashLargeOrdinals(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, page)
 	}
+}
+
+func TestPostgresEpochStateHashRangePaginatesWithinInputs(t *testing.T) {
+	repo := newEpochPublicationRepository(t).(*PostgresRepository)
+	app := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(t.Context(), t, repo)
+	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
+		WithBlocks(0, 9).WithInputBounds(0, 3).Build()
+	inputs := []*model.Input{
+		repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build(),
+		repotest.NewInputBuilder().WithIndex(1).WithBlockNumber(5).Build(),
+		repotest.NewInputBuilder().WithIndex(2).WithBlockNumber(5).Build(),
+	}
+	require.NoError(t, repo.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{epoch: inputs}, 10))
+	hash := repotest.UniqueHash()
+	for index, inputIndex := range []uint64{0, 1, 1, 2} {
+		_, err := repo.db.Exec(t.Context(), `INSERT INTO state_hashes
+			(input_epoch_application_id, epoch_index, input_index, index, machine_hash, repetitions)
+			VALUES ($1, $2, $3, $4, $5, 1)`,
+			app.ID, epoch.Index, inputIndex, index, hash.Bytes())
+		require.NoError(t, err)
+	}
+	inputRange := repository.Range{Start: 1, End: 1}
+	page, err := repo.ListEpochStateHashesInRange(t.Context(), app.ID, epoch.Index, inputRange, nil, 1)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, uint64(1), page[0].Index)
+	page, err = repo.ListEpochStateHashesInRange(t.Context(), app.ID, epoch.Index, inputRange, &page[0].Index, 2)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, uint64(2), page[0].Index)
+	require.Equal(t, uint64(1), page[0].InputIndex)
 }

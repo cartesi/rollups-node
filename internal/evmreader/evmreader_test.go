@@ -281,11 +281,11 @@ func (s *EvmReaderSuite) TestFetchMostRecentHeaderReturnsErrorWhenHeaderNumberIs
 		mock.Anything,
 	).Return(&types.Header{}, nil).Once()
 
-	blockNumber, err := s.evmReader.fetchMostRecentHeader(s.ctx, DefaultBlock_Latest)
+	header, err := s.evmReader.fetchMostRecentHeader(s.ctx, DefaultBlock_Latest)
 
 	s.Require().Error(err)
 	s.Require().ErrorContains(err, "returned header number is nil")
-	s.Require().Zero(blockNumber)
+	s.Require().Nil(header)
 }
 
 func (s *EvmReaderSuite) TestTickReturnsHeaderFetchErrorWithoutLocalErrorLog() {

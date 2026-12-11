@@ -12,9 +12,11 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -36,6 +38,9 @@ func TestFailedRootAlertRepeatsAcrossTicksRestartAndForeclosure(t *testing.T) {
 					Standing:     model.TournamentStandingRootFailed,
 					BondRecovery: model.TournamentBondRecovery{Disposition: model.BondDispositionNoWinner}}}
 			f.repo.storedTournaments = []*model.Tournament{root}
+			// An independent closure read may fail without hiding a verified outcome.
+			f.factory.On("CreateTournamentAdapter", root.Address).
+				Return(nil, errors.New("closure descriptor unavailable")).Maybe()
 			f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
 				repository.Pagination{}, false).Return([]*model.Epoch{f.epoch}, uint64(1), nil)
 			f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything,
@@ -54,15 +59,21 @@ func TestFailedRootAlertRepeatsAcrossTicksRestartAndForeclosure(t *testing.T) {
 			f.d.Logger = slog.New(slog.NewTextHandler(&output, nil))
 			observer := f.d.Service
 			beforeApp, beforeEpoch, beforeRoot := *f.app, *f.epoch, *root
-			for turn := range 4 {
+			for turn := range 5 {
 				head := 100 + uint64(turn)
 				if turn == 2 {
+					key := protectionNoticeKey{kind: protectionFailedRoot, root: root.Address}
+					notice := observer.protectionNotices[f.app.ID][key]
+					notice.warnedAt = time.Now().Add(-31 * time.Second)
+					observer.protectionNotices[f.app.ID][key] = notice
+				}
+				if turn == 3 {
 					observer, _ = newPRTServiceMock()
 					observer.repository, observer.adapterFactory, observer.client = f.repo, f.factory, client
 					observer.submissionEnabled, observer.defaultBlock = submit, model.DefaultBlock_Finalized
 					observer.Logger = f.d.Logger
 				}
-				if turn == 3 {
+				if turn == 4 {
 					f.app.ForecloseBlock, f.app.LastInputCheckBlock, f.app.LastEpochCheckBlock = 100, 100, 100
 					expectMarkForeclosed(f.repo.prtRepositoryMock, f.app, head, repository.ForeclosureResult{
 						Ready: true, Block: 100, InputCoverage: 100, ConsensusCoverage: 100,
@@ -71,11 +82,15 @@ func TestFailedRootAlertRepeatsAcrossTicksRestartAndForeclosure(t *testing.T) {
 				output.Reset()
 				f.block = observerFacts(head)
 				tickHead(client, head)
+				if submit && (turn == 0 || turn == 3) {
+					client.On("HeaderByNumber", mock.Anything, (*big.Int)(nil)).
+						Return(&types.Header{Number: new(big.Int).SetUint64(head)}, nil).Once()
+				}
 				reschedule, err := observer.Tick(t.Context())
 				require.Zero(t, rootReads, "turn %d: the failed root is retired, so no pass may read it again", turn)
 				require.NoError(t, err)
 				require.False(t, reschedule)
-				if turn < 3 {
+				if turn != 1 && turn != 4 {
 					require.Equal(t, 1, strings.Count(output.String(), failedRootAlert), "turn %d", turn)
 					var alert string
 					for _, line := range strings.Split(output.String(), "\n") {
@@ -101,8 +116,7 @@ func TestFailedRootAlertRepeatsAcrossTicksRestartAndForeclosure(t *testing.T) {
 				require.Equal(t, beforeRoot, *root)
 				require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 			}
-			f.factory.AssertNotCalled(t, "CreateTournamentAdapter", mock.Anything)
-			require.Empty(t, f.repo.windows, "a retired root must not be observed again")
+			require.Empty(t, f.repo.windows, "a retired root must not be projected again")
 			require.Empty(t, f.backend.published)
 			f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 			f.repo.AssertExpectations(t)
@@ -236,7 +250,7 @@ func TestFailedRootAlertSurvivesConsensusReadFailures(t *testing.T) {
 			tickHead(client, 100)
 			_, err = f.d.Tick(t.Context())
 			require.ErrorIs(t, err, test.cause)
-			require.Equal(t, 1, strings.Count(output.String(), failedRootAlert))
+			require.NotContains(t, output.String(), failedRootAlert)
 			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 			f.factory.AssertNotCalled(t, "CreateTournamentAdapter", mock.Anything)
 			require.Empty(t, f.repo.windows)

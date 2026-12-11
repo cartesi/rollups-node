@@ -6,12 +6,14 @@ package prt
 import (
 	"encoding/json"
 	"errors"
+	"math/big"
+	"testing"
+
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"math/big"
-	"testing"
 )
 
 const (
@@ -273,13 +275,16 @@ func TestJoinChecksSupportedRootGeometry(t *testing.T) {
 			f.factory.On("CreateTournamentAdapter", *f.epoch.TournamentAddress).Return(adapter, nil).Once()
 			opts := mock.MatchedBy(resultCallOptsAtBlock(f.block.Number))
 			adapter.On("CommitmentStanding", opts, [32]byte(*f.epoch.Commitment)).Return(CommitmentStanding{}, nil).Once()
-			adapter.On("Descriptor", opts).Return(TournamentDescriptor{
+			policyOpts := mock.MatchedBy(func(opts *bind.CallOpts) bool {
+				return opts != nil && opts.BlockHash == f.chainRef(100).Hash && opts.BlockNumber == nil
+			})
+			adapter.On("Descriptor", policyOpts).Return(TournamentDescriptor{
 				Level: test.level, Height: test.height, Log2Stride: test.stride, StartInstant: 100, Allowance: 20,
 				Kind: model.TournamentKindNonLeaf, BaseCycle: big.NewInt(0),
 			}, nil).Once()
 			adapter.On("Standing", opts).Return(TournamentStanding{AcceptsJoins: true}, nil).Maybe()
-			adapter.On("BondValue", opts).Return(big.NewInt(1), nil).Maybe()
-			call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, observerFacts(100))
+			adapter.On("BondValue", policyOpts).Return(big.NewInt(1), nil).Maybe()
+			call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, f.chainRef(100))
 			if test.allowed {
 				require.NoError(t, err)
 				require.NotNil(t, call)

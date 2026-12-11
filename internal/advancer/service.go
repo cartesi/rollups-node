@@ -31,6 +31,7 @@ type Service struct {
 	reportedMachineStops map[int64]struct{}
 	versionWriter        repository.AdvancerIdentityWriter
 	startupVersion       model.EmulatorVersion
+	inputWindows         *inputWindows
 }
 
 // CreateInfo contains the configuration for creating an advancer service
@@ -81,6 +82,11 @@ func Create(ctx context.Context, c *CreateInfo) (service.SupervisedService, erro
 	if s.inputBatchSize == 0 {
 		return nil, fmt.Errorf("advancer input batch size must be greater than 0")
 	}
+	limit, err := inputWindowLimit()
+	if err != nil {
+		return nil, err
+	}
+	s.inputWindows = newInputWindows(limit)
 
 	if c.Snapshots == nil {
 		return nil, fmt.Errorf("snapshot writer on advancer service Create is nil")

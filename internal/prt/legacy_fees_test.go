@@ -111,7 +111,8 @@ func TestCreateWiresLegacyFeesWithDefaultClient(t *testing.T) {
 
 func prtStartupConfig(enabled bool) config.PrtConfig {
 	return config.PrtConfig{
-		PrtPollingInterval: time.Hour, BlockchainId: 42, BlockchainDefaultBlock: model.DefaultBlock_Finalized,
+		PrtDisputeReadTimeout: 30 * time.Second,
+		PrtPollingInterval:    time.Hour, BlockchainId: 42, BlockchainDefaultBlock: model.DefaultBlock_Finalized,
 		FeatureClaimSubmissionEnabled: enabled, BlockchainHttpRequestTimeout: time.Second,
 		BlockchainTxMaxFeePerGas: "100"}
 }

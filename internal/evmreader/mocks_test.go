@@ -781,3 +781,21 @@ func (m mockDaveInputRepository) CreateDaveOpenEpochInputs(
 ) error {
 	return m.Called(ctx, source, epochs, block).Error(0)
 }
+
+func (m *MockRepository) ListAcceptedPRTStageWindows(context.Context, int64, uint64, uint64) ([]repository.PRTStageWindow, error) {
+	return nil, nil
+}
+
+func (m *MockRepository) StorePRTEpochStage(ctx context.Context, id int64, stage repository.PRTEpochStage) error {
+	return m.Called(ctx, id, stage).Error(0)
+}
+
+func (m *MockDaveConsensus) ReadCurrentStage(context.Context, uint64) (*repository.PRTEpochStage, error) {
+	return nil, nil
+}
+
+func (m *MockDaveConsensus) ReadStageWindow(ctx context.Context, window repository.PRTStageWindow) (*repository.PRTEpochStage, error) {
+	args := m.Called(ctx, window)
+	stage, _ := args.Get(0).(*repository.PRTEpochStage)
+	return stage, args.Error(1)
+}

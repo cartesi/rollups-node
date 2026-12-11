@@ -27,19 +27,44 @@ import (
 )
 
 // delivery belongs to the publisher goroutine. It stores traversal positions,
-// cooldowns and diagnostics; signed requests belong only to txsender.
+// the refusals of the previous pass and diagnostics; signed requests belong only to txsender.
 type delivery struct {
 	*Service
-	sender                *txsender.Sender[actionID]
-	deliveryBackend       txsender.Backend
-	deliveryPolicy        txsender.Policy
-	deliverySweeps        map[actionKind]*applicationSweep
-	rootBondRecoveryScans map[int64]*rootBondRecoveryScan
-	candidateCooldown     map[actionID]time.Time
-	observedFacts         txsender.BlockRef // Publisher finality watermark.
-	heldAction            actionID
-	heldPolicy            txsender.BlockRef // Anchor of the current ordinary action, also during cancellation.
-	diagnostics           publicationDiagnostics
+	sender                  *txsender.Sender[actionID]
+	deliveryBackend         txsender.Backend
+	deliveryPolicy          txsender.Policy
+	deliverySweeps          map[actionKind]*applicationSweep
+	rootBondRecoveryScans   map[int64]*rootBondRecoveryScan
+	previousRefusals        map[actionID]struct{}
+	observedFacts           txsender.BlockRef // Publisher finality watermark.
+	heldAction              actionID
+	heldPolicy              txsender.BlockRef // Anchor of the current ordinary action, also during cancellation.
+	diagnostics             publicationDiagnostics
+	disputeBudget           disputeBudget
+	defensesScannedAt       txsender.BlockRef
+	defenseInventoryErr     error
+	freshDefenses           []plannedAction
+	disputePass             *deliveryPass
+	childOpenings           repository.DisputeComputationRepository
+	childAttempts           repository.ChildAttemptRepository
+	childArtifacts          repository.ChildArtifactRepository
+	childMetadataHolds      map[repository.ChildOpeningKey]childMetadataHold
+	childArtifactWrites     map[repository.ChildOpeningKey]*childArtifactWrite
+	childCollections        map[repository.ChildOpeningKey]*childCollectionState
+	childInventory          map[repository.ChildOpeningKey]map[repository.ChildFacts]bool
+	disputeReplay           disputeReplaySource
+	disputeWorker           *disputeWorker
+	storedDisputeWorker     *disputeWorker
+	disputeRows             disputeStateHashReader
+	disputeBonds            disputeBondReader
+	childRecoveryAfter      map[int64]*common.Address
+	disputeAttempts         chan knownDisputeAttempt
+	disputeReservations     map[actionID]disputeReservation
+	recentDisputeRoots      map[recentDisputeRootKey]recentTournament
+	disputeClocks           map[actionID]disputeClock
+	rootSamples             repository.RootSampleRepository
+	rootSampleWrites        map[repository.RootSampleKey]rootSampleWrite
+	disputeArtifactWarnings map[disputeArtifactWarning]time.Time
 }
 
 type actionID struct {
@@ -50,13 +75,16 @@ type actionID struct {
 	Epoch         uint64
 	Identity      common.Hash
 	Commitment    common.Hash
-	Deadline      uint64
+	Match         common.Hash
+	Generation    common.Hash
+	Move          disputeMove
 }
 
 type plannedAction struct {
 	Key actionID
 	txsender.Request
-	Deadline uint64
+	Deadline     uint64
+	disputeDepth uint64
 }
 
 // usesPublicationPolicy identifies ordinary actions that need a policy anchor.
@@ -64,12 +92,19 @@ func usesPublicationPolicy(action actionID) bool {
 	switch action.Kind {
 	case joinTournament, stageTournament, acceptTournament:
 		return true
-	case noAction, recoverBond:
+	case defendDispute:
+		return action.Move == joinDisputeChild
+	case recoverBond:
+		return action.Generation != (common.Hash{})
+	case noAction:
 	}
 	return false
 }
 
-type applicationSweep struct{ after, through int64 }
+type applicationSweep struct {
+	after, through int64
+	unresolvedJoin bool
+}
 
 const (
 	deliveryApplicationPageSize uint64 = 8
@@ -147,10 +182,18 @@ func (s *delivery) planAction(
 func (s *delivery) planEpochAction(
 	ctx context.Context, app *model.Application, kind actionKind, snap txsender.BlockRef,
 	facts txsender.BlockRef, expected *actionID,
-) (*plannedAction, error) {
+) (_ *plannedAction, resultErr error) {
 	ctx = withLiveBlock(ctx, snap.Number, snap.Hash)
 	if kind == recoverBond {
 		return s.planRecovery(ctx, app, snap)
+	}
+	var joinRead rootJoinRead
+	if kind == joinTournament && expected == nil {
+		defer func() {
+			if context.Cause(ctx) == errDisputeReadLimit && stoppedByContext(resultErr) {
+				resultErr = &rootJoinReadTimeout{rootJoinRead: joinRead, cause: resultErr}
+			}
+		}()
 	}
 	revalidating := expected != nil
 	retained := revalidating
@@ -189,6 +232,9 @@ func (s *delivery) planEpochAction(
 	if err != nil {
 		return nil, fmt.Errorf("application %s (%s), consensus snapshot block %d hash %s: %w",
 			app.Name, app.IApplicationAddress, snap.Number, snap.Hash, err)
+	}
+	if kind == joinTournament {
+		joinRead.epoch = &view.sealed.EpochNumber
 	}
 	if revalidating {
 		if state.Epoch != nil && state.Epoch.LastBlock > snap.Number {
@@ -237,11 +283,6 @@ func (s *delivery) planEpochAction(
 	if epoch.Index != view.sealed.EpochNumber {
 		return nil, txsender.ErrInconclusive
 	}
-	// Stored progress selects fresh work. A retained call instead follows the
-	// current protocol state, even if a provisional terminal observation remains.
-	if !retained && !pendingTournamentResult(epoch) {
-		return nil, txsender.ErrIneligible
-	}
 	if epoch.TournamentAddress == nil || epoch.Commitment == nil || epoch.MachineHash == nil || epoch.TxBufferDataBlock == nil {
 		if revalidating {
 			return nil, txsender.ErrInconclusive
@@ -256,9 +297,6 @@ func (s *delivery) planEpochAction(
 			err = epochOutputsRefusal(err)
 		}
 		return nil, err
-	}
-	if revalidating && facts.Number > snap.Number {
-		return nil, checkPublicationPair(facts, snap)
 	}
 	if err = matchConsensusSnapshotToEpoch(epoch, view); err != nil {
 		if revalidating {
@@ -275,8 +313,7 @@ func (s *delivery) planEpochAction(
 	}
 	switch kind {
 	case joinTournament:
-		if view.stage.IsFinished || view.stage.IsTournamentFailed || view.sealed.IsTournamentResultStaged ||
-			!retained && epoch.Status != model.EpochStatus_ClaimComputed {
+		if view.stage.IsFinished || view.stage.IsTournamentFailed || view.sealed.IsTournamentResultStaged {
 			return nil, nil
 		}
 	case stageTournament:
@@ -299,8 +336,8 @@ func (s *delivery) planEpochAction(
 		}
 	case noAction:
 		return nil, errors.New("neutral resolution has no PRT protocol plan")
-	case recoverBond:
-		return nil, errors.New("bond recovery uses its own plan")
+	case recoverBond, defendDispute:
+		return nil, fmt.Errorf("%s uses its own plan", actionName(kind))
 	default:
 		return nil, fmt.Errorf("unsupported PRT action %d", kind)
 	}
@@ -322,8 +359,11 @@ func (s *delivery) planEpochAction(
 	}
 	var call plannedAction
 	if kind == joinTournament {
-		call, err = s.joinCall(ctx, app, epoch, snap)
+		call, err = s.joinCall(ctx, app, epoch, snap, facts, &joinRead)
 	} else {
+		if err := s.verifyPublicationPair(ctx, facts, snap); err != nil {
+			return nil, fmt.Errorf("verify %s policy ancestry: %w", actionName(kind), err)
+		}
 		data, e := consensusActionData(epoch, kind)
 		if e != nil {
 			return nil, e
@@ -350,9 +390,6 @@ func (s *delivery) planEpochAction(
 	if err = matchConsensusSnapshotToEpoch(currentEpoch, view); err != nil {
 		return nil, txsender.ErrInconclusive
 	}
-	if !retained && !pendingTournamentResult(currentEpoch) {
-		return nil, txsender.ErrIneligible
-	}
 	var exactData []byte
 	if kind == joinTournament {
 		exactData, err = joinData(currentEpoch)
@@ -361,6 +398,25 @@ func (s *delivery) planEpochAction(
 	}
 	if err != nil || !bytes.Equal(exactData, call.Data) {
 		return nil, errors.Join(txsender.ErrInconclusive, err)
+	}
+	if kind == stageTournament || kind == acceptTournament {
+		// The foreclosure and the obsolescence checks come first. Thus a stage or an accept
+		// that is obsolete is released also while the field differs (PRTDefenseLifecycle
+		// Safety_ObsoleteFirst), and only a registered field sends (Action_SendNeedsField).
+		if err := s.checkOutputsValidator(ctx, app, kind, epoch.Index, snap); err != nil {
+			if err == errProtocolWait && !revalidating {
+				// A new stage or accept that waits on the field gives no candidate and no
+				// planning error, also after a failed read of the field. A planning error
+				// would hold back the neutral of an obsolete pending action, although the
+				// wait concerns only this action.
+				return nil, nil
+			}
+			// A change of the field neither sends nor cancels a transaction: the pass does not
+			// release a sent stage or accept that waits here (Action_ReleaseOnlyObsolete). Next
+			// does not publish it again while it waits, and other ordinary work can use its
+			// nonce, as for each sent action with no deadline that waits.
+			return nil, err
+		}
 	}
 	return &call, nil
 }
@@ -371,10 +427,13 @@ func (s *delivery) call(
 	// Include every content field, including target/value. model.Epoch is also explicit.
 	valueBytes := common.LeftPadBytes(value.Bytes(), common.HashLength)
 	key := actionID{ApplicationID: app.ID, Application: app.IApplicationAddress, Target: to, Kind: kind, Epoch: epoch,
-		Identity: crypto.Keccak256Hash(to[:], valueBytes, data), Deadline: deadline}
+		Identity: crypto.Keccak256Hash(to[:], valueBytes, data)}
 	request := txsender.Request{To: to, Data: data, Value: value,
 		// Dave 3.0.0-alpha.6 join does not use the price-dependent refund path.
 		EstimateWithZeroFees: kind == joinTournament,
+		// The operator of an action with a deadline needs the funding ERROR, with
+		// the missing amount, also when the provider refuses the estimate.
+		CheckFundsAfterRefusedEstimate: deadline != 0,
 		Logger: s.Logger.With("application", app.Name, "address", app.IApplicationAddress,
 			"action", actionName(kind), "epoch", epoch)}
 	if kind == recoverBond {
@@ -385,83 +444,157 @@ func (s *delivery) call(
 
 func (s *delivery) validateApplicationLinks(ctx context.Context, app *model.Application, snap txsender.BlockRef) error {
 	factory := s.deployments.capture(deploymentIdentity(app)).snapshot.Evidence.Factory
-	err := s.readApplicationLinks(ctx, app, snap, factory)
-	if err == nil || errors.Is(err, txsender.ErrIneligible) || txsender.PassInvalid(err) || ctx.Err() != nil {
+	_, err := s.validateDeployedApplication(ctx, app, snap, factory, false)
+	if err == nil || errors.Is(err, txsender.ErrIneligible) || err == errProtocolWait || txsender.PassInvalid(err) || ctx.Err() != nil {
 		return err
 	}
 	return &model.DeploymentRefusal{Cause: err.Error()}
 }
 
-func (s *delivery) readApplicationLinks(ctx context.Context, app *model.Application, snap txsender.BlockRef, factory common.Address) error {
+// checkOutputsValidator reads getOutputsMerkleRootValidator of the application
+// at the action block (decision 1 of 2026-12-04). Only actions that the
+// registered DaveConsensus executes call it: stage and accept.
+// A root join, a defense and a bond recovery do not read the field.
+// The result is errProtocolWait unless the field is the registered DaveConsensus,
+// whose code the deployment check of the same pass read. Thus another address,
+// zero or a failed read is a wait, and a later pass reads the field again.
+// Nothing is stored, so the action continues when the field is correct again.
+func (s *delivery) checkOutputsValidator(
+	ctx context.Context, app *model.Application, kind actionKind, epoch uint64, snap txsender.BlockRef,
+) error {
+	read, err := s.readOutputsValidator(ctx, app.IApplicationAddress, snap)
+	if txsender.PassInvalid(err) || ctx.Err() != nil {
+		return errors.Join(err, ctx.Err())
+	}
+	if err == nil && read == app.IConsensusAddress {
+		return nil
+	}
+	key := outputsValidatorWarning{application: app.ID, kind: kind, epoch: epoch, read: read}
+	if s.planningWarningDue(key) {
+		s.Logger.Warn(outputsValidatorWaitMessage, "condition", "prt_outputs_validator_wait",
+			"application", app.Name, "address", app.IApplicationAddress, "action", actionName(kind), "epoch", epoch,
+			"registered_consensus", app.IConsensusAddress, "outputs_validator", read,
+			"block", snap.Number, "block_hash", snap.Hash, "error", err)
+	}
+	return errProtocolWait
+}
+
+const outputsValidatorWaitMessage = "PRT action waits until the application outputs validator is the registered Dave consensus"
+
+// outputsValidatorWarning is the rate-limit key of the field WARN. Another epoch or
+// another address read logs at once. The key has its own type, so no actionID key,
+// for example the key of warnPlanningPause, shares its limit.
+type outputsValidatorWarning struct {
+	application int64
+	kind        actionKind
+	epoch       uint64
+	read        common.Address
+}
+
+func (s *delivery) readOutputsValidator(ctx context.Context, application common.Address, snap txsender.BlockRef) (
+	common.Address, error,
+) {
+	contract, err := iapplication.IApplicationMetaData.GetAbi()
+	if err != nil {
+		return common.Address{}, err
+	}
+	const method = "getOutputsMerkleRootValidator"
+	data, err := contract.Pack(method)
+	if err != nil {
+		return common.Address{}, err
+	}
+	vals, err := s.readABI(ctx, snap, application, data, contract.Methods[method].Outputs)
+	if err != nil {
+		return common.Address{}, err
+	}
+	if len(vals) != 1 {
+		return common.Address{}, errors.New("invalid outputs validator view")
+	}
+	read, ok := vals[0].(common.Address)
+	if !ok {
+		return common.Address{}, txsender.ErrInconclusive
+	}
+	return read, nil
+}
+
+// validateDeployedApplication reads the registered contracts at snap and
+// reports the foreclosure. A foreclosure ends new work with errProtocolWait.
+// An existing obligation continues after foreclosure and still needs the links.
+func (s *delivery) validateDeployedApplication(
+	ctx context.Context, app *model.Application, snap txsender.BlockRef, factory common.Address, existingObligation bool,
+) (bool, error) {
 	for _, addr := range []common.Address{app.IApplicationAddress, app.IConsensusAddress} {
 		code, e := s.deliveryBackend.Code(ctx, addr, snap)
 		if e != nil {
-			return e
+			return false, e
 		}
 		if len(code) == 0 {
-			return fmt.Errorf("registered contract %s has no code", addr)
+			return false, fmt.Errorf("registered contract %s has no code", addr)
 		}
 	}
 	abi, err := iapplication.IApplicationMetaData.GetAbi()
 	if err != nil {
-		return err
+		return false, err
 	}
 	data, err := abi.Pack("isForeclosed")
 	if err != nil {
-		return err
+		return false, err
 	}
 	vals, err := s.readABI(ctx, snap, app.IApplicationAddress, data, abi.Methods["isForeclosed"].Outputs)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(vals) != 1 {
-		return errors.New("invalid foreclosure view")
+		return false, errors.New("invalid foreclosure view")
 	}
 	foreclosed, ok := vals[0].(bool)
-	if !ok || foreclosed {
-		return txsender.ErrIneligible
+	if !ok {
+		return false, txsender.ErrInconclusive
+	}
+	if foreclosed && !existingObligation {
+		return true, errProtocolWait
 	}
 	dave, err := idaveconsensus.IDaveConsensusMetaData.GetAbi()
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, name := range []string{"getApplicationContract", "getTournamentFactory"} {
 		data, err = dave.Pack(name)
 		if err != nil {
-			return err
+			return false, err
 		}
 		vals, err = s.readABI(ctx, snap, app.IConsensusAddress, data, dave.Methods[name].Outputs)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if len(vals) != 1 {
-			return errors.New("invalid Dave relationship view")
+			return false, errors.New("invalid Dave relationship view")
 		}
 		addr, ok := vals[0].(common.Address)
 		if !ok || addr == (common.Address{}) {
-			return fmt.Errorf("DaveConsensus %s has no valid %s", app.IConsensusAddress, name)
+			return false, fmt.Errorf("DaveConsensus %s has no valid %s", app.IConsensusAddress, name)
 		}
 		if name == "getApplicationContract" && addr != app.IApplicationAddress {
-			return fmt.Errorf("DaveConsensus application %s differs from registered application %s", addr, app.IApplicationAddress)
+			return false, fmt.Errorf("DaveConsensus application %s differs from registered application %s", addr, app.IApplicationAddress)
 		}
 		if name == "getTournamentFactory" {
 			if factory != (common.Address{}) && addr != factory {
-				return fmt.Errorf("latest tournament factory %s differs from policy verification %s", addr, factory)
+				return false, fmt.Errorf("latest tournament factory %s differs from policy verification %s", addr, factory)
 			}
 			code, e := s.deliveryBackend.Code(ctx, addr, snap)
 			if e != nil {
-				return e
+				return false, e
 			}
 			if len(code) == 0 {
-				return fmt.Errorf("registered tournament factory %s has no code", addr)
+				return false, fmt.Errorf("registered tournament factory %s has no code", addr)
 			}
 		}
 	}
-	return nil
+	return foreclosed, nil
 }
 
 func (s *delivery) joinCall(
-	ctx context.Context, app *model.Application, epoch *model.Epoch, snap txsender.BlockRef,
+	ctx context.Context, app *model.Application, epoch *model.Epoch, snap, facts txsender.BlockRef, read *rootJoinRead,
 ) (plannedAction, error) {
 	target := *epoch.TournamentAddress
 	code, err := s.deliveryBackend.Code(ctx, target, snap)
@@ -490,7 +623,15 @@ func (s *delivery) joinCall(
 		}
 		return plannedAction{}, nil
 	}
-	descriptor, err := adapter.Descriptor(opts)
+	if facts.Hash != (common.Hash{}) && facts.Number < epoch.LastBlock {
+		return plannedAction{}, fmt.Errorf("root join seal block %d is after policy block %d hash %s (action block %d hash %s): %w",
+			epoch.LastBlock, facts.Number, facts.Hash, snap.Number, snap.Hash, txsender.ErrInconclusive)
+	}
+	if err := s.verifyPublicationPair(ctx, facts, snap); err != nil {
+		return plannedAction{}, fmt.Errorf("verify root join policy ancestry: %w", err)
+	}
+	policyOpts := pinnedCallOpts(withLiveBlock(ctx, facts.Number, facts.Hash), facts.Number)
+	descriptor, err := adapter.Descriptor(policyOpts)
 	if err != nil {
 		return plannedAction{}, err
 	}
@@ -509,6 +650,7 @@ func (s *delivery) joinCall(
 			reason: fmt.Sprintf("invalid tournament clock: start=%d seal=%d allowance=%d",
 				descriptor.StartInstant, epoch.LastBlock, descriptor.Allowance)}
 	}
+	read.closeBlock = &deadline
 	if snap.Number == math.MaxUint64 || snap.Number+1 >= deadline {
 		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target, deadline: deadline,
 			reason: "join deadline leaves no block in which this transaction can execute"}
@@ -521,7 +663,16 @@ func (s *delivery) joinCall(
 		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target, deadline: deadline,
 			reason: "tournament no longer accepts joins"}
 	}
-	bond, err := adapter.BondValue(opts)
+	initialHash, err := s.localEpochStart(ctx, app, epoch)
+	if err != nil {
+		return plannedAction{}, err
+	}
+	if descriptor.InitialHash != initialHash {
+		return plannedAction{}, &joinRefusal{epoch: epoch.Index, tournament: target, deadline: deadline,
+			reason: fmt.Sprintf("root initial hash %s differs from verified epoch start %s", descriptor.InitialHash, initialHash),
+			cause:  errProtocolWait}
+	}
+	bond, err := adapter.BondValue(policyOpts)
 	if err != nil {
 		return plannedAction{}, err
 	}
@@ -537,11 +688,37 @@ func (s *delivery) joinCall(
 	return call, nil
 }
 
+// localEpochStart uses the last verified input boundary, which also covers an
+// empty preceding epoch. An unverified or unprocessed boundary cannot authorize a join.
+func (s *delivery) localEpochStart(ctx context.Context, app *model.Application, epoch *model.Epoch) (common.Hash, error) {
+	if epoch.InputIndexLowerBound == 0 {
+		return app.TemplateHash, nil
+	}
+	priorIndex := epoch.InputIndexLowerBound - 1
+	prior, err := s.repository.GetInput(ctx, app.IApplicationAddress.Hex(), priorIndex)
+	if err != nil {
+		return common.Hash{}, fmt.Errorf("read initial machine state for epoch %d: %w", epoch.Index, err)
+	}
+	if prior == nil || prior.EpochApplicationID != app.ID || prior.Index != priorIndex ||
+		prior.EpochIndex >= epoch.Index || prior.MachineHash == nil ||
+		(prior.Status != model.InputCompletionStatus_Accepted && prior.Status != model.InputCompletionStatus_Rejected) {
+		return common.Hash{}, fmt.Errorf("%w: epoch %d has no verified preceding input boundary", txsender.ErrInconclusive, epoch.Index)
+	}
+	return *prior.MachineHash, nil
+}
+
 func joinData(epoch *model.Epoch) ([]byte, error) {
+	if epoch.Commitment == nil || epoch.MachineHash == nil ||
+		uint64(len(epoch.CommitmentProof)) != model.Log2EpochComputationHashLeafCount {
+		return nil, fmt.Errorf("epoch %d lacks a complete root commitment opening", epoch.Index)
+	}
 	idx := uint64(1<<model.Log2EpochComputationHashLeafCount) - 1
 	left, right, err := merkle.RootChildrenFromProof(*epoch.MachineHash, epoch.CommitmentProof, idx)
 	if err != nil {
 		return nil, err
+	}
+	if rebuilt := crypto.Keccak256Hash(left[:], right[:]); rebuilt != *epoch.Commitment {
+		return nil, fmt.Errorf("epoch %d last leaf opens %s instead of commitment %s", epoch.Index, rebuilt, epoch.Commitment)
 	}
 	contract, err := itournament.ITournamentMetaData.GetAbi()
 	if err != nil {
@@ -566,7 +743,7 @@ func consensusActionData(epoch *model.Epoch, kind actionKind) ([]byte, error) {
 		return contract.Pack("acceptStagedTournamentResult", new(big.Int).SetUint64(epoch.Index))
 	case noAction:
 		return nil, errors.New("neutral resolution has no consensus calldata")
-	case joinTournament, recoverBond:
+	case joinTournament, recoverBond, defendDispute:
 		return nil, fmt.Errorf("unsupported consensus action %d", kind)
 	default:
 		return nil, fmt.Errorf("unsupported consensus action %d", kind)
@@ -603,7 +780,7 @@ func (s *delivery) planRecovery(
 	}
 	for _, candidate := range candidates {
 		scan.AfterEpoch = new(candidate.EpochIndex)
-		call, e := s.recoveryCall(ctx, app, candidate.EpochIndex, candidate.Tournament, snap)
+		call, e := s.rootRecoveryCall(ctx, app, candidate.EpochIndex, candidate.Tournament, snap)
 		if e != nil {
 			if txsender.PassInvalid(e) || ctx.Err() != nil {
 				return nil, errors.Join(e, ctx.Err())
@@ -620,6 +797,22 @@ func (s *delivery) planRecovery(
 		delete(s.rootBondRecoveryScans, app.ID)
 	}
 	return nil, nil
+}
+
+func (s *delivery) rootRecoveryCall(
+	ctx context.Context, app *model.Application, epoch uint64, target common.Address,
+	head txsender.BlockRef,
+) (*plannedAction, error) {
+	ctx = withLiveBlock(ctx, head.Number, head.Hash)
+	completion, err := s.deploymentCompletion(ctx, app, epoch, recoverBond)
+	if err != nil {
+		return nil, err
+	}
+	if !completion.Application.Enabled || completion.Epoch == nil || completion.Epoch.TournamentAddress == nil ||
+		*completion.Epoch.TournamentAddress != target {
+		return nil, &model.DeploymentRefusal{Cause: "current local recovery target is unavailable"}
+	}
+	return s.recoveryCall(ctx, completion.Application, epoch, target, head)
 }
 
 func (s *delivery) recoveryCall(
@@ -643,7 +836,14 @@ func (s *delivery) recoveryCall(
 	if recovery.Claimer != s.txOptsFactory.From() {
 		return nil, nil
 	}
-	code, err := s.deliveryBackend.Code(ctx, recovery.Claimer, snap)
+	code, err := s.deliveryBackend.Code(ctx, app.IApplicationAddress, snap)
+	if err != nil {
+		return nil, err
+	}
+	if len(code) == 0 {
+		return nil, &model.DeploymentRefusal{Cause: "registered application has no code"}
+	}
+	code, err = s.deliveryBackend.Code(ctx, recovery.Claimer, snap)
 	if err != nil {
 		return nil, err
 	}
@@ -676,14 +876,6 @@ func (s *delivery) recoveryCall(
 			return nil, linkErr
 		}
 		return nil, &model.DeploymentRefusal{Cause: linkErr.Error()}
-	}
-	completion, err := s.deploymentCompletion(ctx, app, epoch, recoverBond)
-	if err != nil {
-		return nil, err
-	}
-	if !completion.Application.Enabled || completion.Epoch == nil || completion.Epoch.TournamentAddress == nil ||
-		*completion.Epoch.TournamentAddress != target {
-		return nil, &model.DeploymentRefusal{Cause: "current local recovery target is unavailable"}
 	}
 	return &call, nil
 }

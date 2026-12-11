@@ -4,9 +4,11 @@
 package evmreader
 
 import (
+	"context"
 	"math/big"
 
 	. "github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/ethutil"
 
@@ -19,6 +21,8 @@ import (
 
 // Interface for DaveConsensus reading
 type DaveConsensusAdapter interface {
+	ReadCurrentStage(ctx context.Context, head uint64) (*repository.PRTEpochStage, error)
+	ReadStageWindow(ctx context.Context, window repository.PRTStageWindow) (*repository.PRTEpochStage, error)
 	GetInputBox(opts *bind.CallOpts) (common.Address, error)
 	GetCurrentSealedEpoch(opts *bind.CallOpts) (DaveCurrentSealedEpoch, error)
 	GetApplicationContract(opts *bind.CallOpts) (common.Address, error)

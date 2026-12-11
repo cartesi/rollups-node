@@ -169,3 +169,40 @@ func (r *PostgresRepository) ListRecoverableRootBonds(
 	}
 	return candidates, rows.Err()
 }
+
+func (r *PostgresRepository) ListRecoverableChildBonds(
+	ctx context.Context, appID int64, claimer common.Address,
+	after *common.Address, limit uint64,
+) ([]repository.ChildBondRecoveryCandidate, error) {
+	ctx, cancel := beginDatabaseOperation(ctx)
+	defer cancel()
+	if limit == 0 || limit > math.MaxInt64 || claimer == (common.Address{}) {
+		return nil, fmt.Errorf("child bond recovery requires a valid recipient and page limit")
+	}
+	tournaments := table.Tournaments
+	conditions := []postgres.BoolExpression{
+		tournaments.ApplicationID.EQ(postgres.Int64(appID)),
+		tournaments.Level.GT(postgres.Int(0)),
+		tournaments.BondDisposition.EQ(enum.BondDisposition.Recoverable),
+		tournaments.BondClaimer.EQ(postgres.Bytea(claimer.Bytes())),
+	}
+	if after != nil {
+		conditions = append(conditions, tournaments.Address.GT(postgres.Bytea(after.Bytes())))
+	}
+	query, args := tournaments.SELECT(tournaments.EpochIndex, tournaments.Address).
+		WHERE(postgres.AND(conditions...)).ORDER_BY(tournaments.Address.ASC()).LIMIT(int64(limit)).Sql()
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var candidates []repository.ChildBondRecoveryCandidate
+	for rows.Next() {
+		var candidate repository.ChildBondRecoveryCandidate
+		if err := rows.Scan(&candidate.EpochIndex, &candidate.Tournament); err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, candidate)
+	}
+	return candidates, rows.Err()
+}

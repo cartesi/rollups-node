@@ -246,18 +246,19 @@ func validateEmulatorComputationHashLimit(name string, nodeLog2, emulatorLog2 ui
 
 // LibCartesiBackend is an adapter that implements Backend by wrapping a RemoteMachineInterface.
 type LibCartesiBackend struct {
-	inner RemoteMachineInterface
+	inner  RemoteMachineInterface
+	replay *replayProcess
 }
 
 func (e *LibCartesiBackend) Load(dir string, runtimeConfig string, timeout time.Duration) error {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	return e.inner.Load(dir, runtimeConfig)
 }
 
 func (e *LibCartesiBackend) HashFunction(timeout time.Duration) (string, error) {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return "", fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	config, err := e.inner.GetInitialConfig()
@@ -276,7 +277,7 @@ func (e *LibCartesiBackend) HashFunction(timeout time.Duration) (string, error) 
 }
 
 func (e *LibCartesiBackend) MachineIdentity(timeout time.Duration) (Identity, error) {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return Identity{}, fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	marchID, err := e.inner.ReadReg(emulator.REG_MARCHID)
@@ -295,7 +296,7 @@ func (e *LibCartesiBackend) MachineIdentity(timeout time.Duration) (Identity, er
 }
 
 func (e *LibCartesiBackend) Run(mcycleEnd uint64, timeout time.Duration) (BreakReason, error) {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return Failed, fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	br, err := e.inner.Run(mcycleEnd)
@@ -303,7 +304,7 @@ func (e *LibCartesiBackend) Run(mcycleEnd uint64, timeout time.Duration) (BreakR
 }
 
 func (e *LibCartesiBackend) GetRootHash(timeout time.Duration) (Hash, error) {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return Hash{}, fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	return e.inner.GetRootHash()
@@ -315,7 +316,7 @@ func (e *LibCartesiBackend) GetProof(
 	log2RootSize int32,
 	timeout time.Duration,
 ) (MemoryProof, error) {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return MemoryProof{}, fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	jsonMessage, err := e.inner.GetProof(address, log2TargetSize, log2RootSize)
@@ -338,7 +339,7 @@ func (e *LibCartesiBackend) GetProof(
 }
 
 func (e *LibCartesiBackend) IsAtManualYield(timeout time.Duration) (bool, error) {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return false, fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	iflagsY, err := e.inner.ReadReg(emulator.REG_IFLAGS_Y)
@@ -349,7 +350,7 @@ func (e *LibCartesiBackend) IsAtManualYield(timeout time.Duration) (bool, error)
 }
 
 func (e *LibCartesiBackend) ReadMCycle(timeout time.Duration) (uint64, error) {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return 0, fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	cycle, err := e.inner.ReadReg(emulator.REG_MCYCLE)
@@ -360,35 +361,35 @@ func (e *LibCartesiBackend) ReadMCycle(timeout time.Duration) (uint64, error) {
 }
 
 func (e *LibCartesiBackend) SendCmioResponse(reason uint16, data []byte, revertRootHash *Hash, timeout time.Duration) error {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	return e.inner.SendCmioResponse(reason, data, revertRootHash)
 }
 
 func (e *LibCartesiBackend) ReceiveCmioRequest(timeout time.Duration) (uint8, uint16, []byte, error) {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return 0, 0, nil, fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	return e.inner.ReceiveCmioRequest()
 }
 
 func (e *LibCartesiBackend) Store(directory string, timeout time.Duration) error {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	return e.inner.Store(directory)
 }
 
 func (e *LibCartesiBackend) WriteMemory(address uint64, data []byte, timeout time.Duration) error {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	return e.inner.WriteMemory(address, data)
 }
 
 func (e *LibCartesiBackend) ReadMemory(address uint64, length uint64, timeout time.Duration) ([]byte, error) {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return nil, fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	return e.inner.ReadMemory(address, length)
@@ -399,7 +400,10 @@ func (e *LibCartesiBackend) Delete() {
 }
 
 func (e *LibCartesiBackend) ForkServer(timeout time.Duration) (Backend, string, uint32, error) {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if e.replay != nil {
+		return nil, "", 0, errors.New("a private replay server cannot fork")
+	}
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return nil, "", 0, fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	rm, s, u, err := e.inner.ForkServer()
@@ -410,7 +414,7 @@ func (e *LibCartesiBackend) ForkServer(timeout time.Duration) (Backend, string, 
 }
 
 func (e *LibCartesiBackend) ShutdownServer(timeout time.Duration) error {
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 	return e.inner.ShutdownServer()
@@ -474,7 +478,7 @@ func (e *LibCartesiBackend) RunAndCollectRootHashes(
 			state.MCycleSamplingPeriod,
 		)
 	}
-	if err := e.inner.SetTimeout(timeout.Milliseconds()); err != nil {
+	if err := e.inner.SetTimeout(emulatorTimeout(timeout)); err != nil {
 		return Failed, fmt.Errorf("failed to set operation timeout: %w", err)
 	}
 

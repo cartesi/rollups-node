@@ -38,8 +38,8 @@ func TestOrdinaryApplicationObservationDoesNotClassifyEpochsAsForeclosed(t *test
 	f.d.defaultBlock = model.DefaultBlock_Finalized
 	f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, mock.Anything, false).
 		Return([]*model.Epoch{}, uint64(0), nil).Once()
-	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100))
-	require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(100)))
+	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.chainRef(100))
+	require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.chainRef(100)))
 	f.repo.AssertNotCalled(t, "MarkForeclosedEpochs", mock.Anything, mock.Anything)
 	f.repo.AssertExpectations(t)
 }

@@ -102,6 +102,7 @@ func TestAnvilJoinGasAfterPeerJoin(t *testing.T) {
 			require.NoError(t, err)
 			machine := common.HexToHash("0x0a")
 			epoch := &model.Epoch{MachineHash: &machine, CommitmentProof: make([]common.Hash, model.Log2EpochComputationHashLeafCount)}
+			setFixtureCommitment(epoch)
 			data, err := joinData(epoch)
 			require.NoError(t, err)
 			request := txsender.Request{To: sealed.Tournament, Data: data, Value: bond, EstimateWithZeroFees: true}

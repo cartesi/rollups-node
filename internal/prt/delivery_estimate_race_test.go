@@ -70,6 +70,8 @@ func TestPRTPinnedEstimateSurvivesConcurrentActionCompletion(t *testing.T) {
 							view.sealed.EpochNumber++
 							view.stage.EpochNumber++
 							view.accept.EpochNumber++
+							f.repo.On("GetEpoch", mock.Anything, f.app.IApplicationAddress.Hex(), view.sealed.EpochNumber).
+								Return((*model.Epoch)(nil), nil).Maybe()
 						}
 						updatePRTView(f, original.Number+1, view)
 					}
@@ -87,8 +89,10 @@ func TestPRTPinnedEstimateSurvivesConcurrentActionCompletion(t *testing.T) {
 					if ownInclusion {
 						require.Len(t, f.backend.published, 1, "a spent nonce must not produce another POST")
 					} else {
-						// The competitor made our held action obsolete without spending
-						// our nonce. Resolving it with a neutral replacement is valid.
+						// A peer satisfied the obligation without consuming this nonce.
+						// Refresh the timed inventory at the new head before canceling.
+						require.Len(t, f.backend.published, 1)
+						require.NoError(t, f.d.tick(t.Context()))
 						require.Len(t, f.backend.published, 2)
 						neutral := f.backend.published[1]
 						require.Equal(t, f.repo.signer, *neutral.To())

@@ -16,6 +16,7 @@ const (
 	stageTournament
 	acceptTournament
 	recoverBond
+	defendDispute
 )
 
 const (

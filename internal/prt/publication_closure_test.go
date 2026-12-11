@@ -39,14 +39,12 @@ func TestPRTRepeatedPreSendRefusalsRecoverWithoutApplicationPause(t *testing.T) 
 	require.Positive(t, call.Value.Sign())
 	f.backend.balance = big.NewInt(1)
 	for range 7 {
-		clear(f.d.candidateCooldown)
 		require.Error(t, f.d.tick(t.Context()))
 		require.Empty(t, f.backend.published)
 		require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 		require.False(t, f.d.publicationStopped())
 	}
 	f.backend.balance = nil
-	clear(f.d.candidateCooldown)
 	require.NoError(t, f.d.tick(t.Context()))
 	require.Len(t, f.backend.published, 1, "funding restores publication without operator action")
 }
@@ -75,26 +73,27 @@ func TestPRTProgressWarningsCoverStalledNonceJoinMarginAndFrozenHead(t *testing.
 	var logs bytes.Buffer
 	f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	join := actionID{ApplicationID: f.app.ID, Application: f.app.IApplicationAddress, Kind: joinTournament,
-		Epoch: 3, Deadline: 100 + joinWarningMargin}
+		Epoch: 3}
+	plan := &plannedAction{Key: join, Deadline: 100 + joinWarningMargin}
 	report := func(block, nonce uint64) txsender.Report[actionID] {
 		return txsender.Report[actionID]{Block: txsender.BlockRef{Number: block, Hash: common.BigToHash(new(big.Int).SetUint64(block))},
 			Nonce: nonce, Current: &txsender.Current[actionID]{Action: join}}
 	}
-	f.d.recordLiveProgress(report(100, 7), nil, nil)
+	f.d.recordLiveProgress(report(100, 7), nil, plan, nil)
 	require.Contains(t, logs.String(), "level=WARN msg=\"PRT join remains pending near its deadline\"")
 	first := logs.String()
 	for range 3 {
-		f.d.recordLiveProgress(report(100, 7), nil, nil)
+		f.d.recordLiveProgress(report(100, 7), nil, nil, nil)
 	}
 	require.Equal(t, first, logs.String(), "near-deadline warnings are rate limited")
-	f.d.recordLiveProgress(report(100+stalledNonceBlocks, 7), nil, nil)
+	f.d.recordLiveProgress(report(100+stalledNonceBlocks, 7), nil, nil, nil)
 	require.Contains(t, logs.String(), "level=WARN msg=\"PRT signer nonce is stalled\"")
 	f.d.diagnostics.headSince = time.Now().Add(-2 * frozenLiveHeadInterval)
-	f.d.recordLiveProgress(report(100+stalledNonceBlocks, 7), nil, nil)
+	f.d.recordLiveProgress(report(100+stalledNonceBlocks, 7), nil, nil, nil)
 	require.Contains(t, logs.String(), "level=WARN msg=\"PRT latest block has not advanced; publication may miss a deadline\"")
 	before := logs.String()
 	for range 3 {
-		f.d.recordLiveProgress(report(100+stalledNonceBlocks, 7), nil, nil)
+		f.d.recordLiveProgress(report(100+stalledNonceBlocks, 7), nil, nil, nil)
 	}
 	require.Equal(t, before, logs.String(), "progress warnings are rate limited")
 	require.Equal(t, 1, strings.Count(logs.String(), "PRT signer nonce is stalled"))

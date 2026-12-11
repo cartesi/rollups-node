@@ -47,17 +47,17 @@ func zeroStructuralEventCounts() StructuralEventCounts {
 // Each successful refundable action emits one advance, leaf seal, deletion,
 // or child creation, followed by one refund event even if payment fails.
 // Successful bond recovery is a one-shot transition and has its own event.
-func validateTournamentFinancialEvents(before, after model.BondDisposition, events *TournamentEvents) error {
+func validateTournamentFinancialEvents(bondWasRecovered bool, after model.BondDisposition, events *TournamentEvents) error {
 	expectedRefunds := len(events.MatchAdvanced) + len(events.LeafMatchSealed) + len(events.MatchDeleted) + len(events.NewInnerTournament)
 	if len(events.PartialBondRefund) != expectedRefunds {
 		return fmt.Errorf("%w: PartialBondRefund event count mismatch: expected %d, fetched %d",
 			txsender.ErrInconclusive, expectedRefunds, len(events.PartialBondRefund))
 	}
-	if before == model.BondDispositionRecovered && after != model.BondDispositionRecovered {
+	if bondWasRecovered && after != model.BondDispositionRecovered {
 		return fmt.Errorf("bond recovery disposition regressed from RECOVERED to %s", after)
 	}
 	expectedRecoveries := 0
-	if before != model.BondDispositionRecovered && after == model.BondDispositionRecovered {
+	if !bondWasRecovered && after == model.BondDispositionRecovered {
 		expectedRecoveries = 1
 	}
 	if len(events.BondRecovered) != expectedRecoveries {

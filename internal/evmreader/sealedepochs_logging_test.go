@@ -5,6 +5,7 @@ package evmreader
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -248,4 +249,48 @@ func TestDaveSealEvidenceConflictWhileDivergedReportsOnce(t *testing.T) {
 	repo.AssertNotCalled(t, "GetLastNonOpenEpoch", mock.Anything, mock.Anything)
 	repo.AssertExpectations(t)
 	dave.AssertExpectations(t)
+}
+
+type daveCurrentStageMock struct {
+	*MockDaveConsensus
+	stage *repository.PRTEpochStage
+}
+
+func (m daveCurrentStageMock) ReadCurrentStage(context.Context, uint64) (*repository.PRTEpochStage, error) {
+	return m.stage, nil
+}
+
+func TestDaveStageLockRetryKeepsInputScan(t *testing.T) {
+	ctx := t.Context()
+	const head uint64 = 100
+	repo := newMockRepository()
+	dave := newMockDaveConsensus()
+	inputBox := newMockInputBox()
+	app := newDaveAppContracts(inputBox, dave)
+	app.application.LastEpochCheckBlock = head
+	app.application.Status = model.ApplicationStatus_OK
+	stage := repository.PRTEpochStage{Event: repository.EpochEvent{Block: head, TransactionHash: common.HexToHash("0x1234")}}
+	app.daveConsensus = daveCurrentStageMock{dave, &stage}
+	var output bytes.Buffer
+	reader := &Service{client: canonicalTestClient{}, repository: repo}
+	reader.Logger = slog.New(slog.NewTextHandler(&output, nil))
+	repo.On("StorePRTEpochStage", ctx, app.application.ID, stage).Return(repository.ErrLockTimeout).Once()
+	repo.On("StorePRTEpochStage", ctx, app.application.ID, stage).Return(nil).Once()
+	repo.On("GetLastNonOpenEpoch", ctx, app1Addr.Hex()).Return(&model.Epoch{
+		Index: 0, FirstBlock: 10, LastBlock: head, Status: model.EpochStatus_Closed,
+	}, nil).Twice()
+	repo.On("GetEpoch", ctx, app1Addr.Hex(), uint64(1)).Return(nil, nil).Twice()
+	repo.On("GetEventLastCheckBlock", ctx, app.application.ID, model.MonitoredEvent_InputAdded).Return(head-1, nil).Twice()
+	repo.On("GetNumberOfInputs", ctx, app1Addr.Hex()).Return(uint64(0), nil).Twice()
+	inputBox.On("GetNumberOfInputs", blockRange(head, head+1), app1Addr).Return(new(big.Int), nil).Twice()
+	repo.On("CreateEpochsAndInputs", ctx, app1Addr.Hex(), mock.Anything, head).Return(nil).Twice()
+
+	require.True(t, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{app}, head))
+	require.Contains(t, output.String(), "level=WARN")
+	require.Contains(t, output.String(), "condition=dave_stage_lock_timeout")
+	require.NotContains(t, output.String(), "dave_stage_evidence_incomplete")
+	require.True(t, reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{app}, head))
+	require.Empty(t, reader.stageWarnings)
+	repo.AssertExpectations(t)
+	inputBox.AssertExpectations(t)
 }

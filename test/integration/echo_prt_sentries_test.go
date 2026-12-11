@@ -108,7 +108,6 @@ func (s *EchoPrtSuite) finalizeEpochWithSentries(
 	staged, stageBlock, err := waitForPRTStage(stagedCtx, s.appName, epochIndex, consensus)
 	cancel()
 	r.NoError(err, "wait for epoch %d staging", epochIndex)
-	r.Nil(staged.StagedAtBlock, "PRT stage is observed on chain in phase 1")
 	r.NotNil(staged.MachineHash, "sentries need the state computed by the validator")
 	acceptanceBlock := stageBlock + claimStagingPeriod
 	commitments, err := readCommitments(s.ctx, s.appName)
@@ -150,7 +149,8 @@ func (s *EchoPrtSuite) finalizeEpochWithSentries(
 	// The test sends no acceptance transaction. The live Go node must accept.
 	accepted := waitForPrtEpochAcceptedAndBondRecovered(
 		s.ctx, s.T(), r, s.ethClient, s.appName, epochIndex, tournament.Address)
-	r.Nil(accepted.StagedAtBlock)
+	r.Equal(staged.StagedAtBlock, accepted.StagedAtBlock)
+	r.Equal(staged.StagedTransactionHash, accepted.StagedTransactionHash)
 	receipt, err := s.ethClient.TransactionReceipt(s.ctx, *accepted.AcceptedTransactionHash)
 	r.NoError(err, "read the node acceptance receipt")
 	r.Equal(types.ReceiptStatusSuccessful, receipt.Status)

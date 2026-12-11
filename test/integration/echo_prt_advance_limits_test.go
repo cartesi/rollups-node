@@ -28,8 +28,10 @@ const (
 	advanceLimitOperator     = "Keep the application enabled."
 	advanceLimitRecovery     = "set a smaller positive advance_max_deadline, stop the Advancer and then start it."
 	advanceLimitGuardian     = "Ask the guardian to foreclose before a false result is accepted."
-	advanceLimitProtection   = "While the application is FAILED, the node does not join, stage or accept any epoch of the application." +
-		" The PRT service reports join-close blocks for open roots when it knows their clocks."
+	advanceLimitProtection   = "While the application is FAILED, this version of the node sends no new root join, stage or accept" +
+		" for any epoch. Moves, child-tournament joins with their bonds, cleanup calls and bond recovery continue for a commitment" +
+		" that the node computed and checked, whoever joined it." +
+		" Cleanup calls can also serve roots without that commitment."
 )
 
 func (s *EchoPrtSuite) TestAdvanceHasNoDeadlineByDefault() {

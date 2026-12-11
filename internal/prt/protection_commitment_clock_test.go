@@ -4,10 +4,13 @@
 package prt
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/prtprotection"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -88,6 +91,60 @@ func TestJoinedRootProtectionClockUsesPinnedStandingWhenStoredViewLacksCoverage(
 				require.Contains(t, clock.Source, "pinned commitment standing at block 100")
 			}
 			adapter.AssertNotCalled(t, "Descriptor", mock.Anything)
+			adapter.AssertExpectations(t)
+		})
+	}
+}
+
+func TestFailedAlertOnlyForRootWithoutCheckedJoin(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		joined  bool
+		unknown bool
+	}{
+		{name: "unjoined"},
+		{name: "joined by another party", joined: true},
+		{name: "standing unavailable", unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newObserverCheckpointFixture(t)
+			f.app.Status = model.ApplicationStatus_Failed
+			epoch := checkpointEpoch(1, "0x100")
+			epoch.ApplicationID = f.app.ID
+			root := *epoch.TournamentAddress
+			facts := observerFacts(100)
+			adapter := &tournamentAdapterMock{}
+			f.factory.On("CreateTournamentAdapter", root).Return(adapter, nil).Maybe()
+			standing := CommitmentStanding{Joined: tc.joined, FinalState: *epoch.MachineHash,
+				Claimer: common.HexToAddress("0x789"), ClockRunning: true, ClockDeadline: 130}
+			var rpcErr error
+			if tc.unknown {
+				rpcErr = errors.New("provider unavailable")
+			}
+			adapter.On("CommitmentStanding", protectionOpts(facts), [32]byte(*epoch.Commitment)).
+				Return(standing, rpcErr).Once()
+			if !tc.joined {
+				f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), root.Hex()).
+					Return((*model.Tournament)(nil), nil).Once()
+				adapter.On("Descriptor", mock.MatchedBy(resultCallOptsAtBlock(facts.Number))).
+					Return(TournamentDescriptor{StartInstant: epoch.LastBlock, Allowance: 200}, nil).Once()
+			}
+			var logs bytes.Buffer
+			f.s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+
+			clock := f.s.readProtectionClock(t.Context(), f.app, protectionTarget{epoch: epoch, index: epoch.Index, root: root}, facts)
+			f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, facts, deploymentCompatible, nil)
+			if tc.joined {
+				require.Equal(t, epoch.Commitment, clock.Commitment)
+				require.Equal(t, new(uint64(130)), clock.ClosingBlock)
+			}
+			require.ErrorIs(t, clock.LocalJoinErr, rpcErr)
+			if tc.joined || tc.unknown {
+				require.NotContains(t, logs.String(), "PRT protection stopped")
+			} else {
+				require.Contains(t, logs.String(), "PRT protection stopped")
+				require.Contains(t, logs.String(), "join_close_block")
+			}
 			adapter.AssertExpectations(t)
 		})
 	}

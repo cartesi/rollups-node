@@ -21,46 +21,55 @@ func deploymentAllowsVerdict(state deploymentState) bool {
 // one read-only snapshot. Check that the observer's assessment stayed current.
 func (s *Service) deploymentCompletion(ctx context.Context, app *model.Application, index uint64, kind actionKind,
 ) (*repository.EpochCompletionState, error) {
+	completion, _, err := s.readDeploymentCompletion(ctx, app, index, kind)
+	return completion, err
+}
+
+// readDeploymentCompletion also returns the capture of the deployment assessment
+// that it checked the completion read against.
+func (s *Service) readDeploymentCompletion(ctx context.Context, app *model.Application, index uint64, kind actionKind,
+) (*repository.EpochCompletionState, deploymentCapture, error) {
 	key := deploymentIdentity(app)
 	captured := s.deployments.capture(key)
 	view, err := s.repository.GetDeploymentCompletionState(ctx, key, index)
 	if err != nil {
 		if errors.Is(err, repository.ErrNoUpdate) {
 			s.deployments.requestRecheck(key, captured)
-			return nil, &model.DeploymentRefusal{Cause: "registered deployment changed"}
+			return nil, captured, &model.DeploymentRefusal{Cause: "registered deployment changed"}
 		}
-		return nil, err
+		return nil, captured, err
 	}
 	if view == nil || view.Completion == nil || view.Completion.Application == nil ||
 		!view.Completion.Application.IsDaveConsensus() {
-		return nil, &model.DeploymentRefusal{Cause: "current registered deployment is unavailable"}
+		return nil, captured, &model.DeploymentRefusal{Cause: "current registered deployment is unavailable"}
 	}
 	completion, snapshot := view.Completion, captured.snapshot
 	if !s.deployments.same(key, captured) {
-		return completion, &model.DeploymentRefusal{Cause: "policy deployment assessment changed"}
+		return completion, captured, &model.DeploymentRefusal{Cause: "policy deployment assessment changed"}
 	}
 	if refusal := snapshot.actionRefusal(kind); refusal != nil {
-		return completion, refusal
+		return completion, captured, refusal
 	}
 	record := completion.Application.Verification.DisputeDeployment
 	if snapshot.Admission == nil || !verificationMatches(record, snapshot) {
 		s.deployments.requestRecheck(key, captured)
-		return completion, &model.DeploymentRefusal{Cause: "current deployment verification is unavailable"}
+		return completion, captured, &model.DeploymentRefusal{Cause: "current deployment verification is unavailable"}
 	}
 	identity, err := repository.DecodeAdvancerMachineIdentity(view.MachineIdentity)
 	if err != nil {
 		s.deployments.requestRecheck(key, captured)
-		return completion, &model.DeploymentRefusal{Cause: err.Error()}
+		return completion, captured, &model.DeploymentRefusal{Cause: err.Error()}
 	}
 	state, cause := classifyDeployment(snapshot.Evidence, identity)
 	if state != snapshot.State || identity.Version.MajorMinor() != snapshot.Measured.Version.MajorMinor() {
 		s.deployments.requestRecheck(key, captured)
 		if state == snapshot.State {
-			return completion, &model.DeploymentRefusal{Cause: "Advancer emulator generation changed; policy verification must refresh"}
+			return completion, captured,
+				&model.DeploymentRefusal{Cause: "Advancer emulator generation changed; policy verification must refresh"}
 		}
-		return completion, deploymentRefusal(state, cause, kind)
+		return completion, captured, deploymentRefusal(state, cause, kind)
 	}
-	return completion, nil
+	return completion, captured, nil
 }
 
 func (s *delivery) checkDeploymentAction(ctx context.Context, app *model.Application, index uint64,

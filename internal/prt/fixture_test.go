@@ -9,6 +9,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/cartesi/rollups-node/pkg/service"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -29,11 +30,13 @@ type prtRepositoryMock struct {
 	eventCounts          map[common.Address]repository.TournamentEventCounts
 	eventCountError      error
 	eventCountRead       func(int64, uint64, common.Address, uint64)
+	bondRecoveryRead     func(int64, uint64, common.Address, uint64) (bool, error)
 	deploymentMu         sync.Mutex
 	verificationRows     map[int64]*model.ApplicationVerification
 	measuredIdentity     []byte
 	deploymentWrite      func(context.Context, repository.DisputeDeploymentVerification) error
 	deploymentCompletion func(context.Context, repository.DeploymentIdentity, uint64) (*repository.DeploymentCompletionState, error)
+	sweepChildChunks     func(context.Context) (map[int64]int64, error)
 }
 
 func (m *prtRepositoryMock) GetMatch(ctx context.Context, app string, epoch uint64, tournament, id string) (*model.Match, error) {
@@ -51,10 +54,25 @@ func (m *prtRepositoryMock) GetTournamentEventCounts(
 	return m.eventCounts[tournament], m.eventCountError
 }
 
+func (m *prtRepositoryMock) HasTournamentBondRecovered(
+	_ context.Context, appID int64, epoch uint64, tournament common.Address, through uint64,
+) (bool, error) {
+	if m.bondRecoveryRead == nil {
+		return false, nil
+	}
+	return m.bondRecoveryRead(appID, epoch, tournament, through)
+}
+
 func (m *prtRepositoryMock) GetApplication(ctx context.Context, address string) (*model.Application, error) {
 	args := m.Called(ctx, address)
 	app, _ := args.Get(0).(*model.Application)
 	return app, args.Error(1)
+}
+
+func (m *prtRepositoryMock) GetInput(ctx context.Context, address string, index uint64) (*model.Input, error) {
+	args := m.Called(ctx, address, index)
+	input, _ := args.Get(0).(*model.Input)
+	return input, args.Error(1)
 }
 
 func (m *prtRepositoryMock) GetEpochCompletionState(
@@ -97,6 +115,13 @@ func (m *prtRepositoryMock) StoreTournamentInterval(ctx context.Context, id int6
 }
 
 var _ prtRepository = (*prtRepositoryMock)(nil)
+
+func (m *prtRepositoryMock) SweepChildPeriodChunks(ctx context.Context) (map[int64]int64, error) {
+	if m.sweepChildChunks != nil {
+		return m.sweepChildChunks(ctx)
+	}
+	return nil, nil
+}
 
 func (m *prtRepositoryMock) ListApplications(
 	ctx context.Context,
@@ -509,6 +534,14 @@ type tournamentAdapterMock struct {
 
 var _ TournamentAdapter = (*tournamentAdapterMock)(nil)
 
+func (m *tournamentAdapterMock) ChildCreatedAt(
+	ctx context.Context, block txsender.BlockRef, match common.Hash,
+) ([]*itournament.ITournamentNewInnerTournament, error) {
+	args := m.Called(ctx, block, match)
+	events, _ := args.Get(0).([]*itournament.ITournamentNewInnerTournament)
+	return events, args.Error(1)
+}
+
 func (m *tournamentAdapterMock) RetrieveAllEvents(ctx context.Context, query TournamentEventQuery) (*TournamentEvents, error) {
 	args := m.Called(ctx, query)
 	events, _ := args.Get(0).(*TournamentEvents)
@@ -644,4 +677,13 @@ func (m *daveConsensusAdapterMock) CheckDaveApplication(ctx context.Context, app
 		return m.daveApplication(ctx, app, block)
 	}
 	return nil
+}
+
+func (m *prtRepositoryMock) ListPRTDisputeLosses(ctx context.Context, appID int64, head uint64) ([]repository.PRTDisputeLoss, error) {
+	if !m.hasExpectation("ListPRTDisputeLosses") {
+		return nil, nil
+	}
+	args := m.Called(ctx, appID, head)
+	losses, _ := args.Get(0).([]repository.PRTDisputeLoss)
+	return losses, args.Error(1)
 }

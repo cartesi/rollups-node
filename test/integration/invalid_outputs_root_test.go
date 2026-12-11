@@ -111,7 +111,9 @@ func (s *TerminalMachineStatesSuite) runInvalidOutputsRootLength(prt bool) {
 	} else {
 		minePastEpochBoundary(ctx, s.T(), r, s.appName, input.EpochIndex)
 	}
-	epoch, err := waitForEpochStatus(ctx, s.T(), s.appName, input.EpochIndex, model.EpochStatus_ClaimComputed)
+	epoch, err := waitForEpoch(ctx, s.T(), s.appName, input.EpochIndex, func(epoch *model.Epoch) bool {
+		return epoch.CalculatedOutputsRoot != nil
+	})
 	r.NoError(err)
 	r.Equal("length", epoch.InvalidOutputsRootCause())
 	r.False(epoch.HasMatchingOutputsRoot())
@@ -131,6 +133,7 @@ func (s *TerminalMachineStatesSuite) runInvalidOutputsRootLength(prt bool) {
 	r.Equal(uint64(1), app.ProcessedInputs)
 
 	var stateHashes []model.EpochStateHash
+	wantStatus := model.EpochStatus_ClaimComputed
 	if prt {
 		stateHashes = s.terminalStateHashes(input)
 		root := waitForTournamentAndCommitment(ctx, s.T(), r, s.appName, epoch.Index)
@@ -143,6 +146,9 @@ func (s *TerminalMachineStatesSuite) runInvalidOutputsRootLength(prt bool) {
 			s.requireIORPrtState(ctx, consensus, epoch, false)
 		})
 		s.requireNoIORStageEvent(ctx, consensus, epoch)
+		wantStatus = model.EpochStatus_ClaimWon
+		_, err = waitForEpochStatus(ctx, s.T(), s.appName, epoch.Index, wantStatus)
+		r.NoError(err)
 	} else {
 		consensus, err := iconsensus.NewIConsensus(common.HexToAddress(consensusAddress), client)
 		r.NoError(err)
@@ -169,7 +175,9 @@ func (s *TerminalMachineStatesSuite) runInvalidOutputsRootLength(prt bool) {
 	r.NoError(err)
 	r.Equal(proof, restoredProof)
 	r.Equal(epoch.CalculatedOutputsRoot, restored.CalculatedOutputsRoot)
-	r.Equal(model.EpochStatus_ClaimComputed, restored.Status)
+	r.Equal(wantStatus, restored.Status)
+	r.Nil(restored.StagedAtBlock)
+	r.Nil(restored.AcceptedAtBlock)
 	if prt {
 		r.Equal(epoch.Commitment, restored.Commitment)
 		r.Equal(stateHashes, s.terminalStateHashes(input))
@@ -344,7 +352,7 @@ func (s *TerminalMachineStatesSuite) TestInvalidTemplateOutputsRootInFirstPrtEpo
 	s.Require().Equal(types.ReceiptStatusSuccessful, receipt.Status)
 	staged, stageBlock, err := waitForPRTStage(ctx, s.appName, epoch.Index, consensus)
 	s.Require().NoError(err)
-	s.Require().Nil(staged.StagedAtBlock)
+	s.Require().Equal(&receipt.TxHash, staged.StagedTransactionHash)
 	s.Require().Equal(receipt.BlockNumber.Uint64(), stageBlock)
 	mineIORAcceptanceBoundary(ctx, s.T(), client, stageBlock)
 	canAccept, err := consensus.CanAcceptStagedTournamentResult(&bind.CallOpts{Context: ctx})
@@ -398,7 +406,9 @@ func (s *TerminalMachineStatesSuite) requireComputedInvalidOutputsRoot(
 ) *model.Epoch {
 	s.T().Helper()
 	r := s.Require()
-	epoch, err := waitForEpochStatus(ctx, s.T(), s.appName, epochIndex, model.EpochStatus_ClaimComputed)
+	epoch, err := waitForEpoch(ctx, s.T(), s.appName, epochIndex, func(epoch *model.Epoch) bool {
+		return epoch.CalculatedOutputsRoot != nil
+	})
 	r.NoError(err)
 	rpc := jsonrpcclient.NewClient(envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"))
 	app := s.getApplication(rpc)

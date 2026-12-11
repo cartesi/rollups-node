@@ -26,6 +26,11 @@ import (
 // default node before the next test. Latest supports fixtures that pause mining.
 func startReaderNode(ctx context.Context, t *testing.T) {
 	t.Helper()
+	startReaderNodeWithPolicy(ctx, t, model.DefaultBlock_Latest)
+}
+
+func startReaderNodeWithPolicy(ctx context.Context, t *testing.T, policy model.DefaultBlock, extraEnv ...string) {
+	t.Helper()
 	dsn, err := config.GetDatabaseConnection()
 	require.NoError(t, err)
 	repo, err := factory.NewRepositoryFromConnectionString(ctx, dsn.Raw())
@@ -41,9 +46,9 @@ func startReaderNode(ctx context.Context, t *testing.T) {
 		key    string
 		fields map[string]any
 	}{
-		{prt.PrtConfigKey, map[string]any{passiveDefaultBlockField: model.DefaultBlock_Latest, passiveClaimSubmissionField: false}},
-		{evmreader.EvmReaderConfigKey, map[string]any{passiveDefaultBlockField: model.DefaultBlock_Latest}},
-		{claimer.ClaimerConfigKey, map[string]any{passiveDefaultBlockField: model.DefaultBlock_Latest, passiveClaimSubmissionField: false}},
+		{prt.PrtConfigKey, map[string]any{passiveDefaultBlockField: policy, passiveClaimSubmissionField: false}},
+		{evmreader.EvmReaderConfigKey, map[string]any{passiveDefaultBlockField: policy}},
+		{claimer.ClaimerConfigKey, map[string]any{passiveDefaultBlockField: policy, passiveClaimSubmissionField: false}},
 	}
 	type savedConfig struct {
 		key          string
@@ -81,6 +86,7 @@ func startReaderNode(ctx context.Context, t *testing.T) {
 	for _, override := range saved {
 		require.NoError(t, writer.SaveNodeConfigRaw(ctx, override.key, override.updated))
 	}
-	startSharedNodeWithEnv(t, "CARTESI_FEATURE_CLAIM_SUBMISSION_ENABLED=false",
-		"CARTESI_BLOCKCHAIN_DEFAULT_BLOCK=latest")
+	env := make([]string, 0, 2+len(extraEnv))
+	env = append(env, config.FEATURE_CLAIM_SUBMISSION_ENABLED+"=false", config.BLOCKCHAIN_DEFAULT_BLOCK+"="+policy.Tag())
+	startSharedNodeWithEnv(t, append(env, extraEnv...)...)
 }

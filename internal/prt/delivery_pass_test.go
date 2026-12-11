@@ -25,29 +25,24 @@ import (
 )
 
 func TestPRTPassPlansOneWindowAndAttemptsEachRefusedCandidateOnce(t *testing.T) {
-	for _, interval := range []time.Duration{time.Second, time.Nanosecond} {
-		t.Run(interval.String(), func(t *testing.T) {
-			f, _, _ := preparePRTAction(t, stageTournament)
-			for id := int64(8); id < 15; id++ {
-				addDeliveryJoinCandidate(f, id, 25)
-			}
-			f.d.pollInterval = interval
-			f.backend.balance = big.NewInt(1)
-			before := len(f.factory.Calls)
-			err := f.d.tick(t.Context())
-			require.ErrorIs(t, err, txsender.ErrLimit)
-			require.Empty(t, f.backend.published)
-			require.Len(t, f.repo.pages, 4, "fallthrough must not advance another application window")
-			require.Len(t, f.d.candidateCooldown, 8, "all eight candidates get an independent preparation attempt")
-			plans := 0
-			for _, call := range f.factory.Calls[before:] {
-				if call.Method == "CreateDaveConsensusAdapter" {
-					plans++
-				}
-			}
-			require.LessOrEqual(t, plans, 4*8, "eight refused candidates must not rebuild all eight plans")
-		})
+	f, _, _ := preparePRTAction(t, stageTournament)
+	for id := int64(8); id < 15; id++ {
+		addDeliveryJoinCandidate(f, id, 25)
 	}
+	f.backend.balance = big.NewInt(1)
+	before := len(f.factory.Calls)
+	err := f.d.tick(t.Context())
+	require.ErrorIs(t, err, txsender.ErrLimit)
+	require.Empty(t, f.backend.published)
+	require.Len(t, f.repo.pages, 4, "fallthrough must not advance another application window")
+	require.Len(t, f.d.previousRefusals, 8, "all eight candidates get an independent preparation attempt")
+	plans := 0
+	for _, call := range f.factory.Calls[before:] {
+		if call.Method == "CreateDaveConsensusAdapter" {
+			plans++
+		}
+	}
+	require.LessOrEqual(t, plans, 4*8, "eight refused candidates must not rebuild all eight plans")
 }
 
 func failDeliveryEpochRead(f *deliveryFixture, app *model.Application, cause error) {
@@ -90,6 +85,19 @@ func TestPRTHeldReadFailureAloneDoesNotJustifySubstitution(t *testing.T) {
 	require.Equal(t, call.Key, report.Current.Action)
 	require.False(t, report.Current.Neutral)
 	require.Len(t, f.backend.published, 1)
+}
+
+func TestPRTUrgentSiblingPublishesDuringHeldPathReadFailure(t *testing.T) {
+	f, call, _ := preparePRTAction(t, stageTournament)
+	submitPRTAction(t, f, call)
+	other := addDeliveryJoinCandidate(f, 8, 14)
+	failDeliveryEpochRead(f, f.app, errors.New("held epoch view unavailable"))
+	report, err := f.d.sender.PublishNext(t.Context(), f.d)
+	require.NoError(t, err)
+	require.True(t, report.Attempted)
+	require.NotNil(t, report.Current)
+	require.Equal(t, other.ID, report.Current.Action.ApplicationID)
+	require.False(t, report.Current.Neutral)
 }
 
 func TestPRTReadyJoinPreemptsUntimedCurrentWork(t *testing.T) {
@@ -196,7 +204,7 @@ func TestPRTPendingRefusalWarningsRetainContextWithoutANewCandidate(t *testing.T
 			var cause error
 			submitPRTAction(t, f, call)
 			if cancellation {
-				f.backend.foreclosure = true
+				updatePRTView(f, f.block.Number, resultTestSnapshot(f.epoch, true))
 				f.backend.balance = big.NewInt(1)
 				cause = txsender.ErrLimit
 			} else {
@@ -253,7 +261,6 @@ func TestPRTSigningDeadlineBoundsSigningAndTheNextPassCanProgress(t *testing.T) 
 	require.Empty(t, f.backend.published)
 	require.False(t, f.d.publicationStopped())
 	factory.blocked = false
-	clear(f.d.candidateCooldown)
 	require.NoError(t, f.d.tick(t.Context()))
 	require.Len(t, f.backend.published, 1)
 	f.backend.nonce++

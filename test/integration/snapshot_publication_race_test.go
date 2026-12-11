@@ -61,6 +61,12 @@ const (
 	advanceStatusRaceMessage = "Advance result lost an application status race; closing stale machine"
 	inputReadRemovedMessage  = "Application was removed before its inputs were read; ending its pass"
 
+	// Each iteration of the finite-loop guest takes two machine cycles. One
+	// input runs for some tens of seconds on a development host: the time of
+	// the operator commands and of the EVM Reader in the race.
+	inputReadRaceIterations = 1 << 32
+	inputReadRaceLogPoll    = 100 * time.Millisecond
+
 	epochStatusOpen   = "OPEN"
 	epochStatusClosed = "CLOSED"
 )
@@ -173,8 +179,8 @@ func (race *publicationRace) releaseReadHold() publicationHold {
 
 func newPublicationRace(s *SnapshotCadenceSuite, prefix string) *publicationRace {
 	race := connectPublicationRace(s)
-	race.app = race.deploy(prefix)
-	race.control = race.deploy(prefix + "-ctl")
+	race.app = race.deploy(prefix, echoTemplate())
+	race.control = race.deploy(prefix+"-ctl", echoTemplate())
 	// TearDownTest disables the control application. Each test cleans up
 	// the application that it races.
 	s.appName = race.control.name
@@ -199,6 +205,10 @@ func connectPublicationRace(s *SnapshotCadenceSuite) *publicationRace {
 	return race
 }
 
+func echoTemplate() string {
+	return envOrDefault("CARTESI_TEST_DAPP_PATH", "applications/echo-dapp")
+}
+
 // of returns a copy of the race that reads the rows of another application.
 func (race *publicationRace) of(app raceApplication) *publicationRace {
 	view := *race
@@ -206,11 +216,11 @@ func (race *publicationRace) of(app raceApplication) *publicationRace {
 	return &view
 }
 
-func (race *publicationRace) deploy(prefix string) raceApplication {
+func (race *publicationRace) deploy(prefix, template string) raceApplication {
 	s := race.s
 	r := s.Require()
 	name := uniqueAppName(prefix)
-	address, err := deployApplication(s.ctx, name, envOrDefault("CARTESI_TEST_DAPP_PATH", "applications/echo-dapp"),
+	address, err := deployApplication(s.ctx, name, template,
 		"--salt", uniqueSalt(), "--epoch-length", strconv.Itoa(publicationRaceEpochLength))
 	r.NoError(err, "deploy %s", name)
 	app := raceApplication{name: name, address: common.HexToAddress(address)}
@@ -1007,7 +1017,7 @@ func (s *SnapshotCadenceSuite) TestInputReadRaceReregisteredAddressBeforeRead() 
 	// No other application of the test comes after A in the list of a pass,
 	// so the pass that waits on the hold reaches A after the commit.
 	race := connectPublicationRace(s)
-	race.app = race.deploy("input-rereg")
+	race.app = race.deploy("input-rereg", echoTemplate())
 	s.appName = race.app.name
 	index := race.sendInputNearEpochStart("input-read-race")
 	epoch := race.waitForInputCompleted(index)
@@ -1225,4 +1235,81 @@ func (race *publicationRace) requireRegistrationUnchanged(since time.Time, other
 		"the pass of A must not store an epoch, input, output, report or proof for B")
 	r.NoDirExists(race.snapshotArea(other.id), "the pass of A must not publish an image for B")
 	race.requireNodeRunning()
+}
+
+// TestInputReadRaceReregisteredAddressEndsPass removes application A and
+// registers application B at its address with the CLI while the Advancer
+// executes a long input of an application that comes before A in the same
+// pass. B's input is stored before the pass reaches A, so the inputs that the
+// pass reads at the address of A belong to B. The pass of A must log the
+// removal once with the ID of B, log no ERROR and execute no input. B must
+// then process its input with its own machine.
+func (s *SnapshotCadenceSuite) TestInputReadRaceReregisteredAddressEndsPass() {
+	r := s.Require()
+	start := time.Now()
+	guest := filepath.Join(s.T().TempDir(), "finite-loop")
+	buildFiniteLoopGuest(s.ctx, s.T(), guest, inputReadRaceIterations)
+
+	race := connectPublicationRace(s)
+	// The Advancer handles the applications of a pass in ID order.
+	long := race.of(race.deploy("input-race-long", guest))
+	defer long.disable()
+	race.app = race.deploy("input-race-a", echoTemplate())
+	s.appName = race.app.name
+	// A has a machine before the long input arrives, so A is in its pass.
+	race.waitForLog(start, race.passLog("Creating new machine instance"))
+	longIndex, _, err := sendInput(s.ctx, long.app.name, "long")
+	r.NoError(err)
+	long.waitForLog(start, long.passLog("Processing input"))
+
+	r.NoError(disableApplication(s.ctx, race.app.name))
+	r.NoError(removeApplication(s.ctx, race.app.name))
+	other := raceApplication{name: uniqueAppName("input-race-b"), address: race.app.address}
+	r.NoError(registerApplication(s.ctx, other.name, other.address.Hex(), echoTemplate()))
+	s.appName = other.name
+	r.NoError(race.observer.QueryRow(s.ctx, `SELECT id FROM application WHERE name = $1`, other.name).Scan(&other.id))
+	removed := regexp.MustCompile(regexp.QuoteMeta(inputReadRemovedMessage) + `.* application=` +
+		regexp.QuoteMeta(race.app.name) + `\s.*\binput_application_id=` + strconv.FormatInt(other.id, 10) + `(\s|$)`)
+	s.SetExpectedLogs(s.T(), ExpectedLog{
+		Pattern: removed, Level: LevelInfo, Required: true, ExactlyOnce: true,
+		Reason: "the pass of A reads the inputs of B at the address of A",
+	})
+	index, _, err := sendInput(s.ctx, other.name, "for-b")
+	r.NoError(err)
+	b := race.of(other)
+	b.waitForInputRow(index)
+	r.Equal(string(model.InputCompletionStatus_None), long.inputStatus(race.observer, longIndex),
+		"the long input must still run when B's input is stored; the pass reached A first")
+
+	ctx, cancel := context.WithTimeout(s.ctx, inputProcessingTimeout)
+	defer cancel()
+	processed, err := waitForInputProcessed(ctx, s.T(), other.name, index)
+	r.NoError(err, "B must process its input")
+	r.Equal(model.InputCompletionStatus_Accepted, processed.Status)
+	r.Equal(string(model.InputCompletionStatus_Accepted), long.inputStatus(race.observer, longIndex))
+
+	r.Empty(race.nodeLogLines(start, func(line string) bool {
+		level, ok := parseLogLevel(line)
+		return ok && level == LevelError
+	}), "the pass of the removed application must not log an ERROR")
+	r.Len(race.nodeLogLines(start, removed.MatchString), 1, "the pass of A must log the removal once, with the ID of B")
+	r.Zero(race.countPassLog(start, LevelInfo, "Processing input"), "the machine of A must not execute an input of B")
+	r.Equal(1, b.countPassLog(start, LevelInfo, "Creating new machine instance"), "B must get its own machine")
+	r.NotZero(b.countPassLog(start, LevelInfo, "Processing input"), "the machine of B must execute its input")
+	r.Equal(index+1, b.processedInputs(race.observer))
+	var status string
+	r.NoError(race.observer.QueryRow(s.ctx, `SELECT status::text FROM application WHERE id = $1`, other.id).Scan(&status))
+	r.Equal(string(model.ApplicationStatus_OK), status)
+	race.requireNodeRunning()
+}
+
+// waitForLog waits until a node log line at or after since matches pattern.
+func (race *publicationRace) waitForLog(since time.Time, pattern *regexp.Regexp) {
+	deadline := time.Now().Add(publicationRaceWaitLimit)
+	for len(race.nodeLogLines(since, pattern.MatchString)) == 0 {
+		if time.Now().After(deadline) {
+			race.s.Require().FailNow("the node did not log the expected line", "%s", pattern)
+		}
+		time.Sleep(inputReadRaceLogPoll)
+	}
 }

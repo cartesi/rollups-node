@@ -84,6 +84,9 @@ func TestProtectedReadFailureRetriesWithoutChangingProtocolState(t *testing.T) {
 	require.Empty(t, f.backend.published)
 	f.backend.headerError = nil
 	f.repo.apps = nil
+	// Use the same canonical chain for both policy and action reads.
+	f.backend.headers[100] = &types.Header{Number: big.NewInt(100)}
+	f.backend.latest = 100
 	tickHead(client, 100)
 	require.NoError(t, f.d.tick(t.Context()))
 	require.Empty(t, f.backend.published)

@@ -26,6 +26,9 @@ func TestResultPublicationMakesProgressWithContinuousObserverLag(t *testing.T) {
 	var logs bytes.Buffer
 	f.s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	epoch.HtifTohostDataBlock[16] = 31
+	// The commitment of the node won the root, but the policy view has no join
+	// locator: the first pass checks for a late root join.
+	expectJoinedAtLatest(t, f.repo, f.factory, f.client, f.app, epoch, 120)
 
 	for _, published := range []uint64{99, 100, 101} {
 		configured := published + 1

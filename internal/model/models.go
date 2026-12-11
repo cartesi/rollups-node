@@ -945,9 +945,11 @@ const (
 	EpochStatus_InputsProcessed EpochStatus = "INPUTS_PROCESSED"
 	EpochStatus_ClaimComputed   EpochStatus = "CLAIM_COMPUTED"
 	EpochStatus_ClaimSubmitted  EpochStatus = "CLAIM_SUBMITTED"
+	EpochStatus_ClaimWon        EpochStatus = "CLAIM_WON" //nolint:revive // Keep the epoch status constants consistent.
 	EpochStatus_ClaimStaged     EpochStatus = "CLAIM_STAGED"
 	EpochStatus_ClaimAccepted   EpochStatus = "CLAIM_ACCEPTED"
 	EpochStatus_ClaimLost       EpochStatus = "CLAIM_LOST"
+	EpochStatus_ClaimNoWinner   EpochStatus = "CLAIM_NO_WINNER" //nolint:revive // Keep the epoch status constants consistent.
 )
 
 var EpochStatusAllValues = []EpochStatus{
@@ -956,9 +958,11 @@ var EpochStatusAllValues = []EpochStatus{
 	EpochStatus_InputsProcessed,
 	EpochStatus_ClaimComputed,
 	EpochStatus_ClaimSubmitted,
+	EpochStatus_ClaimWon,
 	EpochStatus_ClaimStaged,
 	EpochStatus_ClaimAccepted,
 	EpochStatus_ClaimLost,
+	EpochStatus_ClaimNoWinner,
 }
 
 // NonTerminalEpochStatuses returns the states that still require epoch or claim
@@ -970,6 +974,7 @@ func NonTerminalEpochStatuses() []EpochStatus {
 		EpochStatus_InputsProcessed,
 		EpochStatus_ClaimComputed,
 		EpochStatus_ClaimSubmitted,
+		EpochStatus_ClaimWon,
 		EpochStatus_ClaimStaged,
 	}
 }

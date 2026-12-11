@@ -90,7 +90,7 @@ func (snapshot deploymentSnapshot) actionRefusal(kind actionKind) error {
 
 func deploymentRefusal(state deploymentState, cause deploymentCause, kind actionKind) error {
 	switch {
-	case state == deploymentGeneration, state == deploymentTable && kind == joinTournament:
+	case state == deploymentGeneration, state == deploymentTable && (kind == joinTournament || kind == defendDispute):
 		return &model.DeploymentRefusal{Conclusive: true, Cause: string(cause)}
 	case !deploymentAllowsVerdict(state):
 		return &model.DeploymentRefusal{Cause: fmt.Sprintf("PRT deployment verification awaits evidence (%s)", cause)}

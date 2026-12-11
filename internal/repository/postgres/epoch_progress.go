@@ -322,10 +322,10 @@ func (r *PostgresRepository) ReconcileEpochClaim(
 	var e model.Epoch
 	err = tx.QueryRow(ctx, `
         SELECT status,machine_hash,tx_buffer_data_block,calculated_outputs_root,
-            chain_machine_hash,chain_outputs_root,submitted_at_block,staged_at_block,accepted_at_block
+            chain_machine_hash,chain_outputs_root,submitted_at_block,staged_at_block,accepted_at_block,accepted_transaction_hash
         FROM epoch WHERE application_id=$1 AND index=$2::text::uint64 FOR NO KEY UPDATE`,
 		appID, unsignedText(index)).Scan(&e.Status, &e.MachineHash, &e.TxBufferDataBlock, &e.CalculatedOutputsRoot,
-		&e.ChainMachineHash, &e.ChainOutputsRoot, &e.SubmittedAtBlock, &e.StagedAtBlock, &e.AcceptedAtBlock)
+		&e.ChainMachineHash, &e.ChainOutputsRoot, &e.SubmittedAtBlock, &e.StagedAtBlock, &e.AcceptedAtBlock, &e.AcceptedTransactionHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, repository.ErrNotFound
 	}
@@ -349,22 +349,50 @@ func (r *PostgresRepository) ReconcileEpochClaim(
 			if err := storeObservedRootResult(ctx, tx, *request.Deployment, index, request.ObservedBlock); err != nil {
 				return result, err
 			}
-			err = tx.QueryRow(ctx, `SELECT chain_machine_hash FROM epoch WHERE application_id=$1 AND index=$2::text::uint64`,
-				appID, unsignedText(index)).Scan(&e.ChainMachineHash)
+		}
+		if stage := request.PRTStage; stage != nil {
+			if stage.Index != index {
+				return result, fmt.Errorf("%w: Dave stage compares a different epoch", repository.ErrEpochEvidenceConflict)
+			}
+			if err := storeObservedPRTStage(ctx, tx, appID, stage, request.ObservedBlock); err != nil {
+				return result, err
+			}
+		}
+		if request.BackfillRoot || request.PRTStage != nil {
+			err = tx.QueryRow(ctx, `SELECT chain_machine_hash,chain_outputs_root
+                FROM epoch WHERE application_id=$1 AND index=$2::text::uint64`,
+				appID, unsignedText(index)).Scan(&e.ChainMachineHash, &e.ChainOutputsRoot)
 			if err != nil {
 				return result, err
 			}
 		}
 	}
-
+	head := request.ObservedBlock
+	var rootFailed bool
+	if consensus == model.Consensus_PRT && request.BackfillRoot && e.CalculatedOutputsRoot != nil &&
+		e.ChainMachineHash == nil && e.ChainOutputsRoot == nil && e.StagedAtBlock == nil && e.AcceptedAtBlock == nil {
+		err = tx.QueryRow(ctx, `SELECT EXISTS(
+            SELECT FROM epoch e JOIN tournaments t ON t.application_id=e.application_id
+                AND t.epoch_index=e.index AND t.address=e.tournament_address AND t.level=0
+            WHERE e.application_id=$1 AND e.index=$2::text::uint64 AND t.standing='ROOT_FAILED'
+              AND t.finished_at_block<=t.as_of_block AND t.as_of_block<=$3::text::uint64)`,
+			appID, unsignedText(index), unsignedText(head)).Scan(&rootFailed)
+		if err != nil {
+			return result, err
+		}
+	}
 	// The evidence on this row can have come from a newer observation.
 	// A lagging or reorganized reader must wait for its own view to cover it.
-	head := request.ObservedBlock
 	if e.SubmittedAtBlock != nil && *e.SubmittedAtBlock > head {
 		e.SubmittedAtBlock = nil
 	}
-	if consensus != model.Consensus_PRT && e.StagedAtBlock != nil && *e.StagedAtBlock > head {
-		e.StagedAtBlock, e.ChainMachineHash, e.ChainOutputsRoot = nil, nil, nil
+	if e.StagedAtBlock != nil && *e.StagedAtBlock > head {
+		e.StagedAtBlock = nil
+		if consensus != model.Consensus_PRT {
+			e.ChainMachineHash, e.ChainOutputsRoot = nil, nil
+		} else if e.AcceptedAtBlock == nil || *e.AcceptedAtBlock > head {
+			e.ChainOutputsRoot = nil
+		}
 	}
 	if e.AcceptedAtBlock != nil && *e.AcceptedAtBlock > head {
 		e.AcceptedAtBlock = nil
@@ -373,7 +401,7 @@ func (r *PostgresRepository) ReconcileEpochClaim(
 		}
 	}
 	if consensus == model.Consensus_PRT && e.ChainMachineHash != nil &&
-		(e.AcceptedAtBlock == nil || e.ChainOutputsRoot == nil) {
+		(e.AcceptedAtBlock == nil && e.StagedAtBlock == nil || e.ChainOutputsRoot == nil) {
 		var covered bool
 		err = tx.QueryRow(ctx, `SELECT EXISTS(
             SELECT FROM epoch e JOIN tournaments t ON t.application_id=e.application_id
@@ -388,8 +416,15 @@ func (r *PostgresRepository) ReconcileEpochClaim(
 			e.ChainMachineHash = nil
 		}
 	}
+	// The seal reader can publish a locator during this comparison. The
+	// stage pair alone cannot prove that the new locator accepted that pair.
+	if acceptance := request.PRTAcceptance; consensus == model.Consensus_PRT && e.AcceptedAtBlock != nil &&
+		(acceptance == nil || *e.AcceptedAtBlock != acceptance.Block ||
+			e.AcceptedTransactionHash == nil || *e.AcceptedTransactionHash != acceptance.TransactionHash) {
+		e.AcceptedAtBlock = nil
+	}
 	result.Status = e.Status
-	next := observedEpochStatus(&e, consensus)
+	next := observedEpochStatus(&e, consensus, rootFailed)
 	if next == e.Status {
 		return result, tx.Commit(ctx)
 	}
@@ -419,8 +454,9 @@ func (r *PostgresRepository) ReconcileEpochClaim(
 	return result, nil
 }
 
-func observedEpochStatus(e *model.Epoch, consensus model.Consensus) model.EpochStatus {
-	if e.CalculatedOutputsRoot == nil || e.Status == model.EpochStatus_ClaimAccepted || e.Status == model.EpochStatus_ClaimLost {
+func observedEpochStatus(e *model.Epoch, consensus model.Consensus, rootFailed bool) model.EpochStatus {
+	if e.CalculatedOutputsRoot == nil || e.Status == model.EpochStatus_ClaimAccepted ||
+		e.Status == model.EpochStatus_ClaimLost || e.Status == model.EpochStatus_ClaimNoWinner {
 		return e.Status
 	}
 	machineKnown := e.MachineHash != nil && e.ChainMachineHash != nil
@@ -432,11 +468,20 @@ func observedEpochStatus(e *model.Epoch, consensus model.Consensus) model.EpochS
 		if e.AcceptedAtBlock != nil && (consensus == model.Consensus_PRT || e.SubmittedAtBlock != nil) {
 			return model.EpochStatus_ClaimAccepted
 		}
-		if consensus != model.Consensus_PRT && e.SubmittedAtBlock != nil && e.StagedAtBlock != nil {
+		if e.StagedAtBlock != nil && (consensus == model.Consensus_PRT || e.SubmittedAtBlock != nil) {
 			return model.EpochStatus_ClaimStaged
 		}
 	}
-	if consensus == model.Consensus_Quorum && e.SubmittedAtBlock != nil && e.Status == model.EpochStatus_ClaimComputed {
+	if consensus == model.Consensus_PRT {
+		if machineKnown && e.Status != model.EpochStatus_ClaimStaged {
+			return model.EpochStatus_ClaimWon
+		}
+		if rootFailed {
+			return model.EpochStatus_ClaimNoWinner
+		}
+	}
+	if (consensus == model.Consensus_PRT || consensus == model.Consensus_Quorum) &&
+		e.SubmittedAtBlock != nil && e.Status == model.EpochStatus_ClaimComputed {
 		return model.EpochStatus_ClaimSubmitted
 	}
 	return e.Status

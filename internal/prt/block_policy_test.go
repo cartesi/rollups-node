@@ -41,7 +41,7 @@ func TestCreateUsesMatchingPersistedPRTDefaultBlock(t *testing.T) {
 
 	svc, err := Create(ctx, &CreateInfo{
 		Config: config.PrtConfig{
-			PrtPollingInterval:            time.Hour,
+			PrtDisputeReadTimeout: 30 * time.Second, PrtPollingInterval: time.Hour,
 			BlockchainDefaultBlock:        model.DefaultBlock_Finalized,
 			BlockchainId:                  42,
 			FeatureClaimSubmissionEnabled: false,
@@ -134,21 +134,22 @@ func TestPRTLatestStageReorgDoesNotLatchLocalState(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newDeliveryFixture(t)
-			f.block.Number = 120
+			f.backend.advance(120)
+			f.block = f.chainRef(120)
 			latest := resultTestSnapshot(f.epoch, true)
 			latest.sealed.StagingBlockNumber = 118
 			expectPRTBlockSnapshot(f, 120, latest)
-			call, err := f.d.planAction(t.Context(), f.app, stageTournament, f.block, observerFacts(100))
+			call, err := f.d.planAction(t.Context(), f.app, stageTournament, f.block, f.chainRef(100))
 			require.NoError(t, err)
 			require.Nil(t, call)
 			changed := resultTestSnapshot(f.epoch, restaged)
 			if restaged {
 				changed.sealed.StagingBlockNumber = 121
 			}
-			f.block.Number = 122
-			f.block.Hash = common.HexToHash("0x122")
+			f.backend.advance(122)
+			f.block = f.chainRef(122)
 			expectPRTBlockSnapshot(f, 122, changed)
-			call, err = f.d.planAction(t.Context(), f.app, stageTournament, f.block, observerFacts(101))
+			call, err = f.d.planAction(t.Context(), f.app, stageTournament, f.block, f.chainRef(101))
 			require.NoError(t, err)
 			if restaged {
 				require.Nil(t, call)
@@ -173,18 +174,19 @@ func TestPRTStageNoticeWaitsForTrustedHead(t *testing.T) {
 	f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
 		Return([]*model.Epoch{f.epoch}, uint64(1), nil).Twice()
 	expectPRTBlockSnapshot(f, 100, unstaged)
-	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), f.epoch)
-	require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(100)))
+	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.chainRef(100), f.epoch)
+	require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.chainRef(100)))
 	assertPRTPlanDidNotWrite(t, f)
 	require.Empty(t, prtIORRecords(t, &logs, stagedIORCondition))
 	staged := resultTestSnapshot(f.epoch, true)
 	staged.sealed.StagingBlockNumber = 118
 	f.app.LastTournamentCheckBlock = 119
 	f.repo.publishRoot(f.app, f.epoch, 119)
+	f.backend.advance(119)
 	expectPRTBlockSnapshot(f, 119, staged)
 
-	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(119), f.epoch)
-	require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(119)))
+	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.chainRef(119), f.epoch)
+	require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.chainRef(119)))
 	require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
 	require.Nil(t, f.epoch.StagedAtBlock)
 	records := prtIORRecords(t, &logs, stagedIORCondition)
@@ -217,7 +219,7 @@ func TestPRTLatestResultMismatchDoesNotChangeApplicationStatus(t *testing.T) {
 			latest.accept.IsClaimStagingPeriodOver = true
 			test.mutate(&latest)
 			expectPRTBlockSnapshot(f, f.block.Number, latest)
-			call, err := f.d.planAction(t.Context(), f.app, acceptTournament, f.block, observerFacts(100))
+			call, err := f.d.planAction(t.Context(), f.app, acceptTournament, f.block, f.chainRef(100))
 			require.Error(t, err)
 			require.Nil(t, call)
 			require.Empty(t, f.backend.published)
@@ -262,7 +264,7 @@ func TestPRTObserverStopsAtTrustedHead(t *testing.T) {
 			f.repo.On("ListCommitments", mock.Anything, f.app.Name,
 				repository.CommitmentFilter{EpochIndex: &f.epoch.Index, TournamentAddress: &root}, repository.Pagination{}, false).
 				Return([]*model.Commitment{}, uint64(0), nil).Once()
-			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.facts, f.epoch)
+			expectProtectionReadsWithStanding(t, &f.repo.Mock, f.factory, f.consensus, f.facts, true, f.epoch)
 			expectFailedStageView(f.deliveryFixture, f.facts, resultTestSnapshot(f.epoch, false), 1)
 			require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.facts))
 			require.Len(t, f.repo.windows, 1)
@@ -295,7 +297,7 @@ func TestPRTJoinUsesLatestCommitmentToSuppressDuplicate(t *testing.T) {
 			adapter.On("CommitmentStanding", mock.MatchedBy(resultCallOptsAtBlock(f.block.Number)),
 				[32]byte(*f.epoch.Commitment)).Return(CommitmentStanding{Joined: true, FinalState: finalState}, nil).Once()
 			f.factory.On("CreateTournamentAdapter", *f.epoch.TournamentAddress).Return(adapter, nil).Once()
-			call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, observerFacts(100))
+			call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, f.chainRef(100))
 			if matches {
 				require.NoError(t, err)
 			} else {
@@ -321,8 +323,8 @@ func TestPRTReaderUsesOnlyConfiguredHead(t *testing.T) {
 	f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
 		Return([]*model.Epoch{f.epoch}, uint64(1), nil).Once()
 
-	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), f.epoch)
-	require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(100)))
+	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.chainRef(100), f.epoch)
+	require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.chainRef(100)))
 	require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
 	require.Nil(t, f.epoch.StagedAtBlock)
 	require.Empty(t, f.backend.headerReads)

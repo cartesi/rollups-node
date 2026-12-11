@@ -99,12 +99,21 @@ func runPassiveDisputeObserver(t *testing.T, localWins bool) {
 	}
 	if !localWins {
 		expected = append(expected, ExpectedLog{
+			Pattern: regexp.MustCompile("(?i)condition=prt_commitment_lost application=" +
+				regexp.QuoteMeta(fixture.appName) + " address=" + regexp.QuoteMeta(fixture.appAddress.Hex()) +
+				".*root_tournament=" + regexp.QuoteMeta(root.address.Hex())),
+			Level: LevelError, Required: true, Reason: "the observer sees the local commitment lose",
+		}, ExpectedLog{
 			Pattern: regexp.MustCompile("(?i)condition=epoch_claim_lost application=" + regexp.QuoteMeta(fixture.appName) +
 				" epoch_index=0 root=" + regexp.QuoteMeta(root.address.Hex()) +
 				".*local machine=" + regexp.QuoteMeta(fixture.epoch.MachineHash.Hex()) +
 				".*chain machine=" + regexp.QuoteMeta(foreign.final[0].Hex())),
 			Level: LevelError, Required: true,
 			Reason: "the external timeout winner has a different final machine state",
+		}, ExpectedLog{
+			Pattern: regexp.MustCompile("(?i)condition=prt_lost_epoch_waiting_for_stage application=" + regexp.QuoteMeta(fixture.appName) +
+				".*tournament=" + regexp.QuoteMeta(root.address.Hex())),
+			Level: LevelError, Reason: "the root chose a different result before a stage was observed",
 		})
 	}
 	logs.SetExpectedLogs(t, expected...)
@@ -351,7 +360,7 @@ func (f *passiveDisputeFixture) stageAndAccept() *Epoch {
 	stagedReceipt := f.record(tx, err)
 	staged, stageBlock, err := waitForPRTStage(f.ctx, f.appName, epoch.Index, f.consensus)
 	f.r.NoError(err)
-	f.r.Nil(staged.StagedAtBlock, "PRT stage is observed on chain in phase 1")
+	f.r.Equal(stagedReceipt.TxHash, *staged.StagedTransactionHash)
 	f.r.Equal(stagedReceipt.BlockNumber.Uint64(), stageBlock)
 	period, err := f.consensus.GetClaimStagingPeriod(&bind.CallOpts{Context: f.ctx})
 	f.r.NoError(err)

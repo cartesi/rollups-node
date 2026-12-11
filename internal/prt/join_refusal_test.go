@@ -54,7 +54,7 @@ func TestJoinPlanningRefusalsWarnWithApplicationAndTournamentContext(t *testing.
 			if refusal == registrationLinkCase {
 				backend.wrongConsensus = true
 			}
-			facts := txsender.BlockRef{Number: 100}
+			facts := f.chainRef(100)
 			for range 3 {
 				candidates, _, err := f.d.candidates(t.Context(), snapshot, facts)
 				require.NoError(t, err, "a refused join must not block other applications")

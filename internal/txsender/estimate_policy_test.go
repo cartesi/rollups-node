@@ -213,3 +213,68 @@ func TestCancellationDoesNotInheritZeroFeeEstimation(t *testing.T) {
 	require.True(t, report.Attempted)
 	require.True(t, report.Canceling)
 }
+
+// The provider caps the gas of a real-fee estimate by the balance and refuses the
+// estimate when the call needs more, as Anvil does. A zero-fee estimate has no cap.
+func TestRefusedEstimateChecksFundsWithZeroFees(t *testing.T) {
+	const moveGas uint64 = 100_000
+	// The fee cap is 22 wei per gas: twice the base fee of 10 wei and the tip of 2
+	// wei. The check before estimation needs 21,000 gas, that is 462,000 wei. The
+	// padded move needs 100,000 + 150,000 gas, that is 5,500,000 wei.
+	const minimumFunds, paddedFunds = 462_000, 5_500_000
+	balanceRefusal := testRPCError{"gas required exceeds allowance (21500)", -32000}
+	zeroFeeRefusal := testRPCError{zeroFeeRefusalText, -32000}
+	for _, tt := range []struct {
+		name       string
+		check      bool
+		value      int64
+		balance    int64
+		zeroFeeErr error
+		limit      bool
+	}{
+		{name: "balance below the padded move", check: true, balance: minimumFunds + 11_000, limit: true},
+		{name: "balance below the padded move and its value", check: true, value: 77, balance: paddedFunds, limit: true},
+		{name: "no check for this request", balance: minimumFunds + 11_000},
+		{name: "zero-fee estimate refused", check: true, balance: minimumFunds + 11_000, zeroFeeErr: zeroFeeRefusal},
+		{name: "balance pays the padded move", check: true, balance: paddedFunds},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, b, signer := testSender(t)
+			b.balance = big.NewInt(tt.balance)
+			p := newPlanner()
+			p.request.Value = big.NewInt(tt.value)
+			p.request.CheckFundsAfterRefusedEstimate = tt.check
+			var fees []*big.Int
+			b.estimateFn = func(msg ethereum.CallMsg) (uint64, error) {
+				fees = append(fees, msg.GasFeeCap)
+				if msg.GasFeeCap.Sign() == 0 {
+					return moveGas, tt.zeroFeeErr
+				}
+				return 0, balanceRefusal // The call needs more than the balance pays at 22 wei per gas.
+			}
+
+			report, err := s.PublishNext(t.Context(), p)
+			require.Zero(t, signer.signs)
+			require.Empty(t, b.published)
+			if tt.limit {
+				var limit *LimitError
+				require.ErrorAs(t, err, &limit)
+				require.Equal(t, "signer balance", limit.Limit)
+				require.Equal(t, big.NewInt(paddedFunds+tt.value), limit.Required, "the padded gas at the fee cap plus the value")
+				require.Equal(t, big.NewInt(tt.balance), limit.Available)
+				require.ErrorContains(t, err, balanceRefusal.Error(), "the error keeps the reply of the provider")
+				require.True(t, WaitOnly(err, ErrLimit), "a funds limit waits, as after a successful estimate")
+			} else {
+				require.ErrorContains(t, err, "gas estimate refused")
+				require.ErrorIs(t, err, balanceRefusal)
+				require.NotErrorIs(t, err, ErrLimit)
+			}
+			if !tt.check {
+				require.Equal(t, []*big.Int{big.NewInt(22)}, fees, "no zero-fee estimate")
+				return
+			}
+			require.Equal(t, []*big.Int{big.NewInt(22), new(big.Int)}, fees)
+			require.Equal(t, []BlockRef{report.Block, report.Block}, b.estimateBlocks)
+		})
+	}
+}

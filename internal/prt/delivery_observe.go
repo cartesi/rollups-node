@@ -67,6 +67,8 @@ func (s *Service) observe(ctx context.Context) error {
 		if err == nil {
 			s.deployments.removeInactive(nil)
 			s.protectionNotices = nil
+			s.closedRootJoins = nil
+			s.rootSeals = nil
 			s.stagedResults = nil
 			s.iorWinners = nil
 		}
@@ -125,6 +127,16 @@ func (s *Service) observe(ctx context.Context) error {
 			delete(s.protectionNotices, id)
 		}
 	}
+	for id := range s.closedRootJoins {
+		if _, ok := active[id]; !ok {
+			delete(s.closedRootJoins, id)
+		}
+	}
+	for id := range s.rootSeals {
+		if _, ok := active[id]; !ok {
+			delete(s.rootSeals, id)
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -132,6 +144,8 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	if !app.Enabled {
 		s.clearTournamentObservationFailure(app.ID)
 		delete(s.protectionNotices, app.ID)
+		delete(s.closedRootJoins, app.ID)
+		delete(s.rootSeals, app.ID)
 		delete(s.iorWinners, app.ID)
 		return nil
 	}
@@ -146,6 +160,8 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 		// Registration at latest does not establish visibility at this observation block.
 		opts := pinnedCallOpts(withLiveBlock(ctx, facts.Number, facts.Hash), facts.Number)
 		if _, visibilityErr := consensus.GetCurrentSealedEpoch(opts); errors.Is(visibilityErr, bind.ErrNoCode) {
+			// No seal is visible yet, so the first seal of the deployment is new in a later pass.
+			s.observeRootSeal(ctx, app, common.Address{}, facts)
 			return nil
 		}
 	}
@@ -166,9 +182,13 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	}
 	canCompare := completionStatusAllowed(app.Status) && deploymentAllowsVerdict(state)
 	for key := range s.protectionNotices[app.ID] {
-		if key.kind == protectionStopWinner && (app.IsForeclosed() || !canCompare) {
+		if key.kind == protectionStopWinner && (app.IsForeclosed() || !canCompare) ||
+			key.kind == protectionFailedRoot && app.IsForeclosed() {
 			delete(s.protectionNotices[app.ID], key)
 		}
+	}
+	if deploymentErr == nil && epochErr == nil && sealErr == nil {
+		s.reportRootJoinClosures(ctx, app, epochs, clocks, protectionConsensus, facts, sealed, deployment)
 	}
 	s.reportProtectionStops(ctx, app, clocks, facts, state, deploymentErr)
 	s.reportIncompatibleBonds(app, stored, facts, deployment)
@@ -214,6 +234,9 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 		if canCompare || app.Status == model.ApplicationStatus_Failed && deploymentAllowsVerdict(state) {
 			observeErr = errors.Join(observeErr, s.reportDifferentRootJoins(ctx, app, epochs, facts))
 		}
+		if deploymentAllowsVerdict(state) && app.Status != model.ApplicationStatus_Corrupted && !identityMismatch {
+			observeErr = errors.Join(observeErr, s.reportObservedDisputeLosses(ctx, app, facts))
+		}
 	}
 	if ctx.Err() != nil {
 		return errors.Join(observeErr, ctx.Err())
@@ -235,18 +258,23 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 		observeErr = errors.Join(observeErr, s.markForeclosedEpochs(ctx, app, facts.Number, deployment.Admission))
 	}
 	reconcileErr := s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, facts.Number, admission != nil)
-	wait, waiting := errors.AsType[*epochAdmissionWait](reconcileErr)
+	if s.reportEpochAdmissionWait(ctx, app, facts, reconcileErr) || admission == nil || invalidObservation(reconcileErr) {
+		return errors.Join(observeErr, sealErr, reconcileErr)
+	}
+	stageErr := s.observeCurrentStage(ctx, app, epochs, consensus, facts, admission)
+	s.reportEpochAdmissionWait(ctx, app, facts, stageErr)
+	return errors.Join(observeErr, reconcileErr, stageErr)
+}
+
+func (s *Service) reportEpochAdmissionWait(ctx context.Context, app *model.Application, facts txsender.BlockRef, err error) bool {
+	wait, waiting := errors.AsType[*epochAdmissionWait](err)
 	if waiting && ctx.Err() == nil {
 		if s.protectionNoticeDue(app.ID, protectionNoticeKey{kind: protectionEpochAdmission}, protectionNoticeIdentity{}) {
 			s.Logger.Warn("PRT observation waits for deployment admission", "writer", wait.writer,
 				stageApplicationField, app.Name, "epoch_index", wait.epoch, observationBlockField, facts.Number)
 		}
 	}
-	if admission == nil || waiting || invalidObservation(reconcileErr) {
-		return errors.Join(observeErr, sealErr, reconcileErr)
-	}
-	return errors.Join(observeErr, reconcileErr, s.observeCurrentStage(ctx, app, epochs, consensus, facts))
-
+	return waiting
 }
 
 // loadObservedTournaments reports durable failures independently of live
@@ -325,6 +353,11 @@ func (s *Service) observeStoredTournaments(
 		}
 		batches, readErr := s.gatherTournamentData(ctx, app, epoch, TournamentLevel(target.Level), target.ParentMatchIDHash,
 			target.ParentTournamentAddress, target.Address, levels, facts.Number, nil, nil)
+		if errors.Is(readErr, txsender.ErrStale) {
+			// An interior block can become stale. If the protected endpoint
+			// also changed, apply the configured policy's contradiction rule.
+			readErr = errors.Join(readErr, s.validateObservationBlock(ctx, facts))
+		}
 		if readErr == nil && len(batches) > 0 {
 			// Revalidate after all reads and before publishing this complete unit.
 			readErr = s.validateObservationBlock(ctx, facts)

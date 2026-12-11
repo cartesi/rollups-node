@@ -103,7 +103,7 @@ func (s *EvmReaderSuite) TestFetchMostRecentHeaderSuccess() {
 
 	header, err := s.evmReader.fetchMostRecentHeader(s.ctx, DefaultBlock_Finalized)
 	s.Require().NoError(err)
-	s.Require().Equal(expected.Number.Uint64(), header)
+	s.Require().Same(expected, header)
 }
 
 // --- setupPersistentConfig tests ---

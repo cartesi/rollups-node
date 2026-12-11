@@ -1,0 +1,47 @@
+[
+  {
+    "name": "automatic_on_boundary_accepts_at_boundary",
+    "automatic_yield_at": 1024,
+    "fixed_at": 3072,
+    "reason": "accepted",
+    "ordered_period_roots_sha256": "e11310e6e5cf0839579381c8adb9fef1bffc1701b794e60f336cc76779fa0b6f",
+    "commitment_root": "7f49f0a42dcae46da152797371e08a0aa582c6f819c8483998ba569e5ac49992",
+    "last_leaf": "1821da4d59139ad02d1984606ae999482d04cd5257dfb0899e1e8fe15e08ff06",
+    "last_leaf_siblings_sha256": "54e4e87cf8155bf459e462f7022fee2501397cd11325b9232fc73c89e4527710",
+    "active_chunk_end_state_hashes": [
+      "b00232a10488a6526cce664c0c4324b71f3dc5032017cedcf46ca6b54c5ec0e7",
+      "400fc5bf7fe52639bbd8a6f05fb1baa3642eb5df07794a8308e18fcf39b29447"
+    ],
+    "fixed_period_root": "9a4e4f5fd564cc38223ed18eec467716f26f6c4fc1debdf2ddb69e596545e485"
+  },
+  {
+    "name": "automatic_before_boundary_rejects_at_boundary",
+    "automatic_yield_at": 1023,
+    "fixed_at": 3072,
+    "reason": "rejected",
+    "ordered_period_roots_sha256": "39d3212933e8981d79d8d5edd2e086abb68cf5670c7f22246a4197f06131f626",
+    "commitment_root": "2e9595c9992c31c169206b713af74a70cad2fe4879950da176b2f10621948f88",
+    "last_leaf": "52b43f90e6f673535206869804e13379410aa88b00cdead1e0c4078a892707ba",
+    "last_leaf_siblings_sha256": "8f2985f138604f902f9b9f998764fcef0cd4262e1bd039c1ea36dae612c798fe",
+    "active_chunk_end_state_hashes": [
+      "02ef633efa47775b86a5c6e30e2f9b24758d851908c7d22cab85289c784925ac",
+      "d103b2f2741b7c8005e2889bc1585aa81b5e00b9c029fce239f818f5efd0861b"
+    ],
+    "fixed_period_root": "9bff8679a1f38d37292485d6e960dbb7e638f0c17621b2bdfcb32af3692f56c9"
+  },
+  {
+    "name": "automatic_after_boundary_halts_inside_chunk",
+    "automatic_yield_at": 1025,
+    "fixed_at": 2051,
+    "reason": "halted",
+    "ordered_period_roots_sha256": "5fd64b8b24a21f70d6d436f82c8ed1c7c46e6fa644960d2bb411ba722bab0c2a",
+    "commitment_root": "df2739f63c05df5bf499ad3926a8f4793dbd0b93e1bd417589d43e18274d13f1",
+    "last_leaf": "b4d24dca0667e120d0677be85f6456602f3954849e23e747355e43e66d109cd1",
+    "last_leaf_siblings_sha256": "b6677f3822665cbbde2abd24558d5d27adcfd503f2de6706e3a4a8ae685fd8e5",
+    "active_chunk_end_state_hashes": [
+      "e91674a49b5d62d5a52225070ba79f156ea7ef8297a15efb527bd8d9dc4387d7",
+      "f3d39a276e134af58d1f0232482ecb03b3f43a063aeb0c47cb0c7c6bf1de05ca"
+    ],
+    "fixed_period_root": "7575b2e4537af015fbbfe515a71d59e8bb38da1ed1c728ea4e5c1531e87051a1"
+  }
+]

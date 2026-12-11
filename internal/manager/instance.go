@@ -61,6 +61,10 @@ type MachineInstanceImpl struct {
 	// atomically from the perspective of readers). Read without locks via Load().
 	processedInputs atomic.Uint64
 
+	// The processed-input count of the loaded snapshot or template. It does
+	// not change.
+	loadedInputs uint64
+
 	// Timeout for inspect operations
 	inspectTimeout time.Duration
 
@@ -156,6 +160,7 @@ func NewMachineInstanceWithFactory(
 		logger:                logger.With("application", app.Name, "address", app.IApplicationAddress),
 	}
 	instance.processedInputs.Store(processedInputs)
+	instance.loadedInputs = processedInputs
 
 	return instance, nil
 }
@@ -166,6 +171,10 @@ func (m *MachineInstanceImpl) Application() *model.Application {
 
 func (m *MachineInstanceImpl) ProcessedInputs() uint64 {
 	return m.processedInputs.Load()
+}
+
+func (m *MachineInstanceImpl) LoadedInputs() uint64 {
+	return m.loadedInputs
 }
 
 // forkForAdvance creates a copy of the machine for advance operations
