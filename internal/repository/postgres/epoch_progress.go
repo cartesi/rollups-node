@@ -149,7 +149,8 @@ func (r *PostgresRepository) StoreEpochSubmission(ctx context.Context, appID int
             SELECT e.application_id,e.index,e.submitted_at_block,e.submitted_transaction_hash
             FROM epoch e JOIN application a ON a.id=e.application_id
             WHERE e.application_id=$1 AND e.index=$2::text::uint64 AND e.calculated_outputs_root IS NOT NULL
-              AND a.enabled AND a.status NOT IN ('FAILED','CORRUPTED')
+              AND a.enabled AND a.status != 'CORRUPTED'
+              AND (a.status != 'FAILED' OR (a.consensus_type != 'PRT' AND a.foreclose_block = 0))
               AND (a.consensus_type!='PRT' AND $5::bytea IS NULL OR
                 a.consensus_type='PRT' AND a.iapplication_address=$5 AND a.iconsensus_address=$6 AND EXISTS (
                     SELECT FROM deployment_admission_state d WHERE d.application_id=a.id

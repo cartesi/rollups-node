@@ -275,3 +275,34 @@ func TestQuorumSubmissionRetainsPublicationCandidate(t *testing.T) {
 	require.Equal(t, epoch.Index, page.Work[0].Epoch.Index)
 	require.Equal(t, model.EpochStatus_ClaimSubmitted, page.Work[0].Epoch.Status)
 }
+
+func TestFailedAQApplicationReconcilesMatchingAcceptance(t *testing.T) {
+	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
+		t.Run(consensus.String(), func(t *testing.T) {
+			r := openEpochProgressRepository(t)
+			ctx := t.Context()
+			id := seedProgressApplication(t, r, consensus)
+			seedProgressEpoch(t, r, id, 0, 0, 9, nil)
+			require.NoError(t, r.StoreClaimAndProofs(ctx, publishProgressEpochProof(t, r, id, 0), nil))
+			local := requireProgressEpoch(t, r, 0)
+			tx := common.HexToHash("0x12")
+			stage := repository.EpochEvent{Block: 12, TransactionHash: tx}
+			fact := repository.ClaimFact{WindowEnd: 9, Machine: *local.MachineHash, Outputs: *local.TxBufferDataBlock,
+				Stage: &stage, Acceptance: &repository.EpochEvent{Block: 14, TransactionHash: common.HexToHash("0x14")}}
+			require.NoError(t, r.UpdateApplicationStatus(ctx, id, model.ApplicationStatus_Failed, new("machine failed")))
+			require.NoError(t, r.StoreClaimFacts(ctx, id, 0, 14, []repository.ClaimFact{fact}))
+			submission := stage
+			if consensus == model.Consensus_Quorum {
+				submission = repository.EpochEvent{Block: 11, TransactionHash: common.HexToHash("0x11")}
+			}
+			require.NoError(t, r.StoreEpochSubmission(ctx, id, 0, submission, nil))
+			result, err := r.ReconcileEpochClaim(ctx, repository.EpochClaimRequest{
+				ApplicationID: id, Index: 0, ObservedBlock: 14,
+			})
+			require.NoError(t, err)
+			require.Equal(t, model.EpochStatus_ClaimAccepted, result.Status)
+			require.True(t, requireProgressEpoch(t, r, 0).OutputsExecutable())
+			require.Equal(t, model.ApplicationStatus_Failed, progressApplication(t, r).Status)
+		})
+	}
+}
