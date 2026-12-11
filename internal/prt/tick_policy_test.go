@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -204,4 +206,73 @@ func TestPRTTickRetainsEarlierApplicationErrorDuringShutdown(t *testing.T) {
 	require.ErrorIs(t, err, firstError)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, f.backend.published)
+}
+
+func TestPRTTickWaitsForEpochWriteAdmission(t *testing.T) {
+	for _, writer := range []string{storeEpochSubmissionWriter, storePRTChosenResultWriter} {
+		t.Run(writer, func(t *testing.T) {
+			f, client := tickFixture(t)
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			f.repo.storedTournaments = nil
+			f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
+				repository.Pagination{}, false).Return([]*model.Epoch{f.epoch}, uint64(1), nil).Twice()
+			const head = uint64(100)
+			if writer == storePRTChosenResultWriter {
+				f.epoch.AcceptedAtBlock = new(head)
+				f.epoch.AcceptedTransactionHash = new(common.HexToHash("0x900"))
+				f.epoch.Status = model.EpochStatus_Closed
+				f.epoch.CalculatedOutputsRoot = nil
+			} else {
+				f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), f.epoch.TournamentAddress.Hex()).
+					Return((*model.Tournament)(nil), nil).Twice()
+			}
+			admission := &repository.DeploymentAssessment{Identity: deploymentIdentity(f.app), ResetGeneration: 1}
+			for range 2 {
+				tickHead(client, head)
+				expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(head), f.epoch)
+				switch writer {
+				case storePRTChosenResultWriter:
+					raw := &types.Log{Address: f.app.IConsensusAddress, TxHash: *f.epoch.AcceptedTransactionHash,
+						BlockNumber: head, BlockHash: observerFacts(head).Hash}
+					client.On("TransactionReceipt", mock.Anything, raw.TxHash).Return(&types.Receipt{
+						TxHash: raw.TxHash, BlockNumber: new(big.Int).SetUint64(head), BlockHash: raw.BlockHash,
+						Status: types.ReceiptStatusSuccessful, Logs: []*types.Log{raw},
+					}, nil).Once()
+					machine, outputs := *f.epoch.MachineHash, *f.epoch.TxBufferDataBlock
+					f.consensus.On("ParseEpochSealed", *raw).Return(&idaveconsensus.IDaveConsensusEpochSealed{
+						EpochNumber: new(big.Int).SetUint64(f.epoch.Index + 1), InitialMachineStateHash: machine,
+						OutputsMerkleRoot: outputs, Raw: *raw,
+					}, nil).Once()
+					f.repo.On(storePRTChosenResultWriter, mock.Anything, admission.Identity, admission.ResetGeneration, f.epoch.Index,
+						repository.EpochEvent{Block: head, TransactionHash: raw.TxHash}, machine, outputs).
+						Return(repository.ErrNoUpdate).Once()
+				case storeEpochSubmissionWriter:
+					verdict := expectPRTVerdict(f.repo.prtRepositoryMock, f.app, f.epoch, head, repository.EpochClaimResult{}, nil)
+					event := repository.EpochEvent{Block: 80, TransactionHash: common.HexToHash("0x80")}
+					find := f.repo.On("FindRootJoinByCommitment", mock.Anything, f.app.ID, f.epoch.Index,
+						*f.epoch.TournamentAddress, *f.epoch.Commitment, *f.epoch.MachineHash, head).
+						Return(&event, nil).Once().NotBefore(verdict)
+					f.repo.On(storeEpochSubmissionWriter, mock.Anything, f.app.ID, f.epoch.Index, event, admission).
+						Return(repository.ErrNoUpdate).Once().NotBefore(find)
+				}
+				_, err := f.d.Tick(t.Context())
+				require.NoError(t, err, "the supervisor must not log a tick ERROR for an admission wait")
+			}
+
+			require.NotContains(t, logs.String(), "level=ERROR")
+			require.Equal(t, 1, strings.Count(logs.String(), `level=WARN msg="PRT observation waits for deployment admission"`))
+			require.Contains(t, logs.String(), "writer="+writer)
+			if writer != storeEpochSubmissionWriter {
+				f.repo.AssertNumberOfCalls(t, storeEpochSubmissionWriter, 0)
+			}
+			if writer == storePRTChosenResultWriter {
+				require.Nil(t, f.epoch.ChainMachineHash)
+				require.Nil(t, f.epoch.ChainOutputsRoot)
+			}
+			f.repo.AssertExpectations(t)
+			f.consensus.AssertExpectations(t)
+			client.AssertExpectations(t)
+		})
+	}
 }

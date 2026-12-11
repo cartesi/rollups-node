@@ -14,14 +14,11 @@ func epochOutputsRootExpressions() (domain, matches postgres.BoolExpression) {
 	const (
 		iflagsYStart       = 9
 		iflagsYSize        = 8
-		tohostLengthStart  = 17
 		tohostControlStart = 21
 		tohostFieldSize    = 4
 	)
 	epoch := table.Epoch
 	iflagsY := postgres.ByteaExp(postgres.Func("substring", epoch.IflagsYDataBlock, postgres.Int(iflagsYStart), postgres.Int(iflagsYSize)))
-	tohostLength := postgres.ByteaExp(postgres.Func("substring", epoch.HtifTohostDataBlock,
-		postgres.Int(tohostLengthStart), postgres.Int(tohostFieldSize)))
 	tohostControl := postgres.ByteaExp(postgres.Func("substring", epoch.HtifTohostDataBlock,
 		postgres.Int(tohostControlStart), postgres.Int(tohostFieldSize)))
 
@@ -32,7 +29,8 @@ func epochOutputsRootExpressions() (domain, matches postgres.BoolExpression) {
 		// The little-endian control bytes are reason, command and device.
 		tohostControl.EQ(postgres.Bytea([]byte{1, 0, 1, 2})),
 	)
-	matches = tohostLength.EQ(postgres.Bytea([]byte{32, 0, 0, 0})).
-		AND(epoch.CalculatedOutputsRoot.EQ(epoch.TxBufferDataBlock))
+	// Use literals so a generic prepared plan can match epoch_claim_diagnostics_idx.
+	matches = postgres.RawBool(`substring(epoch.htif_tohost_data_block, 17, 4) = '\x20000000'::bytea
+		AND epoch.calculated_outputs_root = epoch.tx_buffer_data_block`)
 	return domain, matches
 }

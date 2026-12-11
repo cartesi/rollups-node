@@ -10,6 +10,7 @@ import (
 	"math/big"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
 	"github.com/cartesi/rollups-node/pkg/contracts/iconsensus"
@@ -104,6 +105,25 @@ func claimScanCallOpts(ctx context.Context, ref txsender.BlockRef) *bind.CallOpt
 
 func (cb *claimerBlockchain) scanClaims(ctx context.Context, app *model.Application, cursor uint64,
 	previous *claimRead, maxRange uint64) (*claimScan, error) {
+	if app == nil {
+		return nil, txsender.ErrInconclusive
+	}
+	limit := app.LastInputCheckBlock
+	if cb.defaultBlock == model.DefaultBlock_Finalized && app.ForecloseBlock != 0 {
+		limit = min(limit, app.ForecloseBlock)
+	}
+	return cb.scanClaimRange(ctx, app, cursor, previous, maxRange, limit)
+}
+
+func (cb *claimerBlockchain) scanClaimAlerts(ctx context.Context, app *model.Application, cursor uint64,
+	previous *claimRead, maxRange uint64,
+) (*claimScan, error) {
+	return cb.scanClaimRange(ctx, app, cursor, previous, maxRange, cb.observed.Number)
+}
+
+func (cb *claimerBlockchain) scanClaimRange(ctx context.Context, app *model.Application, cursor uint64,
+	previous *claimRead, maxRange, limit uint64,
+) (*claimScan, error) {
 	head := cb.observed
 	if app == nil || head.Hash == (common.Hash{}) || cursor > head.Number {
 		return nil, txsender.ErrInconclusive
@@ -113,10 +133,17 @@ func (cb *claimerBlockchain) scanClaims(ctx context.Context, app *model.Applicat
 			previous.Accepted.Cmp(previous.Staged) > 0 {
 			return nil, txsender.ErrInconclusive
 		}
-		if previous.At == head {
-			return nil, nil
-		}
 		if err := cb.checkClaimRead(ctx, previous.At); err != nil {
+			return nil, err
+		}
+	}
+	if limit <= cursor || head.Number == cursor {
+		return nil, nil
+	}
+	if limit < head.Number {
+		var err error
+		head, err = cb.claimReference(ctx, limit)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -145,6 +172,14 @@ func (cb *claimerBlockchain) scanClaims(ctx context.Context, app *model.Applicat
 	caller, err := iconsensus.NewIConsensusCaller(app.IConsensusAddress, protected)
 	if err != nil {
 		return nil, err
+	}
+	epochLength, err := caller.GetEpochLength(claimScanCallOpts(ctx, head))
+	if err != nil {
+		return nil, fmt.Errorf("reading observed epoch length: %w", err)
+	}
+	if epochLength == nil || !epochLength.IsUint64() || epochLength.Sign() == 0 || epochLength.Uint64() != app.EpochLength {
+		return nil, fmt.Errorf("%w: configured epoch length %d differs from chain value %v",
+			repository.ErrEpochEvidenceConflict, app.EpochLength, epochLength)
 	}
 	counters := func(ref txsender.BlockRef) (claimRead, error) {
 		staged, readErr := caller.GetNumberOfStagedClaims(claimScanCallOpts(ctx, ref), app.IApplicationAddress)
@@ -256,6 +291,9 @@ func (cb *claimerBlockchain) scanClaims(ctx context.Context, app *model.Applicat
 	references := []txsender.BlockRef{before.At, result.Read.At}
 	if result.Read.At != head {
 		references = append(references, head)
+	}
+	if head != cb.observed {
+		references = append(references, cb.observed)
 	}
 	for _, ref := range references {
 		if err = cb.checkClaimReference(ctx, ref); err != nil {
@@ -381,7 +419,8 @@ func (cb *claimerBlockchain) readClaimLogs(ctx context.Context, app *model.Appli
 			expected = claimStatusAccepted
 		}
 		if state.Status != expected || common.Hash(state.StagedOutputsMerkleRoot) != claim.Outputs ||
-			!claimUint256(state.StagingBlockNumber) {
+			!claimUint256(state.StagingBlockNumber) ||
+			state.StagingBlockNumber.Cmp(new(big.Int).SetUint64(claim.Stage.BlockNumber)) != 0 {
 			return nil, txsender.ErrInconclusive
 		}
 		claim.StagingBlock, claim.Period = state.StagingBlockNumber, new(big.Int).Set(period)

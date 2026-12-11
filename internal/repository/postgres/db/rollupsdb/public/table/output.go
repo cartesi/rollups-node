@@ -23,6 +23,7 @@ type outputTable struct {
 	RawData                  postgres.ColumnBytea
 	Hash                     postgres.ColumnBytea
 	OutputHashesSiblings     postgres.ColumnByteaArray
+	ExecutionBlock           postgres.ColumnFloat
 	ExecutionTransactionHash postgres.ColumnBytea
 	CreatedAt                postgres.ColumnTimestampz
 	UpdatedAt                postgres.ColumnTimestampz
@@ -73,11 +74,12 @@ func newOutputTableImpl(schemaName, tableName, alias string) outputTable {
 		RawDataColumn                  = postgres.ByteaColumn("raw_data")
 		HashColumn                     = postgres.ByteaColumn("hash")
 		OutputHashesSiblingsColumn     = postgres.ByteaArrayColumn("output_hashes_siblings")
+		ExecutionBlockColumn           = postgres.FloatColumn("execution_block")
 		ExecutionTransactionHashColumn = postgres.ByteaColumn("execution_transaction_hash")
 		CreatedAtColumn                = postgres.TimestampzColumn("created_at")
 		UpdatedAtColumn                = postgres.TimestampzColumn("updated_at")
-		allColumns                     = postgres.ColumnList{InputEpochApplicationIDColumn, InputIndexColumn, IndexColumn, RawDataColumn, HashColumn, OutputHashesSiblingsColumn, ExecutionTransactionHashColumn, CreatedAtColumn, UpdatedAtColumn}
-		mutableColumns                 = postgres.ColumnList{InputIndexColumn, RawDataColumn, HashColumn, OutputHashesSiblingsColumn, ExecutionTransactionHashColumn, CreatedAtColumn, UpdatedAtColumn}
+		allColumns                     = postgres.ColumnList{InputEpochApplicationIDColumn, InputIndexColumn, IndexColumn, RawDataColumn, HashColumn, OutputHashesSiblingsColumn, ExecutionBlockColumn, ExecutionTransactionHashColumn, CreatedAtColumn, UpdatedAtColumn}
+		mutableColumns                 = postgres.ColumnList{InputIndexColumn, RawDataColumn, HashColumn, OutputHashesSiblingsColumn, ExecutionBlockColumn, ExecutionTransactionHashColumn, CreatedAtColumn, UpdatedAtColumn}
 		defaultColumns                 = postgres.ColumnList{CreatedAtColumn, UpdatedAtColumn}
 	)
 
@@ -91,6 +93,7 @@ func newOutputTableImpl(schemaName, tableName, alias string) outputTable {
 		RawData:                  RawDataColumn,
 		Hash:                     HashColumn,
 		OutputHashesSiblings:     OutputHashesSiblingsColumn,
+		ExecutionBlock:           ExecutionBlockColumn,
 		ExecutionTransactionHash: ExecutionTransactionHashColumn,
 		CreatedAt:                CreatedAtColumn,
 		UpdatedAt:                UpdatedAtColumn,

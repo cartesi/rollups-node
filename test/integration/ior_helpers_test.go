@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -105,11 +107,21 @@ func (s *TerminalMachineStatesSuite) settleHealthyFirstPrtEpoch(
 	_, err := mineForTournamentTimeout(ctx, client, tournament)
 	s.Require().NoError(err)
 	waitForTournamentWinner(ctx, s.T(), s.Require(), client, name, 0)
-	staged, err := waitForEpochStatus(ctx, s.T(), name, 0, model.EpochStatus_ClaimStaged)
+	dsn, err := config.GetDatabaseConnection()
+	s.Require().NoError(err)
+	repo, err := factory.NewRepositoryFromConnectionString(ctx, dsn.Raw())
+	s.Require().NoError(err)
+	defer repo.Close()
+	app, err := repo.GetApplication(ctx, name)
+	s.Require().NoError(err)
+	s.Require().NotNil(app)
+	consensus, err := idaveconsensus.NewIDaveConsensus(app.IConsensusAddress, client)
+	s.Require().NoError(err)
+	staged, stageBlock, err := waitForPRTStage(ctx, name, 0, consensus)
 	s.Require().NoError(err)
 	s.Require().True(staged.HasMatchingOutputsRoot())
-	s.Require().NotNil(staged.StagedAtBlock)
-	mineIORAcceptanceBoundary(ctx, s.T(), client, *staged.StagedAtBlock)
+	s.Require().Nil(staged.StagedAtBlock)
+	mineIORAcceptanceBoundary(ctx, s.T(), client, stageBlock)
 	accepted := waitForPrtEpochAcceptedAndBondRecovered(ctx, s.T(), s.Require(), client, name, 0, tournament)
 	s.Require().True(accepted.HasMatchingOutputsRoot())
 }

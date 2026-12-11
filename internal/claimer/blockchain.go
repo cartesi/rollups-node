@@ -12,8 +12,8 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
-	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
 	"github.com/cartesi/rollups-node/pkg/contracts/iconsensus"
 	"github.com/cartesi/rollups-node/pkg/ethutil"
 	"github.com/ethereum/go-ethereum"
@@ -25,84 +25,57 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
-type iclaimerBlockchain interface {
-	claimReference(ctx context.Context, number uint64) (txsender.BlockRef, error)
-	checkClaimReference(ctx context.Context, ref txsender.BlockRef) error
-	claimTransactionCanonical(ctx context.Context, hash common.Hash, block uint64) (bool, error)
-	findClaimSubmittedEventAndSucc(
-		ctx context.Context,
-		application *model.Application,
-		epoch *model.Epoch,
-		fromBlock uint64,
-		toBlock uint64,
-	) (
-		*iconsensus.IConsensus,
-		[]*iconsensus.IConsensusClaimSubmitted,
-		error,
-	)
-
-	findClaimStagedEventAndSucc(
-		ctx context.Context,
-		application *model.Application,
-		epoch *model.Epoch,
-		fromBlock uint64,
-		toBlock uint64,
-	) (
-		*iconsensus.IConsensus,
-		*iconsensus.IConsensusClaimStaged,
-		*iconsensus.IConsensusClaimStaged,
-		error,
-	)
-
-	getClaimStatus(
-		ctx context.Context,
-		application *model.Application,
-		epoch *model.Epoch,
-		blockNumber *big.Int,
-	) (iconsensus.IConsensusClaim, error)
-
-	findClaimAcceptedEventAndSucc(
-		ctx context.Context,
-		application *model.Application,
-		epoch *model.Epoch,
-		fromBlock uint64,
-		toBlock uint64,
-	) (
-		*iconsensus.IConsensus,
-		*iconsensus.IConsensusClaimAccepted,
-		*iconsensus.IConsensusClaimAccepted,
-		error,
-	)
-
+type claimHeadReader interface {
 	getDefaultBlockNumber(ctx context.Context) (*big.Int, error)
-
-	getConsensusAddress(
-		ctx context.Context,
-		app *model.Application,
-		blockNumber *big.Int,
-	) (common.Address, error)
-
-	claimSubmitterAddress() (common.Address, bool)
 }
 
-func (cb *claimerBlockchain) claimTransactionCanonical(ctx context.Context, hash common.Hash, block uint64) (bool, error) {
-	receipt, err := cb.client.TransactionReceipt(ctx, hash)
+// The same vote transaction can be re-included without the stage it once caused.
+func (cb *claimerBlockchain) claimStageLocatorCanonical(ctx context.Context, app *model.Application,
+	epoch *model.Epoch, head uint64,
+) (bool, error) {
+	if epoch.StagedAtBlock == nil || epoch.StagedTransactionHash == nil || epoch.ChainMachineHash == nil || epoch.ChainOutputsRoot == nil {
+		return false, txsender.ErrInconclusive
+	}
+	block, tx := *epoch.StagedAtBlock, *epoch.StagedTransactionHash
+	receipt, err := cb.client.TransactionReceipt(ctx, tx)
 	if errors.Is(err, ethereum.NotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if receipt == nil || receipt.BlockNumber == nil || !receipt.BlockNumber.IsUint64() || receipt.BlockNumber.Uint64() > block {
+	if receipt == nil || receipt.BlockNumber == nil || !receipt.BlockNumber.IsUint64() ||
+		receipt.TxHash != tx || receipt.BlockHash == (common.Hash{}) || receipt.Status > types.ReceiptStatusSuccessful {
 		return false, txsender.ErrInconclusive
 	}
-	if receipt.TxHash != hash || receipt.BlockHash == (common.Hash{}) || receipt.Status > types.ReceiptStatusSuccessful {
-		return false, txsender.ErrInconclusive
-	}
-	if receipt.Status == types.ReceiptStatusFailed {
+	if receipt.BlockNumber.Uint64() != block || receipt.Status == types.ReceiptStatusFailed {
 		return false, nil
 	}
-	return cb.backend.Canonical(ctx, txsender.BlockRef{Number: receipt.BlockNumber.Uint64(), Hash: receipt.BlockHash})
+	if block > head {
+		return false, txsender.ErrInconclusive
+	}
+	canonical, err := cb.backend.Canonical(ctx, txsender.BlockRef{Number: block, Hash: receipt.BlockHash})
+	if err != nil || !canonical {
+		return false, err
+	}
+	binding, err := iconsensus.NewIConsensusFilterer(app.IConsensusAddress, cb.client)
+	if err != nil {
+		return false, err
+	}
+	for _, raw := range receipt.Logs {
+		if raw == nil || raw.Removed || raw.Address != app.IConsensusAddress || raw.TxHash != tx ||
+			raw.BlockNumber != block || raw.BlockHash != receipt.BlockHash {
+			continue
+		}
+		event, err := binding.ParseClaimStaged(*raw)
+		if err == nil && event.AppContract == app.IApplicationAddress &&
+			event.LastProcessedBlockNumber != nil && event.LastProcessedBlockNumber.IsUint64() &&
+			event.LastProcessedBlockNumber.Uint64() == epoch.LastBlock &&
+			event.MachineMerkleRoot == *epoch.ChainMachineHash && event.OutputsMerkleRoot == *epoch.ChainOutputsRoot {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type claimerBlockchain struct {
@@ -113,13 +86,6 @@ type claimerBlockchain struct {
 	observed      txsender.BlockRef
 	backend       txsender.Backend
 	fault         error
-}
-
-func (cb *claimerBlockchain) claimSubmitterAddress() (common.Address, bool) {
-	if cb.txOptsFactory == nil {
-		return common.Address{}, false
-	}
-	return cb.txOptsFactory.From(), true
 }
 
 type eventIterator interface {
@@ -423,16 +389,30 @@ func (cb *claimerBlockchain) findClaimAcceptedEventAndSucc(
 	return ic, current, covering, nil
 }
 
-func (cb *claimerBlockchain) getConsensusAddress(
-	ctx context.Context,
-	app *model.Application,
-	blockNumber *big.Int,
-) (common.Address, error) {
-	binding, err := iapplication.NewIApplicationCaller(app.IApplicationAddress, txsender.ProtectedClient{Client: cb.client})
+// A covering accept can refer to a window with no local epoch row.
+func (cb *claimerBlockchain) findCoveringAcceptance(ctx context.Context, app *model.Application,
+	epoch *model.Epoch, from uint64, at txsender.BlockRef,
+) (*repository.CoveringClaimAcceptance, error) {
+	_, own, later, err := cb.findClaimAcceptedEventAndSucc(ctx, app, epoch, from, at.Number)
 	if err != nil {
-		return common.Address{}, err
+		return nil, err
 	}
-	return binding.GetOutputsMerkleRootValidator(cb.callOpts(ctx, blockNumber))
+	if err := cb.checkClaimReference(ctx, at); err != nil {
+		return nil, err
+	}
+	event := own
+	if event == nil {
+		event = later
+	}
+	if event == nil {
+		return nil, nil
+	}
+	if !event.LastProcessedBlockNumber.IsUint64() {
+		return nil, txsender.ErrInconclusive
+	}
+	return &repository.CoveringClaimAcceptance{
+		WindowEnd: event.LastProcessedBlockNumber.Uint64(), EpochEvent: *claimEvent(&event.Raw),
+	}, nil
 }
 
 // getClaimStatus reads the on-chain Claim record for this app, last processed

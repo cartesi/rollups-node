@@ -4,17 +4,12 @@
 package claimer
 
 import (
-	"bytes"
 	"errors"
-	"log/slog"
-	"math/big"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
-	"github.com/cartesi/rollups-node/internal/txsender"
-	"github.com/cartesi/rollups-node/pkg/contracts/iconsensus"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,18 +28,11 @@ func TestIORAcceptedEventDiagnosticsRequireCommittedIOR(t *testing.T) {
 						name += "/write fails"
 					}
 					t.Run(name, func(t *testing.T) {
-						s, repo, chain := newServiceMock(t)
-						s.defaultBlock = model.DefaultBlock_Finalized
-						var logs bytes.Buffer
-						s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-						app := makeApplication()
+						s, repo, _, app, logs := newIORDiagnosticFixture(t)
 						app.ConsensusType = consensus
 						epoch := makeStagedEpoch(app, 3, 80)
 						if computed {
 							epoch = makeComputedEpoch(app, 3)
-						} else {
-							chain.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-								Return(app.IConsensusAddress, nil).Once()
 						}
 						switch cause {
 						case "value":
@@ -52,53 +40,33 @@ func TestIORAcceptedEventDiagnosticsRequireCommittedIOR(t *testing.T) {
 						case "length":
 							epoch.HtifTohostDataBlock[16] = 31
 						}
-						if invalid && !computed {
-							ref := txsender.BlockRef{Number: claimerIORObservedBlock, Hash: deliveryHeader(claimerIORObservedBlock).Hash()}
-							chain.On("claimReference", mock.Anything, claimerIORObservedBlock).Return(ref, nil).Once()
-							chain.On("getClaimStatus", mock.Anything, app, epoch, mock.Anything).
-								Return(makeClaimStatus(claimStatusAccepted, epoch, *epoch.StagedAtBlock), nil).Once()
-							chain.On("checkClaimReference", mock.Anything, ref).Return(nil).Once()
-						}
 						declared, calculated := *epoch.TxBufferDataBlock, *epoch.CalculatedOutputsRoot
-						event := makeAcceptedEvent(app, epoch)
-						event.Raw.TxHash = common.HexToHash("0xacce9")
-						event.Raw.BlockNumber = claimerIORObservedBlock - 1
-						chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, epoch,
-							epoch.LastBlock+1, claimerIORObservedBlock).
-							Return(&iconsensus.IConsensus{}, event, (*iconsensus.IConsensusClaimAccepted)(nil), nil).Once()
-						var writeErr error
+						event := repository.EpochEvent{Block: claimerIORObservedBlock - 1, TransactionHash: common.HexToHash("0xacce9")}
 						if writeFails {
-							writeErr = errors.New("acceptance projection unavailable")
-						}
-						repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, epoch.Index, &event.Raw.TxHash).
-							Return(writeErr).Once()
-						work := claimWork{app: app, epoch: epoch}
-						block := new(big.Int).SetUint64(claimerIORObservedBlock)
-						var result claimStepResult
-						if computed {
-							var done bool
-							result, done = s.reconcileUnstagedClaimAcceptance(t.Context(), work, block)
-							require.True(t, done)
+							// An unavailable fact must not become an accepted IOR notice.
+							repo.readErr = errors.New("acceptance projection unavailable")
 						} else {
-							result = s.processAcceptedClaimEvent(t.Context(), work, block)
+							epoch.Status = model.EpochStatus_ClaimAccepted
+							epoch.AcceptedAtBlock, epoch.AcceptedTransactionHash = &event.Block, &event.TransactionHash
+							repo.covering = &repository.CoveringClaimAcceptance{WindowEnd: epoch.LastBlock, EpochEvent: event}
 						}
-						require.ErrorIs(t, result.err, writeErr)
-						records := claimerIORRecords(t, &logs, claimerIORAccepted)
-						if writeFails {
-							require.Zero(t, result.progress)
+						err := s.observeClaimDiagnostic(t.Context(), app, epoch, claimerIORObservedBlock)
+						if invalid {
+							require.ErrorIs(t, err, repo.readErr)
 						} else {
-							require.Equal(t, 1, result.progress)
+							require.NoError(t, err)
 						}
+						records := claimerIORRecords(t, logs, claimerIORAccepted)
 						if writeFails || !invalid {
 							require.Empty(t, records, "a failed write or healthy result must not report accepted IOR")
 						} else {
 							require.Len(t, records, 1)
 							record := records[0]
 							require.Equal(t, "ERROR", record["level"])
-							require.Equal(t, "claim_accepted_event", record["observation_source"])
+							require.Equal(t, "claim_facts", record["observation_source"])
 							require.Equal(t, float64(claimerIORObservedBlock), record["observation_block"])
-							require.Equal(t, float64(event.Raw.BlockNumber), record["event_block"])
-							require.Equal(t, event.Raw.TxHash.Hex(), record["event_transaction"])
+							require.Equal(t, float64(event.Block), record["accepted_at_block"])
+							require.Equal(t, event.TransactionHash.Hex(), record["accepted_transaction"])
 							require.Equal(t, float64(epoch.Index), record["epoch_index"])
 							require.Equal(t, declared.Hex(), record["declared_outputs_root"])
 							require.Equal(t, calculated.Hex(), record["calculated_outputs_root"])
@@ -106,9 +74,7 @@ func TestIORAcceptedEventDiagnosticsRequireCommittedIOR(t *testing.T) {
 						require.Equal(t, declared, *epoch.TxBufferDataBlock)
 						require.Equal(t, calculated, *epoch.CalculatedOutputsRoot)
 						require.Equal(t, model.ApplicationStatus_OK, app.Status)
-						repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-						repo.AssertExpectations(t)
-						chain.AssertExpectations(t)
+						require.Zero(t, repo.statusCalls)
 					})
 				}
 			}

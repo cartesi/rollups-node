@@ -260,6 +260,7 @@ func (r *Service) readAndUpdateOutputs(
 		r.Logger.Info("Output executed",
 			"application", app.application.Name, "address", app.application.IApplicationAddress,
 			"index", event.OutputIndex)
+		output.ExecutionBlock = &event.Raw.BlockNumber
 		output.ExecutionTransactionHash = &event.Raw.TxHash
 		executedOutputs = append(executedOutputs, output)
 	}

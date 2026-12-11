@@ -11,11 +11,9 @@ import (
 
 	. "github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
-	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/contracts/iinputbox"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -336,72 +334,21 @@ func (s *EvmReaderSuite) TestFetchInputsBoundaryExactness() {
 	s.Require().Equal(uint64(1), inputs[0].Index)
 }
 
-// --- #18: Adversarial EpochSealed data (LowerBound > UpperBound) ---
-// When a sealed event has InputIndexLowerBound > InputIndexUpperBound,
-// the code skips input fetching and stores the epoch without crashing.
+// An inverted input range cannot certify a sealed epoch.
 func (s *SealedEpochsSuite) TestSealedEpochLowerBoundGreaterThanUpperBound() {
-	tournamentAddr := common.HexToAddress("0xDDDD")
+	const (
+		cursor    uint64 = 100
+		sealBlock uint64 = 200
+	)
+	app := newDaveAppContracts(s.inputBox, s.dave)
+	app.application.LastEpochCheckBlock = cursor
+	event := makeSealedEpochEvent(1, 5, 3, sealBlock, common.HexToAddress("0xDDDD"))
+	s.expectSealedTransition(cursor, event)
 
-	app := appContracts{
-		application: &Application{
-			ID:                  1,
-			Name:                "test-app",
-			IApplicationAddress: app1Addr,
-			IConsensusAddress:   consensusAddr,
-			IInputBoxAddress:    inputBoxAddr,
-			IInputBoxBlock:      10,
-		},
-		inputSource:   s.inputBox,
-		daveConsensus: s.dave,
-	}
-
-	// Adversarial sealed event: LowerBound=5, UpperBound=3
-	event := &idaveconsensus.IDaveConsensusEpochSealed{
-		EpochNumber:          big.NewInt(1),
-		InputIndexLowerBound: big.NewInt(5),
-		InputIndexUpperBound: big.NewInt(3), // < LowerBound — adversarial
-		Tournament:           tournamentAddr,
-		Raw:                  types.Log{BlockNumber: 200},
-	}
-
-	// Previous epoch (index 0) with UpperBound=5 matching the adversarial LowerBound
-	s.repository.On("GetEpoch", mock.Anything, mock.Anything, uint64(0)).
-		Return(&Epoch{
-			Index: 0, FirstBlock: 10, LastBlock: 100,
-			InputIndexLowerBound: 0, InputIndexUpperBound: 5,
-		}, nil)
-	s.repository.On("UpdateEpochClaimTransactionHash",
-		mock.Anything, mock.Anything, mock.Anything,
-	).Return(nil)
-
-	// Epoch 1 doesn't exist yet
-	s.repository.On("GetEpoch", mock.Anything, mock.Anything, uint64(1)).
-		Return(nil, nil)
-
-	var storedEpoch *Epoch
-	var storedInputs []*Input
-	s.repository.On("CreateEpochsAndInputs",
-		mock.Anything, mock.Anything, mock.Anything, mock.Anything,
-	).Run(func(args mock.Arguments) {
-		epochInputMap := args.Get(2).(map[*Epoch][]*Input)
-		for epoch, inputs := range epochInputMap {
-			storedEpoch = epoch
-			storedInputs = inputs
-		}
-	}).Return(nil)
-
-	err := s.evmReader.processSealedEpochEvent(s.ctx, app, event)
-	s.Require().NoError(err)
-
-	// Epoch stored with inverted bounds, no inputs fetched
-	s.Require().NotNil(storedEpoch)
-	s.Require().Equal(uint64(1), storedEpoch.Index)
-	s.Require().Equal(uint64(5), storedEpoch.InputIndexLowerBound)
-	s.Require().Equal(uint64(3), storedEpoch.InputIndexUpperBound)
-	s.Require().Equal(EpochStatus_Closed, storedEpoch.Status)
-	s.Require().Empty(storedInputs)
-
-	// No input fetching occurred
+	err := s.evmReader.processApplicationSealedEpochs(s.ctx, app, sealBlock)
+	s.Require().ErrorIs(err, errInconclusiveEpochView)
+	s.Equal(cursor, app.application.LastEpochCheckBlock)
+	s.repository.AssertNumberOfCalls(s.T(), "StoreSealedEpochs", 0)
 	s.inputBox.AssertNotCalled(s.T(), "GetNumberOfInputs")
 	s.inputBox.AssertNotCalled(s.T(), "RetrieveInputs")
 }

@@ -26,6 +26,7 @@ import (
 
 // Interface for the node repository
 type EvmReaderRepository interface {
+	GetApplication(ctx context.Context, nameOrAddress string) (*Application, error)
 	UpdateApplicationForeclosure(
 		ctx context.Context,
 		appID int64,
@@ -70,7 +71,7 @@ type EvmReaderRepository interface {
 	GetEpoch(ctx context.Context, nameOrAddress string, index uint64) (*Epoch, error)
 	ListEpochs(ctx context.Context, nameOrAddress string, f repository.EpochFilter,
 		p repository.Pagination, descending bool) ([]*Epoch, uint64, error)
-	UpdateEpochClaimTransactionHash(ctx context.Context, nameOrAddress string, e *Epoch) error
+	StoreSealedEpochs(ctx context.Context, appID int64, from, through uint64, seals []repository.SealedEpoch) error
 	GetLastNonOpenEpoch(ctx context.Context, nameOrAddress string) (*Epoch, error)
 
 	GetNumberOfInputs(ctx context.Context, nameOrAddress string) (uint64, error)

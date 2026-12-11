@@ -13,7 +13,6 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -78,22 +77,6 @@ func TestOutputScanWritesListedApplication(t *testing.T) {
 	require.True(t, reader.checkForOutputExecution(t.Context(),
 		[]appContracts{{application: listed, applicationContract: contract}}, head))
 	repo.requireOneWriteOf(t, listed)
-	repo.AssertExpectations(t)
-}
-
-func TestDaveSealedEpochWritesListedApplication(t *testing.T) {
-	const sealBlock uint64 = 50
-	repo := &applicationRecorder{MockRepository: newMockRepository()}
-	app := newDaveAppContracts(newMockInputBox(), newMockDaveConsensus())
-	app.application.IInputBoxBlock = 10
-	repo.On("GetEpoch", mock.Anything, app1Addr.Hex(), uint64(0)).Return(nil, nil).Once()
-	repo.On("CreateEpochsAndInputs", mock.Anything, app1Addr.Hex(), mock.Anything, sealBlock-1).Return(nil).Once()
-	reader := &Service{repository: repo}
-	reader.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	event := makeSealedEpochEvent(0, 0, 0, sealBlock, common.HexToAddress("0x1234"))
-	require.NoError(t, reader.processSealedEpochEvent(t.Context(), app, event))
-	repo.requireOneWriteOf(t, app.application)
 	repo.AssertExpectations(t)
 }
 

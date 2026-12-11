@@ -109,14 +109,14 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 
 	root, winner := joinForeclosureEvidence(ctx, t, s.ethClient, actor, target, matching)
 	if !matching {
-		cause := fmt.Sprintf("Epoch %d has inconsistent machine hash between off-chain (%s) and on-chain (%s)",
-			target.Index, target.MachineHash, winner)
+		cause := fmt.Sprintf("epoch %d has a different on-chain result: local machine=%v outputs=%v, chain machine=%v outputs=<nil>",
+			target.Index, target.MachineHash, target.TxBufferDataBlock, winner)
 		descriptor, descriptorErr := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
 		r.NoError(descriptorErr)
 		closeBlock := descriptor.StartInstant + descriptor.Allowance
 		r.GreaterOrEqual(closeBlock, descriptor.StartInstant)
 		var firstRivalInfo ExpectedLog
-		expected := make([]ExpectedLog, 1, 14)
+		expected := make([]ExpectedLog, 1, 12)
 		expected[0] = anvilBlockOutOfRangeAllowlist
 		for _, name := range []string{nameA, nameB} {
 			for _, source := range []string{prtStoredClockSource, prtPinnedClockSource, prtCommittedClockSource} {
@@ -128,7 +128,8 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 			joinIdentity := fmt.Sprintf("condition=prt_different_final_state_joined "+
 				"application=%s address=%s epoch_index=%d root_tournament=%s",
 				name, app.IApplicationAddress.Hex(), target.Index, target.TournamentAddress.Hex())
-			identity := regexp.QuoteMeta(name)
+			lossIdentity := fmt.Sprintf("condition=epoch_claim_lost application=%s epoch_index=%d root=%s",
+				name, target.Index, target.TournamentAddress.Hex())
 			rivalInfo := ExpectedLog{
 				Pattern: regexp.MustCompile("(?i)" + regexp.QuoteMeta(joinIdentity) +
 					".*" + regexp.QuoteMeta("joined_final_state="+winner.Hex())),
@@ -138,11 +139,9 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 				firstRivalInfo = rivalInfo
 			}
 			expected = append(expected, rivalInfo, ExpectedLog{
-				Pattern: regexp.MustCompile("marking application as diverged.*application=" + identity + ".*" + regexp.QuoteMeta(cause)),
-				Level:   LevelError, Required: true, Reason: "this target's external winner has the fixture's false final state",
-			}, ExpectedLog{
-				Pattern: regexp.MustCompile("Tick.*service=prt.*observing PRT application " + identity + ": " + regexp.QuoteMeta(cause)),
-				Level:   LevelError, Reason: "the PRT tick can return the same committed target mismatch",
+				Pattern: regexp.MustCompile("(?i)Observed a different Dave result.*" + regexp.QuoteMeta(lossIdentity) +
+					".*" + regexp.QuoteMeta(cause)),
+				Level: LevelError, Required: true, Reason: "this target's external winner has the fixture's false final state",
 			})
 		}
 		s.SetExpectedLogs(t, expected...)
@@ -192,15 +191,15 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 	r.LessOrEqual(standing.FinishedAt, head)
 	r.Equal(winner, common.Hash(standing.FinalState))
 
-	wantStatus := model.EpochStatus_ClaimForeclosed
+	wantStatus := model.EpochStatus_ClaimComputed
 	if !matching {
-		wantStatus = model.EpochStatus_ClaimComputed
+		wantStatus = model.EpochStatus_ClaimLost
 	}
 	waitForeclosureEvidence(ctx, t, repo, nameA, target.Index, head, wantStatus, matching)
 	prefixA, err := waitForEpochStatus(ctx, t, nameA, 0, model.EpochStatus_ClaimAccepted)
 	r.NoError(err)
 	r.NotNil(prefixA)
-	r.NotNil(prefixA.ClaimTransactionHash, "the accepted empty prefix must retain its observed acceptance")
+	r.NotNil(prefixA.AcceptedTransactionHash, "the accepted empty prefix must retain its observed acceptance")
 	r.Equal(empty.MachineHash, prefixA.MachineHash)
 	r.Equal(empty.TxBufferDataBlock, prefixA.TxBufferDataBlock)
 	a := captureForeclosureEvidence(ctx, t, repo, nameA, target.Index, payload)
@@ -226,10 +225,22 @@ func (s *ForeclosePrtSuite) foreclosedEvidenceAfterRegistration(matching bool) {
 	r.Nil(freshInput, "the reference input must not be copied into the new application")
 	startSharedNodeWithEnv(t, "CARTESI_FEATURE_CLAIM_SUBMISSION_ENABLED=false", "CARTESI_BLOCKCHAIN_DEFAULT_BLOCK=latest")
 	waitForeclosureEvidence(ctx, t, repo, nameB, target.Index, head, wantStatus, matching)
+
+	if !matching {
+		// The late registration sees the rival's join and computes its own
+		// commitment, but the application is already foreclosed.
+		warnings := ExpectedLog{
+			Pattern: regexp.MustCompile(regexp.QuoteMeta("condition=prt_rival_without_node_join application=" + nameB + " ")),
+			Level:   LevelWarn,
+		}
+		_, matches, scanErr := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{warnings})
+		r.NoError(scanErr)
+		r.Equal([]int{0}, matches, "an already foreclosed application must not receive the rival WARN")
+	}
 	prefixB, err := waitForEpochStatus(ctx, t, nameB, 0, model.EpochStatus_ClaimAccepted)
 	r.NoError(err)
 	r.NotNil(prefixB)
-	r.Equal(prefixA.ClaimTransactionHash, prefixB.ClaimTransactionHash)
+	r.Equal(prefixA.AcceptedTransactionHash, prefixB.AcceptedTransactionHash)
 	r.Equal(empty.MachineHash, prefixB.MachineHash)
 	r.Equal(empty.TxBufferDataBlock, prefixB.TxBufferDataBlock)
 	b := captureForeclosureEvidence(ctx, t, repo, nameB, target.Index, payload)

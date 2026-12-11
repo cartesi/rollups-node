@@ -32,6 +32,7 @@ func TestWideAlternateTableObservationUsesShapeAcrossVerdicts(t *testing.T) {
 				f := newObserverCheckpointFixture(t)
 				epoch := checkpointEpoch(0, "0xa0")
 				epoch.Status = model.EpochStatus_Closed
+				epoch.CalculatedOutputsRoot = nil
 				f.epochs(epoch)
 				key := deploymentIdentity(f.app)
 				capture := f.s.deployments.capture(key)

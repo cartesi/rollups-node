@@ -106,12 +106,20 @@ func hasUnprovenData(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 					AND(table.Application.LastTournamentCheckBlock.GT(uint64Expr(0)))),
 		))
 	case deliveryClaimerKey:
-		predicate = postgres.EXISTS(table.Epoch.SELECT(postgres.CAST(postgres.Int(1)).AS_BIGINT()).FROM(table.Epoch.INNER_JOIN(
+		aq := table.Application.ConsensusType.IN(enum.Consensus.Authority, enum.Consensus.Quorum)
+		covered := postgres.EXISTS(table.Application.SELECT(table.Application.ID).
+			WHERE(aq.AND(table.Application.LastClaimFactCheckBlock.GT(uint64Expr(0)).
+				OR(table.Application.LastClaimCheckBlock.GT(uint64Expr(0))))))
+		evidence := table.Epoch.SubmittedAtBlock.IS_NOT_NULL().
+			OR(table.Epoch.StagedAtBlock.IS_NOT_NULL()).
+			OR(table.Epoch.AcceptedAtBlock.IS_NOT_NULL()).
+			OR(table.Epoch.ChainMachineHash.IS_NOT_NULL()).
+			OR(table.Epoch.ChainOutputsRoot.IS_NOT_NULL()).
+			OR(table.Epoch.Foreclosed.IS_TRUE())
+		projected := postgres.EXISTS(table.Epoch.SELECT(table.Epoch.ApplicationID).FROM(table.Epoch.INNER_JOIN(
 			table.Application, table.Application.ID.EQ(table.Epoch.ApplicationID),
-		)).WHERE(table.Application.ConsensusType.IN(enum.Consensus.Authority, enum.Consensus.Quorum).
-			AND(table.Epoch.Status.NOT_IN(
-				enum.EpochStatus.Open, enum.EpochStatus.Closed, enum.EpochStatus.InputsProcessed, enum.EpochStatus.ClaimComputed,
-			))))
+		)).WHERE(aq.AND(evidence)))
+		predicate = covered.OR(projected)
 	default:
 		return false, fmt.Errorf("unsupported delivery configuration key %q", key)
 	}

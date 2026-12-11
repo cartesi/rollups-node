@@ -109,7 +109,7 @@
 		{
 			"name": "cartesi_listEpochs",
 			"summary": "List epochs",
-			"description": "Returns a paginated list of epochs for the specified application. Can filter by one or more epoch statuses.\n\nTo synchronize epochs, request `from` equal to the next unseen epoch index and advance it as new epochs appear. Separately, repeatedly filter previously seen epochs by the non-terminal statuses `OPEN`, `CLOSED`, `INPUTS_PROCESSED`, `CLAIM_COMPUTED`, `CLAIM_SUBMITTED`, and `CLAIM_STAGED`. Terminal statuses (`CLAIM_ACCEPTED`, `CLAIM_REJECTED`, and `CLAIM_FORECLOSED`) never regress, so settled epochs can be removed from the status-refresh set while `from` continues discovering new epochs.",
+			"description": "Returns a paginated list of epochs for the specified application. Use the status filter to select progress values. Use CLAIM_LOST to select a loss and read foreclosed separately. Refresh epochs for the evidence your client needs. An acceptance block can precede CLAIM_ACCEPTED and local proof eligibility. CLAIM_LOST is a final status. Evidence that is absent can still appear. The foreclosed flag can be true while local progress continues.",
 			"params": [
 				{
 					"name": "application",
@@ -311,7 +311,7 @@
 		{
 			"name": "cartesi_getLastAcceptedEpochIndex",
 			"summary": "Get the last accepted epoch index",
-			"description": "Fetches the latest accepted epoch index by application.",
+			"description": "Returns the index of the latest locally computed epoch reconciled as CLAIM_ACCEPTED. Read individual epochs for an observed chain acceptance that has no local result.",
 			"params": [
 				{
 					"name": "application",
@@ -758,7 +758,7 @@
 		{
 			"name": "cartesi_getOutput",
 			"summary": "Retrieve a Specific Output",
-			"description": "Retrieves a single output from the application using the specified output_index.",
+			"description": "Returns an output. For a withdrawal represented by a voucher, use its epoch_index with cartesi_getEpoch. The execution_block and execution_transaction_hash record an observed execution. Otherwise use the epoch evidence for the pending, settling, executable, lost, and foreclosed states. The node serves the proof for the output epoch.",
 			"params": [
 				{
 					"name": "application",
@@ -2252,6 +2252,7 @@
 				}
 			},
 			"EpochStatus": {
+				"description": "Progress starts at OPEN, CLOSED, INPUTS_PROCESSED and CLAIM_COMPUTED. Authority then uses CLAIM_STAGED and CLAIM_ACCEPTED. Quorum also uses CLAIM_SUBMITTED for the first observed equal vote from any validator. Dave uses CLAIM_ACCEPTED after the successor seal and local verification. CLAIM_LOST means the chain chose a different result. CLAIM_ACCEPTED and CLAIM_LOST are final status values. Later releases can add values.",
 				"type": "string",
 				"enum": [
 					"OPEN",
@@ -2261,8 +2262,7 @@
 					"CLAIM_SUBMITTED",
 					"CLAIM_STAGED",
 					"CLAIM_ACCEPTED",
-					"CLAIM_REJECTED",
-					"CLAIM_FORECLOSED"
+					"CLAIM_LOST"
 				]
 			},
 			"Epoch": {
@@ -2294,7 +2294,7 @@
 						]
 					},
 					"tx_buffer_data_block": {
-						"description": "The 32-byte CMIO TX-buffer memory block in the proved machine state.",
+						"description": "The 32-byte CMIO TX-buffer memory block in the proved machine state. For a result that can settle, this block holds the declared outputs root.",
 						"oneOf": [
 							{
 								"$ref": "#/components/schemas/Hash"
@@ -2405,7 +2405,19 @@
 							"$ref": "#/components/schemas/Hash"
 						}
 					},
-					"claim_transaction_hash": {
+					"submitted_at_block": {
+						"description": "Block of the first observed submission equal to the local result, from any sender. For Dave, this is the join with the exact local commitment root, from any sender. A null value can remain after acceptance while the locator is pending. To confirm absence, check finalized coverage of the root tournament's join window, then look up the exact commitment with cartesi_getCommitment. Commitment not found after that coverage confirms absence.",
+						"oneOf": [
+							{
+								"$ref": "#/components/schemas/UnsignedInteger"
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"submitted_transaction_hash": {
+						"description": "Transaction of the first observed submission equal to the local result. For Dave, this is the join with the exact local commitment root, from any sender. A null value can remain after acceptance while the locator is pending. To confirm absence, check finalized coverage of the root tournament's join window, then look up the exact commitment with cartesi_getCommitment. Commitment not found after that coverage confirms absence.",
 						"oneOf": [
 							{
 								"$ref": "#/components/schemas/Hash"
@@ -2414,6 +2426,69 @@
 								"type": "null"
 							}
 						]
+					},
+					"chain_machine_hash": {
+						"description": "Machine hash chosen by the chain. It can differ from the local machine hash.",
+						"oneOf": [
+							{
+								"$ref": "#/components/schemas/Hash"
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"chain_outputs_root": {
+						"description": "Outputs root chosen by the chain. It can differ from the calculated root.",
+						"oneOf": [
+							{
+								"$ref": "#/components/schemas/Hash"
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"staged_transaction_hash": {
+						"description": "Transaction that staged the observed Authority or Quorum claim. The stage block and transaction can be corrected together as described for staged_at_block. Null for PRT in this release.",
+						"oneOf": [
+							{
+								"$ref": "#/components/schemas/Hash"
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"accepted_at_block": {
+						"description": "Block of observed acceptance. Present even if local computation is incomplete.",
+						"oneOf": [
+							{
+								"$ref": "#/components/schemas/UnsignedInteger"
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"accepted_transaction_hash": {
+						"description": "Transaction that accepted the claim. For PRT this is the transaction that sealed the successor epoch.",
+						"oneOf": [
+							{
+								"$ref": "#/components/schemas/Hash"
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"foreclosed": {
+						"description": "True when finalized input and consensus observations establish that this unaccepted epoch was closed by application foreclosure. Can coexist with CLAIM_LOST and remains true once set. The node writes this flag only with FINALIZED. A new database with a fixed SAFE or LATEST policy keeps it false. Under FINALIZED it can stay false while coverage or admission is pending. Check cartesi_getNodeInfo.default_block and the application foreclosure evidence.",
+						"type": "boolean"
+					},
+					"outputs_executable": {
+						"description": "True when the local claim is accepted and its calculated outputs root equals the accepted root. This field describes the proofs that this node serves for this epoch. The contract checks each execution.",
+						"type": "boolean"
 					},
 					"tournament_address": {
 						"oneOf": [
@@ -2429,6 +2504,7 @@
 						"$ref": "#/components/schemas/EpochStatus"
 					},
 					"staged_at_block": {
+						"description": "Block of the observed Authority or Quorum stage. With SAFE or LATEST the node can correct the block and transaction of the same chosen result after a reorganization and before an acceptance. Null for PRT in this release.",
 						"oneOf": [
 							{
 								"$ref": "#/components/schemas/UnsignedInteger"
@@ -2680,6 +2756,7 @@
 						]
 					},
 					"output_hashes_siblings": {
+						"description": "Merkle siblings for the local output proof. Read outputs_executable on the epoch before using this proof.",
 						"type": [
 							"array",
 							"null"
@@ -2688,7 +2765,19 @@
 							"$ref": "#/components/schemas/Hash"
 						}
 					},
+					"execution_block": {
+						"description": "Block of the observed execution of this output. Null while no execution has been recorded.",
+						"oneOf": [
+							{
+								"$ref": "#/components/schemas/UnsignedInteger"
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
 					"execution_transaction_hash": {
+						"description": "Transaction of the observed execution of this output. Null while no execution has been recorded.",
 						"oneOf": [
 							{
 								"$ref": "#/components/schemas/Hash"

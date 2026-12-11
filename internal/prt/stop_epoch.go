@@ -11,11 +11,10 @@ import (
 	"slices"
 
 	"github.com/cartesi/rollups-node/internal/model"
-	"github.com/cartesi/rollups-node/internal/prtprotection"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
-	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 )
 
 const (
@@ -175,17 +174,21 @@ func (s *Service) reportDifferentStoppedResult(
 		"winner_commitment", snapshot.stage.WinnerCommitment, localFinalStateField, epoch.MachineHash,
 		"winner_final_state", snapshot.stage.WinnerPostEpochMachineStateHash, observationBlockField, observed.Number,
 		observationHashField, observed.Hash, observationPolicyField, s.defaultBlock, "join_window_closed", snapshot.stage.IsFinished}
+	key := protectionNoticeKey{root: snapshot.sealed.Tournament, kind: protectionDifferentStopStage}
+	identity := protectionNoticeIdentity{epoch: epoch.Index, cause: snapshot.stage.WinnerCommitment.Hex(),
+		available: snapshot.sealed.IsTournamentResultStaged,
+		closed:    snapshot.accept.DoAllSentriesAgreeWithStagedTournamentResult}
+	if snapshot.sealed.IsTournamentResultStaged {
+		identity.close = snapshot.sealed.StagingBlockNumber
+	}
+	if previous, ok := s.protectionNotices[app.ID][key]; ok && previous.identity == identity {
+		return
+	}
+	if !s.protectionNoticeDue(app.ID, key, identity) {
+		return
+	}
 	if snapshot.sealed.IsTournamentResultStaged {
 		block := snapshot.sealed.StagingBlockNumber
-		key := protectionNoticeKey{root: snapshot.sealed.Tournament, kind: protectionDifferentStopStage}
-		identity := protectionNoticeIdentity{epoch: epoch.Index, close: block, cause: snapshot.stage.WinnerCommitment.Hex(),
-			available: snapshot.accept.DoAllSentriesAgreeWithStagedTournamentResult}
-		if previous, ok := s.protectionNotices[app.ID][key]; ok && previous.identity == identity {
-			return
-		}
-		if !s.protectionNoticeDue(app.ID, key, identity) {
-			return
-		}
 		from := new(big.Int).Add(new(big.Int).SetUint64(block), new(big.Int).SetUint64(app.ClaimStagingPeriod))
 		attrs = append(attrs, "staged_at_block", block, "staged_outputs_root", snapshot.sealed.StagedPostEpochOutputsMerkleRoot,
 			"acceptance_from_contract_block", from.String(), "sentries_agree", snapshot.accept.DoAllSentriesAgreeWithStagedTournamentResult)
@@ -206,118 +209,31 @@ func (s *Service) reportDifferentStoppedResult(
 	s.Logger.Error(message, attrs...)
 }
 
-type currentDaveObservation struct {
-	snapshot *daveConsensusSnapshot
-	block    txsender.BlockRef
-}
-
-func (s *Service) reportDifferentStoppedWinner(
-	ctx context.Context, app *model.Application, epoch *model.Epoch, root *model.Tournament,
-	consensus DaveConsensusAdapter, head uint64, current *currentDaveObservation,
-) {
-	if !epoch.MachineStopped {
+func (s *Service) reportAcceptedDifferentStoppedResult(app *model.Application, epoch *model.Epoch, head uint64, raw *types.Log) {
+	if !epoch.MachineStopped || epoch.TournamentAddress == nil || epoch.AcceptedAtBlock == nil ||
+		*epoch.AcceptedAtBlock > head || epoch.AcceptedTransactionHash == nil || epoch.MachineHash == nil ||
+		epoch.TxBufferDataBlock == nil || epoch.ChainMachineHash == nil || epoch.ChainOutputsRoot == nil ||
+		(*epoch.MachineHash == *epoch.ChainMachineHash && *epoch.TxBufferDataBlock == *epoch.ChainOutputsRoot) {
 		return
 	}
-	// A covered winner is sufficient for divergence. If a successor seal is
-	// already indexed, report the acceptance only after its independent check.
-	if epoch.ClaimTransactionHash != nil {
-		event, err := s.readEpochAcceptance(ctx, app, epoch, consensus, head)
-		if err == nil && s.reportAcceptedDifferentStoppedResult(app, epoch, event) {
-			return
-		}
-	}
-	if current != nil && current.snapshot != nil {
-		snapshot := *current.snapshot
-		if snapshot.sealed.EpochNumber == epoch.Index && snapshot.sealed.Tournament == root.Address &&
-			snapshot.stage.WinnerPostEpochMachineStateHash == *root.Snapshot.FinalStateHash {
-			s.reportDifferentStoppedResult(app, epoch, snapshot, current.block)
-			return
-		}
-	}
-	message := "A different PRT root winner was observed. The true terminal state cannot be accepted."
-	if !app.IsForeclosed() {
-		message += guardianForecloseBeforeAcceptance
-	}
-	closeBlock, clockErr := prtprotection.ClosingBlock(root.StartInstant, root.Allowance)
-	s.Logger.Error(message, stopNoticeConditionField, "stop_epoch_result_differs", stageApplicationField, app.Name,
-		stageAddressField, app.IApplicationAddress, stageEpochIndexField, epoch.Index, stopRootTournamentField, root.Address,
-		localFinalStateField, epoch.MachineHash, "winner_final_state", root.Snapshot.FinalStateHash,
-		"winner_commitment", root.Snapshot.WinnerCommitment, "root_finished_block", root.Snapshot.FinishedAtBlock,
-		"root_observed_block", root.Snapshot.AsOfBlock, observationPolicyField, s.defaultBlock,
-		"join_close_block", closeBlock, "join_clock_error", clockErr, "settlement_clock", "stage_not_checked")
-}
-
-// Continue to read chain evidence after a different winner stops local work.
-func (s *Service) observeDivergedStopResult(ctx context.Context, app *model.Application, epochs []*model.Epoch,
-	consensus DaveConsensusAdapter, facts txsender.BlockRef,
-) error {
-	var errs []error
-	var stageCandidate *model.Epoch
-	for _, epoch := range epochs {
-		if !epoch.MachineStopped || !pendingTournamentResult(epoch) || epoch.MachineHash == nil ||
-			epoch.TxBufferDataBlock == nil || epoch.TournamentAddress == nil || epoch.LastBlock > facts.Number {
-			continue
-		}
-		if epoch.ClaimTransactionHash == nil {
-			if stageCandidate == nil && !app.IsForeclosed() {
-				stageCandidate = epoch
-			}
-			continue
-		}
-		key := protectionNoticeKey{root: *epoch.TournamentAddress, kind: protectionDifferentStopAccept,
-			commitment: *epoch.ClaimTransactionHash}
-		if _, reported := s.protectionNotices[app.ID][key]; reported && !s.defaultBlock.Provisional() {
-			continue
-		}
-		event, err := s.readEpochAcceptance(ctx, app, epoch, consensus, facts.Number)
-		if err != nil {
-			errs = append(errs, err)
-		} else {
-			s.reportAcceptedDifferentStoppedResult(app, epoch, event)
-		}
-	}
-	if stageCandidate != nil {
-		snapshot, err := readDaveConsensusSnapshot(withLiveBlock(ctx, facts.Number, facts.Hash), consensus, facts.Number)
-		switch {
-		case err != nil:
-			errs = append(errs, err)
-		case snapshot.sealed.EpochNumber == stageCandidate.Index &&
-			snapshot.sealed.Tournament == *stageCandidate.TournamentAddress &&
-			snapshot.sealed.InputIndexLowerBound == stageCandidate.InputIndexLowerBound &&
-			snapshot.sealed.InputIndexUpperBound == stageCandidate.InputIndexUpperBound &&
-			snapshot.sealed.IsTournamentResultStaged && matchConsensusSnapshotToEpoch(stageCandidate, snapshot) != nil:
-			if err = s.validateObservationBlock(ctx, facts); err != nil {
-				errs = append(errs, err)
-			} else {
-				s.reportDifferentStoppedResult(app, stageCandidate, snapshot, facts)
-			}
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func (s *Service) reportAcceptedDifferentStoppedResult(app *model.Application, epoch *model.Epoch,
-	event *idaveconsensus.IDaveConsensusEpochSealed,
-) bool {
-	if !epoch.MachineStopped || event == nil || epoch.TournamentAddress == nil ||
-		epoch.MachineHash == nil || epoch.TxBufferDataBlock == nil ||
-		(*epoch.MachineHash == event.InitialMachineStateHash && *epoch.TxBufferDataBlock == event.OutputsMerkleRoot) {
-		return false
-	}
-	key := protectionNoticeKey{root: *epoch.TournamentAddress, kind: protectionDifferentStopAccept, commitment: event.Raw.TxHash}
-	identity := protectionNoticeIdentity{epoch: epoch.Index, close: event.Raw.BlockNumber, cause: event.Raw.BlockHash.Hex()}
+	key := protectionNoticeKey{root: *epoch.TournamentAddress, kind: protectionDifferentStopAccept,
+		commitment: *epoch.AcceptedTransactionHash}
+	identity := protectionNoticeIdentity{epoch: epoch.Index, close: *epoch.AcceptedAtBlock}
 	if prior, ok := s.protectionNotices[app.ID][key]; ok && prior.identity == identity {
-		return true
+		return
 	}
 	if !s.protectionNoticeDue(app.ID, key, identity) {
-		return true
+		return
 	}
 	attrs := []any{stopNoticeConditionField, "stop_epoch_false_result_accepted", stageApplicationField, app.Name,
 		stageAddressField, app.IApplicationAddress, stageEpochIndexField, epoch.Index, stopRootTournamentField, epoch.TournamentAddress,
-		localFinalStateField, epoch.MachineHash, "accepted_final_state", common.Hash(event.InitialMachineStateHash),
-		"local_declared_outputs_root", epoch.TxBufferDataBlock, "accepted_outputs_root", common.Hash(event.OutputsMerkleRoot),
-		"acceptance_block", event.Raw.BlockNumber, "acceptance_block_hash", event.Raw.BlockHash,
-		"acceptance_tx", event.Raw.TxHash, observationPolicyField, s.defaultBlock}
+		localFinalStateField, epoch.MachineHash, "accepted_final_state", epoch.ChainMachineHash,
+		"local_declared_outputs_root", epoch.TxBufferDataBlock, "accepted_outputs_root", epoch.ChainOutputsRoot,
+		"acceptance_block", *epoch.AcceptedAtBlock, "acceptance_tx", epoch.AcceptedTransactionHash,
+		observationPolicyField, s.defaultBlock}
+	if raw != nil {
+		attrs = append(attrs, "acceptance_block_hash", raw.BlockHash)
+	}
 	if app.MachineStop != nil {
 		attrs = append(attrs, "stop_kind", app.MachineStop.Kind)
 		if app.MachineStop.InputIndex != nil {
@@ -325,5 +241,4 @@ func (s *Service) reportAcceptedDifferentStoppedResult(app *model.Application, e
 		}
 	}
 	s.Logger.Error("A different result was accepted. The covered inputs are finalized and their refunds are unavailable.", attrs...)
-	return true
 }

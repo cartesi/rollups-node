@@ -6,6 +6,7 @@ package prt
 import (
 	"fmt"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"math/big"
@@ -24,8 +25,10 @@ func TestDeliveryFirstRootDiscoveredAfterEmptyObserveDoesNotNeedAnotherBlock(t *
 	f.repo.publishedRoots = nil
 	f.d.repository = &initialRootRepository{f.repo}
 	f.checkpoint.epochs()
-	f.consensus.On("GetCurrentSealedEpoch", protectionOpts(f.facts)).Return(CurrentSealedEpoch{}, nil).Once()
 	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.facts)
+	f.consensus.On("GetCurrentSealedEpoch", protectionOpts(f.facts)).Return(CurrentSealedEpoch{
+		EpochNumber: 999, Tournament: common.HexToAddress("0x9999"),
+	}, nil).Once()
 	require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.facts))
 	require.Zero(t, f.app.LastTournamentCheckBlock, "an empty initial observation cannot suppress same-head root discovery")
 	require.Empty(t, f.repo.windows)
@@ -34,6 +37,7 @@ func TestDeliveryFirstRootDiscoveredAfterEmptyObserveDoesNotNeedAnotherBlock(t *
 	// The reader now publishes this head's first sealed epoch. Its computation
 	// is still pending; no additional chain block is available.
 	f.epoch.Status = model.EpochStatus_Closed
+	f.epoch.CalculatedOutputsRoot = nil
 	f.epoch.LastBlock = f.facts.Number
 	f.checkpoint.epochs(f.epoch)
 	f.levels(1)
@@ -78,6 +82,7 @@ func TestDeliveryFirstRootDiscoveredAfterEmptyObserveDoesNotNeedAnotherBlock(t *
 	// Local computation can finish at this same head. The published root now
 	// supplies the prerequisite for an eligible join, without cursor repair.
 	f.epoch.Status = model.EpochStatus_ClaimComputed
+	f.epoch.CalculatedOutputsRoot = f.epoch.TxBufferDataBlock
 	adapter.On("CommitmentStanding", opts, [32]byte(*f.epoch.Commitment)).Return(CommitmentStanding{}, nil).Once()
 	adapter.On("BondValue", opts).Return(big.NewInt(50), nil).Once()
 	call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, f.facts)

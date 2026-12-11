@@ -53,6 +53,34 @@ func TestPRTObserverShutdownKeepsJoinedRealFailuresVisible(t *testing.T) {
 	}
 }
 
+func TestPRTObserverTickRetriesLockTimeoutsWithoutHidingOtherFailures(t *testing.T) {
+	lockWait := fmt.Errorf("storing tournament interval: %w", repository.ErrLockTimeout)
+	rpcFailure := errors.New("RPC connection failed")
+	for _, mixed := range []bool{false, true} {
+		s, repo := newPRTServiceMock()
+		var output bytes.Buffer
+		s.Logger = slog.New(slog.NewTextHandler(&output, nil))
+		causes := []error{lockWait, txsender.ErrInconclusive}
+		if mixed {
+			causes = append(causes, rpcFailure)
+		}
+		repo.On("GetApplicationIDBoundary", mock.Anything, mock.Anything).
+			Return(int64(0), errors.Join(causes...)).Once()
+
+		reschedule, err := s.Tick(t.Context())
+		require.False(t, reschedule)
+		if mixed {
+			require.ErrorIs(t, err, rpcFailure)
+			require.Empty(t, output.String())
+		} else {
+			require.NoError(t, err)
+			require.Contains(t, output.String(), "level=WARN")
+			require.Contains(t, output.String(), "retrying at the next tick")
+		}
+		repo.AssertExpectations(t)
+	}
+}
+
 func TestTournamentObservationShutdownLogs(t *testing.T) {
 	dbErr := errors.New("database unavailable")
 	for _, test := range []struct {
@@ -89,10 +117,12 @@ func TestTournamentObservationShutdownLogs(t *testing.T) {
 				f.s.Logger = slog.New(slog.NewTextHandler(&output, nil))
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				if test.stopping {
-					cancel()
+				onFailure := func(mock.Arguments) {
+					if test.stopping {
+						cancel()
+					}
 				}
-				err := runObservationWithIOError(ctx, t, f, operation, test.cause)
+				err := runObservationWithIOError(ctx, t, f, operation, test.cause, onFailure)
 				f.s.logErrorUnlessShutdown(ctx, "PRT observation", err, "application", f.app.Name)
 				require.ErrorIs(t, err, test.cause)
 				require.Equal(t, test.wantLog, strings.Contains(output.String(), "level=ERROR"), output.String())
@@ -104,34 +134,35 @@ func TestTournamentObservationShutdownLogs(t *testing.T) {
 	}
 }
 
-func runObservationWithIOError(ctx context.Context, t *testing.T, f *observerCheckpointFixture, operation string, cause error) error {
+func runObservationWithIOError(
+	ctx context.Context, t *testing.T, f *observerCheckpointFixture, operation string, cause error, onFailure func(mock.Arguments),
+) error {
 	t.Helper()
 	epoch := checkpointEpoch(0, "0x100")
 	if operation == "epochs list" {
 		f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
-			Return([]*model.Epoch{}, uint64(0), cause).Once()
+			Return([]*model.Epoch{}, uint64(0), cause).Run(onFailure).Once()
 		_, err := observeEpochsForTest(ctx, f.s, f.app, 100)
 		return err
 	}
 	if strings.HasPrefix(operation, "acceptance") {
 		if operation == "acceptance header" {
 			header := &types.Header{Number: big.NewInt(50)}
-			f.client.On("HeaderByNumber", mock.Anything, header.Number).Return((*types.Header)(nil), cause).Once()
+			f.client.On("HeaderByNumber", mock.Anything, header.Number).Return((*types.Header)(nil), cause).Run(onFailure).Once()
 			return f.s.validateAcceptanceReceipt(ctx, &types.Receipt{BlockHash: header.Hash(), BlockNumber: header.Number})
 		}
-		epoch.ClaimTransactionHash = new(common.HexToHash("0x900"))
-		tournament := &model.Tournament{Address: *epoch.TournamentAddress,
-			Snapshot: model.TournamentSnapshot{FinishedAtBlock: 50, AsOfBlock: 50}}
+		epoch.AcceptedAtBlock = new(uint64(100))
+		epoch.AcceptedTransactionHash = new(common.HexToHash("0x900"))
 		if operation == "acceptance update" {
 			f.app.LastTournamentCheckBlock = 100
-			f.acceptance(epoch, tournament, cause)
+			call := f.acceptance(epoch, cause)
+			assertCursor := call.RunFn
+			call.Run(func(args mock.Arguments) { assertCursor(args); onFailure(args) })
 		} else {
-			f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
-				Return(tournament, nil).Once()
-			f.client.On("TransactionReceipt", mock.Anything, *epoch.ClaimTransactionHash).
-				Return((*types.Receipt)(nil), cause).Once()
+			f.client.On("TransactionReceipt", mock.Anything, *epoch.AcceptedTransactionHash).
+				Return((*types.Receipt)(nil), cause).Run(onFailure).Once()
 		}
-		_, err := f.s.reconcileAcceptedEpochs(ctx, f.app, []*model.Epoch{epoch}, f.consensus, 100, nil)
+		err := f.s.reconcileAcceptedEpochs(ctx, f.app, []*model.Epoch{epoch}, f.consensus, 100, false)
 		return err
 	}
 
@@ -147,7 +178,10 @@ func runObservationWithIOError(ctx context.Context, t *testing.T, f *observerChe
 	if operation == "projection load" {
 		loadError = cause
 	}
-	f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), address.Hex()).Return(stored, loadError).Once()
+	load := f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), address.Hex()).Return(stored, loadError).Once()
+	if loadError != nil {
+		load.Run(onFailure)
+	}
 	if loadError == nil {
 		f.factory.On("CreateTournamentAdapter", address).Return(adapter, nil).Once()
 		descriptor := TournamentDescriptor{BaseCycle: big.NewInt(0), Level: 1, Kind: model.TournamentKindNonLeaf}
@@ -155,7 +189,10 @@ func runObservationWithIOError(ctx context.Context, t *testing.T, f *observerChe
 		if strings.HasSuffix(operation, "descriptor") {
 			descriptorError = cause
 		}
-		adapter.On("Descriptor", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(descriptor, descriptorError).Once()
+		readDescriptor := adapter.On("Descriptor", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(descriptor, descriptorError).Once()
+		if descriptorError != nil {
+			readDescriptor.Run(onFailure)
+		}
 		if descriptorError == nil {
 			if stored == nil {
 				adapter.On("BondValue", mock.Anything).Return(big.NewInt(1), nil).Once()
@@ -169,9 +206,12 @@ func runObservationWithIOError(ctx context.Context, t *testing.T, f *observerChe
 				standing = TournamentStanding{State: model.TournamentStandingInnerEliminableWinnerExpired,
 					HasCandidate: true, Candidate: *epoch.Commitment, FinishedAt: 90}
 				adapter.On("InnerResult", mock.MatchedBy(resultCallOptsAtBlock(100))).
-					Return(InnerResult{}, cause).Once()
+					Return(InnerResult{}, cause).Run(onFailure).Once()
 			}
-			adapter.On("Standing", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(standing, standingError).Once()
+			readStanding := adapter.On("Standing", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(standing, standingError).Once()
+			if standingError != nil {
+				readStanding.Run(onFailure)
+			}
 		}
 		if operation == "participant list" {
 			expectTournamentAuxiliaryReads(adapter, mock.MatchedBy(resultCallOptsAtBlock(100)), 1, model.TournamentStandingAwaitingClosure)
@@ -183,7 +223,7 @@ func runObservationWithIOError(ctx context.Context, t *testing.T, f *observerChe
 				Return([]*model.Commitment{}, uint64(0), nil).Once()
 			f.repo.On("ListMatches", mock.Anything, f.app.Name,
 				repository.MatchFilter{EpochIndex: &epoch.Index, TournamentAddress: &addressString}, repository.Pagination{}, false).
-				Return([]*model.Match{}, uint64(0), cause).Once()
+				Return([]*model.Match{}, uint64(0), cause).Run(onFailure).Once()
 		}
 	}
 	_, err := f.s.gatherTournamentData(ctx, f.app, epoch, 1, nil, nil, address, 3, 100, nil, nil)

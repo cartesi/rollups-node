@@ -87,10 +87,13 @@ func (r *Service) admitApplications(
 }
 
 // inputScanStarted reports whether the reader stored the first cursor of the
-// input scan of the application. A PRT application starts epoch 0 at the
-// InputBox deployment block, so no input of it is older than its scan.
+// scan of the application: the input cursor for Authority and Quorum, and the
+// sealed epoch cursor for PRT, which the reader stores with epoch 0.
 func inputScanStarted(app *model.Application) bool {
-	return app.IsDaveConsensus() || app.LastInputCheckBlock != 0
+	if app.IsDaveConsensus() {
+		return app.LastEpochCheckBlock != 0
+	}
+	return app.LastInputCheckBlock != 0
 }
 
 // refusalStands reports whether the listed application still has the status
@@ -120,13 +123,18 @@ func (r *Service) forgetUnlistedRefusals(apps []appContracts) {
 
 func (r *Service) admitApplication(ctx context.Context, app appContracts, block uint64) admission {
 	application := app.application
-	start, err := ethutil.ReadInputScanStart(ctx, block, ethutil.InputScanContracts{
+	contracts := ethutil.InputScanContracts{
 		InputBox:           app.inputSource,
 		InputBoxAddress:    application.IInputBoxAddress,
 		InputBoxBlock:      application.IInputBoxBlock,
 		Application:        app.applicationContract,
 		ApplicationAddress: application.IApplicationAddress,
-	})
+	}
+	if application.IsDaveConsensus() {
+		contracts.DaveConsensus = app.daveConsensus
+		contracts.DaveConsensusAddress = application.IConsensusAddress
+	}
+	start, err := ethutil.ReadInputScanStart(ctx, block, contracts)
 	if errors.Is(err, errContractNotDeployedAtBlock) {
 		r.Logger.Debug("Skipping application before its deployment is visible",
 			"application", application.Name, "observation_block", block, "error", err)
@@ -139,6 +147,10 @@ func (r *Service) admitApplication(ctx context.Context, app appContracts, block 
 	}
 	if start.InputsBefore > 0 {
 		return r.refuseApplication(ctx, application, start, block)
+	}
+	if application.IsDaveConsensus() {
+		// The sealed epoch scan stores epoch 0 from this start.
+		return admissionAdmitted
 	}
 	if err := r.initializeNewApplicationInputSync(ctx, application, start, block); err != nil {
 		r.reportAdmissionError(ctx, application, block, "Cannot start the input scan; the next pass tries again", err)
@@ -155,7 +167,8 @@ func (r *Service) refuseApplication(
 	start ethutil.InputScanStart,
 	block uint64,
 ) admission {
-	r.Logger.Error("Application refused: "+ethutil.InputsBeforeScanStartCause,
+	msg := "Application refused: " + ethutil.InputsBeforeScanStartCause
+	fields := []any{
 		"condition", inputsBeforeScanStartCondition,
 		"application", app.Name,
 		"address", app.IApplicationAddress,
@@ -163,11 +176,22 @@ func (r *Service) refuseApplication(
 		"inputbox_address", start.InputBox,
 		"inputbox_block", start.InputBoxBlock,
 		"application_deployment_block", start.ApplicationBlock,
+	}
+	if app.IsDaveConsensus() {
+		msg += "; the node does not compute, join or defend the tournaments of this application"
+		fields = append(fields,
+			"consensus_address", app.IConsensusAddress,
+			"consensus_deployment_block", start.DaveConsensusBlock,
+			"epoch_index", 0,
+		)
+	}
+	fields = append(fields,
 		"scan_start_block", start.Block(),
 		"inputs_before_scan_start", start.InputsBefore,
 		"observation_block", block,
 		"action", disableAction(app),
 	)
+	r.Logger.Error(msg, fields...)
 	if err := appstatus.SetFailed(ctx, r.Logger, r.repository, app, inputsBeforeScanStartReason(app, start)); err != nil {
 		return admissionFailed
 	}
@@ -183,8 +207,12 @@ func (r *Service) refuseApplication(
 // value that changes between two checks of the same chain, so a new check
 // stores the same reason.
 func inputsBeforeScanStartReason(app *model.Application, start ethutil.InputScanStart) string {
+	tournaments := ""
+	if app.IsDaveConsensus() {
+		tournaments = " The node does not join or defend its tournaments."
+	}
 	return fmt.Sprintf("%s. The node stores no input or epoch of this application and computes and settles "+
-		"nothing for it. %s.", start.Refusal(), disableAction(app))
+		"nothing for it.%s %s.", start.Refusal(), tournaments, disableAction(app))
 }
 
 func disableAction(app *model.Application) string {

@@ -4,9 +4,12 @@
 package prt
 
 import (
+	"bytes"
+	"log/slog"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/ethereum/go-ethereum/common"
@@ -66,31 +69,22 @@ func TestTournamentFinalResultObserverIgnoresCommitmentIdentity(t *testing.T) {
 			if falseState {
 				final[0] ^= 1
 			}
-			root := &model.Tournament{Snapshot: model.TournamentSnapshot{
-				AsOfBlock: 100, FinishedAtBlock: 90, WinnerCommitment: &foreign, FinalStateHash: &final,
-			}}
-			repo.On("GetTournament", mock.Anything, app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
-				Return(root, nil).Once()
-			statusWrite := repo.On("UpdateApplicationStatus", mock.Anything, app.ID,
-				model.ApplicationStatus_Diverged, mock.Anything).Return(nil)
+			epoch.ChainMachineHash = &final
+			epoch.Commitment = &foreign
+			want := repository.EpochClaimResult{}
 			if falseState {
-				statusWrite.Once()
-			} else {
-				statusWrite.Maybe()
-			}
-			if falseState {
+				want = repository.EpochClaimResult{Changed: true, Status: model.EpochStatus_ClaimLost, ApplicationDiverged: true}
 				expectStoredProtection(t, repo, app, epoch)
 			}
-			deferred, err := service.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{epoch}, nil, 100, nil)
+			expectPRTVerdict(repo, app, epoch, 100, want, nil)
+			err := service.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{epoch}, nil, 100, false)
+			require.NoError(t, err)
 			if falseState {
-				require.ErrorContains(t, err, "inconsistent machine hash")
-				require.True(t, deferred)
 				require.Equal(t, model.ApplicationStatus_Diverged, app.Status)
+				require.Equal(t, model.EpochStatus_ClaimLost, epoch.Status)
 			} else {
-				require.NoError(t, err)
-				require.False(t, deferred)
 				require.Equal(t, model.ApplicationStatus_OK, app.Status)
-				repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+				require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
 			}
 			repo.AssertExpectations(t)
 		})
@@ -115,44 +109,32 @@ func TestTournamentFinalResultObservationChecksBothComponents(t *testing.T) {
 				view.accept.StagedPostEpochOutputsMerkleRoot = view.sealed.StagedPostEpochOutputsMerkleRoot
 			}
 			require.NoError(t, validateDaveConsensusSnapshot(view, 100))
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			require.NoError(t, f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, resultTestObservation(f.epoch, view)))
+			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
+			require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
+			require.Nil(t, f.epoch.StagedAtBlock)
 			if component == matchingFinalResult {
-				f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, f.epoch.Index,
-					view.sealed.StagingBlockNumber).Return(nil).Once()
+				require.Len(t, prtIORRecords(t, &logs, stagedIORCondition), 1)
 			} else {
-				f.repo.On("UpdateApplicationStatus", mock.Anything, f.app.ID,
-					model.ApplicationStatus_Diverged, mock.Anything).Return(nil).Once()
-				f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, f.epoch.Index,
-					view.sealed.StagingBlockNumber).Return(nil).Maybe()
-			}
-			if component != matchingFinalResult {
-				expectStoredProtection(t, f.repo.prtRepositoryMock, f.app, f.epoch)
-			}
-			err := f.d.recordTournamentResult(t.Context(), f.app, f.epoch, view, resultTestObservation(f.epoch, view))
-			if component == matchingFinalResult {
-				require.NoError(t, err)
-				require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
-				require.Equal(t, model.EpochStatus_ClaimStaged, f.epoch.Status)
-			} else {
-				require.ErrorContains(t, err, "inconsistent")
-				require.Equal(t, model.ApplicationStatus_Diverged, f.app.Status)
-				f.repo.AssertNotCalled(t, "UpdateEpochReconciledStaged", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+				require.Empty(t, prtIORRecords(t, &logs, stagedIORCondition))
 			}
 			f.repo.AssertExpectations(t)
 		})
 	}
 }
 
-func TestTournamentFinalResultAcceptsForeignCommitment(t *testing.T) {
+func TestTournamentFinalResultAcceptsDeclaredOutputsDespiteIOR(t *testing.T) {
 	f := newAcceptanceReceiptFixture(t)
 	f.epoch.CalculatedOutputsRoot = new(common.HexToHash("0xdecaf"))
 	require.True(t, f.epoch.HasInvalidOutputsRoot())
-	foreign := common.HexToHash("0x600")
-	f.root.Snapshot.WinnerCommitment = &foreign
 	f.expectReceipt()
 	f.expectAcceptance()
-	deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, nil)
+	err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, false)
 	require.NoError(t, err)
-	require.False(t, deferred)
+
+	require.Equal(t, model.EpochStatus_ClaimAccepted, f.epoch.Status)
 	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 	f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	. "github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
@@ -56,39 +57,49 @@ func TestDaveInputCheckpointAfterFailedOpenScan(t *testing.T) {
 			t.Cleanup(func() { repo.Close() })
 			app := repotest.NewApplicationBuilder().WithConsensus(Consensus_PRT).Create(ctx, t, repo)
 			address := app.IApplicationAddress.Hex()
-			previousEpoch := &Epoch{Index: 0, FirstBlock: 10, LastBlock: previousSealBlock, Status: EpochStatus_Closed}
-			require.NoError(t, repo.CreateEpochsAndInputs(ctx, app,
-				map[*Epoch][]*Input{previousEpoch: nil}, forecloseBlock-2))
-			require.NoError(t, repo.UpdateEventLastCheckBlock(ctx, []int64{app.ID},
-				MonitoredEvent_EpochSealed, forecloseBlock-2))
+			previousEpoch := &Epoch{
+				Index: 0, FirstBlock: 10, LastBlock: previousSealBlock, Status: EpochStatus_Closed,
+				TournamentAddress: new(repotest.UniqueAddress()),
+			}
+			require.NoError(t, repo.StoreSealedEpochs(ctx, app.ID, 0, forecloseBlock-2,
+				[]repository.SealedEpoch{{Epoch: previousEpoch}}))
+			require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, nil, forecloseBlock-2))
 			app, err = repo.GetApplication(ctx, address)
 			require.NoError(t, err)
 
 			var sealedInputs uint64
 			var events []*idaveconsensus.IDaveConsensusEpochSealed
 			for i, size := range test.sealedSizes {
-				events = append(events, makeSealedEpochEvent(int64(i+1), sealedInputs, sealedInputs+size,
+				events = append(events, makeSealedEpochEvent(uint(i+1), sealedInputs, sealedInputs+size,
 					forecloseBlock, repotest.UniqueAddress()))
+				events[i].Raw.Address = app.IConsensusAddress
 				sealedInputs += size
 			}
 			lastEvent := events[len(events)-1]
 			dave := newMockDaveConsensus()
-			dave.On("GetCurrentSealedEpoch", blockRange(0, forecloseBlock)).
+			dave.On("GetCurrentSealedEpoch", protectedBlockRange(0, forecloseBlock)).
 				Return(makeSealedEpochResult(0, 0, 0, common.Address{}), nil)
-			dave.On("GetCurrentSealedEpoch", blockFrom(forecloseBlock)).Return(makeSealedEpochResult(
+			dave.On("GetCurrentSealedEpoch", protectedBlockRange(forecloseBlock, forecloseBlock+1)).Return(makeSealedEpochResult(
 				lastEvent.EpochNumber.Int64(), lastEvent.InputIndexLowerBound.Uint64(), sealedInputs, lastEvent.Tournament), nil)
 			dave.On("RetrieveSealedEpochs", mock.MatchedBy(func(opts *bind.FilterOpts) bool {
 				return opts.Start == forecloseBlock && opts.End != nil && *opts.End == forecloseBlock
 			})).Return(events, nil).Once()
 
 			inputBox := newMockInputBox()
-			inputBox.On("GetNumberOfInputs", blockRange(0, forecloseBlock), app.IApplicationAddress).
-				Return(big.NewInt(0), nil).Maybe()
-			inputBox.On("GetNumberOfInputs", blockFrom(forecloseBlock), app.IApplicationAddress).
-				Return(new(big.Int).SetUint64(sealedInputs+1), nil)
+			if sealedInputs > 0 {
+				inputBox.On("GetNumberOfInputs", protectedBlockRange(0, forecloseBlock), app.IApplicationAddress).
+					Return(big.NewInt(0), nil).Maybe()
+				inputBox.On("GetNumberOfInputs", protectedBlockRange(forecloseBlock, forecloseBlock+1), app.IApplicationAddress).
+					Return(new(big.Int).SetUint64(sealedInputs+1), nil)
+			}
+			inputBox.On("GetNumberOfInputs", mock.MatchedBy(func(opts *bind.CallOpts) bool {
+				return opts.BlockNumber != nil && opts.BlockNumber.Uint64() == forecloseBlock && opts.BlockHash == (common.Hash{})
+			}), app.IApplicationAddress).Return(new(big.Int).SetUint64(sealedInputs+1), nil)
 			inputEvents := make([]iinputbox.IInputBoxInputAdded, 0, sealedInputs+1)
 			for index := uint64(0); index <= sealedInputs; index++ {
-				inputEvents = append(inputEvents, makeInputEvent(app.IApplicationAddress, index, forecloseBlock))
+				event := makeInputEvent(app.IApplicationAddress, index, forecloseBlock)
+				event.Raw.Address = app.IInputBoxAddress
+				inputEvents = append(inputEvents, event)
 			}
 			inputBlock := mock.MatchedBy(func(opts *bind.FilterOpts) bool {
 				return opts.Start == forecloseBlock && opts.End != nil && *opts.End == forecloseBlock
@@ -96,9 +107,20 @@ func TestDaveInputCheckpointAfterFailedOpenScan(t *testing.T) {
 			inputBox.On("RetrieveInputs", inputBlock, []common.Address{app.IApplicationAddress}, mock.Anything).
 				Return(inputEvents, nil)
 			contracts := appContracts{application: app, inputSource: inputBox, daveConsensus: dave}
-			reader := &Service{repository: repo}
+			reader := &Service{client: canonicalTestClient{}, repository: repo}
 			reader.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 			require.NoError(t, reader.processApplicationSealedEpochs(ctx, contracts, forecloseBlock))
+			for i, event := range events {
+				predecessor, err := repo.GetEpoch(ctx, address, uint64(i))
+				require.NoError(t, err)
+				require.NotNil(t, predecessor)
+				require.Equal(t, new(forecloseBlock), predecessor.AcceptedAtBlock)
+				require.Equal(t, &event.Raw.TxHash, predecessor.AcceptedTransactionHash)
+			}
+			unaccepted, err := repo.GetEpoch(ctx, address, lastEvent.EpochNumber.Uint64())
+			require.NoError(t, err)
+			require.NotNil(t, unaccepted)
+			require.Nil(t, unaccepted.AcceptedAtBlock)
 
 			// Interrupt the open scan either at its RPC read or before the input
 			// transaction starts. No open epoch or final input may be published.
@@ -137,7 +159,7 @@ func TestDaveInputCheckpointAfterFailedOpenScan(t *testing.T) {
 			inputBox.On("RetrieveInputs", inputBlock, []common.Address{app.IApplicationAddress}, mock.Anything).
 				Return(inputEvents, nil).Once()
 			contracts.application = app
-			reader = &Service{repository: repo}
+			reader = &Service{client: canonicalTestClient{}, repository: repo}
 			reader.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 			reader.scanDaveConsensusEpochsAndInputs(ctx, []appContracts{contracts}, forecloseBlock+10)
 

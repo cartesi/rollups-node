@@ -64,12 +64,28 @@ func TestEpochJSONRoundtrip(t *testing.T) {
 		UpdatedAt:             time.Now().Truncate(time.Microsecond).UTC(),
 	}
 
+	original.SubmittedAtBlock = new(uint64(201))
+	original.StagedAtBlock = new(uint64(205))
+	original.AcceptedAtBlock = new(uint64(212))
+	original.SubmittedTransactionHash = new(common.HexToHash("0xba"))
+	original.StagedTransactionHash = new(common.HexToHash("0xbb"))
+	original.AcceptedTransactionHash = new(common.HexToHash("0xbc"))
+	original.ChainMachineHash = new(common.HexToHash("0xab"))
+	original.ChainOutputsRoot = &calculated
+
 	data, err := json.Marshal(&original)
 	require.NoError(t, err)
 	require.Contains(t, string(data), `"tx_buffer_data_block"`)
 	require.Contains(t, string(data), `"tx_buffer_proof"`)
 	require.NotContains(t, string(data), `"outputs_merkle_root"`)
 	require.NotContains(t, string(data), `"outputs_merkle_proof"`)
+
+	require.Contains(t, string(data), `"outputs_executable":true`)
+	require.Contains(t, string(data), `"foreclosed":false`)
+	require.Contains(t, string(data), `"submitted_at_block":"0xc9"`)
+	require.Contains(t, string(data), `"staged_at_block":"0xcd"`)
+	require.Contains(t, string(data), `"accepted_at_block":"0xd4"`)
+	require.NotContains(t, string(data), `"claim_transaction_hash"`)
 
 	var decoded Epoch
 	err = json.Unmarshal(data, &decoded)
@@ -84,6 +100,15 @@ func TestEpochJSONRoundtrip(t *testing.T) {
 	require.Equal(t, original.InputIndexUpperBound, decoded.InputIndexUpperBound)
 	require.Equal(t, original.VirtualIndex, decoded.VirtualIndex)
 	require.Equal(t, original.Status, decoded.Status)
+	require.Equal(t, original.SubmittedAtBlock, decoded.SubmittedAtBlock)
+	require.Equal(t, original.SubmittedTransactionHash, decoded.SubmittedTransactionHash)
+	require.Equal(t, original.StagedAtBlock, decoded.StagedAtBlock)
+	require.Equal(t, original.StagedTransactionHash, decoded.StagedTransactionHash)
+	require.Equal(t, original.AcceptedAtBlock, decoded.AcceptedAtBlock)
+	require.Equal(t, original.AcceptedTransactionHash, decoded.AcceptedTransactionHash)
+	require.Equal(t, original.ChainMachineHash, decoded.ChainMachineHash)
+	require.Equal(t, original.ChainOutputsRoot, decoded.ChainOutputsRoot)
+
 	require.Equal(t, original.TxBufferDataBlock, decoded.TxBufferDataBlock)
 	require.Equal(t, original.CalculatedOutputsRoot, decoded.CalculatedOutputsRoot)
 	require.Equal(t, original.TxBufferProof, decoded.TxBufferProof)
@@ -91,6 +116,22 @@ func TestEpochJSONRoundtrip(t *testing.T) {
 	require.Equal(t, original.IflagsYProof, decoded.IflagsYProof)
 	require.Equal(t, original.HtifTohostDataBlock, decoded.HtifTohostDataBlock)
 	require.Equal(t, original.HtifTohostProof, decoded.HtifTohostProof)
+}
+
+func TestEpochJSONReuseClearsOmittedProof(t *testing.T) {
+	computed := Epoch{Index: 1, Status: EpochStatus_ClaimComputed,
+		TxBufferProof: []common.Hash{common.HexToHash("0xabc")}}
+	open := Epoch{Index: 2, Status: EpochStatus_Open}
+	var decoded Epoch
+	first, err := json.Marshal(&computed)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(first, &decoded))
+	require.NotEmpty(t, decoded.TxBufferProof)
+	second, err := json.Marshal(&open)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(second, &decoded))
+	require.Equal(t, EpochStatus_Open, decoded.Status)
+	require.Nil(t, decoded.TxBufferProof)
 }
 
 func TestStateProofCompleteness(t *testing.T) {
@@ -272,6 +313,7 @@ func TestInputUnmarshalJSONInvalidHex(t *testing.T) {
 }
 
 func TestOutputJSONRoundtrip(t *testing.T) {
+	const executionBlock uint64 = 18
 	hash := common.HexToHash("0xaaaa")
 	txHash := common.HexToHash("0xbbbb")
 	original := Output{
@@ -282,6 +324,7 @@ func TestOutputJSONRoundtrip(t *testing.T) {
 		RawData:                  []byte{0xca, 0xfe},
 		Hash:                     &hash,
 		OutputHashesSiblings:     []common.Hash{common.HexToHash("0x1111")},
+		ExecutionBlock:           new(executionBlock),
 		ExecutionTransactionHash: &txHash,
 		CreatedAt:                time.Now().Truncate(time.Microsecond).UTC(),
 		UpdatedAt:                time.Now().Truncate(time.Microsecond).UTC(),
@@ -302,7 +345,18 @@ func TestOutputJSONRoundtrip(t *testing.T) {
 	require.Equal(t, original.RawData, decoded.RawData)
 	require.Equal(t, original.Hash, decoded.Hash)
 	require.Equal(t, original.OutputHashesSiblings, decoded.OutputHashesSiblings)
+	require.Equal(t, original.ExecutionBlock, decoded.ExecutionBlock)
 	require.Equal(t, original.ExecutionTransactionHash, decoded.ExecutionTransactionHash)
+	require.Contains(t, string(data), `"execution_block":"0x12"`)
+
+	original.ExecutionBlock = nil
+	original.ExecutionTransactionHash = nil
+	data, err = json.Marshal(&original)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"execution_block":null`)
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	require.Nil(t, decoded.ExecutionBlock)
+	require.Nil(t, decoded.ExecutionTransactionHash)
 }
 
 func TestReportJSONRoundtrip(t *testing.T) {
@@ -465,4 +519,33 @@ func TestReportUnmarshalJSONInvalidHex(t *testing.T) {
 	err := json.Unmarshal([]byte(invalidJSON), &report)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "InputIndex")
+}
+
+func TestEpochOutputsExecutableRequiresAcceptedProofRoot(t *testing.T) {
+	root := common.HexToHash("0x1")
+	other := common.HexToHash("0x2")
+	for _, tc := range []struct {
+		name  string
+		epoch Epoch
+		want  bool
+	}{
+		{"equal", Epoch{Status: EpochStatus_ClaimAccepted, CalculatedOutputsRoot: &root, ChainOutputsRoot: &root}, true},
+		{"different", Epoch{Status: EpochStatus_ClaimAccepted, CalculatedOutputsRoot: &root, ChainOutputsRoot: &other}, false},
+		{"no accepted root", Epoch{Status: EpochStatus_ClaimAccepted, CalculatedOutputsRoot: &root}, false},
+		{"no calculated root", Epoch{Status: EpochStatus_ClaimAccepted, ChainOutputsRoot: &root}, false},
+		{"staged", Epoch{Status: EpochStatus_ClaimStaged, CalculatedOutputsRoot: &root, ChainOutputsRoot: &root}, false},
+		{"stopped", Epoch{Status: EpochStatus_ClaimComputed, MachineStopped: true, CalculatedOutputsRoot: &root}, false},
+		{"lost with equal outputs", Epoch{Status: EpochStatus_ClaimLost, CalculatedOutputsRoot: &root, ChainOutputsRoot: &root}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(&tc.epoch)
+			require.NoError(t, err)
+			var raw struct {
+				Executable *bool `json:"outputs_executable"`
+			}
+			require.NoError(t, json.Unmarshal(data, &raw))
+			require.NotNil(t, raw.Executable)
+			require.Equal(t, tc.want, *raw.Executable)
+		})
+	}
 }

@@ -47,7 +47,7 @@ func TestProtectionDiscoveryIncidentSurvivesRootPruning(t *testing.T) {
 		t.Helper()
 		output.Reset()
 		facts := observerFacts(head)
-		clocks := f.s.observeProtection(t.Context(), f.app, nil, nil, facts, failure)
+		clocks, _, _ := f.s.observeProtection(t.Context(), f.app, nil, nil, facts, failure)
 		f.s.reportProtectionStops(t.Context(), f.app, clocks, facts, deploymentCompatible, 0, nil)
 		require.Equal(t, want, strings.Count(output.String(), "PRT protection deadline discovery unavailable"), output.String())
 	}
@@ -80,7 +80,8 @@ func TestProtectionDiscoverySuccessDoesNotClearBoundaryFailure(t *testing.T) {
 		f.repo.On("GetEpochCompletionState", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.Index).
 			Return(state, err).Once()
 		facts := observerFacts(uint64(100 + i))
-		f.s.observeProtection(t.Context(), f.app, nil, nil, facts, nil)
+		_, _, observeErr := f.s.observeProtection(t.Context(), f.app, nil, nil, facts, nil)
+		require.NoError(t, observeErr)
 		f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, facts, deploymentCompatible, 0, nil)
 		want := 0
 		if i == 0 || i == 3 {

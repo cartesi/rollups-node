@@ -41,8 +41,9 @@ func (s *ValidatorRepositoryIntegrationSuite) TestIORRecoveryReconstructsAccepte
 			epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
 			s.Require().NoError(s.repository.StoreClaimAndProofs(s.ctx, epoch, nil))
 			s.Require().NoError(s.repository.CreateTournament(s.ctx, app.Name, tournament))
-			s.Require().NoError(s.repository.UpdateEpochReconciledStaged(s.ctx, app.ID, 0, 80))
-			s.Require().NoError(s.repository.UpdateEpochWithAcceptedClaim(s.ctx, app.ID, 0, nil))
+			epoch.Status = model.EpochStatus_ClaimComputed
+			epoch.MachineHash, epoch.TxBufferDataBlock = &proof.MachineHash, &proof.TxBufferDataBlock
+			repotest.AdvanceEpochStatus(s.ctx, s.T(), s.repository, app.Name, epoch, model.EpochStatus_ClaimAccepted)
 			if health != model.ApplicationStatus_OK {
 				s.Require().NoError(s.repository.UpdateApplicationStatus(s.ctx, app.ID, health,
 					new("stored runtime or integrity stop")))
@@ -84,8 +85,10 @@ func (s *ValidatorRepositoryIntegrationSuite) TestIORRecoveryReconstructsAccepte
 			s.Require().NoError(err)
 			s.True(stored.HasInvalidOutputsRoot())
 			s.Equal(model.EpochStatus_ClaimAccepted, stored.Status)
-			s.Require().NotNil(stored.StagedAtBlock)
-			s.Equal(uint64(80), *stored.StagedAtBlock)
+			s.Nil(stored.StagedAtBlock)
+			s.Nil(stored.StagedTransactionHash)
+			s.Require().NotNil(stored.AcceptedAtBlock)
+			s.Require().NotNil(stored.AcceptedTransactionHash)
 		})
 	}
 }

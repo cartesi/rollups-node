@@ -246,9 +246,11 @@ func sendInput(ctx context.Context, appName string, payload string) (uint64, uin
 	return inputIndex, blockNumber, nil
 }
 
+const cliReadCommand = "read"
+
 // readOutputs lists all outputs for the application.
-func readOutputs(ctx context.Context, appName string) (*api.ListResponse[api.DecodedOutput], error) {
-	out, err := runCLI(ctx, "read", "outputs", appName)
+func readOutputs(ctx context.Context, appName string, args ...string) (*api.ListResponse[api.DecodedOutput], error) {
+	out, err := runCLI(ctx, append([]string{cliReadCommand, "outputs", appName}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -260,8 +262,8 @@ func readOutputs(ctx context.Context, appName string) (*api.ListResponse[api.Dec
 }
 
 // readOutput reads a single output by index.
-func readOutput(ctx context.Context, appName string, index uint64) (*api.DecodedOutput, error) {
-	out, err := runCLI(ctx, "read", "outputs", appName, strconv.FormatUint(index, 10))
+func readOutput(ctx context.Context, appName string, index uint64, args ...string) (*api.DecodedOutput, error) {
+	out, err := runCLI(ctx, append([]string{cliReadCommand, "outputs", appName, strconv.FormatUint(index, 10)}, args...)...)
 	if err != nil {
 		return nil, err
 	}

@@ -43,23 +43,22 @@ func TestDaveInputStoreErrorClassification(t *testing.T) {
 				repo := newMockRepository()
 				inputBox := newMockInputBox()
 				dave := newMockDaveConsensus()
-				r := &Service{repository: repo}
+				r := &Service{client: canonicalTestClient{}, repository: repo}
 				r.Logger = testLogger(t)
 				app := appContracts{
 					application: &model.Application{
 						ID: 1, Name: "input-store-app", Status: model.ApplicationStatus_OK,
 						IApplicationAddress: app1Addr, IConsensusAddress: consensusAddr,
-						IInputBoxBlock: head, LastEpochCheckBlock: head - 1, LastInputCheckBlock: head - 1,
+						IInputBoxAddress: inputBoxAddr, IInputBoxBlock: head,
+						LastEpochCheckBlock: head - 1, LastInputCheckBlock: head - 1,
 					},
 					inputSource: inputBox, daveConsensus: dave,
 				}
-				checkpoint := head
 				if sealed {
-					checkpoint--
 					tournament := common.HexToAddress("0x1234")
 					app.application.LastEpochCheckBlock = 0
 					dave.On("GetDeploymentBlockNumber", blockRange(head, head+1)).Return(new(big.Int).SetUint64(head), nil).Once()
-					repo.On("GetEpoch", t.Context(), app1Addr.Hex(), uint64(0)).Return(nil, nil).Once()
+					expectApplicationDeployment(&app, head, head)
 					dave.On("GetCurrentSealedEpoch", blockRange(head, head+1)).
 						Return(makeSealedEpochResult(0, 0, 1, tournament), nil).Twice()
 					dave.On("RetrieveSealedEpochs", mock.MatchedBy(func(opts *bind.FilterOpts) bool {
@@ -82,8 +81,13 @@ func TestDaveInputStoreErrorClassification(t *testing.T) {
 				}), []common.Address{app1Addr}, mock.Anything).
 					Return([]iinputbox.IInputBoxInputAdded{makeInputEvent(app1Addr, 0, head)}, nil).Once()
 				storeErr := fmt.Errorf("insert inputs: %w", test.cause)
-				repo.On("CreateEpochsAndInputs", t.Context(), app1Addr.Hex(), mock.Anything, checkpoint).
-					Return(storeErr).Once()
+				if sealed {
+					repo.On("StoreSealedEpochs", t.Context(), app.application.ID, uint64(0), head, mock.Anything).
+						Return(storeErr).Once()
+				} else {
+					repo.On("CreateEpochsAndInputs", t.Context(), app1Addr.Hex(), mock.Anything, head).
+						Return(storeErr).Once()
+				}
 				if test.corrupt {
 					repo.On("UpdateApplicationStatus", t.Context(), app.application.ID,
 						model.ApplicationStatus_Corrupted, mock.Anything).Return(nil).Once()
@@ -98,8 +102,12 @@ func TestDaveInputStoreErrorClassification(t *testing.T) {
 				require.ErrorContains(t, err, storeErr.Error())
 				if test.corrupt {
 					require.Equal(t, model.ApplicationStatus_Corrupted, app.application.Status)
-					require.ErrorContains(t, err, path+" epoch")
-					require.ErrorContains(t, err, "operator reset required")
+					if sealed {
+						require.ErrorContains(t, err, "Dave seal projection conflicts")
+					} else {
+						require.ErrorContains(t, err, "open epoch")
+						require.ErrorContains(t, err, "operator reset required")
+					}
 				} else {
 					require.ErrorIs(t, err, test.cause)
 					require.Equal(t, model.ApplicationStatus_OK, app.application.Status)
@@ -140,7 +148,7 @@ func TestDaveRecordedIntegrityFaultKeepsOtherApplicationsScanning(t *testing.T) 
 				repo := newMockRepository()
 				inputBox := newMockInputBox()
 				dave := newMockDaveConsensus()
-				r := &Service{repository: repo}
+				r := &Service{client: canonicalTestClient{}, repository: repo}
 				r.Logger = testLogger(t)
 				bad := newDaveAppContracts(inputBox, dave)
 				bad.application.Status = test.status
@@ -154,18 +162,16 @@ func TestDaveRecordedIntegrityFaultKeepsOtherApplicationsScanning(t *testing.T) 
 				good.application.LastEpochCheckBlock = head
 				good.application.LastInputCheckBlock = head - 1
 
-				checkpoint := head
 				if path == daveSealedScan {
-					checkpoint--
 					bad.application.LastEpochCheckBlock = 0
 					tournament := common.HexToAddress("0x1234")
 					dave.On("GetDeploymentBlockNumber", blockRange(head, head+1)).Return(new(big.Int).SetUint64(head), nil).Once()
+					expectApplicationDeployment(&bad, head, head)
 					dave.On("GetCurrentSealedEpoch", blockRange(head, head+1)).
 						Return(makeSealedEpochResult(0, 0, 0, tournament), nil).Twice()
 					dave.On("RetrieveSealedEpochs", mock.Anything).Return([]*idaveconsensus.IDaveConsensusEpochSealed{
 						makeSealedEpochEvent(0, 0, 0, head, tournament),
 					}, nil).Once()
-					repo.On("GetEpoch", t.Context(), app1Addr.Hex(), uint64(0)).Return(nil, nil).Once()
 				}
 				for _, app := range []appContracts{bad, good} {
 					if app.application.ID == bad.application.ID && path == daveSealedScan {
@@ -181,8 +187,13 @@ func TestDaveRecordedIntegrityFaultKeepsOtherApplicationsScanning(t *testing.T) 
 					repo.On("GetNumberOfInputs", t.Context(), address.Hex()).Return(uint64(0), nil).Once()
 					inputBox.On("GetNumberOfInputs", blockRange(head, head+1), address).Return(new(big.Int), nil).Once()
 				}
-				repo.On("CreateEpochsAndInputs", t.Context(), app1Addr.Hex(), mock.Anything, checkpoint).
-					Return(repository.ErrInputLogIdentityConflict).Once()
+				if path == daveSealedScan {
+					repo.On("StoreSealedEpochs", t.Context(), bad.application.ID, uint64(0), head, mock.Anything).
+						Return(repository.ErrInputLogIdentityConflict).Once()
+				} else {
+					repo.On("CreateEpochsAndInputs", t.Context(), app1Addr.Hex(), mock.Anything, head).
+						Return(repository.ErrInputLogIdentityConflict).Once()
+				}
 				repo.On("CreateEpochsAndInputs", t.Context(), app2Addr.Hex(), mock.Anything, head).Return(nil).Once()
 				integrityRecorded := test.status == model.ApplicationStatus_Corrupted || test.status == model.ApplicationStatus_Diverged
 				if !integrityRecorded {

@@ -371,11 +371,11 @@ func (s *WithdrawalLifecycleSuite) finalizeQuorumEpoch(
 		s.submitQuorumClaim(deployment, epoch, quorumValidatorIndexA)
 		s.submitQuorumClaim(deployment, epoch, quorumValidatorIndexB)
 		return s.waitForQuorumAccepted(deployment.appName, epochIndex)
-	default:
-		s.Require().FailNowf("unexpected quorum epoch status",
-			"epoch %d has claim data but status %s cannot be finalized by the test", epochIndex, epoch.Status)
-		return nil
+	case model.EpochStatus_Open, model.EpochStatus_Closed, model.EpochStatus_InputsProcessed, model.EpochStatus_ClaimLost:
 	}
+	s.Require().FailNowf("unexpected quorum epoch status",
+		"epoch %d has claim data but status %s cannot be finalized by the test", epochIndex, epoch.Status)
+	return nil
 }
 
 func (s *WithdrawalLifecycleSuite) waitForQuorumEpochWithClaim(appName string, epochIndex uint64) *model.Epoch {

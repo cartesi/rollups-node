@@ -4,13 +4,12 @@
 package claimer
 
 import (
-	"math/big"
+	"fmt"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,25 +27,14 @@ func TestFinalizedStagingContradictionStopsEarlierClaimWork(t *testing.T) {
 
 			// Publication reads a separate committed object. Mutating only the
 			// observer's copy would leave the previously authorized work useful.
+			observer, repo, _, _ := observerFixture(t)
+			repo.apps = []*model.Application{app}
 			observed := *app
-			repo := s.repository.(*claimerRepositoryMock)
-			repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Corrupted, mock.Anything).
-				Run(func(args mock.Arguments) {
-					app.Status = args.Get(2).(model.ApplicationStatus)
-					reason := *args.Get(3).(*string)
-					app.Reason = &reason
-				}).Return(nil).Once()
-			chain := s.blockchain.(*claimerBlockchainMock)
-			chain.On("getConsensusAddress", mock.Anything, &observed, big.NewInt(50)).
-				Return(app.IConsensusAddress, nil).Once()
-			expectGetClaimStatusUnstaged(chain, &observed, epoch, big.NewInt(50))
-
-			result := s.processStagedClaim(t.Context(), claimWork{app: &observed, epoch: epoch}, big.NewInt(50))
+			conflict := fmt.Errorf("%w: canonical stage locator differs", repository.ErrEpochEvidenceConflict)
+			require.ErrorIs(t, observer.reportFactError(t.Context(), &observed, conflict), conflict)
 			require.Equal(t, model.ApplicationStatus_Corrupted, app.Status)
-			require.Equal(t, model.ApplicationStatus_Corrupted, observed.Status)
-			require.ErrorContains(t, result.err, "UNSTAGED")
-			require.Zero(t, result.progress)
 			require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
+			require.Equal(t, 1, repo.statusCalls)
 
 			block := txsender.BlockRef{Number: backend.last, Hash: deliveryHeader(backend.last).Hash()}
 			for _, held := range []bool{false, true} {
@@ -60,8 +48,6 @@ func TestFinalizedStagingContradictionStopsEarlierClaimWork(t *testing.T) {
 			require.NoError(t, s.publisher.tick(t.Context()))
 			require.Len(t, backend.published, 2)
 			require.Empty(t, backend.published[1].Data(), "only neutralization is authorized after the persisted finding")
-			repo.AssertExpectations(t)
-			chain.AssertExpectations(t)
 		})
 	}
 }
@@ -70,19 +56,14 @@ func TestProvisionalMissingStagePreservesExecutionStop(t *testing.T) {
 	for _, policy := range []model.DefaultBlock{model.DefaultBlock_Latest, model.DefaultBlock_Safe} {
 		for _, stop := range []model.ApplicationStatus{model.ApplicationStatus_MachineHalted, model.ApplicationStatus_GuestException} {
 			t.Run(policy.String()+"/"+stop.String(), func(t *testing.T) {
-				s, repo, chain := newServiceMock(t)
-				s.defaultBlock = policy
-				app := makeApplication()
+				s, repo, _, app, _ := newIORDiagnosticFixture(t)
+				s.defaultBlock, s.claimObserver.policy = policy, policy
 				app.Status = stop
-				epoch := makeStagedEpoch(app, 3, 30)
-				chain.On("getConsensusAddress", mock.Anything, app, big.NewInt(50)).Return(app.IConsensusAddress, nil).Once()
-				expectGetClaimStatusUnstaged(chain, app, epoch, big.NewInt(50))
-				result := s.processStagedClaim(t.Context(), claimWork{app: app, epoch: epoch}, big.NewInt(50))
-				require.ErrorIs(t, result.err, txsender.ErrInconclusive)
-				require.True(t, txsender.WaitOnly(result.err))
+				epoch := makeStagedEpoch(app, 3, 45)
+				repo.epochs = map[uint64]*model.Epoch{epoch.Index: epoch}
+				require.NoError(t, s.observeClaimDiagnostic(t.Context(), app, epoch, 50))
 				require.Equal(t, stop, app.Status)
-				require.Empty(t, repo.Calls, "a provisional absence is not an integrity finding")
-				chain.AssertExpectations(t)
+				require.Zero(t, repo.statusCalls, "provisional absence does not change health")
 			})
 		}
 	}

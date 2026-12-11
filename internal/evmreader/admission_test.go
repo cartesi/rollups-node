@@ -527,3 +527,100 @@ func TestAdmissionErrorReporting(t *testing.T) {
 		}
 	}
 }
+
+// newPRTAdmissionCase is the application of newAdmissionCase with a Dave
+// consensus deployed at block consensusBlock.
+func newPRTAdmissionCase(consensusBlock uint64) (*admissionCase, *MockDaveConsensus) {
+	c := newAdmissionCase()
+	dave := newMockDaveConsensus()
+	c.app.application.ConsensusType = model.Consensus_PRT
+	c.app.daveConsensus = dave
+	dave.On("GetDeploymentBlockNumber", blockRange(admissionHead, admissionHead+1)).
+		Return(new(big.Int).SetUint64(consensusBlock), nil)
+	return c, dave
+}
+
+// A PRT application with inputs before epoch 0 gets no sealed epoch, open
+// epoch, output or foreclosure read. The line and the reason name the
+// consensus and say that the node does not defend the application.
+func TestAdmissionRefusesPRTApplication(t *testing.T) {
+	const prtReason = "unsupported application, the InputBox holds inputs before the scan start block: " +
+		"InputBox 0xBa3Cf8fB82E43D370117A0b7296f91ED674E94e3 holds 2 inputs of application " +
+		"0x2E663fe9aE92275242406A185AA4fC8174339D3E before block 120, the first block of the input scan " +
+		"(InputBox deployment block 10, application deployment block 120, consensus deployment block 150). " +
+		"The node stores no input or epoch of this application and computes and settles nothing for it. " +
+		"The node does not join or defend its tournaments. Disable it with " +
+		"`cartesi-rollups-cli app status 0x2E663fe9aE92275242406A185AA4fC8174339D3E disabled`; " +
+		"enabling it again gives the same result."
+	c, dave := newPRTAdmissionCase(150)
+	c.onDeployment().Once()
+	c.onCount(2).Once()
+	c.repo.On("UpdateApplicationStatus", mock.Anything, int64(1), model.ApplicationStatus_Failed,
+		mock.MatchedBy(func(reason *string) bool { return reason != nil && *reason == prtReason })).Return(nil).Once()
+
+	for range 2 {
+		require.True(t, c.reader.runBlockScanners(t.Context(), []appContracts{c.app}, admissionHead))
+	}
+
+	require.Contains(t, c.logs.String(),
+		`level=ERROR msg="Application refused: the InputBox holds inputs before the scan start block; `+
+			`the node does not compute, join or defend the tournaments of this application" `+
+			`condition=inputs_before_scan_start application=refused address=0x2e663fe9ae92275242406a185aa4fc8174339d3e `+
+			`consensus_type=PRT inputbox_address=0xba3cf8fb82e43d370117a0b7296f91ed674e94e3 inputbox_block=10 `+
+			`application_deployment_block=120 consensus_address=`+strings.ToLower(consensusAddr.Hex())+` `+
+			`consensus_deployment_block=150 epoch_index=0 scan_start_block=120 inputs_before_scan_start=2 `+
+			`observation_block=200 action=`)
+	require.Equal(t, 1, strings.Count(c.logs.String(), "level=ERROR"))
+	dave.AssertNumberOfCalls(t, "GetDeploymentBlockNumber", 1)
+	dave.AssertNotCalled(t, "GetCurrentSealedEpoch", mock.Anything)
+	dave.AssertNotCalled(t, "RetrieveSealedEpochs", mock.Anything)
+	c.repo.AssertNotCalled(t, "GetLastNonOpenEpoch", mock.Anything, mock.Anything)
+	c.repo.AssertNotCalled(t, "StoreSealedEpochs", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	c.assertNotScanned(t)
+	require.Zero(t, c.app.application.LastEpochCheckBlock)
+	c.repo.AssertExpectations(t)
+}
+
+// Epoch 0 starts at the earlier of the application and consensus deployment
+// blocks. A zero count there admits the application, with inputs in epoch 0 or
+// with none, and the admission writes nothing: the sealed epoch scan stores
+// epoch 0. An application with a stored epoch needs no check.
+func TestAdmissionAdmitsPRTApplication(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		application uint64
+		consensus   uint64
+		epochCursor uint64
+		// Zero means that the check must not read the count.
+		countBlock uint64
+	}{
+		{name: "empty epoch 0", application: 120, consensus: 120, countBlock: 119},
+		{name: "epoch 0 with inputs", application: 60, consensus: 100, countBlock: 59},
+		{name: "application after consensus", application: 150, consensus: 100, countBlock: 99},
+		{name: "epoch 0 stored", application: 120, consensus: 120, epochCursor: 150},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c, dave := newPRTAdmissionCase(test.consensus)
+			c.app.application.LastEpochCheckBlock = test.epochCursor
+			c.contract.On("GetDeploymentBlockNumber", blockRange(admissionHead, admissionHead+1)).
+				Return(new(big.Int).SetUint64(test.application), nil).Maybe()
+			if test.countBlock != 0 {
+				c.inputBox.On("GetNumberOfInputs", blockRange(test.countBlock, test.countBlock+1), app1Addr).
+					Return(big.NewInt(0), nil).Once()
+			}
+
+			admitted, ok := c.reader.admitApplications(t.Context(), []appContracts{c.app}, admissionHead)
+
+			require.True(t, ok)
+			require.Equal(t, []int64{1}, planTargetIDs(admitted))
+			c.repo.AssertNotCalled(t, "UpdateEventLastCheckBlock", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			c.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			c.inputBox.AssertExpectations(t)
+			if test.epochCursor != 0 {
+				dave.AssertNotCalled(t, "GetDeploymentBlockNumber", mock.Anything)
+				c.contract.AssertNotCalled(t, "GetDeploymentBlockNumber", mock.Anything)
+				c.inputBox.AssertNotCalled(t, "GetNumberOfInputs", mock.Anything, mock.Anything)
+			}
+		})
+	}
+}

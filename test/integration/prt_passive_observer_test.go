@@ -86,7 +86,8 @@ func runPassiveDisputeObserver(t *testing.T, localWins bool) {
 	joinIdentity := fmt.Sprintf("condition=prt_different_final_state_joined application=%s address=%s "+
 		"epoch_index=0 root_tournament=%s commitment=%s", fixture.appName, fixture.appAddress.Hex(),
 		root.address.Hex(), foreign.root().Hex())
-	// The log check also rejects a stop alert for the healthy winner.
+	// Only a losing local result requires a loss alert. Both roots finish, so
+	// the log check rejects a protection-stop alert for either root.
 	expected := []ExpectedLog{
 		prtBlockOutOfRangeAllowlist,
 		{
@@ -96,25 +97,15 @@ func runPassiveDisputeObserver(t *testing.T, localWins bool) {
 			Reason: "the external commitment has a different final machine state",
 		},
 	}
-	var protectionCause string
 	if !localWins {
-		protectionCause = fmt.Sprintf("Epoch 0 has inconsistent machine hash between off-chain (%s) and on-chain (%s)",
-			*fixture.epoch.MachineHash, foreign.final[0])
-		reason := regexp.QuoteMeta(protectionCause)
-		expected = append(expected,
-			ExpectedLog{
-				Pattern: regexp.MustCompile("marking application as diverged.*application=" + regexp.QuoteMeta(fixture.appName) +
-					".*" + reason),
-				Level: LevelError, Required: true,
-				Reason: "the external timeout winner has a different final machine state",
-			},
-			ExpectedLog{
-				Pattern: regexp.MustCompile("Tick.*service=prt.*observing PRT application " +
-					regexp.QuoteMeta(fixture.appName) + ": " + reason),
-				Level: LevelError, Required: true,
-				Reason: "the PRT service reports this application's expected divergence transition to the service loop",
-			},
-		)
+		expected = append(expected, ExpectedLog{
+			Pattern: regexp.MustCompile("(?i)condition=epoch_claim_lost application=" + regexp.QuoteMeta(fixture.appName) +
+				" epoch_index=0 root=" + regexp.QuoteMeta(root.address.Hex()) +
+				".*local machine=" + regexp.QuoteMeta(fixture.epoch.MachineHash.Hex()) +
+				".*chain machine=" + regexp.QuoteMeta(foreign.final[0].Hex())),
+			Level: LevelError, Required: true,
+			Reason: "the external timeout winner has a different final machine state",
+		})
 	}
 	logs.SetExpectedLogs(t, expected...)
 	fixture.joinPair(root)
@@ -136,24 +127,13 @@ func runPassiveDisputeObserver(t *testing.T, localWins bool) {
 			"CARTESI_BLOCKCHAIN_DEFAULT_BLOCK=latest")
 		wantReports++
 	}
-	retiredRoot := fixture.run()
+	fixture.run()
 	if localWins {
 		_, matches, err := readNodeLogMatches(logs.logStart, time.Now(), []ExpectedLog{expected[1]})
 		require.NoError(t, err)
 		require.Equal(t, []int{wantReports}, matches, "one INFO for the rival in each process")
 	}
 
-	if !localWins {
-		closeBlock := root.descriptor.StartInstant + root.descriptor.Allowance
-		require.GreaterOrEqual(t, closeBlock, root.descriptor.StartInstant)
-		sources := []string{prtStoredClockSource, fmt.Sprintf("committed root descriptor at block %d", retiredRoot.Snapshot.AsOfBlock)}
-		protectionLogs := make([]ExpectedLog, 0, len(sources))
-		for _, source := range sources {
-			protectionLogs = append(protectionLogs, prtProtectionStopLog(fixture.appName, fixture.appAddress,
-				0, root.address, closeBlock, protectionCause, source))
-		}
-		requirePrtProtectionLogs(ctx, t, &logs, protectionLogs...)
-	}
 }
 
 type passiveDisputeFixture struct {
@@ -237,7 +217,7 @@ func newPassiveDisputeFixture(ctx context.Context, t *testing.T, client *ethclie
 	return f
 }
 
-func (f *passiveDisputeFixture) run() *Tournament {
+func (f *passiveDisputeFixture) run() {
 	for level := uint64(0); level < f.levelCount; level++ {
 		layer := f.layers[level]
 		if level != 0 { // The test joins at the root before any observer restart.
@@ -272,6 +252,7 @@ func (f *passiveDisputeFixture) run() *Tournament {
 		f.stageAndAccept()
 	} else {
 		f.assertLocalDivergence()
+		f.assertSubmission(f.receipts[1])
 	}
 	// Recovery changes the chain, while the reader keeps its retired root snapshot.
 	tx, err := root.contract.TryRecoveringBond(f.actors[0])
@@ -291,7 +272,6 @@ func (f *passiveDisputeFixture) run() *Tournament {
 	if !f.localWins {
 		f.assertLocalDivergence()
 	}
-	return retiredRoot
 }
 
 func (f *passiveDisputeFixture) newLayer(address common.Address) {
@@ -348,8 +328,10 @@ func (f *passiveDisputeFixture) mineTo(target uint64) {
 		"mine a bounded timeout or staging interval")
 }
 
-func (f *passiveDisputeFixture) stageAndAccept() {
+func (f *passiveDisputeFixture) stageAndAccept() *Epoch {
+	f.t.Helper()
 	epoch := f.epoch
+	index := new(big.Int).SetUint64(epoch.Index)
 	f.r.NotNil(epoch.IflagsYDataBlock)
 	f.r.NotNil(epoch.HtifTohostDataBlock)
 	f.r.NotNil(epoch.TxBufferDataBlock)
@@ -365,27 +347,43 @@ func (f *passiveDisputeFixture) stageAndAccept() {
 		HtifTohostProof: leaf(*epoch.HtifTohostDataBlock, epoch.HtifTohostProof),
 		TxBufferProof:   leaf(*epoch.TxBufferDataBlock, epoch.TxBufferProof),
 	}
-	tx, err := f.consensus.StageTournamentResult(f.actors[0], new(big.Int), proof)
+	tx, err := f.consensus.StageTournamentResult(f.actors[0], index, proof)
 	stagedReceipt := f.record(tx, err)
-	staged, err := waitForEpochStatus(f.ctx, f.t, f.appName, 0, EpochStatus_ClaimStaged)
+	staged, stageBlock, err := waitForPRTStage(f.ctx, f.appName, epoch.Index, f.consensus)
 	f.r.NoError(err)
-	f.r.NotNil(staged.StagedAtBlock)
-	f.r.Equal(stagedReceipt.BlockNumber.Uint64(), *staged.StagedAtBlock)
+	f.r.Nil(staged.StagedAtBlock, "PRT stage is observed on chain in phase 1")
+	f.r.Equal(stagedReceipt.BlockNumber.Uint64(), stageBlock)
 	period, err := f.consensus.GetClaimStagingPeriod(&bind.CallOpts{Context: f.ctx})
 	f.r.NoError(err)
 	f.r.True(period.IsUint64())
-	f.mineTo(*staged.StagedAtBlock + period.Uint64())
-	tx, err = f.consensus.AcceptStagedTournamentResult(f.actors[0], new(big.Int))
+	f.mineTo(stageBlock + period.Uint64())
+	tx, err = f.consensus.AcceptStagedTournamentResult(f.actors[0], index)
 	acceptedReceipt := f.record(tx, err)
-	accepted, err := waitForEpochStatus(f.ctx, f.t, f.appName, 0, EpochStatus_ClaimAccepted)
+	accepted, err := waitForEpochStatus(f.ctx, f.t, f.appName, epoch.Index, EpochStatus_ClaimAccepted)
 	f.r.NoError(err)
 	f.r.Equal(epoch.MachineHash, accepted.MachineHash)
 	f.r.Equal(epoch.Commitment, accepted.Commitment)
-	f.r.NotNil(accepted.ClaimTransactionHash)
-	f.r.Equal(acceptedReceipt.TxHash, *accepted.ClaimTransactionHash)
+	f.r.Equal(new(acceptedReceipt.TxHash), accepted.AcceptedTransactionHash)
+	f.r.Equal(new(acceptedReceipt.BlockNumber.Uint64()), accepted.AcceptedAtBlock)
+	var seal *idaveconsensus.IDaveConsensusEpochSealed
+	for _, log := range acceptedReceipt.Logs {
+		if log.Address == *tx.To() {
+			if event, err := f.consensus.ParseEpochSealed(*log); err == nil {
+				seal = event
+				break
+			}
+		}
+	}
+	f.r.NotNil(seal, "acceptance must seal the successor")
+	f.r.Equal(new(big.Int).SetUint64(epoch.Index+1), seal.EpochNumber)
+	f.r.Equal(epoch.MachineHash, accepted.ChainMachineHash)
+	f.r.Equal(epoch.TxBufferDataBlock, accepted.ChainOutputsRoot)
+	f.r.Equal(new(common.Hash(seal.InitialMachineStateHash)), accepted.ChainMachineHash)
+	f.r.Equal(new(common.Hash(seal.OutputsMerkleRoot)), accepted.ChainOutputsRoot)
 	var app api.SingleResponse[*Application]
 	f.r.NoError(f.rpc.Call(f.ctx, "cartesi_getApplication", api.GetApplicationParams{Application: f.appName}, &app))
 	f.r.NotNil(app.Data)
 	f.r.Equal(ApplicationStatus_OK, app.Data.Status, "an identical external winner must not cause divergence")
 	f.r.True(app.Data.Enabled)
+	return accepted
 }

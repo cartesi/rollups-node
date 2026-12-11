@@ -55,20 +55,25 @@ func TestListRecoverableRootBondsFiltersPublishedOwnedRoots(t *testing.T) {
 	otherApp := repotest.NewApplicationBuilder().WithConsensus(model.Consensus_PRT).Create(t.Context(), t, r)
 	owner, otherOwner := repotest.UniqueAddress(), repotest.UniqueAddress()
 	want := make([]repository.RootBondRecoveryCandidate, 0, 3)
-	for index, status := range []model.EpochStatus{
-		model.EpochStatus_ClaimAccepted, model.EpochStatus_Closed, model.EpochStatus_ClaimForeclosed,
-	} {
-		epoch, candidate := storeRecoveryRoot(t, r, app, uint64(index), owner,
+	for index := range uint64(3) {
+		epoch, candidate := storeRecoveryRoot(t, r, app, index, owner,
 			model.BondDispositionRecoverable, recoveryObservationBlock)
-		if status != model.EpochStatus_Closed {
-			repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epoch, status)
+		if index == 0 {
+			_, err := r.db.Exec(t.Context(), `UPDATE epoch SET accepted_at_block=$3,accepted_transaction_hash=$4
+WHERE application_id=$1 AND index=$2`,
+				app.ID, epoch.Index, recoveryObservationBlock, repotest.UniqueHash().Bytes())
+			require.NoError(t, err)
+		}
+		if index == 2 {
+			_, err := r.db.Exec(t.Context(), "UPDATE epoch SET foreclosed=true WHERE application_id=$1 AND index=$2", app.ID, epoch.Index)
+			require.NoError(t, err)
 		}
 		stored, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
 		require.NoError(t, err)
-		require.Equal(t, status, stored.Status)
-		if status != model.EpochStatus_ClaimAccepted {
-			require.Nil(t, stored.Commitment, "discovery must not require a local commitment")
-		}
+		require.Equal(t, model.EpochStatus_Closed, stored.Status)
+		require.Equal(t, index == 2, stored.Foreclosed)
+		require.Equal(t, index == 0, stored.AcceptedAtBlock != nil)
+		require.Nil(t, stored.Commitment, "discovery must not require a local commitment")
 		want = append(want, candidate)
 	}
 	_, foreignOwned := storeRecoveryRoot(t, r, app, 3, otherOwner,

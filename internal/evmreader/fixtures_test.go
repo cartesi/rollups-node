@@ -4,6 +4,7 @@
 package evmreader
 
 import (
+	"context"
 	"math/big"
 
 	. "github.com/cartesi/rollups-node/internal/model"
@@ -20,7 +21,7 @@ var (
 	consensusAddr = common.HexToAddress("0xdeadbeef")
 )
 
-// Test headers — only Number is used by production code.
+// Test headers for the default chain fixture.
 var (
 	header0 = makeHeader(0x11)
 	header1 = makeHeader(0x12)
@@ -69,6 +70,23 @@ func makeHeader(blockNum uint64) types.Header {
 	}
 }
 
+// canonicalTestClient returns the same header on each numeric read.
+type canonicalTestClient struct{}
+
+func (canonicalTestClient) HeaderByNumber(_ context.Context, number *big.Int) (*types.Header, error) {
+	header := makeHeader(number.Uint64())
+	return &header, nil
+}
+
+func (canonicalTestClient) ChainID(context.Context) (*big.Int, error) {
+	return big.NewInt(1), nil
+}
+
+func testBlockHash(block uint64) common.Hash {
+	header := makeHeader(block)
+	return header.Hash()
+}
+
 // makeInputEvent creates an IInputBoxInputAdded event for testing.
 func makeInputEvent(
 	appAddr common.Address,
@@ -80,10 +98,11 @@ func makeInputEvent(
 		Index:       new(big.Int).SetUint64(index),
 		Input:       []byte{0xde, 0xad, byte(index & 0xFF)},
 		Raw: types.Log{
+			Address:     inputBoxAddr,
 			BlockNumber: blockNum,
 			TxHash:      common.BigToHash(new(big.Int).SetUint64(blockNum*1000 + index)),
 			Index:       uint(index),
-			BlockHash:   common.BigToHash(new(big.Int).SetUint64(blockNum)),
+			BlockHash:   testBlockHash(blockNum),
 		},
 	}
 }

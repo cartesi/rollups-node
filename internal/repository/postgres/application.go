@@ -706,6 +706,8 @@ func getColumnForEvent(event model.MonitoredEvent) (postgres.ColumnFloat, error)
 		model.MonitoredEvent_LeafMatchSealed, model.MonitoredEvent_PartialBondRefund, model.MonitoredEvent_BondRecovered,
 		model.MonitoredEvent_StandingChanged:
 		return table.Application.LastTournamentCheckBlock, nil
+	case model.MonitoredEvent_ClaimFacts:
+		return table.Application.LastClaimFactCheckBlock, nil
 	case model.MonitoredEvent_ClaimAccepted:
 		// This safe cursor covers both staged and accepted claims.
 		return table.Application.LastClaimCheckBlock, nil
@@ -747,6 +749,9 @@ func (r *PostgresRepository) UpdateEventLastCheckBlock(
 	event model.MonitoredEvent,
 	blockNumber uint64,
 ) error {
+	if event == model.MonitoredEvent_ClaimFacts || event == model.MonitoredEvent_EpochSealed {
+		return fmt.Errorf("coverage for %s requires atomic epoch projection", event)
+	}
 	column, err := getColumnForEvent(event)
 	if err != nil {
 		return err
