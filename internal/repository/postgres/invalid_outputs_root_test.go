@@ -37,7 +37,7 @@ func TestPostgresTerminalAdvanceRollsBackStateHashes(t *testing.T) {
 		EpochIndex:               seed.Epoch.Index,
 		InputIndex:               seed.Input.Index,
 		Status:                   model.InputCompletionStatus_MachineHalted,
-		StateProof:               *repotest.DummyStateProof(),
+		StateProof:               *repotest.DummyTerminalStateProof(),
 		IsDaveConsensus:          true,
 		PeriodicStateHashes:      [][32]byte{repotest.UniqueHash()},
 		PaddingRepetitions:       model.InputHashCollectionCapacity - 1,

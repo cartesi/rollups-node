@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -44,6 +45,8 @@ func TestRetiredRootDoesNotHideLaterStaging(t *testing.T) {
 				require.True(t, f.s.tournamentObservationComplete(root, 90, 100))
 				f.repo.storedTournaments = []*model.Tournament{root}
 				f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), root.Address.Hex()).Return(root, nil)
+				f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything,
+					repository.Pagination{}, false).Return([]*model.Commitment{}, uint64(0), nil).Once()
 				snapshot := resultTestSnapshot(epoch, true)
 				snapshot.sealed.StagingBlockNumber = 100
 				f.expectResultBoundarySnapshot(epoch, snapshot, 100)
@@ -82,7 +85,7 @@ func TestRetiredRootDoesNotHideLaterAcceptance(t *testing.T) {
 			f.expectReceipt()
 			f.expectAcceptance()
 
-			deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100)
+			deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, nil)
 			require.NoError(t, err)
 			require.False(t, deferred, "a canonical consensus acceptance at finalized100 can follow retirement at90")
 

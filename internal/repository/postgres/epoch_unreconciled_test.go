@@ -91,7 +91,7 @@ func seedForeclosureStatus(t *testing.T, r repository.Repository, consensus Cons
 		initial = status
 	}
 	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(initial).WithBlocks(0, 9).WithInputBounds(0, 0).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*Epoch][]*Input{epoch: {}}, 10))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*Epoch][]*Input{epoch: {}}, 10))
 	if status == EpochStatus_ClaimStaged {
 		repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epoch, EpochStatus_ClaimSubmitted)
 		require.NoError(t, r.UpdateEpochToStaged(t.Context(), app.ID, epoch.Index, 4))

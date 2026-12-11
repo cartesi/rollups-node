@@ -154,6 +154,26 @@ func TestSafeURL(t *testing.T) {
 	})
 }
 
+// The CLI reads an argument that starts with 0x or 0X as an application
+// address, so an application name must not start with either prefix. The
+// error must give that reason also for 0X, which the lowercase rule refuses
+// too. A 0 or an x in another position is permitted.
+func TestToApplicationNameFromStringRefusesAnAddressPrefix(t *testing.T) {
+	for _, name := range []string{"0x", "0X", "0xabc", "0Xabc"} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			_, err := ToApplicationNameFromString(name)
+			require.ErrorContains(t, err, "must not start with 0x or 0X")
+		})
+	}
+	for _, name := range []string{"x0abc", "a0x", "0", "0abc"} {
+		t.Run("accepts "+name, func(t *testing.T) {
+			got, err := ToApplicationNameFromString(name)
+			require.NoError(t, err)
+			require.Equal(t, name, got)
+		})
+	}
+}
+
 func TestEvmReaderReadyMaxStaleness(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)

@@ -24,7 +24,8 @@ CREATE TYPE "InputCompletionStatus" AS ENUM (
     'EXCEPTION',
     'MACHINE_HALTED',
     'OVERFLOW',
-    'UNEXPECTED_YIELD');
+    'UNEXPECTED_YIELD',
+    'NOT_EXECUTED');
 
 CREATE TYPE "DefaultBlock" AS ENUM ('FINALIZED', 'LATEST', 'PENDING', 'SAFE');
 
@@ -78,6 +79,11 @@ CREATE TABLE "application"
 (
     "id" INT GENERATED ALWAYS AS IDENTITY,
     "name" VARCHAR(4096) UNIQUE NOT NULL CHECK ("name" ~ '^[a-z0-9_-]+$'),
+    -- The CLI reads an argument that starts with 0x or 0X as an application
+    -- address, so it cannot name such an application. CHECK constraints run
+    -- in name order: this one runs before application_name_check and gives
+    -- the reason also for a 0X name.
+    CONSTRAINT "application_name_address_prefix_check" CHECK ("name" !~ '^0[xX]'),
     "iapplication_address" ethereum_address UNIQUE NOT NULL,
     "iconsensus_address" ethereum_address NOT NULL,
     "iinputbox_address" ethereum_address NOT NULL,
@@ -532,6 +538,20 @@ CREATE TRIGGER "epoch_status_transition_check"
     FOR EACH ROW
     EXECUTE FUNCTION enforce_epoch_status_transition();
 
+-- The advancer records the absorbing machine state for the stop and its suffix.
+ALTER TABLE "epoch" ADD COLUMN "machine_stopped" BOOLEAN NOT NULL DEFAULT false;
+
+CREATE FUNCTION enforce_epoch_machine_stop() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'cannot clear machine_stopped on an epoch';
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "epoch_machine_stop_check"
+    BEFORE UPDATE OF "machine_stopped" ON "epoch"
+    FOR EACH ROW WHEN (OLD.machine_stopped AND NOT NEW.machine_stopped)
+    EXECUTE FUNCTION enforce_epoch_machine_stop();
+
 CREATE TABLE "input"
 (
     "epoch_application_id" int4 NOT NULL,
@@ -629,6 +649,31 @@ CREATE TRIGGER "input_completion_immutability_check"
 
 CREATE TRIGGER "input_set_updated_at" BEFORE UPDATE ON "input"
 FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+-- The stored input indexes of an application are 0 to n - 1. With the primary
+-- key, a new row with an index that is not above MAX(index) + 1 keeps that
+-- rule, and a replay of a stored row passes. The probe is MAX and not "row
+-- index - 1 exists": the first scan of a new database inserts many inputs in
+-- one transaction, before statistics exist. The equality probe can then use
+-- another index on epoch_application_id and read all the inputs of the
+-- application for each row. MAX uses a backward scan of input_pkey also
+-- without statistics.
+CREATE FUNCTION enforce_input_index_contiguity() RETURNS trigger AS $$
+DECLARE next_index numeric;
+BEGIN
+    SELECT COALESCE(MAX(p."index") + 1, 0) INTO next_index FROM "input" p
+    WHERE p."epoch_application_id" = NEW."epoch_application_id";
+    IF NEW."index" > next_index THEN
+        RAISE EXCEPTION 'input % of application % is after the next input %',
+            NEW."index", NEW."epoch_application_id", next_index
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'input_index_contiguous';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "input_index_contiguity_check" BEFORE INSERT ON "input"
+    FOR EACH ROW WHEN (NEW."index" > 0) EXECUTE FUNCTION enforce_input_index_contiguity();
 
 CREATE TABLE "output"
 (

@@ -26,6 +26,9 @@ type Repository interface {
 // Use for runtime or internal computation errors that can be resolved by
 // operator intervention (e.g., OOM kill, process crash, or a repaired software
 // defect). The operator can re-enable the application after fixing the cause.
+// The EVM Reader also records FAILED for an application that it refuses before
+// its first scan because its InputBox holds inputs before the scan start block.
+// An enable makes the reader check it again, with the same result.
 //
 // Recovery assumptions — FAILED is safe to re-enable only when:
 //   - The failure does not prove that persisted state is inconsistent.

@@ -17,6 +17,7 @@ var InputCompletionStatus = &struct {
 	MachineHalted   postgres.StringExpression
 	Overflow        postgres.StringExpression
 	UnexpectedYield postgres.StringExpression
+	NotExecuted     postgres.StringExpression
 }{
 	None:            postgres.NewEnumValue("NONE"),
 	Accepted:        postgres.NewEnumValue("ACCEPTED"),
@@ -25,4 +26,5 @@ var InputCompletionStatus = &struct {
 	MachineHalted:   postgres.NewEnumValue("MACHINE_HALTED"),
 	Overflow:        postgres.NewEnumValue("OVERFLOW"),
 	UnexpectedYield: postgres.NewEnumValue("UNEXPECTED_YIELD"),
+	NotExecuted:     postgres.NewEnumValue("NOT_EXECUTED"),
 }

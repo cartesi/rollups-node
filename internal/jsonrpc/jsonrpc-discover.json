@@ -509,7 +509,7 @@
 		{
 			"name": "cartesi_getProcessedInputCount",
 			"summary": "Retrieve the number of inputs processed by the application",
-			"description": "Return a integer with the amount of inputs already processed by the application.",
+			"description": "Return the count of contiguous completed input results. The count includes NOT_EXECUTED.",
 			"params": [
 				{
 					"name": "application",
@@ -2173,7 +2173,28 @@
 						"$ref": "#/components/schemas/UnsignedInteger"
 					},
 					"processed_inputs": {
+						"description": "Count of contiguous completed input results, including NOT_EXECUTED.",
 						"$ref": "#/components/schemas/UnsignedInteger"
+					},
+					"machine_stop": {
+						"description": "Original input execution stop. This cause remains after divergence or foreclosure.",
+						"oneOf": [
+							{
+								"type": "object",
+								"required": ["kind", "epoch_index", "input_index"],
+								"properties": {
+									"kind": {
+										"type": "string",
+										"enum": ["GUEST_EXCEPTION", "MACHINE_HALTED", "MCYCLE_OVERFLOW", "UNEXPECTED_YIELD"]
+									},
+									"epoch_index": {"$ref": "#/components/schemas/UnsignedInteger"},
+									"input_index": {"$ref": "#/components/schemas/UnsignedInteger"}
+								}
+							},
+							{
+								"type": "null"
+							}
+						]
 					},
 					"foreclose_block": {
 						"description": "Block where the on-chain Foreclosure event was observed. Zero means the node has not yet observed a foreclosure (block 0 is unreachable for the event, so it is an unambiguous sentinel). Non-zero is one-way: once set, normal execution stops and evmreader transitions into post-foreclosure observation (drive-prove discovery, then Withdrawal indexing).",
@@ -2293,6 +2314,10 @@
 								"type": "null"
 							}
 						]
+					},
+					"machine_stopped": {
+						"description": "The machine stopped in this epoch or in an earlier epoch. The true epoch result cannot be accepted.",
+						"type": "boolean"
 					},
 					"invalid_outputs_root": {
 						"description": "Cause of the local settlement veto for a computed epoch with an accepted final machine yield. A declared length other than 32 takes precedence over a different root value. Null if the epoch is certified, the calculation is pending, or the final state does not permit settlement.",
@@ -2457,7 +2482,8 @@
 					"EXCEPTION",
 					"MACHINE_HALTED",
 					"OVERFLOW",
-					"UNEXPECTED_YIELD"
+					"UNEXPECTED_YIELD",
+					"NOT_EXECUTED"
 				]
 			},
 			"Input": {

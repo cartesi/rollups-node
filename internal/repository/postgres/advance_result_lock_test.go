@@ -110,7 +110,7 @@ func TestAdvanceResultOfRemovedApplicationDoesNotReachItsSuccessor(t *testing.T)
 	epoch := repotest.NewEpochBuilder(b.ID).WithIndex(0).WithStatus(model.EpochStatus_Open).
 		WithBlocks(0, 9).WithInputBounds(0, 1).Build()
 	input := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
-	require.NoError(t, repo.CreateEpochsAndInputs(ctx, b.IApplicationAddress.String(),
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, b,
 		map[*model.Epoch][]*model.Input{epoch: {input}}, 6))
 
 	err := repo.StoreAdvanceResult(ctx, a.ID, &model.AdvanceResult{EpochIndex: 0, InputIndex: 0,

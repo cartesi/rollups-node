@@ -107,7 +107,7 @@ func TestEpochOutputsRootCertificateMatchesQueries(t *testing.T) {
 			repotest.NewInputBuilder().WithIndex(index).WithBlockNumber(index*10 + 5).Build(),
 		}
 	}
-	require.NoError(t, r.CreateEpochsAndInputs(ctx, app.Name, rows, uint64(len(epochs))*10))
+	require.NoError(t, r.CreateEpochsAndInputs(ctx, app, rows, uint64(len(epochs))*10))
 	for i, test := range cases {
 		epoch := epochs[i]
 		proof := repotest.DummyStateProof()

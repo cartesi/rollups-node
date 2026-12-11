@@ -332,11 +332,27 @@ jobs:
       - name: Download test dependencies
         run: make download-test-dependencies
 
+      - name: Show disk use before the integration shard
+        continue-on-error: true
+        run: |
+          df -h
+          docker system df
+
       - name: Run integration shard ${{ matrix.shard }} (${{ matrix.topology }})
         run: |
           make integration-test-with-compose SHARD=${{ matrix.shard }} \
             NODE_TOPOLOGY=${{ matrix.topology }} DEFAULT_BLOCK=${{ matrix.default_block }} \
             COMPOSE_PROJECT="$COMPOSE_PROJECT"
+
+      # The run script shows the disk and then removes the compose project when
+      # the shard ends, so this step shows the disk that the shard leaves, also
+      # after a failure.
+      - name: Show disk use after the integration shard
+        if: always()
+        continue-on-error: true
+        run: |
+          df -h
+          docker system df
 
       - name: Upload integration test logs
         if: always()

@@ -54,7 +54,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestStreamingOutputsAgainstWholeHi
 				repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(9).Build(),
 				repotest.NewInputBuilder().WithIndex(1).WithEpochIndex(2).WithBlockNumber(29).Build(),
 			}
-			s.Require().NoError(s.repository.CreateEpochsAndInputs(s.ctx, app.Name,
+			s.Require().NoError(s.repository.CreateEpochsAndInputs(s.ctx, app,
 				map[*model.Epoch][]*model.Input{epochs[0]: {inputs[0]}, epochs[1]: {inputs[1]}}, 30))
 			raw := make([][]byte, counts[0]+counts[1])
 			leaves := make([]common.Hash, len(raw))

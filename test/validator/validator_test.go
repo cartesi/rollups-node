@@ -138,7 +138,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsPristineClaim() {
 
 		var epochInputMap = make(map[*model.Epoch][]*model.Input)
 		epochInputMap[&epoch] = []*model.Input{&input}
-		err = s.repository.CreateEpochsAndInputs(s.ctx, app.IApplicationAddress.String(), epochInputMap, 10)
+		err = s.repository.CreateEpochsAndInputs(s.ctx, app, epochInputMap, 10)
 		s.Require().Nil(err)
 
 		// Store the input advance result
@@ -234,7 +234,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsPreviousClaim() {
 		var epochInputMap = make(map[*model.Epoch][]*model.Input)
 		epochInputMap[&firstEpoch] = []*model.Input{&firstEpochInput}
 		epochInputMap[&secondEpoch] = []*model.Input{&secondEpochInput}
-		err = s.repository.CreateEpochsAndInputs(s.ctx, app.IApplicationAddress.String(), epochInputMap, 20)
+		err = s.repository.CreateEpochsAndInputs(s.ctx, app, epochInputMap, 20)
 		s.Require().Nil(err)
 
 		// Store the input advance result
@@ -317,7 +317,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 
 		var epochInputMap = make(map[*model.Epoch][]*model.Input)
 		epochInputMap[&epoch] = []*model.Input{&input}
-		err = s.repository.CreateEpochsAndInputs(s.ctx, app.IApplicationAddress.String(), epochInputMap, 10)
+		err = s.repository.CreateEpochsAndInputs(s.ctx, app, epochInputMap, 10)
 		s.Require().Nil(err)
 
 		outputRawData := []byte("output")
@@ -406,7 +406,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 
 		var epochInputMap = make(map[*model.Epoch][]*model.Input)
 		epochInputMap[&firstEpoch] = []*model.Input{&firstInput}
-		err = s.repository.CreateEpochsAndInputs(s.ctx, app.IApplicationAddress.String(), epochInputMap, 10)
+		err = s.repository.CreateEpochsAndInputs(s.ctx, app, epochInputMap, 10)
 		s.Require().Nil(err)
 
 		firstOutputData := []byte("output1")
@@ -466,7 +466,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 
 		epochInputMap = make(map[*model.Epoch][]*model.Input)
 		epochInputMap[&secondEpoch] = []*model.Input{&secondInput}
-		err = s.repository.CreateEpochsAndInputs(s.ctx, app.IApplicationAddress.String(), epochInputMap, 20)
+		err = s.repository.CreateEpochsAndInputs(s.ctx, app, epochInputMap, 20)
 		s.Require().Nil(err)
 
 		// calculate the expected claim
@@ -578,7 +578,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestPagedDaveCommitments() {
 			epochs = append(epochs, epoch)
 			inputs[epoch] = []*model.Input{input}
 		}
-		s.Require().NoError(s.repository.CreateEpochsAndInputs(s.ctx, app.Name, inputs, 20))
+		s.Require().NoError(s.repository.CreateEpochsAndInputs(s.ctx, app, inputs, 20))
 		expected := make([]common.Hash, len(epochs))
 		expectedProofs := make([][]common.Hash, len(epochs))
 		for index, epoch := range epochs {

@@ -115,21 +115,24 @@ func newTestServiceFull(t *testing.T, name string, maxInflight uint64, corsOrigi
 	return s.(*Service)
 }
 
+// testAppNamePrefix starts the name of each test application. An application
+// name must not start with 0x or 0X, the prefix of an application address.
+const testAppNamePrefix = "app-"
+
 func nameToNumber(in string) uint64 {
-	xs := hexutil.MustDecode(in)
+	xs := hexutil.MustDecode("0x" + strings.TrimPrefix(in, testAppNamePrefix))
 	return big.NewInt(0).SetBytes(xs).Uint64()
 }
 
 func numberToName(x uint64) string {
-	return fmt.Sprintf("0x%016x", x)
+	return fmt.Sprintf("%s%016x", testAppNamePrefix, x)
 }
 
 // create an application with mostly stub values.
 func (s *Service) newTestApplication(ctx context.Context, t *testing.T, i uint64) int64 {
-	hex := numberToName(i)
 	app := repotest.NewApplicationBuilder().
-		WithName(hex).
-		WithAddress(common.HexToAddress(hex)).
+		WithName(numberToName(i)).
+		WithAddress(common.BigToAddress(new(big.Int).SetUint64(i))).
 		Create(ctx, t, s.repository)
 	return app.ID
 }
@@ -164,6 +167,15 @@ func emptyVoucher() []byte {
 	return raw
 }
 
+// testApplication reads the application of a fixture by its name.
+func (s *Service) testApplication(ctx context.Context, t *testing.T, name string) *model.Application {
+	t.Helper()
+	app, err := s.repository.GetApplication(ctx, name)
+	require.NoError(t, err)
+	require.NotNil(t, app, "application %s", name)
+	return app
+}
+
 // createTestEpoch creates an epoch using production CreateEpochsAndInputs.
 func (s *Service) createTestEpoch(ctx context.Context, t *testing.T, appName string, epoch *model.Epoch) {
 	t.Helper()
@@ -171,7 +183,7 @@ func (s *Service) createTestEpoch(ctx context.Context, t *testing.T, appName str
 	if requiresPublishedProof(targetStatus) {
 		epoch.Status = model.EpochStatus_Closed
 	}
-	err := s.repository.CreateEpochsAndInputs(ctx, appName,
+	err := s.repository.CreateEpochsAndInputs(ctx, s.testApplication(ctx, t, appName),
 		map[*model.Epoch][]*model.Input{epoch: {}}, 10)
 	require.NoError(t, err)
 	if epoch.Status != targetStatus {
@@ -199,7 +211,7 @@ func (s *Service) createTestEpochWithInput(
 			Build())
 	}
 	inputs = append(inputs, input)
-	err := s.repository.CreateEpochsAndInputs(ctx, appName,
+	err := s.repository.CreateEpochsAndInputs(ctx, s.testApplication(ctx, t, appName),
 		map[*model.Epoch][]*model.Input{epoch: inputs}, 10)
 	require.NoError(t, err)
 	for index := uint64(0); index < input.Index; index++ {

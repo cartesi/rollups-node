@@ -20,6 +20,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/lmittmann/tint"
 	"github.com/stretchr/testify/require"
 )
 
@@ -623,4 +624,65 @@ func TestIndependentClaimObserverRemovalDuringStatusConfirmation(t *testing.T) {
 				"the removed application must not receive a pending warning")
 		})
 	}
+}
+
+func TestIndependentClaimObserverReportsLaterStoppedAcceptance(t *testing.T) {
+	o, r, c, app := observerFixture(t)
+	app.MachineStop = &model.ApplicationProblem{Kind: model.ApplicationStatus_MachineHalted, InputIndex: new(uint64(0))}
+	app.Status = app.MachineStop.Kind
+	var logs bytes.Buffer
+	o.logger = slog.New(tint.NewTextHandler(&logs, &tint.Options{NoColor: true}))
+	local, foreign, outputs := common.HexToHash("0x40"), common.HexToHash("0x41"), common.HexToHash("0x42")
+	r.roots[9] = repository.ClaimRoots{MachineHash: local, OutputsRoot: outputs, Ready: true, MachineStopped: true}
+	stage := observerFact(9, 15, foreign, outputs)
+	accept := stage
+	accept.Stage = nil
+	accept.Acceptance = &types.Log{BlockNumber: 36, BlockHash: common.HexToHash("0x43"), TxHash: common.HexToHash("0x44")}
+	c.scan = func(_ context.Context, _ *model.Application, cursor uint64, _ *claimRead) (*claimScan, error) {
+		if cursor == 0 {
+			return observerBatch(20, stage), nil
+		}
+		return observerBatch(40, accept), nil
+	}
+	_, err := o.observe(t.Context(), 20)
+	require.NoError(t, err)
+	require.Equal(t, model.ApplicationStatus_Diverged, app.Status)
+	require.Contains(t, logs.String(), "phase=staged")
+	logs.Reset()
+	_, err = o.observe(t.Context(), 40)
+	require.NoError(t, err)
+	require.Contains(t, logs.String(), "phase=accepted")
+	require.Contains(t, logs.String(), "acceptance_block=36")
+	require.Contains(t, logs.String(), "stop_input_index=0\n")
+	require.Contains(t, logs.String(), accept.Acceptance.TxHash.Hex())
+	require.Contains(t, logs.String(), "refunds are unavailable")
+	require.Equal(t, 1, r.statusCalls)
+	require.EqualValues(t, 40, r.safe[app.ID])
+}
+
+func TestIndependentClaimObserverRecoversStopFromFreshComparison(t *testing.T) {
+	o, r, c, app := observerFixture(t)
+	stale := *app
+	app.MachineStop = &model.ApplicationProblem{Kind: model.ApplicationStatus_MachineHalted, InputIndex: new(uint64(0))}
+	app.Status = app.MachineStop.Kind
+	local, foreign, outputs := common.HexToHash("0x40"), common.HexToHash("0x41"), common.HexToHash("0x42")
+	r.roots[9] = repository.ClaimRoots{MachineHash: local, OutputsRoot: outputs, Ready: true, MachineStopped: true}
+	stage := observerFact(9, 15, foreign, outputs)
+	state := &claimObservation{pending: map[observedClaimKey]*pendingObservedClaim{}}
+	require.NoError(t, state.adopt(observerBatch(20, stage), false))
+	accept := stage
+	accept.Stage = nil
+	accept.Acceptance = &types.Log{BlockNumber: 36, BlockHash: common.HexToHash("0x43"), TxHash: common.HexToHash("0x44")}
+	c.scan = func(_ context.Context, _ *model.Application, cursor uint64, _ *claimRead) (*claimScan, error) {
+		require.EqualValues(t, 20, cursor)
+		return observerBatch(40, accept), nil
+	}
+	var logs bytes.Buffer
+	o.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	_, err := o.visit(t.Context(), &stale, state)
+	require.NoError(t, err)
+	require.Contains(t, logs.String(), `"phase":"staged"`)
+	require.Contains(t, logs.String(), `"phase":"accepted"`)
+	require.Equal(t, 1, r.statusCalls)
+	require.EqualValues(t, 40, r.safe[app.ID])
 }

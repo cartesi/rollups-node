@@ -384,6 +384,7 @@ func updateEpochState(
 	appID int64,
 	epochIndex uint64,
 	proof *model.StateProof,
+	machineStopped bool,
 ) error {
 
 	updStmt := table.Epoch.
@@ -395,6 +396,7 @@ func updateEpochState(
 			table.Epoch.IflagsYProof,
 			table.Epoch.HtifTohostDataBlock,
 			table.Epoch.HtifTohostProof,
+			table.Epoch.MachineStopped,
 		).
 		SET(
 			proof.TxBufferDataBlock[:],
@@ -404,6 +406,7 @@ func updateEpochState(
 			encodeSiblings(proof.IflagsYProof),
 			proof.HtifTohostDataBlock[:],
 			encodeSiblings(proof.HtifTohostProof),
+			machineStopped,
 		).
 		WHERE(
 			table.Epoch.ApplicationID.EQ(postgres.Int64(appID)).
@@ -581,7 +584,7 @@ func (r *PostgresRepository) StoreAdvanceResult(
 	if res == nil {
 		return errors.New("advance result must not be nil")
 	}
-	if !res.Status.IsCompleted() {
+	if !res.Status.IsCompleted() || res.Status == model.InputCompletionStatus_NotExecuted {
 		return fmt.Errorf("cannot store advance result with noncompleted status %q", res.Status)
 	}
 	if err := validateAdvanceExceptionData(res.Status, res.ExceptionData); err != nil {
@@ -593,7 +596,7 @@ func (r *PostgresRepository) StoreAdvanceResult(
 	if res.Status != model.InputCompletionStatus_Accepted && len(res.Outputs) != 0 {
 		return fmt.Errorf("advance result with status %q must not contain outputs", res.Status)
 	}
-	if !res.IsComplete() {
+	if !res.IsComplete() || res.Status.IsTerminal() && res.Settles() {
 		return repository.ErrInvalidStateProof
 	}
 	if !res.IsDaveConsensus && res.FinalBundleSiblingHashes != nil {
@@ -654,7 +657,7 @@ func (r *PostgresRepository) StoreAdvanceResult(
 
 	switch res.Status {
 	case model.InputCompletionStatus_Accepted:
-		err = updateEpochState(ctx, tx, appID, res.EpochIndex, &res.StateProof)
+		err = updateEpochState(ctx, tx, appID, res.EpochIndex, &res.StateProof, false)
 	case model.InputCompletionStatus_Rejected:
 		// A rejection consumes the input but leaves the pre-input epoch state
 		// and proof tuple unchanged.
@@ -662,9 +665,9 @@ func (r *PostgresRepository) StoreAdvanceResult(
 		model.InputCompletionStatus_MachineHalted,
 		model.InputCompletionStatus_Overflow,
 		model.InputCompletionStatus_UnexpectedYield:
-		err = updateEpochState(ctx, tx, appID, res.EpochIndex, &res.StateProof)
-	case model.InputCompletionStatus_None:
-		return fmt.Errorf("unsupported noncompleted advance status %q", res.Status)
+		err = updateEpochState(ctx, tx, appID, res.EpochIndex, &res.StateProof, true)
+	case model.InputCompletionStatus_None, model.InputCompletionStatus_NotExecuted:
+		return fmt.Errorf("unsupported advance status %q", res.Status)
 	default:
 		return fmt.Errorf("unsupported completed advance status %q", res.Status)
 	}
@@ -727,10 +730,12 @@ func updateEpochClaim(
 		WHERE(
 			whereCriteria.AND(table.Epoch.Status.EQ(enum.EpochStatus.InputsProcessed)).
 				AND(table.Application.ID.EQ(table.Epoch.ApplicationID)).
+				AND(table.Application.Enabled.EQ(postgres.Bool(true))).
 				AND(table.Application.Status.IN(
 					append([]postgres.Expression{enum.ApplicationStatus.Ok}, executionStopStatusExpressions...)...)).
 				AND(table.Application.ProblemEpochIndex.IS_NULL().AND(table.Application.Status.EQ(enum.ApplicationStatus.Ok)).
-					OR(table.Epoch.Index.LT(table.Application.ProblemEpochIndex))),
+					OR(table.Epoch.Index.LT(table.Application.ProblemEpochIndex)).
+					OR(table.Application.Status.IN(executionStopStatusExpressions...).AND(table.Epoch.MachineStopped))),
 		)
 
 	// The application predicates use this statement's snapshot, without holding

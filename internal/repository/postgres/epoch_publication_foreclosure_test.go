@@ -40,7 +40,7 @@ func seedEpochPublication(t *testing.T, repo repository.Repository, outputs ...[
 	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(EpochStatus_Closed).
 		WithBlocks(0, 9).WithInputBounds(0, 1).Build()
 	input := repotest.NewInputBuilder().WithIndex(0).WithBlockNumber(5).Build()
-	require.NoError(t, repo.CreateEpochsAndInputs(t.Context(), app.Name, map[*Epoch][]*Input{epoch: {input}}, 10))
+	require.NoError(t, repo.CreateEpochsAndInputs(t.Context(), app, map[*Epoch][]*Input{epoch: {input}}, 10))
 	require.NoError(t, repo.StoreAdvanceResult(t.Context(), app.ID, &AdvanceResult{
 		EpochIndex: epoch.Index, InputIndex: input.Index, Status: InputCompletionStatus_Accepted,
 		StateProof: *repotest.DummyStateProof(), Outputs: outputs,
@@ -109,7 +109,8 @@ func TestEpochPublicationDoesNotMisclassifyOtherFailures(t *testing.T) {
 	repo := newEpochPublicationRepository(t)
 	app, epoch := seedEpochPublication(t, repo)
 	foreclosedApp, foreclosedEpoch := seedEpochPublication(t, repo)
-	require.NoError(t, repo.UpdateApplicationForeclosure(t.Context(), foreclosedApp.ID, 100, repotest.UniqueHash(), 100))
+	require.NoError(t, repo.UpdateApplicationForeclosure(t.Context(), foreclosedApp.ID,
+		foreclosedEpoch.LastBlock, repotest.UniqueHash(), 100))
 	require.NoError(t, repo.UpdateEpochWithForeclosedClaim(t.Context(), foreclosedApp.ID, foreclosedEpoch.Index))
 	for _, test := range []struct {
 		name      string
@@ -184,7 +185,7 @@ func TestEpochPublicationSchemaRejectsInvalidStatusOrMissingProof(t *testing.T) 
 			ctx := t.Context()
 			app := repotest.NewApplicationBuilder().Create(ctx, t, repo)
 			epoch := repotest.NewEpochBuilder(app.ID).WithStatus(fixture.status).Build()
-			require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*Epoch][]*Input{epoch: nil}, 10))
+			require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, map[*Epoch][]*Input{epoch: nil}, 10))
 
 			_, err := repo.db.Exec(ctx, `
 				UPDATE epoch SET status = 'INPUTS_PROCESSED' WHERE application_id = $1 AND index = $2

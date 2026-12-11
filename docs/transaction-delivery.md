@@ -567,8 +567,8 @@ finalization; validation then uses stored data.
 After historical scans and the bounded input drain complete, PRT compares
 pending results in epoch order. Missing root evidence, acceptance evidence not
 yet covered by observation, or a row with no accepting transaction ends those
-comparisons. Independent unsealed and input-stop exits can still run; a receipt,
-RPC or database error during reconciliation instead stops the drain pass.
+comparisons. Independent unsealed epochs can still close. A receipt, RPC, or
+database error during reconciliation stops the drain pass.
 While an earlier comparison waits, the node does not name a later false winner
 in a detailed mismatch alert.
 
@@ -583,9 +583,8 @@ retained state under provisional history and does not guarantee a later mismatch
 diagnosis. The ordinary drain retains rows with known accepting transactions.
 
 An unsealed epoch uses its existing bounded drain, without a seal or claim.
-An [input stop](#execution-stops-and-integrity-findings) with its typed input
-boundary permits the applicable target and suffix to close without comparing a
-normal result. The message
+A [computed stop epoch](stop-epoch.md) follows the same terminal-root checks
+as other computed epochs. The message
 `Terminalized unaccepted epoch of foreclosed application` confirms closure,
 without establishing that no winner exists or that its result was compared.
 
@@ -617,7 +616,9 @@ of earlier accepted epochs.
 ## Execution stops and integrity findings
 
 An execution stop (`GUEST_EXCEPTION`, `MACHINE_HALTED`, `MCYCLE_OVERFLOW` or
-`UNEXPECTED_YIELD`) at epoch P stops further execution.
+`UNEXPECTED_YIELD`) at epoch P stops the application machine. The node records later inputs as
+`NOT_EXECUTED` and computes the result for epoch P and later epochs from the fixed state. See
+[Machine stop and foreclosure](stop-epoch.md).
 An enabled application can still validate and complete a valid, complete epoch
 before P: Authority/Quorum submit or accept, and PRT join, stage or accept.
 The earlier work still needs valid proofs, signer authorization, time for
@@ -688,9 +689,8 @@ contradiction. There is no guaranteed diagnosis deadline.
 
 The new integrity reason replaces the earlier reason. The database retains the
 earliest known stop's typed epoch boundary in `application.problem_epoch_index`,
-`problem_kind` and `problem_input_index`; logs provide further context if retained.
-Those columns are not separate JSON-RPC response fields. The current reason is
-not a full history of previous diagnostics.
+`problem_kind` and `problem_input_index`. The JSON-RPC `machine_stop` object exposes
+this boundary. Check the logs for previous diagnostics.
 
 With `latest` or `safe`, the publisher can repair a vanished stage by resubmitting.
 A claim recorded only as `CLAIM_SUBMITTED` has no persisted staging fact and
@@ -707,7 +707,8 @@ commitment proof under a stop, it retries the epoch, which can keep foreclosure
 drain pending.
 
 The independent Authority/Quorum check still discovers claims at or after P.
-It warns when the covered execution cannot be validated. Foreclosure can mark
+It compares them with the fixed-state result when validated local roots cover
+the claim window. Foreclosure can mark
 their local epochs `CLAIM_FORECLOSED`; the private marker retains earlier
 validated evidence for comparison. PRT leaves an epoch pending when it has seen
 a claim transaction but has no validated local claim to compare, so drain can
@@ -725,6 +726,15 @@ Known limitations:
   boundary snapshot with a newer unaccepted snapshot. Database proofs do not
   restore machine memory.
 - The output reader can stall on an executed output index that is absent locally.
+- The node does not support an application whose InputBox holds inputs of the
+  application address before the scan start block. For Authority and Quorum,
+  the scan starts at the later of the application and InputBox deployment
+  blocks. Two deployments can make such an application: an application that
+  destroys itself in its creation transaction after an input, and is created
+  again at the same address; or an InputBox that accepts an input for an address
+  with no code. The EVM Reader refuses such an application before its first
+  scan, and `app register` and `deploy application` refuse to register it.
+  Support for this kind of application is a new feature.
 
 ## Disable and remove an application
 
@@ -795,6 +805,8 @@ It is ignored; there is no cumulative application revert breaker.
 | Gas estimate unavailable | Restore the estimator; new work waits, while suitable retained bytes can still be simulated and reused |
 | Gas estimate refused | Check the returned cause: contract state, gas allowance, signer balance or provider support. This is not necessarily an estimator outage |
 | Join near its deadline | Check observation lag, backlog, signing and inclusion time |
+| `prt_different_final_state_joined` | This INFO identifies a different commitment and its join event. See [Machine stop and foreclosure](stop-epoch.md) for the separate defense warning and guardian procedure. |
+| `prt_rival_without_node_join` | When a joined commitment has another final state and the commitment of the node is not joined, the PRT service also logs one WARN for that root, one time while the service runs, for an application that is not foreclosed. The WARN gives the block at which the join window closes and tells that the guardian must foreclose before the accept if the node does not join. The WARN also comes while the join of the node waits for inclusion or for the observation policy. Make sure that the join of the node appears before the join-close block. While the application is `FAILED`, the node sends no root join, and the WARN compares the rival with the stored local result. The WARN does not come for a root whose winner has the local final state. The order holds when the root observation of the node covers the join. If that observation fails and the chosen result comes from the accept or from a stored winner, `DIVERGED` can come first, and the INFO and the WARN do not come for that root. See [Epoch settlement monitoring](epoch-settlement.md#monitoring). |
 | Claim candidate refused; retrying after cooldown | Check the named signer against the Authority owner or Quorum validator membership |
 | Claim or PRT publication deferred | Check the named cause; recoverable failures produce rate-limited warnings and retry |
 | PRT transaction could not publish; planning will retry | Check the named action and cause. For a join, compare the remaining deadline with signing and inclusion time |
@@ -806,6 +818,7 @@ It is ignored; there is no cumulative application revert breaker.
 | `ior_result_staged` | An observed IOR result is staged. Check the source block, staging period and guardian options; the observation policy does not guarantee time to act |
 | `prt_failed_result_staged` | A pending epoch of a PRT application in `FAILED` is staged. Read the staged pair and `local_result`. Check the acceptance clock and the guardian's options on chain |
 | `ior_result_accepted` | A matching IOR result was accepted. The local finding and publication veto remain; check the stored-proof and consumed-index limits |
+| `inputs_before_scan_start` | The node does not support the application: its InputBox holds inputs of it before the scan start block. The application is `FAILED` and stays enabled. The node stores no input or epoch of it and computes and settles nothing for it. Disable it with `app status <app> disabled`; enabling it again gives the same result |
 | `output_execution_mismatch` | Compare the named output index, sizes and hashes. Local bytes stay unexecuted even when the chain consumed the index; the event alone does not establish divergence |
 | Recorded submission or provisional staging is absent from the current chain | Check provider consistency or a provisional reorg; same-claim delivery can recover, but invalidated inputs require a rebuild |
 | Input observation is inconclusive | The count and logs disagree; the cursor stays unchanged and the next poll retries. Restore a coherent provider if failures persist |
@@ -834,6 +847,8 @@ force progress.
 
 Readiness reports hard prerequisites. It does not prove that every application is
 progressing or that a deadline will be met. Monitor the progress warnings as well.
+The refusal of an application for `inputs_before_scan_start` does not change
+readiness. A failed read in that check does, as each failed EVM Reader pass does.
 A near-deadline join warning requires an identified current join. Before a root
 has complete committed observation, planning can wait at Debug level without
 that warning. Monitor epoch and tournament observation progress separately.

@@ -31,7 +31,7 @@ func terminalDrainFixture(t *testing.T, consensus model.Consensus) (*PostgresRep
 			WithBlocks(i*10, i*10+9).WithInputBounds(i, i+1).Build()
 		rows[epoch] = []*model.Input{repotest.NewInputBuilder().WithIndex(i).WithBlockNumber(i*10 + 5).Build()}
 	}
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, rows, 40))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, rows, 40))
 	for i := range uint64(2) {
 		proof := repotest.DummyStateProof()
 		require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
@@ -41,19 +41,19 @@ func terminalDrainFixture(t *testing.T, consensus model.Consensus) (*PostgresRep
 			repotest.SnapshotBoundary(i+1)))
 	}
 	require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
-		EpochIndex: 2, InputIndex: 2, Status: model.InputCompletionStatus_MachineHalted, StateProof: *repotest.DummyStateProof(),
+		EpochIndex: 2, InputIndex: 2, Status: model.InputCompletionStatus_MachineHalted, StateProof: *repotest.DummyTerminalStateProof(),
 	}))
 	require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 35, repotest.UniqueHash(), 40))
 	return r, app
 }
 
-func TestTerminalInputDrainUsesExecutionCursorAfterEarlierIOR(t *testing.T) {
+func TestTerminalInputDrainCountsPendingStoppedSuffixAfterEarlierIOR(t *testing.T) {
 	for _, consensus := range model.ConsensusAllValues {
 		t.Run(consensus.String(), func(t *testing.T) {
 			r, app := terminalDrainFixture(t, consensus)
 			pending, err := r.HasUndrainedEpochsBeforeBlock(t.Context(), app.ID, 35)
 			require.NoError(t, err)
-			require.False(t, pending, "the terminal machine cannot execute its later same-block input")
+			require.True(t, pending, "the same-block input still needs a fixed-state result")
 			storeTestIORClaim(t, r, app, 1)
 			state, err := r.GetEpochCompletionState(t.Context(), app.Name, 0)
 			require.NoError(t, err)
@@ -61,7 +61,7 @@ func TestTerminalInputDrainUsesExecutionCursorAfterEarlierIOR(t *testing.T) {
 			require.Equal(t, uint64(3), state.Application.ProcessedInputs)
 			pending, err = r.HasUndrainedEpochsBeforeBlock(t.Context(), app.ID, 35)
 			require.NoError(t, err)
-			require.False(t, pending)
+			require.True(t, pending)
 			// A cut is not a substitute for execution progress. Detect an
 			// inconsistent NONE below the actual cursor, even outside the
 			// earlier completed prefix.
@@ -84,9 +84,19 @@ func TestTerminalForeclosureDrainsSuffixPreservingValidationAndAcceptance(t *tes
 	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
 		t.Run(consensus.String(), func(t *testing.T) {
 			r, app := terminalDrainFixture(t, consensus)
+			batch, err := r.StoreStoppedInputs(t.Context(), app.ID, 2)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, batch.InputCount)
 			count, err := r.ForecloseUnacceptedEpochsAtOrAfterBlock(t.Context(), app.ID, 35)
 			require.NoError(t, err)
-			require.Equal(t, int64(2), count, "P and its unreachable suffix are terminalized")
+			require.Equal(t, int64(1), count, "only the foreclosure boundary can exit before comparison")
+			stop, err := r.GetEpoch(t.Context(), app.Name, 2)
+			require.NoError(t, err)
+			require.Equal(t, model.EpochStatus_InputsProcessed, stop.Status)
+			require.True(t, stop.MachineStopped)
+			stop.CalculatedOutputsRoot = stop.TxBufferDataBlock
+			require.NoError(t, r.StoreClaimAndProofs(t.Context(), stop, nil))
+			require.NoError(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, stop.Index))
 			for i := range uint64(2) {
 				epoch, err := r.GetEpoch(t.Context(), app.Name, i)
 				require.NoError(t, err)
@@ -147,7 +157,7 @@ func TestTerminalIndividualDrainPreservesPrefixAwaitingValidator(t *testing.T) {
 	require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 0), repository.ErrNoUpdate)
 	storeTestIORClaim(t, r, app, 1)
 	require.NoError(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 1))
-	require.NoError(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 2))
+	require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, 2), repository.ErrNoUpdate)
 	epoch, err := r.GetEpoch(t.Context(), app.Name, 0)
 	require.NoError(t, err)
 	require.Equal(t, model.EpochStatus_InputsProcessed, epoch.Status)

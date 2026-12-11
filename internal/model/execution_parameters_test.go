@@ -188,6 +188,7 @@ func TestInputCompletionStatusContract(t *testing.T) {
 		InputCompletionStatus_MachineHalted,
 		InputCompletionStatus_Overflow,
 		InputCompletionStatus_UnexpectedYield,
+		InputCompletionStatus_NotExecuted,
 	}
 	require.Equal(t, expected, InputCompletionStatusAllValues)
 
@@ -279,6 +280,7 @@ func TestTerminalApplicationStatus(t *testing.T) {
 		InputCompletionStatus_None,
 		InputCompletionStatus_Accepted,
 		InputCompletionStatus_Rejected,
+		InputCompletionStatus_NotExecuted,
 	} {
 		got, terminal := inputStatus.TerminalApplicationStatus()
 		require.False(t, terminal)

@@ -151,20 +151,16 @@ func deployApplication(ctx context.Context, appName, dappPath string, extraArgs 
 	return address, err
 }
 
-// deployApplicationWithConsensus also returns the consensus address. The
-// Authority owner remains the devnet Claimer (account 0), not the test payer.
-// Explicit owner flags in extraArgs take precedence over this fixture default.
+// deployApplicationWithConsensus also returns the consensus address.
 func deployApplicationWithConsensus(
 	ctx context.Context,
 	appName, dappPath string,
 	extraArgs ...string,
 ) (string, string, error) {
-	key, err := ethutil.MnemonicToPrivateKey(ethutil.FoundryMnemonic, 0)
+	args, err := applicationDeployArgs(appName, dappPath, extraArgs...)
 	if err != nil {
-		return "", "", fmt.Errorf("derive devnet Authority owner: %w", err)
+		return "", "", err
 	}
-	args := slices.Concat([]string{deployCommand, "application", appName, dappPath, jsonFlag,
-		"--authority-owner", crypto.PubkeyToAddress(key.PublicKey).Hex()}, extraArgs)
 	out, err := runCLI(ctx, args...)
 	if err != nil {
 		return "", "", fmt.Errorf("deploy: %w", err)
@@ -181,6 +177,19 @@ func deployApplicationWithConsensus(
 		return "", "", fmt.Errorf("deploy output missing addresses: %s", out)
 	}
 	return app.IApplicationAddress, app.IConsensusAddress, nil
+}
+
+// applicationDeployArgs returns the CLI arguments that deploy an application.
+// The Authority owner remains the devnet Claimer (account 0), not the test
+// payer. Explicit owner flags in extraArgs take precedence over this fixture
+// default.
+func applicationDeployArgs(appName, dappPath string, extraArgs ...string) ([]string, error) {
+	key, err := ethutil.MnemonicToPrivateKey(ethutil.FoundryMnemonic, 0)
+	if err != nil {
+		return nil, fmt.Errorf("derive devnet Authority owner: %w", err)
+	}
+	return slices.Concat([]string{deployCommand, "application", appName, dappPath, jsonFlag,
+		"--authority-owner", crypto.PubkeyToAddress(key.PublicKey).Hex()}, extraArgs), nil
 }
 
 // disableApplication sets the application status to disabled so the node

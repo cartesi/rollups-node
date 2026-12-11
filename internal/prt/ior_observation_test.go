@@ -140,7 +140,7 @@ func TestIORAcceptanceObservationFollowsVerifiedProjection(t *testing.T) {
 			f.expectReceipt()
 			f.expectAcceptance()
 			deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app,
-				[]*model.Epoch{f.epoch}, f.consensus, f.log.BlockNumber)
+				[]*model.Epoch{f.epoch}, f.consensus, f.log.BlockNumber, nil)
 			require.NoError(t, err)
 			require.False(t, deferred)
 			records := prtIORRecords(t, &logs, "ior_result_accepted")

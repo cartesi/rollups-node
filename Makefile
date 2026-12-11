@@ -724,8 +724,8 @@ check-license: ## Verify license headers on Go source files
 # CI setup runner.
 INTEGRATION_SHARDS := basic quorum prt replay restart withdrawal awskms
 
-INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMachineStates|MultiApp|EchoAuthorityStaging|IntegrationCLI|IntegrationLogScanner|TransactionFeeReplacement|NodeTelemetryAddresses|MultiNodePreflightConfiguredAddress)$$
-INTEGRATION_SHARD_quorum     := ^Test(EchoQuorum|SameBlockInputs)$$
+INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMachineStates|MultiApp|EchoAuthorityStaging|IntegrationCLI|IntegrationLogScanner|TransactionFeeReplacement|NodeTelemetryAddresses|MultiNodePreflightConfiguredAddress|ApplicationNameAddressPrefix)$$
+INTEGRATION_SHARD_quorum     := ^Test(EchoQuorum|SameBlockInputs|StaleInputScanAfterReregistration|InputScanStartsAtApplicationDeployment|InputsBeforeReportedDeployment)$$
 INTEGRATION_SHARD_prt        := ^Test(EchoPrt|RejectExceptionPrt|ForeclosePrt|PrtPassiveDisputeObserver|PrtRecoveryFixtureConfig|ReaderConfigClearsSignerAndCanRestoreExactSubmittingRecord|RecoveryFixturePreservesFinalizedProfileAndParentLimits|SparseDisputeCommitment(MatchesDenseTrees|CanonicalGeometry|RejectsOutOfRangeRequests)|PassiveObserver(CleanupPreservesRestoreOrder|Config(PreservesOriginalAndUnrelatedFields|RejectsMissingFieldsAndInvalidJSON))|PrtCommitmentMatchesMachineCLI)$$
 INTEGRATION_SHARD_replay     := ^Test(Foreclose|ForecloseReplay|DivergentClaim|IndependentClaimWatch|IndependentClaimObserverCorrectClaims|MachineToolReplayRejectedInput)$$
 INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotCadence|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit)$$
@@ -737,7 +737,7 @@ INTEGRATION_SHARD_awskms     := ^TestLocalStackAWSIntegration$$
 # matrix still covers every integration test.
 # Keep its members here:
 # the guard verifies every named suite exists, as well as the complete pattern.
-INTEGRATION_DELIVERY_FINALIZED_TESTS := EchoAuthorityStaging EchoPrt DivergentClaim
+INTEGRATION_DELIVERY_FINALIZED_TESTS := EchoAuthorityStaging EchoPrt DivergentClaim InputScanStartsAtApplicationDeployment
 INTEGRATION_SHARD_delivery-finalized = ^Test($(subst $(space),|,$(INTEGRATION_DELIVERY_FINALIZED_TESTS)))$$
 
 # -----------------------------------------------------------------------------

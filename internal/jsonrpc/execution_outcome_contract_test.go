@@ -34,6 +34,7 @@ func TestDiscoverySchemaExecutionOutcomeContract(t *testing.T) {
 		"MACHINE_HALTED",
 		"OVERFLOW",
 		"UNEXPECTED_YIELD",
+		"NOT_EXECUTED",
 	}, completionStatus.Enum)
 	require.Len(t, completionStatus.Enum, len(model.InputCompletionStatusAllValues))
 	for _, status := range model.InputCompletionStatusAllValues {
@@ -74,6 +75,7 @@ func TestDiscoverySchemaExecutionOutcomeContract(t *testing.T) {
 	for _, field := range []string{
 		"tx_buffer_data_block",
 		"calculated_outputs_root",
+		"machine_stopped",
 		"tx_buffer_proof",
 		"iflags_y_data_block",
 		"iflags_y_proof",
@@ -84,6 +86,12 @@ func TestDiscoverySchemaExecutionOutcomeContract(t *testing.T) {
 	}
 	require.NotContains(t, epoch.Properties, "outputs_merkle_root")
 	require.NotContains(t, epoch.Properties, "outputs_merkle_proof")
+
+	var application struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	require.NoError(t, json.Unmarshal(spec.Components.Schemas["Application"], &application))
+	require.Contains(t, application.Properties, "machine_stop")
 
 	var executionParameters struct {
 		Properties map[string]json.RawMessage `json:"properties"`

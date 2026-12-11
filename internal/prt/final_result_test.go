@@ -81,7 +81,7 @@ func TestTournamentFinalResultObserverIgnoresCommitmentIdentity(t *testing.T) {
 			if falseState {
 				expectStoredProtection(t, repo, app, epoch)
 			}
-			deferred, err := service.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{epoch}, nil, 100)
+			deferred, err := service.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{epoch}, nil, 100, nil)
 			if falseState {
 				require.ErrorContains(t, err, "inconsistent machine hash")
 				require.True(t, deferred)
@@ -150,7 +150,7 @@ func TestTournamentFinalResultAcceptsForeignCommitment(t *testing.T) {
 	f.root.Snapshot.WinnerCommitment = &foreign
 	f.expectReceipt()
 	f.expectAcceptance()
-	deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100)
+	deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, nil)
 	require.NoError(t, err)
 	require.False(t, deferred)
 	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)

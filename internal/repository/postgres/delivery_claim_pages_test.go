@@ -51,7 +51,7 @@ func seedClaimPageEpochs(
 			WithBlocks(index*10, index*10+9).Build()
 		inputs[epochs[i]] = nil
 	}
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, inputs, uint64(len(statuses))*10))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, inputs, uint64(len(statuses))*10))
 	for i, status := range statuses {
 		if status == model.EpochStatus_ClaimStaged {
 			repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epochs[i], model.EpochStatus_ClaimComputed)
@@ -201,7 +201,7 @@ func TestClaimPageUsesSparseApplicationLocalEpochIndices(t *testing.T) {
 		seeded = append(seeded, epoch)
 		inputs[epoch] = nil
 	}
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, inputs, 40))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, inputs, 40))
 	for _, epoch := range seeded {
 		repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epoch, model.EpochStatus_ClaimComputed)
 	}

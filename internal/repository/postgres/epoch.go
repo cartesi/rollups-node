@@ -20,23 +20,14 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-func getEpochNextVirtualIndex(
-	ctx context.Context,
-	tx pgx.Tx,
-	nameOrAddress string,
-) (uint64, error) {
-
-	whereClause := getWhereClauseFromNameOrAddress(nameOrAddress)
-
+func getEpochNextVirtualIndex(ctx context.Context, tx pgx.Tx, appID int64) (uint64, error) {
 	query := table.Epoch.SELECT(
 		postgres.COALESCE(
 			postgres.Float(1).ADD(postgres.MAXf(table.Epoch.VirtualIndex)),
 			postgres.Float(0),
 		),
-	).FROM(
-		table.Epoch.INNER_JOIN(table.Application, table.Epoch.ApplicationID.EQ(table.Application.ID)),
 	).WHERE(
-		whereClause,
+		table.Epoch.ApplicationID.EQ(postgres.Int64(appID)),
 	)
 
 	queryStr, args := query.Sql()
@@ -61,16 +52,53 @@ func orderEpochs(epochInputsMap map[*model.Epoch][]*model.Input) []*model.Epoch 
 	return epochs
 }
 
+// lockScannedApplication is the first statement of a reader write. A scan
+// lists the applications, reads the chain for a while, and then writes. The
+// operator can remove the application and register another one at the same
+// address in that time. The ID keeps the write on the listed application,
+// because a new registration gets a new ID. The address also refuses a value
+// that mixes the ID of one application with the address of another. No row
+// with both gives ErrNotFound. After the lock no transaction can delete the
+// row or change it, so the later statements use the ID only.
+//
+// SELECT FOR NO KEY UPDATE does not change the row. It takes a
+// transaction-scoped row lock that conflicts with application updates and with
+// the removal, in the same Application -> child-row order as
+// StoreAdvanceResult and RejectEpochAndSetApplicationDiverged, so another
+// multi-row writer for this application waits before it touches a child row.
+//
+// Commit or rollback releases the lock. A lost node connection aborts the
+// transaction once PostgreSQL detects it (which a network failure can delay),
+// and a PostgreSQL restart discards the uncommitted transaction during crash
+// recovery. The lock is not persisted independently.
+func lockScannedApplication(ctx context.Context, tx pgx.Tx, app *model.Application) error {
+	stmt := table.Application.
+		SELECT(table.Application.ID).
+		WHERE(table.Application.ID.EQ(postgres.Int64(app.ID)).
+			AND(table.Application.IapplicationAddress.EQ(postgres.Bytea(app.IApplicationAddress.Bytes())))).
+		FOR(postgres.NO_KEY_UPDATE())
+	sqlStr, args := stmt.Sql()
+	var id int64
+	if err := tx.QueryRow(ctx, sqlStr, args...).Scan(&id); errors.Is(err, pgx.ErrNoRows) {
+		return repository.ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
 func (r *PostgresRepository) CreateEpochsAndInputs(
 	ctx context.Context,
-	nameOrAddress string,
+	app *model.Application,
 	epochInputsMap map[*model.Epoch][]*model.Input,
 	blockNumber uint64,
 ) error {
+	appID := postgres.Int64(app.ID)
 
-	whereClause := getWhereClauseFromNameOrAddress(nameOrAddress)
-
-	epochInsertStmt := table.Epoch.INSERT(
+	// The loops build a new INSERT for each row: Jet VALUES appends a row to
+	// its statement, so a statement built once here would send every earlier
+	// row again.
+	epochColumns := postgres.ColumnList{
 		table.Epoch.ApplicationID,
 		table.Epoch.Index,
 		table.Epoch.FirstBlock,
@@ -80,19 +108,18 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 		table.Epoch.TournamentAddress,
 		table.Epoch.Status,
 		table.Epoch.VirtualIndex,
-	)
+	}
 
-	inputInsertStmt := table.Input.
-		INSERT(
-			table.Input.EpochApplicationID,
-			table.Input.EpochIndex,
-			table.Input.Index,
-			table.Input.BlockNumber,
-			table.Input.RawData,
-			table.Input.Status,
-			table.Input.TransactionHash,
-			table.Input.LogIndex,
-		)
+	inputColumns := postgres.ColumnList{
+		table.Input.EpochApplicationID,
+		table.Input.EpochIndex,
+		table.Input.Index,
+		table.Input.BlockNumber,
+		table.Input.RawData,
+		table.Input.Status,
+		table.Input.TransactionHash,
+		table.Input.LogIndex,
+	}
 
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -100,28 +127,7 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	// Participate in the same Application -> child-row order as
-	// StoreAdvanceResult and RejectEpochAndSetApplicationDiverged. SELECT FOR NO
-	// KEY UPDATE does not change the application row; it takes a
-	// transaction-scoped row lock that conflicts with application updates. L1
-	// ingestion holds it while upserting epochs and inputs and advancing the
-	// input-scan cursor, so another multi-row writer for this application waits
-	// before touching a child row instead of forming a child -> Application
-	// deadlock cycle.
-	//
-	// Commit or rollback releases the lock. A lost node connection aborts the
-	// transaction once PostgreSQL detects it (which a network failure can
-	// delay), and a PostgreSQL restart discards the uncommitted transaction
-	// during crash recovery. The lock is not persisted independently.
-	appLockStmt := table.Application.
-		SELECT(table.Application.ID).
-		WHERE(whereClause).
-		FOR(postgres.NO_KEY_UPDATE())
-	appLockSQL, appLockArgs := appLockStmt.Sql()
-	var appID int64
-	if err := tx.QueryRow(ctx, appLockSQL, appLockArgs...).Scan(&appID); errors.Is(err, pgx.ErrNoRows) {
-		return repository.ErrNotFound
-	} else if err != nil {
+	if err := lockScannedApplication(ctx, tx, app); err != nil {
 		return err
 	}
 
@@ -129,7 +135,7 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 	for _, epoch := range epochs {
 		inputs := epochInputsMap[epoch]
 
-		nextVirtualIndex, err := getEpochNextVirtualIndex(ctx, tx, nameOrAddress)
+		nextVirtualIndex, err := getEpochNextVirtualIndex(ctx, tx, app.ID)
 		if err != nil {
 			return err
 		}
@@ -140,19 +146,6 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 		} else {
 			tournamentAddress = postgres.ByteaExp(postgres.NULL)
 		}
-		epochSelectQuery := table.Application.SELECT(
-			table.Application.ID,
-			uint64Expr(epoch.Index),
-			uint64Expr(epoch.FirstBlock),
-			uint64Expr(epoch.LastBlock),
-			uint64Expr(epoch.InputIndexLowerBound),
-			uint64Expr(epoch.InputIndexUpperBound),
-			tournamentAddress,
-			postgres.NewEnumValue(epoch.Status.String()),
-			uint64Expr(nextVirtualIndex),
-		).WHERE(
-			whereClause,
-		)
 
 		// Guard: only update epoch fields when the existing row is still OPEN.
 		// Once an epoch is sealed (CLOSED) or beyond, its status, block range,
@@ -162,7 +155,17 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 			postgres.NewEnumValue(model.EpochStatus_Open.String()),
 		)
 
-		sqlStr, args := epochInsertStmt.QUERY(epochSelectQuery).
+		sqlStr, args := table.Epoch.INSERT(epochColumns).VALUES(
+			appID,
+			uint64Expr(epoch.Index),
+			uint64Expr(epoch.FirstBlock),
+			uint64Expr(epoch.LastBlock),
+			uint64Expr(epoch.InputIndexLowerBound),
+			uint64Expr(epoch.InputIndexUpperBound),
+			tournamentAddress,
+			postgres.NewEnumValue(epoch.Status.String()),
+			uint64Expr(nextVirtualIndex),
+		).
 			ON_CONFLICT(table.Epoch.ApplicationID, table.Epoch.Index).
 			DO_UPDATE(postgres.SET(
 				table.Epoch.Status.SET(postgres.StringExp(
@@ -195,8 +198,8 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 		if len(inputs) > 0 {
 			batch := &pgx.Batch{}
 			for _, input := range inputs {
-				inputSelectQuery := table.Application.SELECT(
-					table.Application.ID,
+				sqlStr, args := table.Input.INSERT(inputColumns).VALUES(
+					appID,
 					uint64Expr(epoch.Index),
 					uint64Expr(input.Index),
 					uint64Expr(input.BlockNumber),
@@ -204,11 +207,7 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 					postgres.NewEnumValue(input.Status.String()),
 					postgres.Bytea(input.TransactionHash.Bytes()),
 					uint64Expr(input.LogIndex),
-				).WHERE(
-					whereClause,
-				)
-
-				sqlStr, args := inputInsertStmt.QUERY(inputSelectQuery).
+				).
 					ON_CONFLICT(table.Input.EpochApplicationID, table.Input.Index).
 					DO_NOTHING().Sql()
 				batch.Queue(sqlStr, args...)
@@ -238,7 +237,7 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 		SET(
 			uint64Expr(blockNumber),
 		).
-		WHERE(whereClause.AND(
+		WHERE(table.Application.ID.EQ(appID).AND(
 			table.Application.LastInputCheckBlock.LT(uint64Expr(blockNumber)),
 		))
 
@@ -300,6 +299,7 @@ func getEpoch(
 			table.Epoch.MachineHash,
 			table.Epoch.TxBufferDataBlock,
 			table.Epoch.CalculatedOutputsRoot,
+			table.Epoch.MachineStopped,
 			table.Epoch.TxBufferProof,
 			table.Epoch.IflagsYDataBlock,
 			table.Epoch.IflagsYProof,
@@ -340,6 +340,7 @@ func getEpoch(
 		&ep.MachineHash,
 		&ep.TxBufferDataBlock,
 		&ep.CalculatedOutputsRoot,
+		&ep.MachineStopped,
 		&ep.TxBufferProof,
 		&ep.IflagsYDataBlock,
 		&ep.IflagsYProof,
@@ -368,9 +369,8 @@ func getEpoch(
 // appID has block_number <= blockBound and is still status='NONE' (i.e. not
 // yet advanced by the machine). PRT uses this to keep its post-foreclosure
 // drain pending until all executable pre-foreclosure inputs have been advanced.
-// Under an execution stop, NONE inputs at or beyond processed_inputs are unreachable. The
-// execution cursor, rather than the possibly earlier publication cutoff, defines
-// that suffix. A NONE below the cursor still blocks the drain defensively.
+// The advancer records inputs after the stop as NOT_EXECUTED. Pending inputs
+// in that suffix still block the drain.
 //
 // The check is input-level rather than epoch-level for two reasons:
 //
@@ -406,14 +406,12 @@ func (r *PostgresRepository) HasUndrainedEpochsBeforeBlock(
 			table.Input.INNER_JOIN(table.Epoch,
 				table.Input.EpochApplicationID.EQ(table.Epoch.ApplicationID).
 					AND(table.Input.EpochIndex.EQ(table.Epoch.Index)),
-			).INNER_JOIN(table.Application, table.Application.ID.EQ(table.Input.EpochApplicationID)),
+			),
 		).
 		WHERE(
 			table.Input.EpochApplicationID.EQ(postgres.Int(appID)).
 				AND(table.Input.BlockNumber.LT_EQ(uint64Expr(blockBound))).
 				AND(table.Input.Status.EQ(enum.InputCompletionStatus.None)).
-				AND(table.Application.Status.NOT_IN(executionStopStatusExpressions...).
-					OR(table.Input.Index.LT(table.Application.ProcessedInputs))).
 				AND(table.Epoch.Status.IN(nonTerminalEpochStatusExpressions...)),
 		).
 		LIMIT(1)
@@ -473,10 +471,8 @@ func unpublishedEpochBeforeBlockSQL(appID int64, blockBound uint64) (string, []a
 
 // ForecloseUnacceptedEpochsAtOrAfterBlock makes local Authority/Quorum epoch
 // rows terminal when their claim cannot be accepted because the application was
-// foreclosed before or at the epoch's last block. It leaves earlier epochs alone
-// so the claimer can still reconcile claims accepted before foreclosure. With
-// an execution stop, epochs at or beyond the typed cutoff also have no valid local claim
-// path. Earlier pending validation and accepted claims remain untouched.
+// foreclosed within that epoch. Earlier epochs retain validation and
+// reconciliation, including after a machine stop. Accepted claims stay accepted.
 func (r *PostgresRepository) ForecloseUnacceptedEpochsAtOrAfterBlock(
 	ctx context.Context,
 	appID int64,
@@ -492,9 +488,7 @@ func (r *PostgresRepository) ForecloseUnacceptedEpochsAtOrAfterBlock(
 		WHERE(
 			table.Epoch.ApplicationID.EQ(postgres.Int64(appID)).
 				AND(table.Epoch.FirstBlock.LT_EQ(uint64Expr(blockBound))).
-				AND(table.Epoch.LastBlock.GT_EQ(uint64Expr(blockBound)).OR(
-					table.Application.Status.IN(executionStopStatusExpressions...).
-						AND(table.Epoch.Index.GT_EQ(table.Application.ProblemEpochIndex)))).
+				AND(table.Epoch.LastBlock.GT_EQ(uint64Expr(blockBound))).
 				AND(table.Epoch.Status.IN(nonTerminalEpochStatusExpressions...)).
 				AND(table.Application.ID.EQ(table.Epoch.ApplicationID)).
 				AND(table.Application.ForecloseBlock.GT(uint64Expr(0))).
@@ -645,6 +639,7 @@ func (r *PostgresRepository) GetLastNonOpenEpoch(
 			table.Epoch.MachineHash,
 			table.Epoch.TxBufferDataBlock,
 			table.Epoch.CalculatedOutputsRoot,
+			table.Epoch.MachineStopped,
 			table.Epoch.TxBufferProof,
 			table.Epoch.IflagsYDataBlock,
 			table.Epoch.IflagsYProof,
@@ -687,6 +682,7 @@ func (r *PostgresRepository) GetLastNonOpenEpoch(
 		&ep.MachineHash,
 		&ep.TxBufferDataBlock,
 		&ep.CalculatedOutputsRoot,
+		&ep.MachineStopped,
 		&ep.TxBufferProof,
 		&ep.IflagsYDataBlock,
 		&ep.IflagsYProof,
@@ -730,6 +726,7 @@ func (r *PostgresRepository) GetEpochByVirtualIndex(
 			table.Epoch.MachineHash,
 			table.Epoch.TxBufferDataBlock,
 			table.Epoch.CalculatedOutputsRoot,
+			table.Epoch.MachineStopped,
 			table.Epoch.TxBufferProof,
 			table.Epoch.IflagsYDataBlock,
 			table.Epoch.IflagsYProof,
@@ -770,6 +767,7 @@ func (r *PostgresRepository) GetEpochByVirtualIndex(
 		&ep.MachineHash,
 		&ep.TxBufferDataBlock,
 		&ep.CalculatedOutputsRoot,
+		&ep.MachineStopped,
 		&ep.TxBufferProof,
 		&ep.IflagsYDataBlock,
 		&ep.IflagsYProof,
@@ -1090,6 +1088,7 @@ func (r *PostgresRepository) ListEpochs(
 			table.Epoch.MachineHash,
 			table.Epoch.TxBufferDataBlock,
 			table.Epoch.CalculatedOutputsRoot,
+			table.Epoch.MachineStopped,
 			table.Epoch.IflagsYDataBlock,
 			table.Epoch.HtifTohostDataBlock,
 			table.Epoch.Commitment,
@@ -1139,6 +1138,7 @@ func (r *PostgresRepository) ListEpochs(
 			&ep.MachineHash,
 			&ep.TxBufferDataBlock,
 			&ep.CalculatedOutputsRoot,
+			&ep.MachineStopped,
 			&ep.IflagsYDataBlock,
 			&ep.HtifTohostDataBlock,
 			&ep.Commitment,

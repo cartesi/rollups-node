@@ -57,6 +57,12 @@ func (r *PostgresRepository) ReadClaimRoots(ctx context.Context, appID int64, co
 		result.ReasonClass, result.Reason = "boundary", "covered block is not an A/Q epoch boundary"
 		return result, nil
 	}
+	problem, err := decodeApplicationProblem(problemEpoch, problemKind, problemInput)
+	if err != nil {
+		result.ReasonClass, result.Reason = "stop_metadata", "local stop metadata is inconsistent: "+err.Error()
+		return result, nil
+	}
+	result.MachineStopped = problem != nil && problem.EpochIndex <= covered/length
 	if inputBlock >= covered && blocker == nil {
 		result.Ready = true
 		result.MachineHash = template
@@ -69,15 +75,7 @@ func (r *PostgresRepository) ReadClaimRoots(ctx context.Context, appID int64, co
 		}
 		return result, nil
 	}
-	problem, err := decodeApplicationProblem(problemEpoch, problemKind, problemInput)
-	if err != nil {
-		result.ReasonClass, result.Reason = "stop_metadata", "local stop metadata is inconsistent: "+err.Error()
-		return result, nil
-	}
 	switch {
-	case problem != nil && problem.EpochIndex <= covered/length:
-		result.ReasonClass = "local_stop/" + string(problem.Kind)
-		result.Reason = fmt.Sprintf("local %s at epoch %d prevents validation of the covered prefix", problem.Kind, problem.EpochIndex)
 	case blocker != nil:
 		result.ReasonClass = "validation/" + string(*blockerStatus)
 		result.Reason = fmt.Sprintf("local %s at epoch %d is not validated", *blockerStatus, *blocker)

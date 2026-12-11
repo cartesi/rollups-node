@@ -22,11 +22,12 @@ import (
 // Service is the main advancer service that processes inputs through Cartesi machines
 type Service struct {
 	service.TickServiceTemplate
-	supervisor     service.Supervisor
-	inputBatchSize uint64
-	snapshots      snapshotWriter
-	repository     AdvancerRepository
-	machineManager manager.MachineProvider
+	supervisor           service.Supervisor
+	inputBatchSize       uint64
+	snapshots            snapshotWriter
+	repository           AdvancerRepository
+	machineManager       manager.MachineProvider
+	reportedMachineStops map[int64]struct{}
 }
 
 // CreateInfo contains the configuration for creating an advancer service

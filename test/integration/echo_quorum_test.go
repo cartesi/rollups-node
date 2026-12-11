@@ -602,6 +602,12 @@ func (s *EchoQuorumSuite) waitForEpochWithClaim(appName string, epochIndex uint6
 	return result
 }
 
+// stagedOrAccepted matches a staged or an accepted claim. The node accepts
+// from a chain read, so CLAIM_STAGED can last less than one poll.
+func stagedOrAccepted(epoch *model.Epoch) bool {
+	return epoch.StagedAtBlock != nil || epoch.Status == model.EpochStatus_ClaimAccepted
+}
+
 func isQuorumClaimReadyStatus(status model.EpochStatus) bool {
 	switch status {
 	case model.EpochStatus_ClaimComputed,
@@ -615,16 +621,16 @@ func isQuorumClaimReadyStatus(status model.EpochStatus) bool {
 }
 
 func (s *EchoQuorumSuite) waitForQuorumAccepted(appName string, epochIndex uint64) {
+	// The node can accept the claim between two polls, so a poll can miss
+	// CLAIM_STAGED. Wait for a stage or an accept.
 	stagedCtx, stagedCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	staged, err := waitForEpochStatus(stagedCtx, s.T(), appName, epochIndex, model.EpochStatus_ClaimStaged)
+	staged, err := waitForEpoch(stagedCtx, s.T(), appName, epochIndex, stagedOrAccepted)
 	stagedCancel()
 	s.Require().NoError(err, "wait for quorum claim to stage")
-
-	if staged.StagedAtBlock != nil {
-		s.minePastBlock(*staged.StagedAtBlock + quorumClaimStagingPeriod)
-	} else {
-		s.Require().NoError(anvilMine(s.ctx, int(quorumClaimStagingPeriod)+1), "mine past claim staging period")
+	if staged.Status == model.EpochStatus_ClaimAccepted {
+		return
 	}
+	s.minePastBlock(*staged.StagedAtBlock + quorumClaimStagingPeriod)
 
 	acceptedCtx, acceptedCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
 	_, err = waitForEpochStatus(acceptedCtx, s.T(), appName, epochIndex, model.EpochStatus_ClaimAccepted)

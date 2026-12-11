@@ -24,7 +24,7 @@ func newTournamentIntegrityFixture(t *testing.T) (*PostgresRepository, *Applicat
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app := repotest.NewApplicationBuilder().WithConsensus(Consensus_PRT).Create(t.Context(), t, r)
 	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(EpochStatus_Closed).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*Epoch][]*Input{epoch: {}}, epoch.LastBlock))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*Epoch][]*Input{epoch: {}}, epoch.LastBlock))
 	tournament := repotest.NewTournamentBuilder(app.ID).Build()
 	one := repotest.NewCommitmentBuilder(app.ID).WithTournamentAddress(tournament.Address).Build()
 	two := repotest.NewCommitmentBuilder(app.ID).WithTournamentAddress(tournament.Address).Build()
@@ -189,7 +189,7 @@ func TestTournamentAddressIdentifiesOneEpochPerApplication(t *testing.T) {
 	// Re-observing the same identity remains idempotent.
 	require.NoError(t, r.CreateTournament(t.Context(), app.Name, tournament))
 	nextEpoch := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithStatus(EpochStatus_Closed).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*Epoch][]*Input{nextEpoch: {}}, nextEpoch.LastBlock))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*Epoch][]*Input{nextEpoch: {}}, nextEpoch.LastBlock))
 	duplicate := *tournament
 	duplicate.EpochIndex = nextEpoch.Index
 	err := r.CreateTournament(t.Context(), app.Name, &duplicate)
@@ -217,7 +217,7 @@ func TestTournamentAddressIdentifiesOneEpochPerApplication(t *testing.T) {
 
 	otherApp := repotest.NewApplicationBuilder().WithConsensus(Consensus_PRT).Create(t.Context(), t, r)
 	otherEpoch := repotest.NewEpochBuilder(otherApp.ID).WithStatus(EpochStatus_Closed).Build()
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), otherApp.Name, map[*Epoch][]*Input{otherEpoch: {}}, otherEpoch.LastBlock))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), otherApp, map[*Epoch][]*Input{otherEpoch: {}}, otherEpoch.LastBlock))
 	otherTournament := *tournament
 	otherTournament.ApplicationID = otherApp.ID
 	require.NoError(t, r.CreateTournament(t.Context(), otherApp.Name, &otherTournament), "the uniqueness key includes the application")

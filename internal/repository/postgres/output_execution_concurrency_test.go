@@ -107,7 +107,7 @@ func TestStoreClaimAndProofsConcurrentOutputExecution(t *testing.T) {
 			writers.Add(1)
 			go func() {
 				defer writers.Done()
-				err := repo.UpdateOutputsExecution(ctx, app.Name, []*model.Output{&executedOutput}, test.requestedBlock)
+				err := repo.UpdateOutputsExecution(ctx, app, []*model.Output{&executedOutput}, test.requestedBlock)
 				results <- result{writer: "UpdateOutputsExecution", err: err}
 			}()
 			var executionPID int32

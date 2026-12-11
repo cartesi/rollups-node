@@ -42,6 +42,7 @@ type epochTable struct {
 	VirtualIndex          postgres.ColumnFloat
 	CreatedAt             postgres.ColumnTimestampz
 	UpdatedAt             postgres.ColumnTimestampz
+	MachineStopped        postgres.ColumnBool
 
 	AllColumns     postgres.ColumnList
 	MutableColumns postgres.ColumnList
@@ -108,9 +109,10 @@ func newEpochTableImpl(schemaName, tableName, alias string) epochTable {
 		VirtualIndexColumn          = postgres.FloatColumn("virtual_index")
 		CreatedAtColumn             = postgres.TimestampzColumn("created_at")
 		UpdatedAtColumn             = postgres.TimestampzColumn("updated_at")
-		allColumns                  = postgres.ColumnList{ApplicationIDColumn, IndexColumn, FirstBlockColumn, LastBlockColumn, InputIndexLowerBoundColumn, InputIndexUpperBoundColumn, SnapshotGapInputsColumn, MachineHashColumn, TxBufferDataBlockColumn, CalculatedOutputsRootColumn, TxBufferProofColumn, IflagsYDataBlockColumn, IflagsYProofColumn, HtifTohostDataBlockColumn, HtifTohostProofColumn, CommitmentColumn, CommitmentProofColumn, TournamentAddressColumn, ClaimTransactionHashColumn, StatusColumn, ClaimValidatedColumn, StagedAtBlockColumn, VirtualIndexColumn, CreatedAtColumn, UpdatedAtColumn}
-		mutableColumns              = postgres.ColumnList{FirstBlockColumn, LastBlockColumn, InputIndexLowerBoundColumn, InputIndexUpperBoundColumn, SnapshotGapInputsColumn, MachineHashColumn, TxBufferDataBlockColumn, CalculatedOutputsRootColumn, TxBufferProofColumn, IflagsYDataBlockColumn, IflagsYProofColumn, HtifTohostDataBlockColumn, HtifTohostProofColumn, CommitmentColumn, CommitmentProofColumn, TournamentAddressColumn, ClaimTransactionHashColumn, StatusColumn, ClaimValidatedColumn, StagedAtBlockColumn, VirtualIndexColumn, CreatedAtColumn, UpdatedAtColumn}
-		defaultColumns              = postgres.ColumnList{ClaimValidatedColumn, CreatedAtColumn, UpdatedAtColumn}
+		MachineStoppedColumn        = postgres.BoolColumn("machine_stopped")
+		allColumns                  = postgres.ColumnList{ApplicationIDColumn, IndexColumn, FirstBlockColumn, LastBlockColumn, InputIndexLowerBoundColumn, InputIndexUpperBoundColumn, SnapshotGapInputsColumn, MachineHashColumn, TxBufferDataBlockColumn, CalculatedOutputsRootColumn, TxBufferProofColumn, IflagsYDataBlockColumn, IflagsYProofColumn, HtifTohostDataBlockColumn, HtifTohostProofColumn, CommitmentColumn, CommitmentProofColumn, TournamentAddressColumn, ClaimTransactionHashColumn, StatusColumn, ClaimValidatedColumn, StagedAtBlockColumn, VirtualIndexColumn, CreatedAtColumn, UpdatedAtColumn, MachineStoppedColumn}
+		mutableColumns              = postgres.ColumnList{FirstBlockColumn, LastBlockColumn, InputIndexLowerBoundColumn, InputIndexUpperBoundColumn, SnapshotGapInputsColumn, MachineHashColumn, TxBufferDataBlockColumn, CalculatedOutputsRootColumn, TxBufferProofColumn, IflagsYDataBlockColumn, IflagsYProofColumn, HtifTohostDataBlockColumn, HtifTohostProofColumn, CommitmentColumn, CommitmentProofColumn, TournamentAddressColumn, ClaimTransactionHashColumn, StatusColumn, ClaimValidatedColumn, StagedAtBlockColumn, VirtualIndexColumn, CreatedAtColumn, UpdatedAtColumn, MachineStoppedColumn}
+		defaultColumns              = postgres.ColumnList{ClaimValidatedColumn, CreatedAtColumn, UpdatedAtColumn, MachineStoppedColumn}
 	)
 
 	return epochTable{
@@ -142,6 +144,7 @@ func newEpochTableImpl(schemaName, tableName, alias string) epochTable {
 		VirtualIndex:          VirtualIndexColumn,
 		CreatedAt:             CreatedAtColumn,
 		UpdatedAt:             UpdatedAtColumn,
+		MachineStopped:        MachineStoppedColumn,
 
 		AllColumns:     allColumns,
 		MutableColumns: mutableColumns,

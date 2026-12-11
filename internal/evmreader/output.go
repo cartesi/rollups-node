@@ -264,8 +264,7 @@ func (r *Service) readAndUpdateOutputs(
 		executedOutputs = append(executedOutputs, output)
 	}
 
-	err = r.repository.UpdateOutputsExecution(
-		ctx, app.application.IApplicationAddress.Hex(), executedOutputs, mostRecentBlockNumber)
+	err = r.repository.UpdateOutputsExecution(ctx, app.application, executedOutputs, mostRecentBlockNumber)
 	if errors.Is(err, repository.ErrLockTimeout) {
 		r.Logger.Warn("output execution update waits for a lock; retrying at the next tick",
 			"application", app.application.Name, "address", app.application.IApplicationAddress, "error", err)
