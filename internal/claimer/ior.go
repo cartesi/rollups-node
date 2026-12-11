@@ -25,6 +25,7 @@ type iorStageNotice struct {
 	block                  uint64
 	reportedAt             time.Time
 	finalized              bool
+	accepted               bool
 	closed                 bool
 	checked                txsender.BlockRef
 	provisionalForeclosure uint64
@@ -64,7 +65,7 @@ func (s *Service) reportAcceptedIOR(
 ) {
 	key := iorStageKey{app.ID, epoch.Index}
 	previous := s.iorStages[key]
-	if previous.finalized || !epoch.HasInvalidOutputsRoot() {
+	if previous.accepted || !epoch.HasInvalidOutputsRoot() {
 		return
 	}
 	message := "Accepted invalid outputs-root result."
@@ -77,6 +78,7 @@ func (s *Service) reportAcceptedIOR(
 		"calculated_outputs_root", epoch.CalculatedOutputsRoot, "observation_source", source,
 		"observation_policy", s.defaultBlock, "observation_block", observedBlock)
 	s.Logger.Error(message, append(attrs, observation...)...)
+	previous.accepted = true
 	s.markIORFinalized(key, previous)
 }
 
@@ -183,6 +185,15 @@ func (s *Service) observeClaimDiagnostic(ctx context.Context, app *model.Applica
 	}
 	key := iorStageKey{app.ID, epoch.Index}
 	notice := s.iorStages[key]
+	// Exact chain acceptance is visible before a local verdict if submission
+	// evidence is still being recovered. A covering notice can precede it.
+	if epoch.AcceptedAtBlock != nil && *epoch.AcceptedAtBlock <= head && epoch.AcceptedTransactionHash != nil &&
+		epoch.MachineHash != nil && epoch.ChainMachineHash != nil && *epoch.MachineHash == *epoch.ChainMachineHash &&
+		epoch.ChainOutputsRoot != nil && *epoch.TxBufferDataBlock == *epoch.ChainOutputsRoot {
+		s.reportAcceptedIOR(app, epoch, "claim_facts", head,
+			"accepted_at_block", *epoch.AcceptedAtBlock, "accepted_transaction", *epoch.AcceptedTransactionHash)
+		return nil
+	}
 	if notice.finalized || notice.closed {
 		return nil
 	}

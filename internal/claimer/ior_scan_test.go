@@ -695,3 +695,23 @@ func TestIORDivergentAcceptanceUsesIndependentScanEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestIORExactAcceptanceSurvivesDelayedVerdict(t *testing.T) {
+	s, repo, _, app, logs := newIORDiagnosticFixture(t)
+	epoch := iorEpoch(app)
+	epoch.Status = model.EpochStatus_ClaimComputed
+	exact := repository.CoveringClaimAcceptance{WindowEnd: epoch.LastBlock,
+		EpochEvent: repository.EpochEvent{Block: 100, TransactionHash: common.HexToHash("0xfeed")}}
+	repo.covering = &exact
+	require.NoError(t, s.observeClaimDiagnostic(t.Context(), app, epoch, 100))
+	require.Len(t, claimerIORRecords(t, logs, claimerIORInputsFinalized), 1)
+
+	epoch.AcceptedAtBlock, epoch.AcceptedTransactionHash = &exact.Block, &exact.TransactionHash
+	epoch.ChainMachineHash, epoch.ChainOutputsRoot = epoch.MachineHash, epoch.TxBufferDataBlock
+	require.NoError(t, s.observeClaimDiagnostic(t.Context(), app, epoch, 101))
+	epoch.Status = model.EpochStatus_ClaimAccepted
+	require.NoError(t, s.observeClaimDiagnostic(t.Context(), app, epoch, 102))
+	records := claimerIORRecords(t, logs, claimerIORAccepted)
+	require.Len(t, records, 1)
+	require.Equal(t, exact.TransactionHash.Hex(), records[0]["accepted_transaction"])
+}
