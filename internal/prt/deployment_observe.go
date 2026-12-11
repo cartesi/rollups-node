@@ -32,8 +32,9 @@ func (s *Service) observeDeployment(
 	}
 	policyCurrent := previous.Admission != nil && !previous.Recheck &&
 		verificationMatches(app.Verification.DisputeDeployment, previous)
-	if policyCurrent && identityErr == nil && bytes.Equal(previous.Admission.MachineIdentity, raw) {
-		if previous.State == deploymentGeneration && warningDue(previous.LastNotice) {
+	independentMismatch := previous.State == deploymentMismatch && previous.Evidence.Candidate == deploymentMismatch
+	if policyCurrent && (independentMismatch || identityErr == nil && bytes.Equal(previous.Admission.MachineIdentity, raw)) {
+		if previous.State == deploymentMismatch && warningDue(previous.LastNotice) {
 			next := previous
 			s.deploymentNotice(ctx, app, previous, &next, nil)
 			s.deployments.publish(key, next)
@@ -45,7 +46,8 @@ func (s *Service) observeDeployment(
 		identity.MarchID == previous.Measured.MarchID && identity.PristineHash == previous.Measured.PristineHash &&
 		identity.Version.MajorMinor() == previous.Measured.Version.MajorMinor()
 
-	next := deploymentSnapshot{State: deploymentNone, LastNotice: previous.LastNotice, Measured: identity}
+	next := deploymentSnapshot{State: deploymentNone, LastNotice: previous.LastNotice, Measured: identity,
+		RegisteredRootLog2Step: key.PRTRootLog2Step}
 	next.Evidence.Head = head
 	var resultErr error
 	if compatibleRefresh {
@@ -70,8 +72,21 @@ func (s *Service) observeDeployment(
 		evidence, readErr := consensus.ReadDeployment(ctx, head)
 		next.Evidence, next.Cause = evidence, evidence.Cause
 		resultErr = readErr
-		if readErr == nil {
-			next.State, next.Cause = classifyDeployment(evidence, identity)
+		if evidence.TableChecked && !txsender.PassInvalid(readErr) {
+			step := evidence.Rows[0].Log2Step
+			layout, err := app.PRTLayout()
+			if err != nil {
+				return next, fmt.Errorf("verify registered PRT geometry: %w", err)
+			}
+			// A checked step mismatch suffices even if a later read fails
+			// or reports a different mismatch.
+			if step != layout.RootLog2Step() {
+				next.Evidence.Candidate, next.Evidence.Cause = deploymentMismatch, deploymentCauseRootLog2StepMismatch
+				resultErr = nil
+			}
+		}
+		if resultErr == nil {
+			next.State, next.Cause = classifyDeployment(next.Evidence, identity)
 			if identityErr != nil && next.State == deploymentNone {
 				next.Cause = deploymentCauseIdentityReadUnavailable
 				if errors.Is(identityErr, repository.ErrInvalidAdvancerMachineIdentity) {
@@ -83,9 +98,13 @@ func (s *Service) observeDeployment(
 	}
 	if next.State != deploymentNone {
 		admission := repository.DeploymentAssessment{Identity: key, MachineIdentity: raw}
+		if next.Evidence.Candidate == deploymentMismatch {
+			// A checked contract mismatch does not depend on what the Advancer recorded.
+			admission.MachineIdentity = nil
+		}
 		request := repository.DisputeDeploymentVerification{DeploymentAssessment: admission, Block: next.Evidence.Head.Number,
 			Result: model.VerificationVerified}
-		if next.State == deploymentGeneration {
+		if next.State == deploymentMismatch {
 			request.Result = model.VerificationMismatch
 			request.Cause = new(string(next.Cause))
 		}
@@ -131,6 +150,6 @@ func verificationMatches(record *model.ApplicationVerification, snapshot deploym
 	if deploymentAllowsVerdict(snapshot.State) {
 		return record.Result == model.VerificationVerified
 	}
-	return snapshot.State == deploymentGeneration && record.Result == model.VerificationMismatch &&
+	return snapshot.State == deploymentMismatch && record.Result == model.VerificationMismatch &&
 		record.Cause != nil && *record.Cause == string(snapshot.Cause)
 }

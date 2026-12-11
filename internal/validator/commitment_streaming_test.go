@@ -113,7 +113,7 @@ func generatedStateHash(index, rows, inputs uint64, final common.Hash) model.Epo
 	binary.BigEndian.PutUint64(hash[common.HashLength-8:], index+1)
 	repetitions := uint64(1)
 	if offset+1 == size {
-		hash = model.FinalStateEntry(final)
+		hash = model.FinalStateEntry(final, canonicalValidatorBundleHeight)
 		repetitions = model.InputHashCollectionCapacity - (size - 1)
 	}
 	return model.EpochStateHash{Index: 17 + 2*index, InputIndex: input, MachineHash: hash, Repetitions: repetitions}
@@ -124,7 +124,8 @@ func newPagedCommitmentFixture(t *testing.T, rows, inputs uint64) (*stateHashPag
 	final := common.HexToHash("0x1234")
 	app := &model.Application{
 		ID: 47, Name: "paged-prt", IApplicationAddress: common.HexToAddress("0x47"),
-		ConsensusType: model.Consensus_PRT, Enabled: true, Status: model.ApplicationStatus_OK,
+		ConsensusType:   model.Consensus_PRT,
+		PRTRootLog2Step: new(canonicalValidatorRootStep), Enabled: true, Status: model.ApplicationStatus_OK,
 		TemplateHash: common.HexToHash("0x9876"),
 	}
 	epoch := &model.Epoch{
@@ -146,7 +147,7 @@ func expectedPagedCommitment(t *testing.T, r *stateHashPageRepository) (common.H
 		row := generatedStateHash(index, r.total, r.inputs, r.final)
 		runs = append(runs, merkletest.Run{Hash: row.MachineHash, Count: row.Repetitions})
 	}
-	runs = append(runs, merkletest.Run{Hash: model.FinalStateEntry(r.final),
+	runs = append(runs, merkletest.Run{Hash: model.FinalStateEntry(r.final, canonicalValidatorBundleHeight),
 		Count: (model.MaxAdvanceStatesPerEpoch - r.inputs) << model.Log2InputHashCollectionCapacity})
 	const entryHeight = uint32(48)
 	root := merkletest.Root(runs, entryHeight)
@@ -387,15 +388,20 @@ func TestBuildCommitmentRechecksBeforeCorruption(t *testing.T) {
 }
 
 func TestBuildCommitmentEmptyLaterEpoch(t *testing.T) {
-	r, s, app, epoch := newPagedCommitmentFixture(t, 0, 0)
-	commitment, proof, err := s.buildCommitment(t.Context(), app, epoch, nil)
-	require.NoError(t, err)
-	want := merkle.TreeLeaf(*epoch.MachineHash).Iterated(model.Log2EpochComputationHashLeafCount)
-	require.Equal(t, want.RootHash, *commitment)
-	require.Equal(t, *epoch.MachineHash, proof.Node)
-	require.NotEqual(t, app.TemplateHash, proof.Node)
-	require.Zero(t, r.countCalls)
-	require.Zero(t, r.pageCalls)
+	for _, test := range []struct{ step, height uint64 }{{29, 63}, {30, 62}, {38, 54}} {
+		r, s, app, epoch := newPagedCommitmentFixture(t, 0, 0)
+		app.PRTRootLog2Step = new(test.step)
+		commitment, proof, err := s.buildCommitment(t.Context(), app, epoch, nil)
+		require.NoError(t, err)
+		want := merkle.TreeLeaf(*epoch.MachineHash).Iterated(test.height)
+		require.Equal(t, want.RootHash, *commitment)
+		require.Equal(t, *epoch.MachineHash, proof.Node)
+		require.Equal(t, uint64(1)<<test.height-1, proof.Pos.Uint64())
+		require.Len(t, proof.Siblings, int(test.height)) //nolint:gosec // The fixture heights fit in int.
+		require.NotEqual(t, app.TemplateHash, proof.Node)
+		require.Zero(t, r.countCalls)
+		require.Zero(t, r.pageCalls)
+	}
 }
 
 func TestBuildCommitmentCancellationDoesNotWriteStatus(t *testing.T) {
@@ -438,7 +444,7 @@ func TestValidatorStreamsNonemptyEpochBeforeTerminalBoundary(t *testing.T) {
 
 func TestProveCommitmentTraversalFailureIsInternal(t *testing.T) {
 	r, s, app, epoch := newPagedCommitmentFixture(t, 0, 0)
-	const height = model.Log2EpochComputationHashLeafCount
+	const height = canonicalValidatorRootHeight
 	tree := merkle.OpaqueTree(common.HexToHash("0xabcd"), 1).Iterated(height - 1)
 	expectNoStoredProtectionRoots(r.Mockrepo, app)
 	r.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).Return(nil).Once()
@@ -451,7 +457,7 @@ func TestProveCommitmentTraversalFailureIsInternal(t *testing.T) {
 
 func TestProveCommitmentRejectsInconsistentRoot(t *testing.T) {
 	r, s, app, epoch := newPagedCommitmentFixture(t, 0, 0)
-	tree := merkle.TreeLeaf(*epoch.MachineHash).Iterated(model.Log2EpochComputationHashLeafCount)
+	tree := merkle.TreeLeaf(*epoch.MachineHash).Iterated(canonicalValidatorRootHeight)
 	tree.RootHash[0] ^= 1
 	expectNoStoredProtectionRoots(r.Mockrepo, app)
 	r.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).Return(nil).Once()

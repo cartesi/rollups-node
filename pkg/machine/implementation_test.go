@@ -424,7 +424,7 @@ func (s *ImplementationSuite) TestAdvance() {
 	}
 
 	input := []byte("test input")
-	resp, err := machine.Advance(ctx, input, expectedHash, false)
+	resp, err := machine.Advance(ctx, input, expectedHash, nil)
 	require.NoError(err)
 	require.NotNil(resp)
 	require.Equal(CompletionStatusAccepted, resp.Status)
@@ -446,7 +446,7 @@ func (s *ImplementationSuite) TestAdvance() {
 			AdvanceMaxDeadline: time.Second * 10,
 		},
 	}
-	resp, err = machine2.Advance(ctx, input, expectedHash, false)
+	resp, err = machine2.Advance(ctx, input, expectedHash, nil)
 	require.NoError(err)
 	require.NotNil(resp)
 	require.Equal(CompletionStatusRejected, resp.Status)
@@ -471,7 +471,7 @@ func (s *ImplementationSuite) TestAdvance() {
 			AdvanceMaxDeadline: time.Second * 10,
 		},
 	}
-	resp, err = machine3.Advance(ctx, input, expectedHash, false)
+	resp, err = machine3.Advance(ctx, input, expectedHash, nil)
 	require.NoError(err)
 	require.NotNil(resp)
 	require.Equal(CompletionStatusException, resp.Status)
@@ -510,13 +510,13 @@ func (s *ImplementationSuite) TestAdvance() {
 			AdvanceMaxDeadline: time.Second * 10,
 		},
 	}
-	resp, err = machineHalted.Advance(ctx, input, expectedHash, true)
+	resp, err = machineHalted.Advance(ctx, input, expectedHash, canonicalTestPRTLayout)
 	require.NoError(err)
 	require.NotNil(resp)
 	require.Equal(CompletionStatusHalted, resp.Status)
-	require.Equal(Hash(model.FinalStateEntry(expectedHaltHash)), resp.FinalStateEntry)
+	require.Equal(Hash(model.FinalStateEntry(expectedHaltHash, 6)), resp.FinalStateEntry)
 	require.Empty(resp.PeriodicStateHashes)
-	require.Equal(InputEntryCapacity, resp.PaddingRepetitions)
+	require.Equal(model.InputHashCollectionCapacity, resp.PaddingRepetitions)
 	mockBackendHalted.AssertExpectations(s.T())
 
 	// A halt between sampling boundaries still supplies its final entry.
@@ -549,12 +549,12 @@ func (s *ImplementationSuite) TestAdvance() {
 			AdvanceMaxDeadline: time.Second * 10,
 		},
 	}
-	resp, err = machineHaltedOff.Advance(ctx, input, expectedHash, true)
+	resp, err = machineHaltedOff.Advance(ctx, input, expectedHash, canonicalTestPRTLayout)
 	require.NoError(err)
 	require.NotNil(resp)
 	require.Equal(CompletionStatusHalted, resp.Status)
 	require.Empty(resp.PeriodicStateHashes)
-	require.Equal(InputEntryCapacity, resp.PaddingRepetitions)
+	require.Equal(model.InputHashCollectionCapacity, resp.PaddingRepetitions)
 	mockBackendHaltedOff.AssertExpectations(s.T())
 
 	// Test advance with payload too large
@@ -571,7 +571,7 @@ func (s *ImplementationSuite) TestAdvance() {
 		},
 	}
 	largeInput := make([]byte, 10)
-	resp, err = machine4.Advance(ctx, largeInput, expectedHash, false)
+	resp, err = machine4.Advance(ctx, largeInput, expectedHash, nil)
 	require.ErrorIs(err, ErrPayloadLengthLimitExceeded)
 	require.Nil(resp)
 	mockBackend4.AssertExpectations(s.T())
@@ -601,7 +601,7 @@ func (s *ImplementationSuite) TestAdvance() {
 			AdvanceMaxCycles:   1000,
 		},
 	}
-	resp, err = machineOverflow.Advance(ctx, input, expectedHash, false)
+	resp, err = machineOverflow.Advance(ctx, input, expectedHash, nil)
 	require.NoError(err)
 	require.NotNil(resp)
 	require.Equal(CompletionStatusOverflow, resp.Status)
@@ -628,7 +628,7 @@ func (s *ImplementationSuite) TestAdvance() {
 			AdvanceMaxDeadline: time.Second * 10,
 		},
 	}
-	resp, err = machine5.Advance(ctx, input, expectedHash, false)
+	resp, err = machine5.Advance(ctx, input, expectedHash, nil)
 	require.NoError(err)
 	require.NotNil(resp)
 	require.Equal(CompletionStatusAccepted, resp.Status)
@@ -673,7 +673,7 @@ func (s *ImplementationSuite) TestCompletedAdvanceIsIndependentOfAdequateIncreme
 			}
 			machine := &machineImpl{backend: backend, logger: s.logger, params: params}
 
-			result, err := machine.Advance(context.Background(), []byte("stable-input"), Hash{}, true)
+			result, err := machine.Advance(context.Background(), []byte("stable-input"), Hash{}, canonicalTestPRTLayout)
 			s.Require().NoError(err)
 			s.Require().NotNil(result)
 			s.Require().Equal(expectedTargets[i], backend.runTargets)
@@ -708,7 +708,7 @@ func (s *ImplementationSuite) TestPRTHashCollectionIsIndependentOfConfiguredCycl
 			},
 		}
 
-		result, err := machine.Advance(context.Background(), []byte("stable-input"), Hash{}, true)
+		result, err := machine.Advance(context.Background(), []byte("stable-input"), Hash{}, canonicalTestPRTLayout)
 		s.Require().NoError(err)
 		s.Require().NotNil(result)
 		return result, backend.runTargets
@@ -727,7 +727,7 @@ func (s *ImplementationSuite) TestPRTHashCollectionIsIndependentOfConfiguredCycl
 	expected := &HashCollectorState{MCycleSamplingPeriod: MCycleComputationHashPeriod,
 		Log2BundleMCycleCount: int32(Log2StateHashesPerEntry)}
 	collectTestEntries(expected, 9, true, expectedHashes[0], Hash{0xF1, 0xED})
-	kept, padding, final, err := model.CanonicalInputHashCollection(expected.Hashes, 9)
+	kept, padding, final, err := canonicalTestPRTLayout.InputHashCollection(expected.Hashes, 9)
 	s.Require().NoError(err)
 	s.Equal(kept, capped.PeriodicStateHashes)
 	s.Equal(padding, capped.PaddingRepetitions)
@@ -890,11 +890,11 @@ func (s *ImplementationSuite) TestInterruptedAdvanceReturnsNilAndCanBeRetried() 
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	result, err := machine.Advance(ctx, []byte("retry-input"), Hash{}, false)
+	result, err := machine.Advance(ctx, []byte("retry-input"), Hash{}, nil)
 	s.Require().ErrorIs(err, ErrCanceled)
 	s.Require().Nil(result)
 
-	result, err = machine.Advance(context.Background(), []byte("retry-input"), Hash{}, false)
+	result, err = machine.Advance(context.Background(), []byte("retry-input"), Hash{}, nil)
 	s.Require().NoError(err)
 	s.Require().NotNil(result)
 	s.Require().Equal(CompletionStatusAccepted, result.Status)
@@ -946,7 +946,7 @@ func (s *ImplementationSuite) TestRunUsesHardExecutionSpanWhenMaximumIsZero() {
 			}
 
 			result, err := machine.run(
-				context.Background(), tt.reqType, false,
+				context.Background(), tt.reqType, nil,
 				executionBounds{
 					start: startCycle, limit: startCycle + executionCycleSpan,
 					span: executionCycleSpan,
@@ -1066,7 +1066,7 @@ func (s *ImplementationSuite) TestProcessRejectsInvalidMaximumBeforeCMIO() {
 		},
 	}
 
-	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, false)
+	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, nil)
 	s.Require().Nil(response)
 	s.Require().ErrorIs(err, ErrReachedLimitMcycle)
 	backend.AssertNotCalled(s.T(), "ReadMCycle", mock.Anything)
@@ -1085,7 +1085,7 @@ func (s *ImplementationSuite) TestProcessRejectsZeroIncrementBeforeCMIO() {
 			name:    "advance",
 			reqType: AdvanceStateRequest,
 			invoke: func(machine *machineImpl) error {
-				_, err := machine.Advance(context.Background(), []byte("input"), Hash{}, false)
+				_, err := machine.Advance(context.Background(), []byte("input"), Hash{}, nil)
 				return err
 			},
 		},
@@ -1143,7 +1143,7 @@ func (s *ImplementationSuite) TestConfiguredCycleEndpointCompletionSucceeds() {
 		FastDeadline: time.Second,
 	}}
 
-	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, false)
+	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, nil)
 	s.Require().NoError(err)
 	s.Require().Equal(CompletionStatusAccepted, response.Status)
 	backend.AssertExpectations(s.T())
@@ -1167,7 +1167,7 @@ func (s *ImplementationSuite) TestConfiguredCycleEndpointHaltSucceeds() {
 		FastDeadline: time.Second,
 	}}
 
-	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, false)
+	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, nil)
 	s.Require().NoError(err)
 	s.Require().Equal(CompletionStatusHalted, response.Status)
 	backend.AssertExpectations(s.T())
@@ -1219,7 +1219,7 @@ func (s *ImplementationSuite) TestAdvanceConfiguredCycleExhaustionReturnsNoResul
 		FastDeadline: time.Second,
 	}}
 
-	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, false)
+	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, nil)
 	s.Require().Nil(response)
 	s.Require().ErrorIs(err, ErrReachedLimitMcycle)
 	s.Contains(err.Error(), "advance execution reached configured cycle limit")
@@ -1249,7 +1249,7 @@ func (s *ImplementationSuite) TestAdvanceMachineOverflowCompletesRun() {
 		FastDeadline: time.Second,
 	}}
 
-	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, false)
+	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, nil)
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 	s.Equal(CompletionStatusOverflow, response.Status)
@@ -1278,7 +1278,7 @@ func (s *ImplementationSuite) TestAdvanceConfiguredLimitTieCompletesWithMachineO
 		FastDeadline:       time.Second,
 	}}
 
-	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, false)
+	response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, nil)
 	s.Require().NoError(err)
 	s.Require().NotNil(response)
 	s.Equal(CompletionStatusOverflow, response.Status)
@@ -1315,7 +1315,7 @@ func (s *ImplementationSuite) TestAdvanceStartingAtMachineMaximumCompletesWithOv
 				FastDeadline:       time.Second,
 			}}
 
-			response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, false)
+			response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, nil)
 			s.Require().NoError(err)
 			s.Require().NotNil(response)
 			s.Equal(CompletionStatusOverflow, response.Status)
@@ -1871,7 +1871,7 @@ func (s *ImplementationSuite) TestAdvanceCanonicalizesTerminalBoundaryHash() {
 				},
 			}
 
-			response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, true)
+			response, err := machine.Advance(context.Background(), []byte("input"), Hash{}, canonicalTestPRTLayout)
 			s.Require().NoError(err)
 			s.Require().NotNil(response)
 			s.Equal(test.status, response.Status)
@@ -1884,7 +1884,7 @@ func (s *ImplementationSuite) TestAdvanceCanonicalizesTerminalBoundaryHash() {
 			expected := &HashCollectorState{MCycleSamplingPeriod: MCycleComputationHashPeriod,
 				Log2BundleMCycleCount: int32(Log2StateHashesPerEntry)}
 			collectTestEntries(expected, delta, true, collectedHash, terminalSample)
-			kept, padding, final, err := model.CanonicalInputHashCollection(expected.Hashes, delta)
+			kept, padding, final, err := canonicalTestPRTLayout.InputHashCollection(expected.Hashes, delta)
 			s.Require().NoError(err)
 			s.Equal(kept, response.PeriodicStateHashes)
 			s.Equal(padding, response.PaddingRepetitions)
@@ -1920,7 +1920,7 @@ func (s *ImplementationSuite) TestRunCanonicalizesOverflowCollection() {
 	}
 
 	result, err := machine.run(
-		context.Background(), AdvanceStateRequest, true, testExecutionBounds(startCycle, fixedEndpoint),
+		context.Background(), AdvanceStateRequest, canonicalTestPRTLayout, testExecutionBounds(startCycle, fixedEndpoint),
 	)
 
 	s.Require().ErrorIs(err, ErrMcycleOverflow)
@@ -1929,7 +1929,7 @@ func (s *ImplementationSuite) TestRunCanonicalizesOverflowCollection() {
 	expected := &HashCollectorState{MCycleSamplingPeriod: MCycleComputationHashPeriod,
 		Log2BundleMCycleCount: int32(Log2StateHashesPerEntry)}
 	collectTestEntries(expected, fixedEndpoint-startCycle, true, terminalSample, terminalSample)
-	kept, padding, final, spanErr := model.CanonicalInputHashCollection(expected.Hashes, fixedEndpoint-startCycle)
+	kept, padding, final, spanErr := canonicalTestPRTLayout.InputHashCollection(expected.Hashes, fixedEndpoint-startCycle)
 	s.Require().NoError(spanErr)
 	s.Equal(kept, result.periodicStateHashes)
 	s.Equal(padding, result.paddingRepetitions)
@@ -1979,7 +1979,7 @@ func (s *ImplementationSuite) TestRunCapsCollectorChunksAndPreservesCollectionSt
 	}
 
 	result, err := machine.run(
-		context.Background(), AdvanceStateRequest, true,
+		context.Background(), AdvanceStateRequest, canonicalTestPRTLayout,
 		testExecutionBounds(0, 3*mcycleComputationHashChunkSize),
 	)
 
@@ -1987,7 +1987,7 @@ func (s *ImplementationSuite) TestRunCapsCollectorChunksAndPreservesCollectionSt
 	expected := &HashCollectorState{MCycleSamplingPeriod: MCycleComputationHashPeriod,
 		Log2BundleMCycleCount: int32(Log2StateHashesPerEntry)}
 	collectTestEntries(expected, 2*mcycleComputationHashChunkSize, true, firstPeriodicHash, terminalHash)
-	kept, padding, final, spanErr := model.CanonicalInputHashCollection(expected.Hashes, 2*mcycleComputationHashChunkSize)
+	kept, padding, final, spanErr := canonicalTestPRTLayout.InputHashCollection(expected.Hashes, 2*mcycleComputationHashChunkSize)
 	s.Require().NoError(spanErr)
 	s.Equal(kept, result.periodicStateHashes)
 	s.Equal(padding, result.paddingRepetitions)
@@ -2019,7 +2019,7 @@ func (s *ImplementationSuite) TestRunRejectsFixedPointWithoutAppendedHash() {
 	}
 
 	_, err := machine.run(
-		context.Background(), AdvanceStateRequest, true,
+		context.Background(), AdvanceStateRequest, canonicalTestPRTLayout,
 		testExecutionBounds(0, model.MaxExecutionCycleSpan),
 	)
 
@@ -2293,7 +2293,7 @@ func (s *ImplementationSuite) TestRun() {
 	}
 
 	result, err := machine.run(
-		ctx, AdvanceStateRequest, false, testExecutionBounds(0, model.MaxExecutionCycleSpan),
+		ctx, AdvanceStateRequest, nil, testExecutionBounds(0, model.MaxExecutionCycleSpan),
 	)
 	require.NoError(err)
 	require.Empty(result.outputs)
@@ -2315,7 +2315,7 @@ func (s *ImplementationSuite) TestRun() {
 		},
 	}
 	_, err = machine2.run(
-		ctx, AdvanceStateRequest, false, testExecutionBounds(0, model.MaxExecutionCycleSpan),
+		ctx, AdvanceStateRequest, nil, testExecutionBounds(0, model.MaxExecutionCycleSpan),
 	)
 	require.Error(err)
 	require.Contains(err.Error(), "read cycle failed")
@@ -2339,7 +2339,7 @@ func (s *ImplementationSuite) TestRun() {
 	}
 
 	_, err = machine3.run(
-		ctx, AdvanceStateRequest, false, testExecutionBounds(0, model.MaxExecutionCycleSpan),
+		ctx, AdvanceStateRequest, nil, testExecutionBounds(0, model.MaxExecutionCycleSpan),
 	)
 	require.NoError(err)
 	mockBackend3.AssertExpectations(s.T())
@@ -2363,7 +2363,7 @@ func (s *ImplementationSuite) TestRun() {
 	}
 
 	_, err = machine4.run(
-		ctx, AdvanceStateRequest, false, testExecutionBounds(0, model.MaxExecutionCycleSpan),
+		ctx, AdvanceStateRequest, nil, testExecutionBounds(0, model.MaxExecutionCycleSpan),
 	)
 	require.Error(err)
 	require.Contains(err.Error(), "could not read HTIF tohost")
@@ -2391,7 +2391,7 @@ func (s *ImplementationSuite) TestRun() {
 	}
 
 	result5, err := machine5.run(
-		ctx, AdvanceStateRequest, false, testExecutionBounds(0, model.MaxExecutionCycleSpan),
+		ctx, AdvanceStateRequest, nil, testExecutionBounds(0, model.MaxExecutionCycleSpan),
 	)
 	require.NoError(err)
 	require.Len(result5.outputs, 1)
@@ -2420,7 +2420,7 @@ func (s *ImplementationSuite) TestRun() {
 	}
 
 	result6, err := machine6.run(
-		ctx, AdvanceStateRequest, false, testExecutionBounds(0, model.MaxExecutionCycleSpan),
+		ctx, AdvanceStateRequest, nil, testExecutionBounds(0, model.MaxExecutionCycleSpan),
 	)
 	require.NoError(err)
 	require.Empty(result6.outputs)
@@ -2546,7 +2546,7 @@ func (s *ImplementationSuite) TestProcess() {
 	}
 
 	input := []byte("test input")
-	result, err := machine.process(ctx, input, AdvanceStateRequest, &expectedHash, false)
+	result, err := machine.process(ctx, input, AdvanceStateRequest, &expectedHash, nil)
 	require.NoError(err)
 	require.Equal(CompletionStatusAccepted, result.completion.status)
 	require.Empty(result.outputs)
@@ -2581,7 +2581,7 @@ func (s *ImplementationSuite) TestProcess() {
 		},
 	}
 	result, err = haltedMachine.process(
-		ctx, input, AdvanceStateRequest, &expectedHash, false,
+		ctx, input, AdvanceStateRequest, &expectedHash, nil,
 	)
 	require.NoError(err)
 	require.Equal(CompletionStatusHalted, result.completion.status)
@@ -2601,7 +2601,7 @@ func (s *ImplementationSuite) TestProcess() {
 			AdvanceMaxDeadline: time.Second * 10,
 		},
 	}
-	_, err = machine2.process(ctx, input, AdvanceStateRequest, &expectedHash, false)
+	_, err = machine2.process(ctx, input, AdvanceStateRequest, &expectedHash, nil)
 	require.ErrorIs(err, ErrPayloadLengthLimitExceeded)
 	require.Contains(err.Error(), "advance request payload length 10")
 	require.Contains(err.Error(), "capacity 5")
@@ -2629,7 +2629,7 @@ func (s *ImplementationSuite) TestProcess() {
 			AdvanceMaxDeadline: time.Second * 10,
 		},
 	}
-	_, err = machine3.process(ctx, input, AdvanceStateRequest, &expectedHash, false)
+	_, err = machine3.process(ctx, input, AdvanceStateRequest, &expectedHash, nil)
 	require.Error(err)
 	require.Contains(err.Error(), "send failed")
 	mockBackend3.AssertExpectations(s.T())
@@ -2648,7 +2648,7 @@ func (s *ImplementationSuite) TestProcess() {
 			AdvanceMaxDeadline: time.Second * 10,
 		},
 	}
-	_, err = machine4.process(ctx, input, AdvanceStateRequest, &expectedHash, false)
+	_, err = machine4.process(ctx, input, AdvanceStateRequest, &expectedHash, nil)
 	require.Error(err)
 	require.Contains(err.Error(), "read cycle failed")
 	mockBackend4.AssertNotCalled(s.T(), "SendCmioResponse", mock.Anything, mock.Anything, mock.Anything)
@@ -2703,7 +2703,7 @@ func (s *ImplementationSuite) TestMultipleAutomaticYields() {
 	mockBackend.On("ReadMCycle", mock.AnythingOfType("time.Duration")).Return(uint64(60), nil).Once()
 
 	result, err := machine.run(
-		ctx, AdvanceStateRequest, false, testExecutionBounds(0, model.MaxExecutionCycleSpan),
+		ctx, AdvanceStateRequest, nil, testExecutionBounds(0, model.MaxExecutionCycleSpan),
 	)
 	require.NoError(err)
 

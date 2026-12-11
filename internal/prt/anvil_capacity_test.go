@@ -117,7 +117,7 @@ func TestAnvilPRTInitialSixteenApplicationCapacity(t *testing.T) {
 		require.NoError(t, err)
 		descriptor, err := adapter.Descriptor(&bind.CallOpts{Context: ctx})
 		require.NoError(t, err)
-		require.EqualValues(t, model.Log2EpochComputationHashLeafCount, descriptor.Height)
+		require.EqualValues(t, canonicalRootHeight, descriptor.Height)
 		require.Less(t, startHeader.Number.Uint64()+1, descriptor.StartInstant+descriptor.Allowance,
 			"all sixteen roots must still accept joins at the common measurement start")
 		t.Logf("initial root=%s age=%d allowance=%d", root, startHeader.Number.Uint64()-descriptor.StartInstant, descriptor.Allowance)
@@ -277,8 +277,8 @@ func seedPRTCapacityApplications(
 		require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, 0, &proof, repotest.SnapshotBoundary(0)))
 		epoch, err = repo.GetEpoch(ctx, app.Name, 0)
 		require.NoError(t, err)
-		epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
-		tree := merkle.Proof{Node: *epoch.MachineHash, Pos: big.NewInt(1<<model.Log2EpochComputationHashLeafCount - 1),
+		epoch.CommitmentProof = make([]common.Hash, canonicalRootHeight)
+		tree := merkle.Proof{Node: *epoch.MachineHash, Pos: big.NewInt(1<<canonicalRootHeight - 1),
 			Siblings: epoch.CommitmentProof}
 		epoch.Commitment = new(tree.BuildRoot())
 		epoch.CalculatedOutputsRoot = epoch.TxBufferDataBlock

@@ -30,7 +30,7 @@ func TestPostgresTerminalAdvanceRollsBackStateHashes(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close(context.Background())) })
 
-	seed := repotest.Seed(ctx, t, repo)
+	seed := repotest.SeedWithConsensus(ctx, t, repo, model.Consensus_PRT)
 	// The manager only supplies proofs without padding. Use a short padded
 	// collection here to exercise the repository's transaction.
 	result := &model.AdvanceResult{
@@ -41,7 +41,7 @@ func TestPostgresTerminalAdvanceRollsBackStateHashes(t *testing.T) {
 		IsDaveConsensus:          true,
 		PeriodicStateHashes:      [][32]byte{repotest.UniqueHash()},
 		PaddingRepetitions:       model.InputHashCollectionCapacity - 1,
-		FinalBundleSiblingHashes: &[model.Log2StateHashesPerEntry]common.Hash{repotest.UniqueHash()},
+		FinalBundleSiblingHashes: append([]common.Hash{repotest.UniqueHash()}, make([]common.Hash, repotest.CanonicalPRTBundleHeight-1)...),
 	}
 	// Reject the final application update after StoreAdvanceResult has written
 	// the hash collection, input result with its bundle proof, and epoch proof.

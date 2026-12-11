@@ -187,6 +187,11 @@ type consensusRefusal struct {
 func (e *consensusRefusal) Error() string { return e.reason.Error() }
 func (e *consensusRefusal) Unwrap() error { return e.reason }
 
+type planningWarningKey struct {
+	action    actionID
+	condition string
+}
+
 // planningWarningDue limits each planning WARN to one in publicationWarningInterval
 // for its key. A key is an actionID or the own comparable key type of one WARN.
 func (s *delivery) planningWarningDue(key any) bool {

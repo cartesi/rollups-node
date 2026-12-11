@@ -145,7 +145,8 @@ func TestEntryBuilderEmptyEpochUsesActualFinalHash(t *testing.T) {
 		leaves := uint64(1) << (48 + height)
 		assertEntryTreeMatchesLeaves(t, tree, []merkletest.Run{{Hash: final, Count: leaves}}, 48+height, false)
 	}
-	require.Equal(t, model.FinalStateEntry(final), merkle.TreeLeaf(final).Iterated(model.Log2StateHashesPerEntry).RootHash)
+	canonical := merkle.TreeLeaf(final).Iterated(canonicalValidatorBundleHeight).RootHash
+	require.Equal(t, canonical, model.FinalStateEntry(final, canonicalValidatorBundleHeight))
 }
 
 func TestEntryBuilderFullSpanAndFullEpoch(t *testing.T) {

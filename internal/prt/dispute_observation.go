@@ -391,7 +391,7 @@ func (s *Service) checkRecentRoot(
 	ctx context.Context, epoch *model.Epoch, root *model.Tournament, sealHash, initial common.Hash,
 ) error {
 	if root.StartInstant != epoch.LastBlock || root.InitialHash != initial ||
-		!hasCanonicalRootGeometry(root.Level, root.Height, root.Log2Step, root.Kind, root.BaseCycle.ToBig()) {
+		root.BaseCycle != (model.Uint256{}) {
 		return fmt.Errorf("%w: tournament configuration contradicts the epoch seal", txsender.ErrInconclusive)
 	}
 	current, err := s.client.HeaderByNumber(ctx, new(big.Int).SetUint64(epoch.LastBlock))

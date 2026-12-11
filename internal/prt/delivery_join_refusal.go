@@ -18,7 +18,10 @@ type joinRefusal struct {
 	tournament common.Address
 	deadline   uint64
 	reason     string
-	cause      error
+	// No cause makes a held join obsolete. A conclusive cause releases its
+	// timed priority. A pending cause keeps that priority until the posted deadline.
+	cause    error
+	reported bool
 }
 
 func (e *joinRefusal) Error() string { return e.reason }
@@ -31,7 +34,7 @@ func (e *joinRefusal) Unwrap() error {
 
 func (s *delivery) warnJoinPlanningRefusal(app *model.Application, snapshot txsender.BlockRef, err error) {
 	var refusal *joinRefusal
-	if !errors.As(err, &refusal) {
+	if !errors.As(err, &refusal) || refusal.reported {
 		return
 	}
 	var deadline any = "unknown"

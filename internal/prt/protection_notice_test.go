@@ -47,7 +47,7 @@ func TestProtectionNoticesKeepImmediateTransitions(t *testing.T) {
 	report(1)
 	readErr = errors.New("same provider failure at another pinned head")
 	report(0)
-	state, readErr = deploymentGeneration, nil
+	state, readErr = deploymentMismatch, nil
 	report(1)
 	clock.Root = common.HexToAddress("0x456")
 	report(1)
@@ -105,7 +105,7 @@ func TestProtectionNoticesStopReportingFailedAfterForeclosure(t *testing.T) {
 	require.NotContains(t, f.s.protectionNotices[f.app.ID], key)
 
 	// Independent causes still report after foreclosure.
-	report(101, deploymentGeneration)
+	report(101, deploymentMismatch)
 	require.Contains(t, output.String(), "PRT protection stopped")
 	require.Contains(t, output.String(), "deployment assessment mismatch")
 	require.NotContains(t, output.String(), "advance limit")
@@ -217,10 +217,10 @@ func TestIncompatibleNoticeRepeatsFromCacheAndIncludesTheCommitmentClock(t *test
 	f := newObserverCheckpointFixture(t)
 	var logs bytes.Buffer
 	f.s.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	setTestDeployment(f.s, f.repo, f.app, deploymentGeneration)
+	setTestDeployment(f.s, f.repo, f.app, deploymentMismatch)
 	key := deploymentIdentity(f.app)
 	snapshot := f.s.deployments.capture(key).snapshot
-	snapshot.Cause = deploymentCauseGeometry
+	snapshot.Cause = deploymentCauseUnsupportedTable
 	snapshot.Evidence.Count = 3
 	snapshot.Evidence.Rows = []DeploymentParameters{{Levels: 3, Height: 1}}
 	f.app.Verification.DisputeDeployment.Cause = new(string(snapshot.Cause))
@@ -230,10 +230,10 @@ func TestIncompatibleNoticeRepeatsFromCacheAndIncludesTheCommitmentClock(t *test
 	facts := observerFacts(101)
 	next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, facts)
 	require.NoError(t, err)
-	require.Equal(t, deploymentGeneration, next.State)
+	require.Equal(t, deploymentMismatch, next.State)
 	require.Contains(t, logs.String(), "PRT deployment is incompatible")
 	require.Contains(t, logs.String(), "contract_level_count=3")
-	require.Contains(t, logs.String(), "canonical_level_count=2")
+	require.Contains(t, logs.String(), "supported_level_count=2")
 
 	logs.Reset()
 	commitment := common.Hash{1}
@@ -244,7 +244,8 @@ func TestIncompatibleNoticeRepeatsFromCacheAndIncludesTheCommitmentClock(t *test
 	require.Contains(t, logs.String(), "PRT protection stopped")
 	require.Contains(t, logs.String(), "commitment_close_block=110")
 	require.Contains(t, logs.String(), commitment.Hex())
-	require.Contains(t, logs.String(), "operator_action=")
+	require.Contains(t, logs.String(), `operator_action="This node binary does not support the tournament table. `+
+		`A configuration or emulator change does not remove the stop"`)
 	require.Contains(t, logs.String(), "contract_geometry=")
 	require.NotContains(t, logs.String(), "join_close_block")
 }
@@ -254,7 +255,7 @@ func TestIncompatibilityListsOnlyObservedRecoverableBondsOfTheSigner(t *testing.
 	service := f.d.Service
 	var logs bytes.Buffer
 	service.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	mismatch := deploymentSnapshot{State: deploymentGeneration, Cause: deploymentCauseMarchID}
+	mismatch := deploymentSnapshot{State: deploymentMismatch, Cause: deploymentCauseMarchID}
 	facts := observerFacts(100)
 	own := &model.Tournament{EpochIndex: 2, Address: common.Address{2}, Snapshot: model.TournamentSnapshot{
 		AsOfBlock: 99, BondRecovery: model.TournamentBondRecovery{

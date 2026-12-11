@@ -54,8 +54,8 @@ func TestDeliveryFirstRootDiscoveredAfterEmptyObserveDoesNotNeedAnotherBlock(t *
 	opts := mock.MatchedBy(resultCallOptsAtBlock(f.facts.Number))
 	descriptor := TournamentDescriptor{
 		BaseCycle: big.NewInt(0), Kind: model.TournamentKindNonLeaf, Level: 0,
-		Height:       model.Log2EpochComputationHashLeafCount,
-		Log2Stride:   model.Log2RootTournamentStride,
+		Height:       canonicalRootHeight,
+		Log2Stride:   childDisputeHeight,
 		StartInstant: f.facts.Number, Allowance: 300,
 	}
 	adapter.On("Descriptor", opts).Return(descriptor, nil).Twice()
@@ -129,8 +129,8 @@ func TestDeliveryInitialRootIsObservedAtItsSealingBlockWithoutLocalProof(t *test
 				opts := mock.MatchedBy(resultCallOptsAtBlock(f.facts.Number))
 				descriptor := TournamentDescriptor{
 					BaseCycle: big.NewInt(0), Kind: model.TournamentKindLeaf, Level: 0,
-					Height:       model.Log2EpochComputationHashLeafCount,
-					Log2Stride:   model.Log2RootTournamentStride,
+					Height:       canonicalRootHeight,
+					Log2Stride:   childDisputeHeight,
 					StartInstant: f.facts.Number, Allowance: 300,
 				}
 				adapter.On("Descriptor", opts).Return(descriptor, nil).Once()

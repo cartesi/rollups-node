@@ -625,7 +625,7 @@ func (s *EchoPrtSuite) TestPublisherFinalizedCutsAheadChild() {
 	d.waitNodeJoined(root, *d.epoch.Commitment)
 	// Use the last leaf in the padding. This keeps the test on the real
 	// emulated opening path without collecting an entire input at cycle 0.
-	rivalRootTree := newLastLeafRivalTree(r, d.state, d.epoch.CommitmentProof, model.Log2EpochComputationHashLeafCount)
+	rivalRootTree := newLastLeafRivalTree(r, d.state, d.epoch.CommitmentProof, canonicalPRTRootHeight)
 	rivalRoot := rivalJoin(d.passiveDisputeFixture, root, d.rival, rivalRootTree)
 	id := d.matchWithNodeFirst(rootAddress, *d.epoch.Commitment, rivalRoot)
 	d.rivalPlay(root, rootAddress, id, true, rivalRootTree, nil)

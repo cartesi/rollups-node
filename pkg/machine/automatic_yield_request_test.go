@@ -176,7 +176,7 @@ func TestAutomaticYieldReadFailurePreservesRequestErrorClass(t *testing.T) {
 				var err error
 				if request == AdvanceStateRequest {
 					var got *AdvanceResponse
-					got, err = machine.Advance(t.Context(), []byte("request"), Hash{}, false)
+					got, err = machine.Advance(t.Context(), []byte("request"), Hash{}, nil)
 					require.Nil(t, got)
 				} else {
 					var got *InspectResponse
@@ -245,7 +245,7 @@ func TestAutomaticYieldsTruncateAndContinue(t *testing.T) {
 				logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 			wantReports := []Report{report, []byte("last report")}
 			if request == AdvanceStateRequest {
-				got, err := machine.Advance(t.Context(), []byte("request"), Hash{}, false)
+				got, err := machine.Advance(t.Context(), []byte("request"), Hash{}, nil)
 				require.NoError(t, err)
 				require.Equal(t, CompletionStatusAccepted, got.Status)
 				require.Equal(t, []Output{[]byte("before"), output, secondOutput, exactOutput, []byte("after")}, got.Outputs)

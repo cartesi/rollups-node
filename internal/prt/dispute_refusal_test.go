@@ -51,7 +51,7 @@ func TestConclusiveDeploymentRefusalReleasesLeafReservation(t *testing.T) {
 	var logs bytes.Buffer
 	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
-	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentGeneration)
+	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentMismatch)
 	view := resultTestSnapshot(f.epoch, false)
 	view.stage.IsFinished = false
 	f.snapshot(view)

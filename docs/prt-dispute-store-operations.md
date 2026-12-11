@@ -3,7 +3,7 @@
 When the node reports `prt_dispute_artifact_invalid`, save the bytes before
 you delete a row. Use the application ID, address, epoch, key and lowercase
 SHA-256 digest from the current ERROR. The deadline in the ERROR is a block
-number. A root entry sample has a 2 KiB payload.
+number. A root entry sample has a payload from 2 KiB to 1 MiB. The root log2step sets its size.
 
 Copy the applicable block to a file. Run it with `psql -X -f`. Give each
 execution a new private directory made with `umask 077` and `mktemp -d`.

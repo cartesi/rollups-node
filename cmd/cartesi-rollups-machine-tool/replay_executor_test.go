@@ -90,12 +90,12 @@ func (f *fakeMachine) Advance(
 	_ context.Context,
 	input []byte,
 	checkpoint machine.Hash,
-	computeHashes bool,
+	layout *model.PRTLayout,
 ) (*machine.AdvanceResponse, error) {
 	f.advanceCalls++
 	f.lastInput = input
 	f.lastCheckpoint = checkpoint
-	f.lastCompute = computeHashes
+	f.lastCompute = layout != nil
 	return f.advanceResp, f.advanceErr
 }
 
@@ -219,7 +219,7 @@ func TestAcceptedOnlyExecutorAcceptedInput(t *testing.T) {
 	e, err := newAcceptedOnlyExecutor(ctx, m, repo, "app", 2, 500, false)
 	require.NoError(t, err)
 
-	result, err := e.Advance(ctx, []byte("input-0"), 0, 0, false)
+	result, err := e.Advance(ctx, []byte("input-0"), 0, 0, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, m.advanceCalls)
 	require.Equal(t, []byte("input-0"), m.lastInput)
@@ -236,7 +236,7 @@ func TestAcceptedOnlyExecutorAcceptedInput(t *testing.T) {
 	require.Equal(t, uint64(1), e.ProcessedInputs())
 
 	// the adopted state is the checkpoint of the next advance
-	_, err = e.Advance(ctx, []byte("input-1"), 0, 1, false)
+	_, err = e.Advance(ctx, []byte("input-1"), 0, 1, nil)
 	require.NoError(t, err)
 	require.Equal(t, 2, m.advanceCalls)
 	require.Equal(t, nextRoot, m.lastCheckpoint)
@@ -258,7 +258,7 @@ func TestAcceptedOnlyExecutorAcceptedButMachineDisagrees(t *testing.T) {
 		e, err := newAcceptedOnlyExecutor(ctx, m, repo, "app", 1, 500, false)
 		require.NoError(t, err)
 
-		_, err = e.Advance(ctx, []byte("input"), 0, 0, false)
+		_, err = e.Advance(ctx, []byte("input"), 0, 0, nil)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "input 0: machine completed with")
 		require.Contains(t, err.Error(), "database records ACCEPTED")
@@ -275,7 +275,7 @@ func TestAcceptedOnlyExecutorRejectedInput(t *testing.T) {
 	e, err := newAcceptedOnlyExecutor(ctx, m, repo, "app", 1, 500, false)
 	require.NoError(t, err)
 
-	result, err := e.Advance(ctx, []byte("input"), 0, 0, false)
+	result, err := e.Advance(ctx, []byte("input"), 0, 0, nil)
 	require.NoError(t, err)
 	require.Zero(t, m.advanceCalls)
 	require.Equal(t, model.InputCompletionStatus_Rejected, result.Status)
@@ -300,7 +300,7 @@ func TestAcceptedOnlyExecutorExecutesRejectedInput(t *testing.T) {
 	e, err := newAcceptedOnlyExecutor(ctx, m, repo, "app", 1, 500, true)
 	require.NoError(t, err)
 
-	result, err := e.Advance(ctx, []byte("input"), 0, 0, false)
+	result, err := e.Advance(ctx, []byte("input"), 0, 0, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, m.forkCalls)
 	require.Equal(t, 1, m.advanceCalls)
@@ -325,7 +325,7 @@ func TestAcceptedOnlyExecutorExecutedRejectedInputMustReject(t *testing.T) {
 	e, err := newAcceptedOnlyExecutor(ctx, m, repo, "app", 1, 500, true)
 	require.NoError(t, err)
 
-	_, err = e.Advance(ctx, []byte("input"), 0, 0, false)
+	_, err = e.Advance(ctx, []byte("input"), 0, 0, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "database records REJECTED")
 	require.Equal(t, 1, m.forkCalls)
@@ -341,7 +341,7 @@ func TestAcceptedOnlyExecutorTerminalStatus(t *testing.T) {
 	e, err := newAcceptedOnlyExecutor(ctx, m, repo, "app", 1, 500, false)
 	require.NoError(t, err)
 
-	_, err = e.Advance(ctx, []byte("input"), 0, 0, false)
+	_, err = e.Advance(ctx, []byte("input"), 0, 0, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "input 0 has terminal status EXCEPTION")
 	require.Zero(t, m.advanceCalls)
@@ -358,7 +358,7 @@ func TestAcceptedOnlyExecutorMissingStatus(t *testing.T) {
 	// simulate a range whose statuses were never persisted
 	e.loadedTo = 1
 
-	_, err = e.Advance(ctx, []byte("input"), 0, 0, false)
+	_, err = e.Advance(ctx, []byte("input"), 0, 0, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no persisted status for input 0")
 }
@@ -372,7 +372,7 @@ func TestAcceptedOnlyExecutorLoadsStatusChunksOnDemand(t *testing.T) {
 	require.NoError(t, err)
 
 	for i := uint64(0); i < 1200; i++ {
-		_, err := e.Advance(ctx, []byte("input"), 0, i, false)
+		_, err := e.Advance(ctx, []byte("input"), 0, i, nil)
 		require.NoError(t, err)
 	}
 
@@ -392,7 +392,7 @@ func TestAcceptedOnlyExecutorPartialChunk(t *testing.T) {
 	e, err := newAcceptedOnlyExecutor(ctx, m, repo, "app", 120, 500, false)
 	require.NoError(t, err)
 
-	_, err = e.Advance(ctx, []byte("input"), 0, 0, false)
+	_, err = e.Advance(ctx, []byte("input"), 0, 0, nil)
 	require.NoError(t, err)
 
 	require.Len(t, repo.listCalls, 1)
@@ -408,7 +408,7 @@ func TestAcceptedOnlyExecutorShortChunkPage(t *testing.T) {
 	e, err := newAcceptedOnlyExecutor(ctx, m, repo, "app", 500, 500, false)
 	require.NoError(t, err)
 
-	_, err = e.Advance(ctx, []byte("input"), 0, 0, false)
+	_, err = e.Advance(ctx, []byte("input"), 0, 0, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expected 500 persisted inputs in [0, 500), got 499")
 }
@@ -424,7 +424,7 @@ func TestAcceptedOnlyExecutorOutOfSequenceChunk(t *testing.T) {
 	e, err := newAcceptedOnlyExecutor(ctx, m, repo, "app", 2, 500, false)
 	require.NoError(t, err)
 
-	_, err = e.Advance(ctx, []byte("input"), 0, 0, false)
+	_, err = e.Advance(ctx, []byte("input"), 0, 0, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "persisted input index 2 out of sequence, expected 1")
 }
@@ -439,7 +439,7 @@ func TestAcceptedOnlyExecutorNonCompletedStatusInChunk(t *testing.T) {
 	e, err := newAcceptedOnlyExecutor(ctx, m, repo, "app", 2, 500, false)
 	require.NoError(t, err)
 
-	_, err = e.Advance(ctx, []byte("input"), 0, 0, false)
+	_, err = e.Advance(ctx, []byte("input"), 0, 0, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "input 1 has non-completed status NONE")
 }

@@ -166,6 +166,7 @@ func TestInsertStateHashesQualifiesPublicSchema(t *testing.T) {
 		nil,
 		machineHash,
 		model.InputHashCollectionCapacity,
+		repotest.CanonicalPRTBundleHeight,
 	))
 	require.NoError(t, tx.Commit(ctx))
 

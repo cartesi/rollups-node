@@ -102,7 +102,7 @@ func TestNewRootRejectsDescriptorStartDifferentFromEpochSeal(t *testing.T) {
 }
 
 func TestRootObservationNeedsNoFactoryLogAcrossVerdicts(t *testing.T) {
-	for _, state := range []deploymentState{deploymentNone, deploymentTable, deploymentGeneration} {
+	for _, state := range []deploymentState{deploymentNone, deploymentMismatch} {
 		t.Run(string(state), func(t *testing.T) {
 			f := newObserverCheckpointFixture(t)
 			epoch := checkpointEpoch(0, "0xa0")

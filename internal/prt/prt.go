@@ -344,11 +344,18 @@ func (s *Service) warnIfDisputeActive(app *Application, epoch uint64, t *Tournam
 	if t.Snapshot.Standing != TournamentStandingMatchesActive {
 		return
 	}
-	if s.submissionEnabled && s.delivery != nil && s.delivery.disputeWorker != nil &&
-		t.MaxLevel == TournamentLevelCount && IsCanonicalTournamentLevel(t.Level, t.Height, t.Log2Step) {
+	snapshot := s.deployments.capture(deploymentIdentity(app)).snapshot
+	if !s.submissionEnabled || snapshot.State == deploymentMismatch {
+		s.warnUnsupportedDispute(app, epoch, t)
 		return
 	}
-	s.warnUnsupportedDispute(app, epoch, t)
+	if !deploymentAllowsVerdict(snapshot.State) || uint64(len(snapshot.Evidence.Rows)) != TournamentLevelCount {
+		return
+	}
+	layout, err := app.PRTLayout()
+	if err == nil && !matchesStoredTournament(snapshot, layout, t.Level, t) {
+		s.warnUnsupportedDispute(app, epoch, t)
+	}
 }
 
 func (s *Service) refreshTournamentProjection(

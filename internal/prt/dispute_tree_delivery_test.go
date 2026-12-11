@@ -15,6 +15,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/ethereum/go-ethereum"
@@ -70,31 +71,31 @@ func testDisputeTreeMoveRechecksAndReplacesFees(t *testing.T, advanceHead bool, 
 	// state. This gives both a real root proof and a frontier at height two.
 	first, second := common.Hash{0xa1}, common.Hash{0xb1}
 	pair := crypto.Keccak256Hash(first[:], second[:])
-	entry := merkle.TreeLeaf(first).Join(merkle.TreeLeaf(second)).Iterated(model.Log2StateHashesPerEntry - 1)
+	entry := merkle.TreeLeaf(first).Join(merkle.TreeLeaf(second)).Iterated(repotest.CanonicalPRTBundleHeight - 1)
 	final := merkle.TreeLeaf(*f.epoch.MachineHash)
 	reference := entry
-	for uint64(reference.Height) < model.Log2EpochComputationHashLeafCount {
+	for uint64(reference.Height) < repotest.CanonicalPRTRootHeight {
 		reference = reference.Join(final.Iterated(uint64(reference.Height)))
 	}
-	end := big.NewInt(1<<model.Log2EpochComputationHashLeafCount - 1)
+	end := big.NewInt(1<<repotest.CanonicalPRTRootHeight - 1)
 	proof, err := reference.ProveLeaf(end)
 	require.NoError(t, err)
 	f.epoch.Commitment, f.epoch.CommitmentProof = &reference.RootHash, proof.Siblings
 	input := f.epoch.InputIndexLowerBound
 	f.d.disputeRows = disputeHashRows{
 		{InputIndex: input, Index: 1, MachineHash: entry.RootHash, Repetitions: 1},
-		{InputIndex: input, Index: 2, MachineHash: final.Iterated(model.Log2StateHashesPerEntry).RootHash,
+		{InputIndex: input, Index: 2, MachineHash: final.Iterated(repotest.CanonicalPRTBundleHeight).RootHash,
 			Repetitions: model.InputHashCollectionCapacity - 1},
 	}
 	samples := &rootSampleTestRepository{
 		key:    repository.RootSampleKey{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, InputIndex: input},
-		stored: bytes.Repeat(append(bytes.Clone(first[:]), second[:]...), 1<<(model.Log2StateHashesPerEntry-1)),
+		stored: bytes.Repeat(append(bytes.Clone(first[:]), second[:]...), 1<<(repotest.CanonicalPRTBundleHeight-1)),
 	}
 	f.d.rootSamples = samples
 
 	root := &model.Tournament{Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
 		MaxLevel: model.TournamentLevelCount, Kind: model.TournamentKindNonLeaf,
-		Height: model.Log2EpochComputationHashLeafCount, Log2Step: model.Log2RootTournamentStride,
+		Height: repotest.CanonicalPRTRootHeight, Log2Step: repotest.CanonicalPRTRootLog2Step,
 		StartInstant: f.epoch.LastBlock}
 	local, peer := reference.RootHash, common.Hash{0x42}
 	match := model.Match{TournamentAddress: root.Address, CommitmentOne: local, CommitmentTwo: peer,
@@ -274,31 +275,31 @@ func newRootMoveDeliveryHarness(t *testing.T, initialHead, deadline uint64) *roo
 
 	first, second := common.Hash{0xa1}, common.Hash{0xb1}
 	pair := crypto.Keccak256Hash(first[:], second[:])
-	entry := merkle.TreeLeaf(first).Join(merkle.TreeLeaf(second)).Iterated(model.Log2StateHashesPerEntry - 1)
+	entry := merkle.TreeLeaf(first).Join(merkle.TreeLeaf(second)).Iterated(repotest.CanonicalPRTBundleHeight - 1)
 	final := merkle.TreeLeaf(*f.epoch.MachineHash)
 	reference := entry
-	for uint64(reference.Height) < model.Log2EpochComputationHashLeafCount {
+	for uint64(reference.Height) < repotest.CanonicalPRTRootHeight {
 		reference = reference.Join(final.Iterated(uint64(reference.Height)))
 	}
-	end := big.NewInt(1<<model.Log2EpochComputationHashLeafCount - 1)
+	end := big.NewInt(1<<repotest.CanonicalPRTRootHeight - 1)
 	proof, err := reference.ProveLeaf(end)
 	require.NoError(t, err)
 	f.epoch.Commitment, f.epoch.CommitmentProof = &reference.RootHash, proof.Siblings
 	input := f.epoch.InputIndexLowerBound
 	f.d.disputeRows = disputeHashRows{
 		{InputIndex: input, Index: 1, MachineHash: entry.RootHash, Repetitions: 1},
-		{InputIndex: input, Index: 2, MachineHash: final.Iterated(model.Log2StateHashesPerEntry).RootHash,
+		{InputIndex: input, Index: 2, MachineHash: final.Iterated(repotest.CanonicalPRTBundleHeight).RootHash,
 			Repetitions: model.InputHashCollectionCapacity - 1},
 	}
 	h.samples = &rootSampleTestRepository{
 		key:    repository.RootSampleKey{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, InputIndex: input},
-		stored: bytes.Repeat(append(bytes.Clone(first[:]), second[:]...), 1<<(model.Log2StateHashesPerEntry-1)),
+		stored: bytes.Repeat(append(bytes.Clone(first[:]), second[:]...), 1<<(repotest.CanonicalPRTBundleHeight-1)),
 	}
 	f.d.rootSamples = h.samples
 
 	h.root = &model.Tournament{Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
 		MaxLevel: model.TournamentLevelCount, Kind: model.TournamentKindNonLeaf,
-		Height: model.Log2EpochComputationHashLeafCount, Log2Step: model.Log2RootTournamentStride,
+		Height: repotest.CanonicalPRTRootHeight, Log2Step: repotest.CanonicalPRTRootLog2Step,
 		StartInstant: f.epoch.LastBlock}
 	local, peer := reference.RootHash, common.Hash{0x42}
 	h.match = model.Match{TournamentAddress: h.root.Address, CommitmentOne: local, CommitmentTwo: peer,
@@ -429,7 +430,7 @@ func TestPRTDisputePendingPriorityAndInvalidation(t *testing.T) {
 					batch: &repository.TournamentEventBatch{Tournament: &model.Tournament{
 						Address: laterRoot, ApplicationID: later.ID, EpochIndex: h.f.epoch.Index,
 						MaxLevel: model.TournamentLevelCount, Kind: model.TournamentKindNonLeaf,
-						Height: model.Log2EpochComputationHashLeafCount, Log2Step: model.Log2RootTournamentStride,
+						Height: repotest.CanonicalPRTRootHeight, Log2Step: repotest.CanonicalPRTRootLog2Step,
 						StartInstant: 100,
 					}},
 				}
@@ -481,7 +482,7 @@ func TestPRTDisputePendingPriorityAndInvalidation(t *testing.T) {
 					batch: &repository.TournamentEventBatch{Tournament: &model.Tournament{
 						Address: laterRoot, ApplicationID: later.ID, EpochIndex: h.f.epoch.Index,
 						MaxLevel: model.TournamentLevelCount, Kind: model.TournamentKindNonLeaf,
-						Height: model.Log2EpochComputationHashLeafCount, Log2Step: model.Log2RootTournamentStride,
+						Height: repotest.CanonicalPRTRootHeight, Log2Step: repotest.CanonicalPRTRootLog2Step,
 						StartInstant: 100,
 					}},
 				}

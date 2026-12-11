@@ -394,7 +394,7 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResult() {
 	})
 
 	s.Run("DaveConsensusWithStateHashes", func() {
-		seed := Seed(s.Ctx, s.T(), s.Repo)
+		seed := SeedWithConsensus(s.Ctx, s.T(), s.Repo, Consensus_PRT)
 		machineHash := crypto.Keccak256Hash([]byte("dave-machine"))
 		txBufferDataBlock := crypto.Keccak256Hash([]byte("dave-outputs"))
 		proof := DummyStateProof()
@@ -440,7 +440,7 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResult() {
 
 		// Verify the final entry has PaddingRepetitions as Repetitions.
 		tail := stateHashes[len(hashes)]
-		s.Equal(FinalStateEntry(machineHash), tail.MachineHash)
+		s.Equal(FinalStateEntry(machineHash, CanonicalPRTBundleHeight), tail.MachineHash)
 		s.Equal(result.PaddingRepetitions, tail.Repetitions)
 
 		// Verify outputs were also created
@@ -460,7 +460,7 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResult() {
 	const hashesAboveExtendedProtocolParameterLimit = 11_000
 
 	s.Run("DaveConsensusStreamsStateHashesAboveParameterLimit", func() {
-		seed := Seed(s.Ctx, s.T(), s.Repo)
+		seed := SeedWithConsensus(s.Ctx, s.T(), s.Repo, Consensus_PRT)
 		hashes := make([][32]byte, hashesAboveExtendedProtocolParameterLimit)
 		machineHash := UniqueHash()
 		proof := DummyStateProof()
@@ -505,7 +505,7 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResult() {
 			s.Equal(uint64(1), stateHashes[index].Repetitions)
 		}
 		tail := stateHashes[len(hashes)]
-		s.Equal(FinalStateEntry(machineHash), tail.MachineHash)
+		s.Equal(FinalStateEntry(machineHash, CanonicalPRTBundleHeight), tail.MachineHash)
 		s.Equal(uint64(len(hashes)), tail.Index)
 		s.Equal(InputHashCollectionCapacity-uint64(len(hashes)), tail.Repetitions)
 	})
@@ -556,14 +556,14 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResult() {
 			paddingRow := stored[rowIndex]
 			s.Equal(rowIndex, paddingRow.Index)
 			s.Equal(uint64(inputIndex), paddingRow.InputIndex)
-			s.Equal(FinalStateEntry(proof.MachineHash), paddingRow.MachineHash)
+			s.Equal(FinalStateEntry(proof.MachineHash, CanonicalPRTBundleHeight), paddingRow.MachineHash)
 			s.Equal(InputHashCollectionCapacity-uint64(len(inputEntries)), paddingRow.Repetitions)
 			rowIndex++
 		}
 	})
 
 	s.Run("DaveConsensusRollsBackChildrenOnInvalidHashSpan", func() {
-		seed := Seed(s.Ctx, s.T(), s.Repo)
+		seed := SeedWithConsensus(s.Ctx, s.T(), s.Repo, Consensus_PRT)
 		proof := DummyStateProof()
 		proof.TxBufferDataBlock = UniqueHash()
 		proof.MachineHash = UniqueHash()

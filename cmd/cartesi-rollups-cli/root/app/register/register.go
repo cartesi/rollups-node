@@ -246,6 +246,12 @@ func run(cmd *cobra.Command, _ []string) {
 	cobra.CheckErr(err)
 	application.ExecutionParameters = params
 
+	if application.IsDaveConsensus() {
+		step, err := checkedPRTRootLog2Step(ctx, consensus)
+		cobra.CheckErr(err)
+		application.PRTRootLog2Step = &step
+	}
+
 	if err := checkInputsBeforeScanStart(ctx, &application); err != nil {
 		if errors.Is(err, cli.ErrUnsupportedApplication) {
 			fmt.Fprintf(os.Stderr, "Registration refused: %v\n", err)
@@ -488,4 +494,21 @@ func getInputBoxDeploymentBlock(
 		return nil, fmt.Errorf("failed to connect to the blockchain http endpoint: %s", ethEndpoint)
 	}
 	return ethutil.GetInputBoxDeploymentBlock(ctx, client, inputBoxAddress)
+}
+
+func checkedPRTRootLog2Step(ctx context.Context, consensus common.Address) (uint64, error) {
+	endpoint, err := config.GetBlockchainHttpEndpoint()
+	if err != nil {
+		return 0, err
+	}
+	client, err := cli.DialBlockchain(ctx, endpoint)
+	if err != nil {
+		return 0, err
+	}
+	defer client.Close()
+	head, err := client.HeaderByNumber(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("read head for tournament table verification: %w", err)
+	}
+	return ethutil.ReadPRTRootLog2Step(ctx, client, consensus, head.Hash())
 }

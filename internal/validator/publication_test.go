@@ -40,7 +40,8 @@ func TestClaimPublicationOutcome(t *testing.T) {
 			// Keep the application snapshot stale. The repository outcome, not
 			// this object's foreclosure field, must decide whether work is obsolete.
 			app := &Application{ID: 7, Name: "publication-app", ConsensusType: Consensus_PRT,
-				Status: ApplicationStatus_OK, Enabled: true, TemplateHash: s.pristineRootHash}
+				PRTRootLog2Step: new(canonicalValidatorRootStep),
+				Status:          ApplicationStatus_OK, Enabled: true, TemplateHash: s.pristineRootHash}
 			epochs := []*Epoch{
 				{ApplicationID: app.ID, Index: 0, VirtualIndex: 0, LastBlock: 9, Status: EpochStatus_InputsProcessed,
 					MachineHash: &s.pristineRootHash, TxBufferDataBlock: &s.pristineRootHash},

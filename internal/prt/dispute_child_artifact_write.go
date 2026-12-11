@@ -65,7 +65,7 @@ func (s *delivery) scheduleChildArtifactReplay(
 			if !ok {
 				return disputePreparation{}, errors.New("child replay does not implement localized collection")
 			}
-			layout, err := childPeriodLayout(childDisputeHeight)
+			layout, err := childPeriodLayout(work.child.Height)
 			if err != nil {
 				return disputePreparation{}, err
 			}

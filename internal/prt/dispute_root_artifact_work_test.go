@@ -18,6 +18,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -111,8 +112,14 @@ type storedRootMoveFixture struct {
 
 func newStoredRootMoveFixture(t *testing.T, fixed bool) *storedRootMoveFixture {
 	t.Helper()
+	return storedRootMoveFixtureWithLayout(t, fixed, canonicalDisputeLayout(t))
+}
+
+func storedRootMoveFixtureWithLayout(t *testing.T, fixed bool, layout model.PRTLayout) *storedRootMoveFixture {
+	t.Helper()
 	const epochIndex, inputIndex = 7, 18
-	app := &model.Application{ID: 3, IApplicationAddress: common.Address{0xa1}}
+	app := &model.Application{ID: 3, IApplicationAddress: common.Address{0xa1}, ConsensusType: model.Consensus_PRT,
+		PRTRootLog2Step: new(layout.RootLog2Step())}
 	final := common.Hash{0xff}
 	epoch := &model.Epoch{
 		ApplicationID: app.ID, Index: epochIndex, InputIndexLowerBound: inputIndex, InputIndexUpperBound: inputIndex + 1,
@@ -127,17 +134,25 @@ func newStoredRootMoveFixture(t *testing.T, fixed bool) *storedRootMoveFixture {
 			InputIndex: new(uint64(inputIndex - 1))}
 	}
 	pair := merkle.TreeLeaf(left).Join(merkle.TreeLeaf(right))
-	entry := pair.Iterated(model.Log2StateHashesPerEntry - 1)
+	entry := pair.Iterated(layout.BundleHeight() - 1)
 	parent := pair.Join(pair)
 	root := common.Hash{0x33}
 	rival := common.Hash{0x44}
+	responder := model.CommitmentSideOne
+	if layout.RootHeight()%2 != 0 {
+		// A frontier of height two has the second responder on an odd root.
+		responder = model.CommitmentSideTwo
+	}
 	match := &model.Match{
 		CommitmentOne: root, CommitmentTwo: rival, IDHash: crypto.Keccak256Hash(root[:], rival[:]),
 		Snapshot: model.MatchSnapshot{Phase: model.MatchPhaseBisecting, Bisection: &model.MatchBisectionSnapshot{
-			Responder: model.CommitmentSideOne, CurrentHeight: new(uint64(2)), RevealingParent: parent.RootHash,
+			Responder: responder, CurrentHeight: new(uint64(2)), RevealingParent: parent.RootHash,
 		}},
 	}
-	tournament := &model.Tournament{Height: model.Log2EpochComputationHashLeafCount}
+	tournament := &model.Tournament{
+		Height: layout.RootHeight(), Log2Step: layout.RootLog2Step(),
+		Kind: model.TournamentKindNonLeaf, MaxLevel: model.TournamentLevelCount,
+	}
 	abi, err := itournament.ITournamentMetaData.GetAbi()
 	require.NoError(t, err)
 	want, err := abi.Pack("advanceMatch", itournament.MatchId{CommitmentOne: root, CommitmentTwo: rival},
@@ -148,13 +163,17 @@ func newStoredRootMoveFixture(t *testing.T, fixed bool) *storedRootMoveFixture {
 	}, inputs: map[uint64]*model.Input{inputIndex: input, inputIndex - 1: {
 		EpochApplicationID: app.ID, EpochIndex: epochIndex, Index: inputIndex - 1, MachineHash: &final,
 	}}}
-	f := &storedRootMoveFixture{repo: repo, path: disputePath{app: app, epoch: epoch}, match: match, tournament: tournament,
+	evidence := compatibleDeploymentEvidence(txsender.BlockRef{})
+	evidence.Rows[0].Log2Step, evidence.Rows[0].Height = layout.RootLog2Step(), layout.RootHeight()
+	evidence.Rows[1].Height = layout.RootLog2Step()
+	path := disputePath{app: app, epoch: epoch, layout: layout, assessment: deploymentSnapshot{Evidence: evidence}}
+	f := &storedRootMoveFixture{repo: repo, path: path, match: match, tournament: tournament,
 		data: want, entry: entry.RootHash,
-		payload: bytes.Repeat(append(bytes.Clone(left[:]), right[:]...), (1<<model.Log2StateHashesPerEntry)/2)}
+		payload: bytes.Repeat(append(bytes.Clone(left[:]), right[:]...), (1<<layout.BundleHeight())/2)}
 	service := &Service{repository: repo}
 	service.Logger = slog.New(slog.NewTextHandler(&f.log, nil))
 	f.d = &delivery{Service: service, rootSamples: repo, disputeWorker: &disputeWorker{}, storedDisputeWorker: &disputeWorker{}}
-	f.tree = &rootDisputeTree{epoch: epoch,
+	f.tree = &rootDisputeTree{layout: layout, epoch: epoch,
 		rows: disputeHashRows{
 			{InputIndex: inputIndex, Index: 1, MachineHash: entry.RootHash, Repetitions: model.InputHashCollectionCapacity},
 		},
@@ -171,7 +190,11 @@ func newStoredRootMoveFixture(t *testing.T, fixed bool) *storedRootMoveFixture {
 
 func (f *storedRootMoveFixture) offer(t *testing.T) ([]byte, error) {
 	t.Helper()
-	return f.d.prepareDisputeMove(t.Context(), f.path, f.tournament, f.match, f.match.CommitmentOne, advanceDisputeMatch, 100, 0, f.tree)
+	local := f.match.CommitmentOne
+	if f.match.Snapshot.Bisection.Responder == model.CommitmentSideTwo {
+		local = f.match.CommitmentTwo
+	}
+	return f.d.prepareDisputeMove(t.Context(), f.path, f.tournament, f.match, local, advanceDisputeMatch, 100, 0, f.tree)
 }
 
 func (f *storedRootMoveFixture) prepare(t *testing.T, worker *disputeWorker) (disputePreparation, error) {
@@ -258,7 +281,17 @@ func TestDisputeArtifactReadBudgetKeepsIndependentMoves(t *testing.T) {
 }
 
 func TestStoredRootMoveRetriesWriteAndRequiresNewRead(t *testing.T) {
-	f := newStoredRootMoveFixture(t, false)
+	for _, step := range []uint64{29, 38} {
+		t.Run(fmt.Sprintf("step %d", step), func(t *testing.T) {
+			layout, err := model.NewPRTLayout(step)
+			require.NoError(t, err)
+			testStoredRootMoveReadback(t, layout)
+		})
+	}
+}
+
+func testStoredRootMoveReadback(t *testing.T, layout model.PRTLayout) {
+	f := storedRootMoveFixtureWithLayout(t, false, layout)
 	data, err := f.offer(t)
 	require.NoError(t, err)
 	require.Empty(t, data)
@@ -360,11 +393,13 @@ func TestStoredRootMoveChecksFixedBoundary(t *testing.T) {
 			case invalidRootPredecessor:
 				f.repo.inputs[17].MachineHash = new(common.Hash{0xee})
 			case paddedRootEntry:
-				firstPadding := model.InputHashCollectionCapacity << model.Log2StateHashesPerEntry
+				firstPadding := model.InputHashCollectionCapacity << f.tree.layout.BundleHeight()
 				position, err := model.Uint256FromBig(new(big.Int).SetUint64(firstPadding))
 				require.NoError(t, err)
+				cycle, err := model.Uint256FromBig(new(big.Int).Lsh(position.ToBig(), uint(f.tournament.Log2Step)))
+				require.NoError(t, err)
 				f.match.Snapshot.Bisection.SegmentStartPosition = position
-				f.match.Snapshot.Bisection.SegmentStartCycle = position
+				f.match.Snapshot.Bisection.SegmentStartCycle = cycle
 			}
 			_, err := f.offer(t)
 			require.NoError(t, err)
@@ -399,13 +434,18 @@ func TestStoredRootMoveOpensFinalStateBundleWithoutMachine(t *testing.T) {
 	f.repo.key.BundleIndex = 1
 	f.tree.rows = disputeHashRows{
 		{InputIndex: 18, Index: 1, MachineHash: f.entry, Repetitions: 1},
-		{InputIndex: 18, Index: 2, MachineHash: model.FinalStateEntry(final), Repetitions: model.InputHashCollectionCapacity - 1},
+		{
+			InputIndex: 18, Index: 2, MachineHash: model.FinalStateEntry(final, f.tree.layout.BundleHeight()),
+			Repetitions: model.InputHashCollectionCapacity - 1,
+		},
 	}
-	position, err := model.Uint256FromBig(new(big.Int).SetUint64(1 << model.Log2StateHashesPerEntry))
+	position, err := model.Uint256FromBig(new(big.Int).SetUint64(1 << f.tree.layout.BundleHeight()))
 	require.NoError(t, err)
 	half := crypto.Keccak256Hash(final[:], final[:])
 	frontier := f.match.Snapshot.Bisection
-	frontier.SegmentStartPosition, frontier.SegmentStartCycle = position, position
+	cycle, err := model.Uint256FromBig(new(big.Int).Lsh(position.ToBig(), uint(f.tournament.Log2Step)))
+	require.NoError(t, err)
+	frontier.SegmentStartPosition, frontier.SegmentStartCycle = position, cycle
 	frontier.RevealingParent = crypto.Keccak256Hash(half[:], half[:])
 	abi, err := itournament.ITournamentMetaData.GetAbi()
 	require.NoError(t, err)

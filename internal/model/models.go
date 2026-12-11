@@ -31,6 +31,7 @@ type Application struct {
 	ClaimStagingPeriod                uint64                   `json:"claim_staging_period"`
 	WithdrawalConfig                  WithdrawalConfig         `json:"withdrawal_config"`
 	ConsensusType                     Consensus                `json:"consensus_type"`
+	PRTRootLog2Step                   *uint64                  `json:"-"`
 	Enabled                           bool                     `json:"enabled"`
 	Status                            ApplicationStatus        `json:"status"`
 	Reason                            *string                  `json:"reason"`
@@ -438,7 +439,7 @@ func (e Consensus) DefaultSnapshotGapInputs() uint64 {
 	return 0
 }
 
-// PRT allows more time per advance increment for the 2^18-mcycle sampling period.
+// PRT allows more time per advance increment to collect periodic state hashes.
 const PrtAdvanceIncDeadline = 60 * time.Second
 
 type ExecutionParameters struct {
@@ -1003,7 +1004,7 @@ type Input struct {
 	CreatedAt          time.Time             `json:"created_at"`
 	UpdatedAt          time.Time             `json:"updated_at"`
 	// FinalBundleSiblingHashes opens the last sampled bundle from MachineHash.
-	FinalBundleSiblingHashes *[Log2StateHashesPerEntry]common.Hash `json:"-"`
+	FinalBundleSiblingHashes []common.Hash `json:"-"`
 }
 
 func (i *Input) MarshalJSON() ([]byte, error) {
@@ -1498,7 +1499,7 @@ type AdvanceResult struct {
 	PaddingRepetitions uint64
 	IsDaveConsensus    bool
 	// FinalBundleSiblingHashes opens the last sampled entry of an input with no padding.
-	FinalBundleSiblingHashes *[Log2StateHashesPerEntry]common.Hash
+	FinalBundleSiblingHashes []common.Hash
 }
 
 // ReplaySummary identifies the immutable completed-input prefix selected for

@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const childReplayVectorRootStep = 38
+
 // Generated on 7078178d5182e5606e1bbba351a9ff464125079c with SDK 0.23.0.
 // The stage-one collector ran once for the whole child per fixture. Each
 // active ending hash comes from a fresh native run to the preceding cycle
@@ -29,7 +31,7 @@ func TestDisputeChunkResumeMatchesContinuousVectors(t *testing.T) {
 		origin          = 37
 		chunkPeriods    = 1024
 		periodHeight    = model.Log2MaxUarchCyclesPerMCycle
-		childPeriods    = 1 << (model.Log2RootTournamentStride - periodHeight)
+		childPeriods    = 1 << (childReplayVectorRootStep - periodHeight)
 		rejectedFixture = "rejected"
 	)
 	raw, err := os.ReadFile("testdata/child-replay-stage-one.json")
@@ -153,7 +155,7 @@ func checkDisputeVectorProof(t *testing.T, tree *merkle.StreamingBuilder, lastPe
 	require.NoError(t, err)
 	require.Equal(t, root, hex.EncodeToString(full.RootHash[:]))
 	require.Equal(t, leaf, hex.EncodeToString(proof.Node[:]))
-	require.Len(t, proof.Siblings, int(model.Log2RootTournamentStride))
+	require.Len(t, proof.Siblings, childReplayVectorRootStep)
 	siblingDigest := sha256.New()
 	for _, sibling := range proof.Siblings {
 		_, _ = siblingDigest.Write(sibling[:])

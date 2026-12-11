@@ -44,15 +44,15 @@ func (s *ImplementationSuite) TestAdvanceOutputsRootLength() {
 					AdvanceIncDeadline: time.Second, AdvanceMaxDeadline: time.Second,
 				}}
 
-				result, err := machine.Advance(context.Background(), []byte("input"), Hash{}, collect)
+				result, err := machine.Advance(context.Background(), []byte("input"), Hash{}, testAdvanceLayout(collect))
 				s.Require().NoError(err)
 				s.Require().NotNil(result)
 				s.Equal(CompletionStatusAccepted, result.Status)
 				s.Nil(result.ExceptionData)
 				if collect {
 					s.Empty(result.PeriodicStateHashes)
-					s.Equal(InputEntryCapacity, result.PaddingRepetitions)
-					s.Equal(Hash(model.FinalStateEntry(Hash{0x22})), result.FinalStateEntry)
+					s.Equal(model.InputHashCollectionCapacity, result.PaddingRepetitions)
+					s.Equal(Hash(model.FinalStateEntry(Hash{0x22}, 6)), result.FinalStateEntry)
 				} else {
 					s.Empty(result.PeriodicStateHashes)
 					s.Zero(result.PaddingRepetitions)

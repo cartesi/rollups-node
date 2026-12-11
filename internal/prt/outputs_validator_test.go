@@ -336,7 +336,7 @@ func TestHeldSentryVoteClosesAtForeclosureBeforeLinkRead(t *testing.T) {
 	ready, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
 	require.NoError(t, err)
 	require.NotNil(t, ready.call, ready.reason)
-	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentGeneration)
+	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentMismatch)
 	f.backend.foreclosure, f.backend.wrongConsensus = true, true
 	plan, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), &ready.call.Key)
 	require.NoError(t, err)

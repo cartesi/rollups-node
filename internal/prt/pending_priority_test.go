@@ -218,7 +218,8 @@ func TestPendingDisputeNeedsPreparedBytes(t *testing.T) {
 			f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
 			f.d.storedDisputeWorker = &disputeWorker{logger: f.d.Logger}
 			f.d.rootSamples = &rootSampleTestRepository{}
-			path := disputePath{app: f.app, epoch: f.epoch, head: f.block}
+			path := disputePath{app: f.app, epoch: f.epoch, head: f.block, layout: canonicalDisputeLayout(t),
+				assessment: deploymentSnapshot{Evidence: compatibleDeploymentEvidence(f.block)}}
 			tournament := &model.Tournament{Address: *f.epoch.TournamentAddress, Kind: model.TournamentKindNonLeaf}
 			local, other := common.HexToHash("0x11"), common.HexToHash("0x22")
 			match := &model.Match{CommitmentOne: local, CommitmentTwo: other, IDHash: crypto.Keccak256Hash(local[:], other[:]),

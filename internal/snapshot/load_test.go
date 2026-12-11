@@ -157,6 +157,7 @@ func TestOpenVerifiedChecksPRTIdentityAfterVerifyingRoot(t *testing.T) {
 	require.NoError(t, runtime.Close())
 
 	app.ConsensusType = model.Consensus_PRT
+	app.PRTRootLog2Step = new(uint64(38))
 	runtime, err = OpenVerified(t.Context(), logger, app, path, expected)
 	require.ErrorIs(t, err, model.ErrIncompatibleStateTransition)
 	require.ErrorContains(t, err, "loaded machine uarch state")
@@ -198,7 +199,7 @@ func TestOpenVerifiedAppliesAdvanceCycleLimit(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, runtime.Close()) })
 
-	result, err := runtime.Advance(t.Context(), []byte("input"), expected, false)
+	result, err := runtime.Advance(t.Context(), []byte("input"), expected, nil)
 	var reached *machine.AdvanceCycleLimitError
 	require.ErrorAs(t, err, &reached)
 	require.Equal(t, limit, reached.Limit)
@@ -216,4 +217,11 @@ func yieldingSnapshotMachine(t *testing.T) *emulator.Machine {
 		uint64(emulator.ManualYieldReasonAccepted)<<emulator.HtifReasonShift | machine.HashSize
 	require.NoError(t, source.WriteReg(emulator.REG_HTIF_TOHOST, yield))
 	return source
+}
+
+// The loader must take the advance limits and the layout from the application.
+func TestVerifiedConfigRequiresPRTLayout(t *testing.T) {
+	app := &model.Application{Name: "missing-step", ConsensusType: model.Consensus_PRT}
+	_, err := verifiedConfig(app, "image", common.Hash{1})
+	require.ErrorContains(t, err, "has no PRT root log2step")
 }

@@ -102,7 +102,7 @@ func (s *delivery) warnDisputeEvidence(scope actionID, head txsender.BlockRef, c
 	}
 	if s.planningWarningDue(key) {
 		cause := "path_read"
-		wait := "complete canonical tournament evidence"
+		wait := "complete tournament evidence"
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):
 			cause, wait = "path_timeout", "a complete reply within the dispute read limit"

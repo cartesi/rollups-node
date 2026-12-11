@@ -316,8 +316,8 @@ func (s *OutputSuite) TestListOutputs() {
 				EpochIndex: e.epoch,
 				InputIndex: e.input,
 				Status:     InputCompletionStatus_Accepted,
-				Outputs:    [][]byte{[]byte("output-data")},
-				StateProof: *DummyStateProof(),
+				Outputs:    [][]byte{[]byte("output-data")}, StateProof: *DummyStateProof(),
+				IsDaveConsensus: true, PaddingRepetitions: InputHashCollectionCapacity,
 			}
 			s.Require().NoError(s.Repo.StoreAdvanceResult(s.Ctx, app.ID, result))
 		}

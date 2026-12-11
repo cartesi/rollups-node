@@ -44,7 +44,7 @@ func (s *Service) reportRootJoinClosures(
 	if sealed != nil {
 		s.observeRootSeal(ctx, app, sealed.Tournament, facts)
 	}
-	if deployment.actionRefusal(joinTournament) != nil || consensus == nil || facts.Hash == (common.Hash{}) || sealed == nil {
+	if deployment.actionRefusal() != nil || consensus == nil || facts.Hash == (common.Hash{}) || sealed == nil {
 		return
 	}
 	// A verified Dave exposes only one current seal in the pinned policy view.
@@ -71,7 +71,7 @@ func (s *Service) reportRootJoinClosures(
 		if s.closedRootJoins[app.ID] == key {
 			return
 		}
-		closed, err := s.reportRootJoinClosure(ctx, app, epoch, consensus, facts)
+		closed, err := s.reportRootJoinClosure(ctx, app, epoch, consensus, facts, deployment)
 		if closed {
 			if s.closedRootJoins == nil {
 				s.closedRootJoins = make(map[int64]closedRootJoin)
@@ -94,7 +94,8 @@ func (s *Service) reportRootJoinClosures(
 // a read or a check fails, for example when the foreclosure evidence conflicts with the policy view. An
 // open window, a foreclosure that the reader did not record yet and a target that the checks exclude give no error.
 func (s *Service) reportRootJoinClosure(
-	ctx context.Context, app *model.Application, epoch *model.Epoch, consensus DaveConsensusAdapter, facts txsender.BlockRef,
+	ctx context.Context, app *model.Application, epoch *model.Epoch, consensus DaveConsensusAdapter,
+	facts txsender.BlockRef, deployment deploymentSnapshot,
 ) (bool, error) {
 	ctx = withLiveBlock(ctx, facts.Number, facts.Hash)
 	adapter, err := s.adapterFactory.CreateTournamentAdapter(*epoch.TournamentAddress)
@@ -102,9 +103,15 @@ func (s *Service) reportRootJoinClosure(
 		return false, err
 	}
 	descriptor, err := adapter.Descriptor(pinnedCallOpts(ctx, facts.Number))
-	if err != nil || descriptor.StartInstant != epoch.LastBlock ||
-		!hasCanonicalRootGeometry(descriptor.Level, descriptor.Height, descriptor.Log2Stride, descriptor.Kind, descriptor.BaseCycle) {
+	if err != nil {
 		return false, err
+	}
+	layout, err := app.PRTLayout()
+	if err != nil {
+		return false, err
+	}
+	if descriptor.StartInstant != epoch.LastBlock || !matchesLiveRootDescriptor(deployment, layout, descriptor) {
+		return false, nil
 	}
 	closeBlock, err := prtprotection.ClosingBlock(descriptor.StartInstant, descriptor.Allowance)
 	if err != nil || facts.Number < closeBlock {

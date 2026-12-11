@@ -159,11 +159,11 @@ func TestBundledBackendMatchesDenseUnbundledSamples(t *testing.T) {
 				periodic := plain.Hashes[:len(plain.Hashes)-1]
 				raw, wantKept := denseCompletedEntries(periodic, final, uint64(height))
 				require.Equal(t, raw, bundled.Hashes)
-				if geometry.period == model.Log2MCycleComputationHashPeriod {
-					kept, padding, finalEntry, err := model.CanonicalInputHashCollection(bundled.Hashes, delta)
+				if geometry.period == Log2MCycleComputationHashPeriod {
+					kept, padding, finalEntry, err := canonicalTestPRTLayout.InputHashCollection(bundled.Hashes, delta)
 					require.NoError(t, err)
 					require.Equal(t, wantKept, append([]Hash(nil), kept...))
-					require.Equal(t, InputEntryCapacity-uint64(len(wantKept)), padding)
+					require.Equal(t, model.InputHashCollectionCapacity-uint64(len(wantKept)), padding)
 					require.Equal(t, Hash(model.RepeatedStateHashRoot(common.Hash(final), uint64(height))), finalEntry)
 					if len(periodic)%(1<<height) == 0 {
 						require.Equal(t, len(wantKept)+2, len(raw))
@@ -192,12 +192,12 @@ func TestAdvanceProductionCollectorMatchesFinalRoot(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, machine.Close()) })
 			checkpoint, err := machine.Hash(t.Context())
 			require.NoError(t, err)
-			response, err := machine.Advance(t.Context(), []byte("input"), checkpoint, true)
+			response, err := machine.Advance(t.Context(), []byte("input"), checkpoint, canonicalTestPRTLayout)
 			require.NoError(t, err)
 			require.Equal(t, CompletionStatusOverflow, response.Status)
 			final, err := machine.Hash(t.Context())
 			require.NoError(t, err)
-			require.Equal(t, Hash(model.FinalStateEntry(common.Hash(final))), response.FinalStateEntry)
+			require.Equal(t, Hash(model.FinalStateEntry(common.Hash(final), 6)), response.FinalStateEntry)
 			require.NoError(t, model.ValidateInputHashCollectionSpan(
 				uint64(len(response.PeriodicStateHashes)), response.PaddingRepetitions))
 		})

@@ -135,7 +135,7 @@ func (s *EchoPrtSuite) TestEchoPrtIncompatibleDeployment() {
 			verification.Cause != nil && *verification.Cause == "pristine_hash" && uint64(verification.Block) >= start, nil
 	}), "the node must observe the incompatible deployment before the owned bond becomes recoverable")
 	requirePrtProtectionLogs(s.ctx, s.T(), &s.LogChecker,
-		prtIncompatibilityLog("PRT deployment is incompatible. Run a compatible node and emulator",
+		prtIncompatibilityLog("PRT deployment is incompatible",
 			name, appAddress, "", isolation.pristine),
 		prtIncompatibilityLog("PRT protection stopped", name, appAddress, fmt.Sprintf(
 			" epoch_index=0 root_tournament=%s .*commitment=%s ", originalRoot.Address.Hex(), first.Commitment.Hex()), isolation.pristine))
@@ -503,12 +503,13 @@ func (s *EchoPrtSuite) requirePrtBondStillRecoverable(root *itournament.ITournam
 }
 
 func prtIncompatibilityLog(message, name string, app common.Address, detail string, pristine common.Hash) ExpectedLog {
+	const remedy = `operator_action="Run a compatible node and emulator to continue protection and recover bonds"`
 	return ExpectedLog{
 		Pattern: regexp.MustCompile("(?i)" + regexp.QuoteMeta(message) + " .*application=" + regexp.QuoteMeta(name) +
 			" address=" + regexp.QuoteMeta(app.Hex()) + detail + ".*reason=pristine_hash .*contract_pristine_hash=" +
-			regexp.QuoteMeta(pristine.Hex()) + " "),
+			regexp.QuoteMeta(pristine.Hex()) + " .*" + regexp.QuoteMeta(remedy)),
 		Level: LevelError, Required: true,
-		Reason: "the incompatible PRT deployment must identify the application and the mismatched pristine hash",
+		Reason: "the incompatible PRT deployment must identify the application, the mismatched pristine hash, and the operator action",
 	}
 }
 

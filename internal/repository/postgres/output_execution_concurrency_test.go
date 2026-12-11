@@ -40,7 +40,7 @@ func TestStoreClaimAndProofsConcurrentOutputExecution(t *testing.T) {
 			require.NoError(t, err)
 			epoch.CalculatedOutputsRoot = epoch.TxBufferDataBlock
 			epoch.Commitment = new(repotest.UniqueHash())
-			epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+			epoch.CommitmentProof = make([]common.Hash, repotest.CanonicalPRTRootHeight)
 			output, err := repo.GetOutput(ctx, app.Name, 0)
 			require.NoError(t, err)
 			require.NotNil(t, output)

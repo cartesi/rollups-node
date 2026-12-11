@@ -26,7 +26,7 @@ type referenceChildCollection struct {
 	root               common.Hash
 	origin, fixedCycle uint64
 	periods            []common.Hash
-	lastSiblings       []common.Hash
+	joinSiblings       []common.Hash
 }
 
 type referencePeriods struct {
@@ -73,7 +73,7 @@ func (f *collectionFixture) referenceChildCommitment() referenceChildCollection 
 	roots := make([]common.Hash, 0, total)
 	target := origin + total
 	var fixedCycle uint64
-	var lastSiblings []common.Hash
+	var joinSiblings []common.Hash
 	for uint64(len(roots)) < total && fixedCycle == 0 {
 		f.r.NoError(f.ctx.Err())
 		to, bundleHeight := target, int32(height)
@@ -103,7 +103,7 @@ func (f *collectionFixture) referenceChildCommitment() referenceChildCollection 
 			f.r.Len(periods.Offsets, 2)
 			root, siblings := f.referenceLastPeriod(periods.Hashes[:periods.Offsets[1]])
 			roots = append(roots, root)
-			lastSiblings = siblings
+			joinSiblings = siblings
 		} else {
 			for _, offset := range periods.Offsets[1:] {
 				f.r.Positive(offset)
@@ -120,7 +120,7 @@ func (f *collectionFixture) referenceChildCommitment() referenceChildCollection 
 			f.r.Equal(to, reached)
 			f.r.Equal(reached-origin, uint64(len(roots)))
 			cycle = reached
-		case "yielded_automatically":
+		case automaticYieldRPCBreak:
 			f.r.Equal(reached-origin, uint64(len(roots)))
 			cycle = reached
 		case "yielded_manually":
@@ -142,6 +142,9 @@ func (f *collectionFixture) referenceChildCommitment() referenceChildCollection 
 	}
 	periodRoots := append([]common.Hash(nil), roots...)
 	for len(roots) > 1 {
+		if f.activeChild {
+			joinSiblings = append(joinSiblings, roots[len(roots)-2])
+		}
 		for i := 0; i < len(roots); i += 2 {
 			roots[i/2] = crypto.Keccak256Hash(roots[i][:], roots[i+1][:])
 		}
@@ -150,7 +153,7 @@ func (f *collectionFixture) referenceChildCommitment() referenceChildCollection 
 	f.t.Logf("independent continuous SDK reference %s, origin %d, fixed cycle %d, elapsed %s",
 		roots[0].Hex(), origin, fixedCycle, time.Since(started))
 	return referenceChildCollection{
-		root: roots[0], origin: origin, fixedCycle: fixedCycle, periods: periodRoots, lastSiblings: lastSiblings,
+		root: roots[0], origin: origin, fixedCycle: fixedCycle, periods: periodRoots, joinSiblings: joinSiblings,
 	}
 }
 

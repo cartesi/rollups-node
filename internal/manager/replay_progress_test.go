@@ -157,7 +157,7 @@ type replayProgressInstance struct {
 }
 
 func (m *replayProgressInstance) Advance(
-	_ context.Context, input []byte, epochIndex uint64, inputIndex uint64, _ bool,
+	_ context.Context, input []byte, epochIndex uint64, inputIndex uint64, _ *model.PRTLayout,
 ) (*model.AdvanceResult, error) {
 	if inputIndex >= uint64(len(m.results)) || inputIndex != m.processedInputs ||
 		epochIndex != 0 || string(input) != string(m.inputs[inputIndex].RawData) {

@@ -30,6 +30,7 @@ func machinePublicationEpochWithConsensus(t *testing.T, r *PostgresRepository,
 	epoch.CalculatedOutputsRoot = &proof.TxBufferDataBlock
 	require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 		EpochIndex: epoch.Index, InputIndex: 0, Status: model.InputCompletionStatus_Accepted, StateProof: *proof,
+		IsDaveConsensus: app.IsDaveConsensus(), PaddingRepetitions: model.InputHashCollectionCapacity,
 	}))
 	if foreclosed {
 		require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 80, repotest.UniqueHash(), 80))

@@ -34,7 +34,7 @@ func TestCompareRecordNonacceptedReports(t *testing.T) {
 					app, record, actual := replayFixture(status, model.Consensus_Authority)
 					record.Reports = [][]byte{[]byte("first"), []byte("second")}
 					actual.Reports = test.reports
-					err := compareRecord(app.Name, app.ID, false, repository.ReplayVerificationFull, record, actual)
+					err := compareRecord(app.Name, app.ID, nil, repository.ReplayVerificationFull, record, actual)
 					if test.field == "" {
 						require.NoError(t, err)
 						return
@@ -53,9 +53,9 @@ func TestCompareRecordLegacyReports(t *testing.T) {
 	t.Parallel()
 	app, record, actual := replayFixture(model.InputCompletionStatus_Rejected, model.Consensus_Authority)
 	actual.Reports = [][]byte{[]byte("historically discarded")}
-	require.NoError(t, compareRecord(app.Name, app.ID, false, repository.ReplayVerificationCanonical, record, actual))
+	require.NoError(t, compareRecord(app.Name, app.ID, nil, repository.ReplayVerificationCanonical, record, actual))
 	var detail *ContradictionError
-	err := compareRecord(app.Name, app.ID, false, repository.ReplayVerificationFull, record, actual)
+	err := compareRecord(app.Name, app.ID, nil, repository.ReplayVerificationFull, record, actual)
 	require.ErrorAs(t, err, &detail)
 	require.Equal(t, "reports.count", detail.Field)
 	require.Equal(t, "0", detail.Expected)

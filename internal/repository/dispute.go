@@ -53,7 +53,7 @@ type PRTDisputeLoss struct {
 	EqualRootCompetes        bool
 }
 
-// ChildOpeningKey identifies local computation for one position in a canonical
+// ChildOpeningKey identifies local computation for one position in a
 // two-level tournament. The caller must verify each tournament's own evidence.
 type ChildOpeningKey struct {
 	ApplicationID int64

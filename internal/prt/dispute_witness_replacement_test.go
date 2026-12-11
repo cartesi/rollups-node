@@ -16,6 +16,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/ethereum/go-ethereum"
@@ -284,8 +285,8 @@ func preparePendingStep(t *testing.T) (
 	view.stage.IsFinished = false
 	f.snapshot(view)
 	root := &model.Tournament{Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID,
-		EpochIndex: f.epoch.Index, MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: model.Log2EpochComputationHashLeafCount,
-		Log2Step: model.Log2RootTournamentStride, StartInstant: f.epoch.LastBlock}
+		EpochIndex: f.epoch.Index, MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: repotest.CanonicalPRTRootHeight,
+		Log2Step: repotest.CanonicalPRTRootLog2Step, StartInstant: f.epoch.LastBlock}
 	local, peer := *f.epoch.Commitment, [32]byte{0x42}
 	parent := siblingEvidenceParent(root.Address, f.block.Number, local, peer)
 	creation := siblingEvidenceCreation(root.Address, parent, [20]byte{0x12, 0x34}, f.chainRef(105), 0)

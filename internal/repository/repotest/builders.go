@@ -85,8 +85,25 @@ func (b *ApplicationBuilder) WithAddress(addr common.Address) *ApplicationBuilde
 	return b
 }
 
+// The canonical release fixture has a 54-level root tree and entries of 64 samples.
+const (
+	CanonicalPRTRootLog2Step uint64 = 38
+	CanonicalPRTRootHeight   uint64 = 54
+	CanonicalPRTBundleHeight uint64 = 6
+)
+
 func (b *ApplicationBuilder) WithConsensus(c Consensus) *ApplicationBuilder {
 	b.app.ConsensusType = c
+	if c == Consensus_PRT {
+		b.app.PRTRootLog2Step = new(CanonicalPRTRootLog2Step)
+	} else {
+		b.app.PRTRootLog2Step = nil
+	}
+	return b
+}
+
+func (b *ApplicationBuilder) WithPRTRootLog2Step(s uint64) *ApplicationBuilder {
+	b.app.PRTRootLog2Step = new(s)
 	return b
 }
 
@@ -792,8 +809,14 @@ func setDummyClaimFields(
 // Seed creates and persists a minimal Application with one Epoch and one Input.
 func Seed(ctx context.Context, t *testing.T, repo repository.Repository) *SeedResult {
 	t.Helper()
+	return SeedWithConsensus(ctx, t, repo, Consensus_Authority)
+}
 
-	app := NewApplicationBuilder().Create(ctx, t, repo)
+// SeedWithConsensus creates and persists a minimal Application with the given consensus.
+func SeedWithConsensus(ctx context.Context, t *testing.T, repo repository.Repository, consensus Consensus) *SeedResult {
+	t.Helper()
+
+	app := NewApplicationBuilder().WithConsensus(consensus).Create(ctx, t, repo)
 
 	epoch := NewEpochBuilder(app.ID).
 		WithIndex(0).

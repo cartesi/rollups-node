@@ -101,9 +101,9 @@ func TestAnvilJoinGasAfterPeerJoin(t *testing.T) {
 			bond, err := tournament.BondValue(&bind.CallOpts{Context: ctx})
 			require.NoError(t, err)
 			machine := common.HexToHash("0x0a")
-			epoch := &model.Epoch{MachineHash: &machine, CommitmentProof: make([]common.Hash, model.Log2EpochComputationHashLeafCount)}
+			epoch := &model.Epoch{MachineHash: &machine, CommitmentProof: make([]common.Hash, canonicalRootHeight)}
 			setFixtureCommitment(epoch)
-			data, err := joinData(epoch)
+			data, err := joinData(epoch, canonicalRootHeight)
 			require.NoError(t, err)
 			request := txsender.Request{To: sealed.Tournament, Data: data, Value: bond, EstimateWithZeroFees: true}
 			estimated, err := client.EstimateGas(ctx, ethereum.CallMsg{From: ours.From, To: &request.To, Data: data, Value: bond})
@@ -119,8 +119,8 @@ func TestAnvilJoinGasAfterPeerJoin(t *testing.T) {
 			if fixture.peerFirst {
 				backend.beforePublish = func(publishCtx context.Context) {
 					peerHash := common.HexToHash("0x0b")
-					proof := make([]common.Hash, model.Log2EpochComputationHashLeafCount)
-					position := uint64(1<<model.Log2EpochComputationHashLeafCount) - 1
+					proof := make([]common.Hash, canonicalRootHeight)
+					position := uint64(1<<canonicalRootHeight) - 1
 					left, right, err := merkle.RootChildrenFromProof(peerHash, proof, position)
 					require.NoError(t, err)
 					peerOpts := *peer
@@ -168,7 +168,7 @@ func TestAnvilJoinGasAfterPeerJoin(t *testing.T) {
 				event, parseErr := tournament.ParseCommitmentJoined(*log)
 				if parseErr == nil && event.Submitter == ours.From {
 					require.Equal(t, [32]byte(machine), event.FinalStateHash)
-					position := uint64(1<<model.Log2EpochComputationHashLeafCount) - 1
+					position := uint64(1<<canonicalRootHeight) - 1
 					left, right, proofErr := merkle.RootChildrenFromProof(machine, epoch.CommitmentProof, position)
 					require.NoError(t, proofErr)
 					require.Equal(t, [32]byte(crypto.Keccak256Hash(left[:], right[:])), event.Commitment)

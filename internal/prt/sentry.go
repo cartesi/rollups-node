@@ -52,6 +52,7 @@ const (
 	sentryPolicySealUnread      sentryReason = "policy_seal_unavailable"
 	sentryPolicySealConflict    sentryReason = "policy_seal_conflict"
 	sentryUnverifiedRoot        sentryReason = "unverified_policy_root"
+	sentryDescriptorMismatch    sentryReason = "tournament_descriptor_mismatch"
 	sentryStartUnverified       sentryReason = "epoch_start_unverified"
 	sentryWrongStart            sentryReason = "wrong_epoch_start"
 	sentryCalldataUnavailable   sentryReason = "calldata_unavailable"
@@ -125,7 +126,7 @@ func (s *delivery) planSentryDeclaration(
 	// A deployment refusal withholds a new vote or repost. For a held vote,
 	// verify the live Dave links and check closure at this head before waiting.
 	// Only the independent closure checks can release its nonce.
-	gateErr := snapshot.actionRefusal(sentryClaim)
+	gateErr := snapshot.actionRefusal()
 	if gateErr != nil {
 		if expected == nil {
 			return plan.wait(sentryDeploymentReason(gateErr), nil)
@@ -210,7 +211,7 @@ func (s *delivery) planSentryDeclaration(
 		return plan.wait(sentryDeploymentReason(gateErr), nil)
 	}
 
-	state, _, err := s.readDeploymentCompletion(ctx, app, plan.epoch, sentryClaim, s.repository.GetSentryCompletionState)
+	state, _, err := s.readDeploymentCompletion(ctx, app, plan.epoch, s.repository.GetSentryCompletionState)
 	if err != nil {
 		_, deploymentRefused := errors.AsType[*model.DeploymentRefusal](err)
 		switch {
@@ -262,6 +263,24 @@ func (s *delivery) planSentryDeclaration(
 	if err != nil {
 		err = fmt.Errorf("read sentry root %s descriptor at policy block %d: %w", plan.root, facts.Number, err)
 		return plan.wait(sentryUnverifiedRoot, err)
+	}
+	layout, err := completion.Application.PRTLayout()
+	if err != nil {
+		return plan.wait(sentryUnverifiedRoot, err)
+	}
+	if !matchesLiveRootDescriptor(snapshot, layout, root) {
+		level, log2step, height, kind := root.Level, root.Log2Stride, root.Height, root.Kind
+		var end uint64
+		if plan.window.period != nil {
+			bound := new(big.Int).Add(new(big.Int).SetUint64(plan.window.stage), plan.window.period)
+			if bound.IsUint64() {
+				end = bound.Uint64()
+			}
+		}
+		s.warnDescriptorMismatch(completion.Application, epoch.Index, facts, plan.root, snapshot, layout,
+			level, log2step, height, kind, sentryClaim,
+			appendDescriptorObligation(nil, head.Number, descriptorObligation{End: end, Kind: "sentry"}))
+		return plan.wait(sentryDescriptorMismatch, nil)
 	}
 	start, err := s.localEpochStart(ctx, completion.Application, epoch)
 	if err != nil {

@@ -47,7 +47,7 @@ func TestCalculatedOutputsRootRollsBackWithProofs(t *testing.T) {
 	require.NotEqual(t, stateProof.TxBufferDataBlock, calculated)
 	epoch.CalculatedOutputsRoot = &calculated
 	epoch.Commitment = new(repotest.UniqueHash())
-	epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+	epoch.CommitmentProof = make([]common.Hash, repotest.CanonicalPRTRootHeight)
 	failure := errors.New("proof callback failed after its first write")
 	written := false
 	err = r.StoreClaimAndProofs(t.Context(), epoch, func(ctx context.Context, writer repository.ClaimProofWriter) error {

@@ -96,7 +96,7 @@ func TestPrtDefenseAfterConsensusAddressMismatch(t *testing.T) {
 	d.waitNodeJoined(root, *d.epoch.Commitment)
 	descriptor, err := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
 	d.r.NoError(err)
-	rivalTree := newEqualRivalTree(d.r, d.state, common.Hash(descriptor.InitialHash), model.Log2EpochComputationHashLeafCount)
+	rivalTree := newEqualRivalTree(d.r, d.state, common.Hash(descriptor.InitialHash), canonicalPRTRootHeight)
 	rivalRoot := rivalJoin(d.passiveDisputeFixture, root, d.rival, rivalTree)
 	id := d.matchWithNodeFirst(rootAddress, *d.epoch.Commitment, rivalRoot)
 	alert := consensusMismatchLog(d, registered, other, rootAddress)

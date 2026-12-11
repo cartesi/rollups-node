@@ -7,6 +7,57 @@ submission is enabled. It reads the epoch from the configured observation
 policy. Before a send, it checks the tournament at the current action block.
 A reader reports the same observed progress without starting a defense.
 
+## Tournament tables
+
+For a Dave application, this node supports two tournament levels. The
+root row has `log2step` equal to `s` and height equal to `92 - s`. The
+leaf row has `log2step` equal to 0 and height equal to `s`. The range of
+`s` is 29 through 38. The canonical rows are `(38,54)` and `(0,38)`.
+
+`app register` checks the tournament table at one block. A deploy that
+registers an application checks the table at the receipt block. The CLI
+refuses registration when the evidence is incomplete. With
+`--register=false`, deploy reports the available check result. With
+`--no-wait --register=false`, `app register` does the check later.
+The database records the checked root `log2step` for the life of the
+registration. The PRT service also checks the value against the factory.
+
+A root sample covers one bundle of `2^24` mcycles. The database stores
+its hashes in one row, from 2 KiB at step 38 to 1 MiB at step 29. The
+server receives the payload before the statement locks the epoch. The
+node checks the length for the application's table and checks the root
+when it reads the row. A child chunk holds at most 1,024 period roots.
+Each child join reads the 20 lower siblings from the database and calculates
+the upper siblings from the stored period roots.
+
+While deployment verification waits for evidence, the node sends no PRT
+transactions for the application. Look for "PRT deployment verification
+waits for evidence" at WARN, or at ERROR if the advancer identity is
+invalid. The WARN "PRT protection waits for evidence" gives the close
+block when the node knows it.
+
+A confirmed incompatible deployment stops PRT transactions for that
+application, including sentry declarations and bond recovery. Input
+execution, stored outputs, JSON-RPC queries and observation of public
+tournament facts continue. No epoch outcome is recorded for the
+incompatible deployment. The alert gives each open clock end when
+available.
+
+- For an unsupported table, this binary cannot play the table. A change
+  of configuration or emulator has no effect on the stop.
+- For a different recorded root `log2step`, disable the application,
+  remove it and register it again. Removal deletes its stored data.
+- For a different machine identity, run a compatible binary and emulator
+  to resume and recover bonds.
+
+If the tournament descriptor differs from the checked row, the node
+reports `prt_tournament_descriptor_mismatch` with the open clocks.
+For a compatible deployment with an active dispute, the observation
+also reports `prt_match_defense_unavailable`. Actions that need that
+descriptor wait for conclusive evidence at a validated block.
+
+## Dispute state
+
 Use `cartesi_getEpoch` to get the root tournament address and the local
 commitment. Check the commitment with `cartesi_getCommitment`. A different
 commitment can have the same final machine state. The node can defend an
@@ -112,10 +163,10 @@ A defense or bond recovery read that reaches its limit gives the WARN
 the record gives `action="recover bond"`. The same rate limit applies to
 both warnings.
 
-A database without the `prt_child_attempt` table uses an earlier PRT
-dispute schema. The earlier schema can also report version 1. When all
-active disputes end, create a fresh database and ingest the chain
-history again.
+A database without the column `application.prt_root_log2_step` or the table
+`prt_child_attempt` has an earlier PRT schema. This node does not support it,
+and it can also report version 1. When all active disputes end, create a fresh
+database and ingest the chain history again.
 
 Keep the same database while a dispute is active. During a child replay,
 PRT stores each checked chunk of period roots. After a restart it positions

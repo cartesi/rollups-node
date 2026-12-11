@@ -79,7 +79,7 @@ func decodeB64To32(dst *Hash, s string) error {
 
 // DecodeFinalBundleSiblingHashes reads the emulator proof for the rightmost
 // leaf of a bundle. The caller decides if the input needs this proof.
-func DecodeFinalBundleSiblingHashes(data json.RawMessage) (*[model.Log2StateHashesPerEntry]common.Hash, error) {
+func DecodeFinalBundleSiblingHashes(data json.RawMessage, expected uint64) ([]common.Hash, error) {
 	var encoded []string
 	if len(data) != 0 {
 		if err := json.Unmarshal(data, &encoded); err != nil {
@@ -89,10 +89,10 @@ func DecodeFinalBundleSiblingHashes(data json.RawMessage) (*[model.Log2StateHash
 	if encoded == nil {
 		return nil, errors.New("missing final bundle siblings")
 	}
-	var siblings [model.Log2StateHashesPerEntry]common.Hash
-	if len(encoded) != len(siblings) {
-		return nil, fmt.Errorf("expected %d final bundle siblings, got %d", len(siblings), len(encoded))
+	if uint64(len(encoded)) != expected {
+		return nil, fmt.Errorf("expected %d final bundle siblings, got %d", expected, len(encoded))
 	}
+	siblings := make([]common.Hash, len(encoded))
 	for i, sibling := range encoded {
 		var hash Hash
 		if err := decodeB64To32(&hash, sibling); err != nil {
@@ -100,7 +100,7 @@ func DecodeFinalBundleSiblingHashes(data json.RawMessage) (*[model.Log2StateHash
 		}
 		siblings[i] = hash
 	}
-	return &siblings, nil
+	return siblings, nil
 }
 
 func (p *proofJSON) UnmarshalJSON(data []byte) error {

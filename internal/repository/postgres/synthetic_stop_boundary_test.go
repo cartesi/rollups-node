@@ -51,7 +51,7 @@ func TestSyntheticClaimWriterBoundary(t *testing.T) {
 			candidate := *before
 			candidate.Status, candidate.CalculatedOutputsRoot = model.EpochStatus_ClaimComputed, &calculated
 			candidate.Commitment = new(repotest.UniqueHash())
-			candidate.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+			candidate.CommitmentProof = make([]common.Hash, repotest.CanonicalPRTRootHeight)
 			cutoff := epoch.Index
 			if prefix {
 				cutoff++

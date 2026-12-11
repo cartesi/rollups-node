@@ -104,8 +104,8 @@ var errPanicSentinel = errors.New("sentinel: make machine panic")
 
 // Forward the rest to the inner machine so the type satisfies the interface
 // without reimplementing the stubs. Tests only reach Inspect.
-func (m *erroringMachine) Advance(ctx context.Context, input []byte, a, b uint64, c bool) (*AdvanceResult, error) {
-	return m.inner.Advance(ctx, input, a, b, c)
+func (m *erroringMachine) Advance(ctx context.Context, input []byte, a, b uint64, layout *PRTLayout) (*AdvanceResult, error) {
+	return m.inner.Advance(ctx, input, a, b, layout)
 }
 func (m *erroringMachine) Application() *Application { return m.inner.Application() }
 func (m *erroringMachine) ProcessedInputs() uint64   { return m.inner.ProcessedInputs() }

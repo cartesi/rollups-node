@@ -57,7 +57,11 @@ func NewPrivateLoader(reader repository.SnapshotReader, directory string, logger
 }
 
 func (l *Loader) OpenTemplate(ctx context.Context, app *model.Application) (machine.Machine, error) {
-	return l.load(ctx, l.logger, verifiedConfig(app, app.TemplateURI, app.TemplateHash))
+	config, err := verifiedConfig(app, app.TemplateURI, app.TemplateHash)
+	if err != nil {
+		return nil, err
+	}
+	return l.load(ctx, l.logger, config)
 }
 
 // LoadNearest opens the nearest registered boundary in [minimum, target].
@@ -108,7 +112,11 @@ func (l *Loader) loadReference(
 		defer area.Close()
 		image, err = area.Image(reference.Position, reference.URI)
 		if err == nil {
-			runtime, err = l.load(ctx, l.logger, verifiedConfig(app, image, reference.MachineHash))
+			config, configErr := verifiedConfig(app, image, reference.MachineHash)
+			if configErr != nil {
+				return nil, configErr
+			}
+			runtime, err = l.load(ctx, l.logger, config)
 		}
 	}
 	if err == nil {
@@ -149,13 +157,18 @@ func (l *Loader) loadReference(
 func OpenVerified(
 	ctx context.Context, logger *slog.Logger, app *model.Application, path string, expected common.Hash,
 ) (machine.Machine, error) {
-	return machine.Load(ctx, logger, verifiedConfig(app, path, expected))
+	config, err := verifiedConfig(app, path, expected)
+	if err != nil {
+		return nil, err
+	}
+	return machine.Load(ctx, logger, config)
 }
 
-func verifiedConfig(app *model.Application, path string, expected common.Hash) *machine.MachineConfig {
+func verifiedConfig(app *model.Application, path string, expected common.Hash) (*machine.MachineConfig, error) {
 	config := machine.DefaultConfig(path)
-	config.ExecutionParameters = app.ExecutionParameters
-	config.RequirePrtMachineIdentity = app.IsDaveConsensus()
+	if err := config.ConfigureApplication(app); err != nil {
+		return nil, err
+	}
 	config.ExpectedSnapshotRoot = new([32]byte(expected))
-	return config
+	return config, nil
 }

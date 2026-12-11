@@ -135,10 +135,10 @@ func TestAdvanceIgnoresUnknownAutomaticYields(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			baseline := automaticYieldTestMachine(t, AdvanceStateRequest, nil, finish, hashes)
-			want, err := baseline.Advance(t.Context(), []byte("request"), Hash{}, hashes)
+			want, err := baseline.Advance(t.Context(), []byte("request"), Hash{}, testAdvanceLayout(hashes))
 			require.NoError(t, err)
 			machine := automaticYieldTestMachine(t, AdvanceStateRequest, events, finish, hashes)
-			got, err := machine.Advance(t.Context(), []byte("request"), Hash{}, hashes)
+			got, err := machine.Advance(t.Context(), []byte("request"), Hash{}, testAdvanceLayout(hashes))
 			require.NoError(t, err)
 			require.Equal(t, CompletionStatusAccepted, got.Status)
 			require.Empty(t, got.Outputs)
@@ -192,7 +192,7 @@ func TestIgnoredAutomaticYieldDiagnosticsOnIncompleteRequests(t *testing.T) {
 			machine := &machineImpl{backend: backend, params: config.ExecutionParameters,
 				logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 			if request == AdvanceStateRequest {
-				got, err := machine.Advance(t.Context(), []byte("request"), Hash{}, false)
+				got, err := machine.Advance(t.Context(), []byte("request"), Hash{}, nil)
 				require.ErrorIs(t, err, backendError)
 				require.Nil(t, got)
 			} else {
@@ -255,12 +255,12 @@ func TestAdvancePreservesOutputAcrossUnknownAutomaticYield(t *testing.T) {
 				}
 				baselineBackend := newBackend()
 				baseline := &machineImpl{backend: baselineBackend, logger: logger, params: config.ExecutionParameters}
-				want, err := baseline.Advance(t.Context(), []byte("stable-input"), Hash{}, hashes)
+				want, err := baseline.Advance(t.Context(), []byte("stable-input"), Hash{}, testAdvanceLayout(hashes))
 				require.NoError(t, err)
 
 				backend := &unknownYieldAdvanceBackend{statefulAdvanceBackend: newBackend()}
 				machine := &machineImpl{backend: backend, logger: logger, params: config.ExecutionParameters}
-				got, err := machine.Advance(t.Context(), []byte("stable-input"), Hash{}, hashes)
+				got, err := machine.Advance(t.Context(), []byte("stable-input"), Hash{}, testAdvanceLayout(hashes))
 				require.NoError(t, err)
 				require.Equal(t, CompletionStatusAccepted, got.Status)
 				require.Equal(t, []Output{[]byte("stable-output")}, got.Outputs)
@@ -278,12 +278,12 @@ func TestAdvancePreservesOutputAcrossUnknownAutomaticYield(t *testing.T) {
 func TestAdvancePreservesCollectorHandoffAcrossUnknownYield(t *testing.T) {
 	const finish = 66*MCycleComputationHashPeriod + 3
 	baseline := automaticYieldTestMachine(t, AdvanceStateRequest, nil, finish, true)
-	want, err := baseline.Advance(t.Context(), []byte("request"), Hash{}, true)
+	want, err := baseline.Advance(t.Context(), []byte("request"), Hash{}, canonicalTestPRTLayout)
 	require.NoError(t, err)
 	machine := automaticYieldTestMachine(t, AdvanceStateRequest,
 		[]automaticYieldTestEvent{{65*MCycleComputationHashPeriod + 1, 0x7f, []byte("discard")}}, finish, true)
 	machine.params.AdvanceIncCycles = 67 * MCycleComputationHashPeriod
-	got, err := machine.Advance(t.Context(), []byte("request"), Hash{}, true)
+	got, err := machine.Advance(t.Context(), []byte("request"), Hash{}, canonicalTestPRTLayout)
 	require.NoError(t, err)
 	require.Len(t, got.PeriodicStateHashes, 2)
 	want.IgnoredAutomaticYields = []IgnoredAutomaticYield{{Reason: 0x7f, Count: 1}}
@@ -295,7 +295,7 @@ func TestAdvanceRetainsIgnoredYieldsOnCompletedOutcomes(t *testing.T) {
 		t.Run(fmt.Sprintf("status=%d", status), func(t *testing.T) {
 			machine := automaticYieldTestMachine(t, AdvanceStateRequest,
 				[]automaticYieldTestEvent{{1, 0x7f, []byte("discard")}}, 2, false, status)
-			result, err := machine.Advance(t.Context(), []byte("request"), Hash{}, false)
+			result, err := machine.Advance(t.Context(), []byte("request"), Hash{}, nil)
 			require.NoError(t, err)
 			require.Equal(t, status, result.Status)
 			require.Equal(t, []IgnoredAutomaticYield{{Reason: 0x7f, Count: 1}}, result.IgnoredAutomaticYields)

@@ -29,7 +29,7 @@ type MachineInstance interface {
 		input []byte,
 		epochIndex uint64,
 		inputIndex uint64,
-		computeHashes bool,
+		layout *model.PRTLayout,
 	) (*model.AdvanceResult, error)
 	Inspect(ctx context.Context, query []byte) (*InspectResult, error)
 	CreateSnapshot(ctx context.Context, processedInputs uint64, path string) error

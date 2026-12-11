@@ -16,6 +16,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -270,7 +271,7 @@ func TestLeafWitnessScanPreservesOnErrorAndDiscardsOnSealChange(t *testing.T) {
 				batch: &repository.TournamentEventBatch{Tournament: &model.Tournament{
 					Address: nextTournament, ApplicationID: f.app.ID, EpochIndex: nextEpoch.Index,
 					MaxLevel: model.TournamentLevelCount, Kind: model.TournamentKindNonLeaf,
-					Height: model.Log2EpochComputationHashLeafCount, Log2Step: model.Log2RootTournamentStride,
+					Height: repotest.CanonicalPRTRootHeight, Log2Step: repotest.CanonicalPRTRootLog2Step,
 				}},
 			},
 		}
@@ -353,7 +354,8 @@ func completedDisputeWork(request disputeWorkRequest, result disputeWorkResult) 
 func witnessMatchFixture(
 	f *deliveryFixture,
 ) (disputePath, *model.Tournament, *model.Match, common.Hash, CommitmentStanding, CommitmentStanding) {
-	path := disputePath{app: f.app, epoch: f.epoch, head: f.block}
+	path := disputePath{app: f.app, epoch: f.epoch, head: f.block,
+		assessment: f.d.deployments.capture(deploymentIdentity(f.app)).snapshot}
 	tournament := &model.Tournament{Address: common.Address{1}, Kind: model.TournamentKindLeaf}
 	local := common.Hash{1}
 	match := &model.Match{CommitmentOne: local, CommitmentTwo: common.Hash{2},

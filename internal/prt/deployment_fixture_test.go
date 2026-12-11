@@ -5,6 +5,7 @@ package prt
 
 import (
 	"context"
+
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/ethereum/go-ethereum/common"
@@ -27,9 +28,9 @@ func newCompatibleDaveConsensusAdapterMock(addresses ...common.Address) *daveCon
 func compatibleDeploymentEvidence(head txsender.BlockRef) DeploymentEvidence {
 	return DeploymentEvidence{Head: head, Consensus: prtRevertTestApp().IConsensusAddress,
 		FactoryKnown: true, Factory: common.HexToAddress("0x160"),
-		Alpha6Shape: true,
-		Transition:  common.HexToAddress("0x170"),
-		MarchID:     23, Pristine: model.UarchPristineStateHash(), Count: 2,
+		Alpha6Shape: true, TableChecked: true,
+		Transition: common.HexToAddress("0x170"),
+		MarchID:    23, Pristine: model.UarchPristineStateHash(), Count: 2,
 		Rows: []DeploymentParameters{{Levels: 2, Log2Step: 38, Height: 54, ResponseBudget: 11, CommitmentBudget: 22, MaxAllowance: 33},
 			{Levels: 2, Log2Step: 0, Height: 38, ResponseBudget: 11, CommitmentBudget: 22, MaxAllowance: 33}},
 		Candidate: deploymentCompatible, Cause: deploymentCauseComplete}

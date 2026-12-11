@@ -123,11 +123,11 @@ func TestSentryIdleIgnoresRefreshOfAllKindDeploymentFence(t *testing.T) {
 	}
 }
 
-func TestSentryIdleChecksWhichKindsARefreshedGateAdmits(t *testing.T) {
+func TestSentryIdleChecksReopenedDeploymentGate(t *testing.T) {
 	const gateChanged = "deployment_gate_changed"
 	compatible := deploymentSnapshot{State: deploymentCompatible}
 	closed := deploymentSnapshot{State: deploymentNone}
-	partial := deploymentSnapshot{State: deploymentTable}
+	incompatible := deploymentSnapshot{State: deploymentMismatch}
 	for _, tc := range []struct {
 		name     string
 		captured deploymentSnapshot
@@ -135,15 +135,16 @@ func TestSentryIdleChecksWhichKindsARefreshedGateAdmits(t *testing.T) {
 		record   func(*sentryInventory, *model.Application)
 		want     string
 	}{
-		{name: "same partial fence", captured: partial, current: partial},
-		{name: "interim closed fence", captured: partial, current: closed},
-		{name: "compatible narrows", captured: compatible, current: partial},
-		{name: "partial opens join and defense", captured: partial, current: compatible, want: gateChanged},
-		{name: "ordinary call was found", captured: partial, current: partial, want: gateChanged,
+		{name: "same incompatibility", captured: incompatible, current: incompatible},
+		{name: "incompatibility becomes inconclusive", captured: incompatible, current: closed},
+		{name: "compatible becomes incompatible", captured: compatible, current: incompatible},
+		{name: "incompatible gate reopens", captured: incompatible, current: compatible, want: gateChanged},
+		{name: "inconclusive gate reopens", captured: closed, current: compatible, want: gateChanged},
+		{name: "ordinary call was found", captured: incompatible, current: incompatible, want: gateChanged,
 			record: func(i *sentryInventory, app *model.Application) {
 				i.result(app, recoverBond, &plannedAction{Key: actionID{Kind: recoverBond}}, nil)
 			}},
-		{name: "unresolved recovery was found", captured: partial, current: closed, want: "ordinary_planning",
+		{name: "unresolved recovery was found", captured: compatible, current: closed, want: "ordinary_planning",
 			record: func(i *sentryInventory, app *model.Application) {
 				i.result(app, recoverBond, nil, errors.New("recovery read unavailable"))
 			}},
@@ -158,7 +159,7 @@ func TestSentryIdleChecksWhichKindsARefreshedGateAdmits(t *testing.T) {
 			f.d.deployments.publish(key, tc.captured)
 			i.start(f.d, f.app)
 			for _, kind := range ordinaryEpochActions {
-				i.result(f.app, kind, nil, tc.captured.actionRefusal(kind))
+				i.result(f.app, kind, nil, tc.captured.actionRefusal())
 			}
 			require.Nil(t, i.signerIdleAt(f.d, f.block), "initial inventory has no blocking work")
 
@@ -184,7 +185,7 @@ func TestSentryHeldVoteDoesNotOwnOrdinaryPlanningError(t *testing.T) {
 	f, _ := newSentryFixture(t)
 	f.app.Status = model.ApplicationStatus_Diverged
 	sibling, _ := addSentryInventorySibling(t, f)
-	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, sibling, deploymentGeneration)
+	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, sibling, deploymentMismatch)
 	f.d.disputeWorker = &disputeWorker{logger: f.d.Logger}
 	var logs bytes.Buffer
 	f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))

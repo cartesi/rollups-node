@@ -28,7 +28,6 @@ const (
 	testFactorySignature     = "getTournamentFactory()"
 	testParametersSignature  = "tournamentParameters(uint64)"
 	testMarchSignature       = "CM_MARCHID()"
-	wantTableDeployment      = "noncanonical_table"
 	wantGenerationDeployment = "mismatch"
 )
 
@@ -180,18 +179,7 @@ func alternateDeploymentRows() [][]uint64 {
 	return [][]uint64{{3, 44, 48, 11, 22, 33}, {3, 27, 17, 11, 22, 33}, {3, 0, 27, 11, 22, 33}}
 }
 
-func TestDeploymentReaderCompleteGeometryAndAllRowWords(t *testing.T) {
-	maxValid := [][]uint64{{69, 68, 24, 11, 22, 33}}
-	for stride := uint64(67); ; stride-- {
-		maxValid = append(maxValid, []uint64{69, stride, 1, 11, 22, 33})
-		if stride == 0 {
-			break
-		}
-	}
-	maxCount := [][]uint64{{92, 38, 54, 11, 22, 33}, {92, 0, 38, 11, 22, 33}}
-	for len(maxCount) < 92 {
-		maxCount = append(maxCount, []uint64{92, 0, 1, 11, 22, 33})
-	}
+func TestFactoryTournamentTableAdmission(t *testing.T) {
 	cases := []struct {
 		name    string
 		rows    [][]uint64
@@ -199,36 +187,21 @@ func TestDeploymentReaderCompleteGeometryAndAllRowWords(t *testing.T) {
 		want    string
 		fetched int
 	}{
-		{"canonical", canonicalDeploymentRows(), 2, "compatible", 2},
-		{"canonical zero budgets", [][]uint64{{2, 38, 54, 0, 0, 0}, {2, 0, 38, 0, 0, 0}}, 2, "compatible", 2},
-		{"four levels at lower bound",
-			[][]uint64{
-				{4, 20, 72, 11, 22, 33},
-				{4, 12, 8, 11, 22, 33},
-				{4, 4, 8, 11, 22, 33},
-				{4, 0, 4, 11, 22, 33},
-			}, 4, wantTableDeployment, 4},
-		{"same count alternate", [][]uint64{{2, 44, 48, 11, 22, 33}, {2, 0, 44, 11, 22, 33}}, 2, wantTableDeployment, 2},
-		{"three levels", alternateDeploymentRows(), 3, wantTableDeployment, 3},
-		{"invalid final row",
-			[][]uint64{{3, 44, 48, 11, 22, 33}, {3, 27, 17, 11, 22, 33}, {3, 0, 26, 11, 22, 33}}, 3, wantGenerationDeployment, 3},
-		{"wrong repeated count",
-			[][]uint64{{3, 44, 48, 11, 22, 33}, {3, 27, 17, 11, 22, 33}, {2, 0, 27, 11, 22, 33}}, 3, wantGenerationDeployment, 3},
+		{"canonical table", canonicalDeploymentRows(), 2, string(deploymentCompatible), 2},
+		{"canonical zero budgets", [][]uint64{{2, 38, 54, 0, 0, 0}, {2, 0, 38, 0, 0, 0}}, 2, string(deploymentCompatible), 2},
+		{"small lower bound", [][]uint64{{2, 29, 63, 11, 22, 33}, {2, 0, 29, 11, 22, 33}}, 2, string(deploymentCompatible), 2},
+		{"small full row", [][]uint64{{2, 30, 62, 11, 22, 33}, {2, 0, 30, 11, 22, 33}}, 2, string(deploymentCompatible), 2},
+		{"same count alternate", [][]uint64{{2, 44, 48, 11, 22, 33}, {2, 0, 44, 11, 22, 33}}, 2, wantGenerationDeployment, 2},
+		{"three levels", alternateDeploymentRows(), 3, wantGenerationDeployment, 1},
 		{"zero count", canonicalDeploymentRows(), 0, wantGenerationDeployment, 1},
 		{"excessive count", canonicalDeploymentRows(), 93, wantGenerationDeployment, 1},
 		{"one level", [][]uint64{{1, 0, 92, 11, 22, 33}}, 1, wantGenerationDeployment, 1},
-		{"maximum valid", maxValid, 69, wantTableDeployment, 69},
-		{"maximum calls", maxCount, 92, wantGenerationDeployment, 92},
+		{"bad repeated count", [][]uint64{{2, 38, 54, 11, 22, 33}, {3, 0, 38, 11, 22, 33}}, 2, wantGenerationDeployment, 2},
 		{"overflow root", [][]uint64{{2, math.MaxUint64, 93, 11, 22, 33}, {2, 0, 38, 11, 22, 33}}, 2, wantGenerationDeployment, 2},
 		{"overflow child", [][]uint64{{2, 38, 54, 11, 22, 33}, {2, math.MaxUint64, 39, 11, 22, 33}}, 2, wantGenerationDeployment, 2},
-		{"zero height",
-			[][]uint64{{4, 44, 48, 11, 22, 33},
-				{4, 27, 17, 11, 22, 33},
-				{4, 27, 0, 11, 22, 33},
-				{4, 0, 27, 11, 22, 33}}, 4, wantGenerationDeployment, 4},
 		{"incomplete ruler", [][]uint64{{2, 44, 47, 11, 22, 33}, {2, 0, 44, 11, 22, 33}}, 2, wantGenerationDeployment, 2},
-		{"root below bounds", [][]uint64{{2, 19, 73, 11, 22, 33}, {2, 0, 19, 11, 22, 33}}, 2, wantGenerationDeployment, 2},
-		{"root above bounds", [][]uint64{{2, 69, 23, 11, 22, 33}, {2, 0, 69, 11, 22, 33}}, 2, wantGenerationDeployment, 2},
+		{"root below bounds", [][]uint64{{2, 28, 64, 11, 22, 33}, {2, 0, 28, 11, 22, 33}}, 2, wantGenerationDeployment, 2},
+		{"root above bounds", [][]uint64{{2, 39, 53, 11, 22, 33}, {2, 0, 39, 11, 22, 33}}, 2, wantGenerationDeployment, 2},
 		{"nonzero leaf stride", [][]uint64{{2, 44, 48, 11, 22, 33}, {2, 1, 43, 11, 22, 33}}, 2, wantGenerationDeployment, 2},
 	}
 	for _, tc := range cases {
@@ -240,7 +213,13 @@ func TestDeploymentReaderCompleteGeometryAndAllRowWords(t *testing.T) {
 			require.Equal(t, b.head, evidence.Head)
 			require.True(t, evidence.FactoryKnown)
 			require.Equal(t, b.factory, evidence.Factory)
-			require.Equal(t, b.transition, evidence.Transition)
+			if tc.want == wantGenerationDeployment {
+				require.Equal(t, deploymentCauseUnsupportedTable, evidence.Cause)
+				require.Zero(t, evidence.Transition)
+			} else {
+				require.Equal(t, b.transition, evidence.Transition)
+				require.True(t, evidence.TableChecked)
+			}
 			require.True(t, evidence.Alpha6Shape)
 			require.Equal(t, tc.count, evidence.Count)
 			require.Len(t, evidence.Rows, tc.fetched)
@@ -253,7 +232,7 @@ func TestDeploymentReaderCompleteGeometryAndAllRowWords(t *testing.T) {
 	}
 }
 
-func TestDeploymentReaderRejectsOnlyConclusiveStaticFailures(t *testing.T) {
+func TestDeploymentReaderKeepsMalformedStaticEvidenceInconclusive(t *testing.T) {
 	for _, tc := range []struct {
 		name, method string
 		factory      bool
@@ -261,11 +240,11 @@ func TestDeploymentReaderRejectsOnlyConclusiveStaticFailures(t *testing.T) {
 		want         deploymentState
 		shape        bool
 	}{
-		{"factory short", testFactorySignature, false, make([]byte, 31), deploymentGeneration, false},
-		{"factory extra word", testFactorySignature, false, make([]byte, 64), deploymentGeneration, false},
+		{"factory short", testFactorySignature, false, make([]byte, 31), deploymentNone, false},
+		{"factory extra word", testFactorySignature, false, make([]byte, 64), deploymentNone, false},
 		{"factory empty", testFactorySignature, false, nil, deploymentNone, false},
-		{"five words", testParametersSignature, true, testDeploymentWords(2, 38, 54, 11, 22), deploymentGeneration, false},
-		{"seven words", testParametersSignature, true, testDeploymentWords(2, 38, 54, 11, 22, 33, 44), deploymentGeneration, false},
+		{"five words", testParametersSignature, true, testDeploymentWords(2, 38, 54, 11, 22), deploymentNone, false},
+		{"seven words", testParametersSignature, true, testDeploymentWords(2, 38, 54, 11, 22, 33, 44), deploymentNone, false},
 		{"empty row", testParametersSignature, true, nil, deploymentNone, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -284,10 +263,11 @@ func TestDeploymentReaderRejectsOnlyConclusiveStaticFailures(t *testing.T) {
 			require.Equal(t, tc.shape, evidence.Alpha6Shape)
 			require.Empty(t, evidence.Rows)
 			call := evidence.Malformed
-			if tc.want != deploymentGeneration {
+			if len(tc.data) == 0 {
 				require.Nil(t, call)
 				return
 			}
+			require.Equal(t, deploymentCauseStaticShape, evidence.Cause)
 			require.NotNil(t, call)
 			require.Equal(t, uint64(len(tc.data)), call.ReturnLength)
 			require.Equal(t, crypto.Keccak256Hash(tc.data), call.ReturnHash)
@@ -300,7 +280,7 @@ func TestDeploymentReaderRejectsOnlyConclusiveStaticFailures(t *testing.T) {
 		b.overrides[testDeploymentRequest(b.consensus, testDeploymentSelector(testFactorySignature))] = deploymentRPCReply{data: raw}
 		evidence, err := adapter.ReadDeployment(t.Context(), b.head)
 		require.NoError(t, err)
-		require.Equal(t, deploymentGeneration, evidence.Candidate)
+		require.Equal(t, deploymentNone, evidence.Candidate)
 		require.False(t, evidence.FactoryKnown)
 	})
 	t.Run("uint64 overflow in row", func(t *testing.T) {
@@ -310,7 +290,7 @@ func TestDeploymentReaderRejectsOnlyConclusiveStaticFailures(t *testing.T) {
 		b.overrides[testDeploymentRequest(b.factory, testDeploymentRowInput(0))] = deploymentRPCReply{data: raw}
 		evidence, err := adapter.ReadDeployment(t.Context(), b.head)
 		require.NoError(t, err)
-		require.Equal(t, deploymentGeneration, evidence.Candidate)
+		require.Equal(t, deploymentNone, evidence.Candidate)
 		require.True(t, evidence.FactoryKnown)
 		require.False(t, evidence.Alpha6Shape)
 	})
@@ -327,25 +307,23 @@ func TestDeploymentReaderPartialIdentityAndUnavailableSources(t *testing.T) {
 		wantError                   bool
 	}{
 		{"marchid mismatch", func(b *deploymentViewRPC) { b.march = 21 },
-			deploymentGeneration, deploymentCauseMarchID, 1, true, false, false, false},
+			deploymentMismatch, deploymentCauseMarchID, 2, true, false, true, false},
 		{"pristine mismatch", func(b *deploymentViewRPC) { b.pristine = common.HexToHash("0x123") },
-			deploymentGeneration, deploymentCausePristine, 1, true, true, false, false},
+			deploymentMismatch, deploymentCausePristine, 2, true, true, true, false},
 		{"consensus code absent", func(b *deploymentViewRPC) { b.absent[b.consensus] = true },
 			deploymentNone, deploymentCauseEmpty, 0, false, false, false, false},
 		{"factory code absent", func(b *deploymentViewRPC) { b.absent[b.factory] = true },
 			deploymentNone, deploymentCauseEmpty, 0, false, false, false, false},
 		{"transition code absent", func(b *deploymentViewRPC) { b.absent[b.transition] = true },
-			deploymentNone, deploymentCauseEmpty, 1, true, false, false, false},
+			deploymentNone, deploymentCauseEmpty, 2, true, false, true, false},
 		{"late read failure", func(b *deploymentViewRPC) {
-			b.rows = alternateDeploymentRows()
-			b.count = 3
-			b.overrides[testDeploymentRequest(b.factory, testDeploymentRowInput(2))] = deploymentRPCReply{
+			b.overrides[testDeploymentRequest(b.factory, testDeploymentRowInput(1))] = deploymentRPCReply{
 				err: deploymentRPCError{-32000, "temporary state unavailable"}}
-		}, deploymentNone, deploymentCauseNone, 2, true, true, true, true},
+		}, deploymentNone, deploymentCauseNone, 1, false, false, true, true},
 		{"revert text is not mismatch", func(b *deploymentViewRPC) {
 			b.overrides[testDeploymentRequest(b.transition, testDeploymentSelector(testMarchSignature))] = deploymentRPCReply{
 				err: deploymentRPCError{3, "execution reverted: MARCHID incompatible"}}
-		}, deploymentNone, deploymentCauseNone, 1, true, false, false, true},
+		}, deploymentNone, deploymentCauseNone, 2, true, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			adapter, b := newDeploymentViewRPC(t, canonicalDeploymentRows(), 2)

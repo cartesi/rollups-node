@@ -25,6 +25,7 @@ type sampleEntryOpener func(context.Context, uint64, uint64) (*merkle.Tree, erro
 type rootSampleLoader func(context.Context, uint64, uint64, common.Hash) (*merkle.Tree, error)
 
 type rootDisputeTree struct {
+	layout  model.PRTLayout
 	epoch   *model.Epoch
 	rows    disputeStateHashReader
 	open    sampleEntryOpener
@@ -32,22 +33,22 @@ type rootDisputeTree struct {
 	entries map[uint64]*merkle.Tree
 }
 
-// subtree returns a node at an aligned leaf position in the canonical root tree.
+// subtree returns a node at an aligned leaf position in the epoch's root tree.
 // The caller compares the resulting opening or proof with the on-chain root.
 func (t *rootDisputeTree) subtree(ctx context.Context, start, height uint64) (common.Hash, error) {
-	const entryHeight = model.Log2StateHashesPerEntry
+	entryHeight := t.layout.BundleHeight()
 	if err := t.validatePosition(start, height); err != nil {
 		return common.Hash{}, err
 	}
 	if height >= entryHeight {
-		return t.entryRangeRoot(ctx, start>>entryHeight, (start+(1<<height))>>entryHeight)
+		return t.entryRangeRoot(ctx, start>>entryHeight, (start+(uint64(1)<<height))>>entryHeight)
 	}
 	return t.sampleRangeRoot(ctx, start, height)
 }
 
 func (t *rootDisputeTree) validatePosition(start, height uint64) error {
-	const treeHeight = model.Log2EpochComputationHashLeafCount
-	if height > treeHeight || start >= 1<<treeHeight || start&((1<<height)-1) != 0 {
+	treeHeight := t.layout.RootHeight()
+	if height > treeHeight || start >= uint64(1)<<treeHeight || start&((uint64(1)<<height)-1) != 0 {
 		return fmt.Errorf("invalid root subtree position %d at height %d", start, height)
 	}
 	if t.epoch.MachineHash == nil || t.epoch.InputIndexUpperBound < t.epoch.InputIndexLowerBound ||
@@ -58,13 +59,13 @@ func (t *rootDisputeTree) validatePosition(start, height uint64) error {
 }
 
 func (t *rootDisputeTree) sampleRangeRoot(ctx context.Context, start, height uint64) (common.Hash, error) {
-	const entryHeight = model.Log2StateHashesPerEntry
+	entryHeight := t.layout.BundleHeight()
 	entry := start >> entryHeight
 	tree, err := t.openEntry(ctx, entry)
 	if err != nil {
 		return common.Hash{}, err
 	}
-	offset := start & ((1 << entryHeight) - 1)
+	offset := start & ((uint64(1) << entryHeight) - 1)
 	for uint64(tree.Height) > height {
 		if tree.Subtrees == nil {
 			return common.Hash{}, fmt.Errorf("replayed state hash entry %d is missing its children", entry)
@@ -82,7 +83,7 @@ func (t *rootDisputeTree) sampleRangeRoot(ctx context.Context, start, height uin
 }
 
 func (t *rootDisputeTree) openEntry(ctx context.Context, entry uint64) (*merkle.Tree, error) {
-	const entryHeight = model.Log2StateHashesPerEntry
+	entryHeight := t.layout.BundleHeight()
 	if tree := t.entries[entry]; tree != nil {
 		return tree, nil
 	}
@@ -109,7 +110,7 @@ func (t *rootDisputeTree) openEntry(ctx context.Context, entry uint64) (*merkle.
 	if err != nil {
 		return nil, err
 	}
-	if tree == nil || tree.Height != uint32(entryHeight) || tree.RootHash != expected {
+	if tree == nil || uint64(tree.Height) != entryHeight || tree.RootHash != expected {
 		return nil, fmt.Errorf("replayed input %d entry %d does not match its stored hash", input, entry)
 	}
 	if t.entries == nil {
@@ -121,7 +122,9 @@ func (t *rootDisputeTree) openEntry(ctx context.Context, entry uint64) (*merkle.
 
 func (t *rootDisputeTree) entryRangeRoot(ctx context.Context, start, end uint64) (common.Hash, error) {
 	const capacity = model.InputHashCollectionCapacity
-	finalEntry := merkle.OpaqueTree(model.FinalStateEntry(*t.epoch.MachineHash), uint32(model.Log2StateHashesPerEntry))
+	entryHeight := t.layout.BundleHeight()
+	bundleHeight := uint32(entryHeight) //nolint:gosec // A supported bundle has at most 15 levels.
+	finalEntry := merkle.OpaqueTree(model.FinalStateEntry(*t.epoch.MachineHash, entryHeight), bundleHeight)
 	inputCount := t.epoch.InputIndexUpperBound - t.epoch.InputIndexLowerBound
 	paddingStart := inputCount * capacity
 	var builder merkle.StreamingBuilder
@@ -144,6 +147,7 @@ func (t *rootDisputeTree) entryRangeRoot(ctx context.Context, start, end uint64)
 
 func (t *rootDisputeTree) appendStoredEntries(ctx context.Context, builder *merkle.StreamingBuilder, start, end uint64) error {
 	const capacity = model.InputHashCollectionCapacity
+	bundleHeight := uint32(t.layout.BundleHeight()) //nolint:gosec // A supported bundle has at most 15 levels.
 	inputs := repository.Range{Start: t.epoch.InputIndexLowerBound + start/capacity,
 		End: t.epoch.InputIndexLowerBound + (end-1)/capacity}
 	nextEntry := start / capacity * capacity
@@ -168,7 +172,7 @@ func (t *rootDisputeTree) appendStoredEntries(ctx context.Context, builder *merk
 			}
 			overlapStart, overlapEnd := max(start, nextEntry), min(end, nextEntry+row.Repetitions)
 			if overlapStart < overlapEnd {
-				tree := merkle.OpaqueTree(row.MachineHash, uint32(model.Log2StateHashesPerEntry))
+				tree := merkle.OpaqueTree(row.MachineHash, bundleHeight)
 				if err := builder.AppendRepeated(tree, overlapEnd-overlapStart); err != nil {
 					return err
 				}
@@ -187,7 +191,7 @@ func (t *rootDisputeTree) appendStoredEntries(ctx context.Context, builder *merk
 }
 
 func (t *rootDisputeTree) proof(ctx context.Context, position uint64) (*merkle.Proof, error) {
-	const entryHeight = model.Log2StateHashesPerEntry
+	entryHeight := t.layout.BundleHeight()
 	if err := t.validatePosition(position, 0); err != nil {
 		return nil, err
 	}
@@ -195,12 +199,12 @@ func (t *rootDisputeTree) proof(ctx context.Context, position uint64) (*merkle.P
 	if err != nil {
 		return nil, err
 	}
-	proof, err := tree.ProveLeaf(new(big.Int).SetUint64(position & ((1 << entryHeight) - 1)))
+	proof, err := tree.ProveLeaf(new(big.Int).SetUint64(position & ((uint64(1) << entryHeight) - 1)))
 	if err != nil {
 		return nil, err
 	}
 	proof.Pos = new(big.Int).SetUint64(position)
-	for height := entryHeight; height < model.Log2EpochComputationHashLeafCount; height++ {
+	for height := entryHeight; height < t.layout.RootHeight(); height++ {
 		sibling := (position>>height ^ 1) << height
 		hash, err := t.subtree(ctx, sibling, height)
 		if err != nil {

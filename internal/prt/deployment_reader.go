@@ -25,8 +25,6 @@ const (
 	deploymentABIWordBytes      = 32
 	deploymentUint64Bytes       = 8
 	deploymentMethodMissingCode = -32601
-	deploymentRulerBits         = model.Log2MaxAdvanceStatesPerEpoch + model.Log2MaxExecutionCycles + model.Log2MaxUarchCyclesPerMCycle
-	deploymentWindowBits        = model.Log2MaxExecutionCycles + model.Log2MaxUarchCyclesPerMCycle
 )
 
 const (
@@ -36,14 +34,6 @@ const (
 	deploymentResponseWord
 	deploymentCommitmentWord
 	deploymentAllowanceWord
-)
-
-type deploymentReadStatus uint8
-
-const (
-	deploymentReadAbsent deploymentReadStatus = iota
-	deploymentReadValue
-	deploymentReadMismatch
 )
 
 type deploymentReader struct {
@@ -78,26 +68,27 @@ func (a *DaveConsensusAdapterImpl) ReadDeployment(ctx context.Context, head txse
 	return r.read()
 }
 
+// A nil output without an error means the result is absent or malformed.
 func (r *deploymentReader) call(
 	address common.Address, contractABI abi.ABI, name string, args ...any,
-) ([]byte, deploymentReadStatus, error) {
+) ([]byte, error) {
 	method, exists := contractABI.Methods[name]
 	if !exists {
-		return nil, deploymentReadAbsent, fmt.Errorf("deployment ABI has no method %s", name)
+		return nil, fmt.Errorf("deployment ABI has no method %s", name)
 	}
 	words, err := staticABIWordCount(method.Outputs)
 	if err != nil {
-		return nil, deploymentReadAbsent, err
+		return nil, err
 	}
 	input, err := contractABI.Pack(name, args...)
 	if err != nil {
-		return nil, deploymentReadAbsent, err
+		return nil, err
 	}
 	contract := bind.NewBoundContract(address, contractABI, r.backend, nil, nil)
 	output, err := contract.CallRaw(pinnedCallOpts(r.ctx, r.evidence.Head.Number), input)
 	if errors.Is(err, bind.ErrNoCode) {
 		r.evidence.Cause = deploymentCauseEmpty
-		return nil, deploymentReadAbsent, nil
+		return nil, nil
 	}
 	if err != nil {
 		var rpcError rpc.Error
@@ -105,22 +96,22 @@ func (r *deploymentReader) call(
 			(errors.As(err, &rpcError) && rpcError.ErrorCode() == deploymentMethodMissingCode) {
 			err = errors.Join(txsender.ErrUnsupported, err)
 		}
-		return nil, deploymentReadAbsent, fmt.Errorf("deployment %s at %s, block %d hash %s: %w",
+		return nil, fmt.Errorf("deployment %s at %s, block %d hash %s: %w",
 			name, address, r.evidence.Head.Number, r.evidence.Head.Hash, err)
 	}
 	if len(output) == 0 {
 		r.evidence.Cause = deploymentCauseEmpty
-		return nil, deploymentReadAbsent, nil
+		return nil, nil
 	}
-	malformed := func() ([]byte, deploymentReadStatus, error) {
+	malformed := func() ([]byte, error) {
 		call := DeploymentCallEvidence{Target: address, Selector: [4]byte(method.ID),
 			ReturnLength: uint64(len(output)), ReturnHash: crypto.Keccak256Hash(output)}
 		if len(args) != 0 {
 			call.HasLevel, call.Level = true, args[0].(uint64)
 		}
 		r.evidence.Malformed = &call
-		r.evidence.Candidate, r.evidence.Cause = deploymentGeneration, deploymentCauseStaticShape
-		return nil, deploymentReadMismatch, nil
+		r.evidence.Cause = deploymentCauseStaticShape
+		return nil, nil
 	}
 	if len(output) != words*deploymentABIWordBytes {
 		return malformed()
@@ -137,7 +128,7 @@ func (r *deploymentReader) call(
 				}
 			}
 		}
-		return output, deploymentReadValue, nil
+		return output, nil
 	}
 
 	return malformed()
@@ -161,89 +152,76 @@ func deploymentParameters(output []byte) DeploymentParameters {
 
 func (r *deploymentReader) read() (DeploymentEvidence, error) {
 	e := &r.evidence
-	output, status, err := r.call(e.Consensus, r.consensus, "getTournamentFactory")
-	if status != deploymentReadValue {
+	output, err := r.call(e.Consensus, r.consensus, "getTournamentFactory")
+	if output == nil {
 		return *e, err
 	}
 	e.FactoryKnown, e.Factory = true, common.BytesToAddress(output)
-	output, status, err = r.call(e.Factory, r.factory, "tournamentParameters", uint64(0))
-	if status != deploymentReadValue {
+	output, err = r.call(e.Factory, r.factory, "tournamentParameters", uint64(0))
+	if output == nil {
 		return *e, err
 	}
 	e.Alpha6Shape = true
 	e.Rows = append(e.Rows, deploymentParameters(output))
-	output, status, err = r.call(e.Factory, r.factory, "stateTransition")
-	if status != deploymentReadValue {
+	output, err = r.call(e.Factory, r.factory, "tournamentLevelCount")
+	if output == nil {
+		return *e, err
+	}
+	e.Count = deploymentWord(output, 0)
+	if e.Count != model.TournamentLevelCount {
+		e.Candidate, e.Cause = deploymentMismatch, deploymentCauseUnsupportedTable
+		return *e, nil
+	}
+	output, err = r.call(e.Factory, r.factory, "tournamentParameters", uint64(1))
+	if output == nil {
+		return *e, err
+	}
+	e.Rows = append(e.Rows, deploymentParameters(output))
+	e.Candidate = classifyDeploymentGeometry(e.Rows, e.Count)
+	if e.Candidate == deploymentMismatch {
+		e.Cause = deploymentCauseUnsupportedTable
+		return *e, nil
+	}
+	e.TableChecked = true
+	e.Candidate = deploymentNone
+	output, err = r.call(e.Factory, r.factory, "stateTransition")
+	if output == nil {
 		return *e, err
 	}
 	e.Transition = common.BytesToAddress(output)
-	output, status, err = r.call(e.Transition, r.transition, "CM_MARCHID")
-	if status != deploymentReadValue {
+	output, err = r.call(e.Transition, r.transition, "CM_MARCHID")
+	if output == nil {
 		return *e, err
 	}
 	e.MarchID = deploymentWord(output, 0)
 	if e.MarchID != model.CartesiMachineMarchID {
-		e.Candidate, e.Cause = deploymentGeneration, deploymentCauseMarchID
+		e.Candidate, e.Cause = deploymentMismatch, deploymentCauseMarchID
 		return *e, nil
 	}
-	output, status, err = r.call(e.Transition, r.transition, "UARCH_PRISTINE_STATE_HASH")
-	if status != deploymentReadValue {
+	output, err = r.call(e.Transition, r.transition, "UARCH_PRISTINE_STATE_HASH")
+	if output == nil {
 		return *e, err
 	}
 	e.Pristine = common.BytesToHash(output)
 	if e.Pristine != model.UarchPristineStateHash() {
-		e.Candidate, e.Cause = deploymentGeneration, deploymentCausePristine
+		e.Candidate, e.Cause = deploymentMismatch, deploymentCausePristine
 		return *e, nil
 	}
-	output, status, err = r.call(e.Factory, r.factory, "tournamentLevelCount")
-	if status != deploymentReadValue {
-		return *e, err
-	}
-	e.Count = deploymentWord(output, 0)
-	if e.Count == 0 || e.Count > deploymentRulerBits {
-		e.Candidate, e.Cause = deploymentGeneration, deploymentCauseCount
-		return *e, nil
-	}
-	for level := uint64(1); level < e.Count; level++ {
-		output, status, err = r.call(e.Factory, r.factory, "tournamentParameters", level)
-		if status != deploymentReadValue {
-			return *e, err
-		}
-		e.Rows = append(e.Rows, deploymentParameters(output))
-	}
-	e.Candidate, e.Cause = classifyDeploymentGeometry(e.Rows, e.Count), deploymentCauseComplete
-	if e.Candidate == deploymentGeneration {
-		e.Cause = deploymentCauseGeometry
-	}
+	e.Candidate, e.Cause = deploymentCompatible, deploymentCauseComplete
 	return *e, nil
 }
 
 func classifyDeploymentGeometry(rows []DeploymentParameters, count uint64) deploymentState {
-	if count == 0 || count > deploymentRulerBits || uint64(len(rows)) != count {
-		return deploymentGeneration
+	if count != model.TournamentLevelCount || uint64(len(rows)) != count {
+		return deploymentMismatch
 	}
-	for i, row := range rows {
-		if row.Levels != count || row.Height == 0 || row.Log2Step > deploymentRulerBits ||
-			row.Height > deploymentRulerBits || row.Log2Step+row.Height > deploymentRulerBits {
-			return deploymentGeneration
-		}
-		if i == 0 && row.Log2Step+row.Height != deploymentRulerBits {
-			return deploymentGeneration
-		}
-		if i != 0 && row.Log2Step+row.Height != rows[i-1].Log2Step {
-			return deploymentGeneration
-		}
+	layout, err := model.NewPRTLayout(rows[0].Log2Step)
+	if err != nil {
+		return deploymentMismatch
 	}
-	if rows[len(rows)-1].Log2Step != 0 || rows[0].Log2Step < model.Log2MaxUarchCyclesPerMCycle ||
-		rows[0].Log2Step > deploymentWindowBits {
-		return deploymentGeneration
-	}
-	if count != model.TournamentLevelCount {
-		return deploymentTable
-	}
-	for i, row := range rows {
-		if !model.IsCanonicalTournamentLevel(uint64(i), row.Height, row.Log2Step) {
-			return deploymentTable
+	for level, row := range rows {
+		if row.Levels != count || !layout.MatchesTournamentLevel(uint64(level), row.Log2Step, row.Height) {
+			return deploymentMismatch
 		}
 	}
 	return deploymentCompatible

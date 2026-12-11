@@ -36,10 +36,8 @@ func (s *Service) deploymentNotice(ctx context.Context, app *model.Application,
 			}
 			s.Logger.Log(ctx, level, "PRT deployment verification waits for evidence", append(fields, "error", cause)...)
 		}
-	case deploymentGeneration:
-		s.Logger.Error("PRT deployment is incompatible. Run a compatible node and emulator", fields...)
-	case deploymentTable:
-		s.Logger.Warn("PRT deployment has a noncanonical table. Root join is unavailable", fields...)
+	case deploymentMismatch:
+		s.Logger.Error("PRT deployment is incompatible", fields...)
 	case deploymentCompatible:
 		if changed || next.Measured.Version != previous.Measured.Version {
 			s.Logger.Info("Verified PRT deployment", fields...)
@@ -47,7 +45,15 @@ func (s *Service) deploymentNotice(ctx context.Context, app *model.Application,
 	}
 }
 
-const incompatibleDeploymentRemedy = "Run a compatible node and emulator to continue protection and recover bonds"
+func incompatibleDeploymentRemedy(cause deploymentCause) string {
+	if cause == deploymentCauseUnsupportedTable {
+		return "This node binary does not support the tournament table. A configuration or emulator change does not remove the stop"
+	}
+	if cause == deploymentCauseRootLog2StepMismatch {
+		return "Disable, remove, and register the application again with the CLI. Removal deletes the stored application data"
+	}
+	return "Run a compatible node and emulator to continue protection and recover bonds"
+}
 
 func deploymentLogFields(snapshot deploymentSnapshot) []any {
 	evidence, measured := snapshot.Evidence, snapshot.Measured
@@ -65,32 +71,30 @@ func deploymentLogFields(snapshot deploymentSnapshot) []any {
 	} else {
 		fields = append(fields, "advancer_identity_available", false)
 	}
-	if evidence.Count != 0 || evidence.Cause == deploymentCauseCount {
-		fields = append(fields, "contract_level_count", evidence.Count, "canonical_level_count", model.TournamentLevelCount,
-			"maximum_level_count", deploymentRulerBits)
+	if evidence.Count != 0 || evidence.Cause == deploymentCauseUnsupportedTable {
+		fields = append(fields, "contract_level_count", evidence.Count, "supported_level_count", model.TournamentLevelCount)
 	}
-	if len(evidence.Rows) != 0 && (snapshot.State == deploymentGeneration || snapshot.State == deploymentTable) {
+	if len(evidence.Rows) != 0 && snapshot.State == deploymentMismatch {
 		fields = append(fields, "contract_geometry", evidence.Rows, "geometry_rows_read", len(evidence.Rows),
-			"canonical_root_log2_step", model.Log2RootTournamentStride,
-			"canonical_root_height", model.Log2EpochComputationHashLeafCount,
-			"canonical_leaf_log2_step", 0, "canonical_leaf_height", model.Log2RootTournamentStride)
+			"registered_root_log2step", snapshot.RegisteredRootLog2Step, "factory_root_log2step", evidence.Rows[0].Log2Step,
+			"minimum_root_log2step", model.MinPRTRootLog2Step, "maximum_root_log2step", model.MaxPRTRootLog2Step)
 	}
 	if evidence.Malformed != nil {
 		fields = append(fields, "malformed_call", *evidence.Malformed)
 	}
-	if snapshot.State == deploymentGeneration {
-		fields = append(fields, "operator_action", incompatibleDeploymentRemedy)
+	if snapshot.State == deploymentMismatch {
+		fields = append(fields, "operator_action", incompatibleDeploymentRemedy(snapshot.Cause))
 	}
 	return fields
 }
 
-func (snapshot deploymentSnapshot) actionRefusal(kind actionKind) error {
-	return deploymentRefusal(snapshot.State, snapshot.Cause, kind)
+func (snapshot deploymentSnapshot) actionRefusal() error {
+	return deploymentRefusal(snapshot.State, snapshot.Cause)
 }
 
-func deploymentRefusal(state deploymentState, cause deploymentCause, kind actionKind) error {
+func deploymentRefusal(state deploymentState, cause deploymentCause) error {
 	switch {
-	case state == deploymentGeneration, state == deploymentTable && (kind == joinTournament || kind == defendDispute):
+	case state == deploymentMismatch:
 		return &model.DeploymentRefusal{Conclusive: true, Cause: string(cause)}
 	case !deploymentAllowsVerdict(state):
 		return &model.DeploymentRefusal{Cause: fmt.Sprintf("PRT deployment verification awaits evidence (%s)", cause)}

@@ -41,8 +41,8 @@ func deliveryJoinAdapter(f *deliveryFixture, epoch *model.Epoch, allowance uint6
 	adapter := &tournamentAdapterMock{}
 	adapter.On("CommitmentStanding", mock.Anything, [32]byte(*epoch.Commitment)).Return(CommitmentStanding{}, nil)
 	adapter.On("Descriptor", mock.Anything).Return(TournamentDescriptor{
-		Level: 0, Height: model.Log2EpochComputationHashLeafCount,
-		Log2Stride:   model.Log2RootTournamentStride,
+		Level: 0, Height: canonicalRootHeight,
+		Log2Stride:   childDisputeHeight,
 		StartInstant: epoch.LastBlock, Allowance: allowance,
 		Kind: model.TournamentKindNonLeaf, BaseCycle: new(big.Int),
 	}, nil)

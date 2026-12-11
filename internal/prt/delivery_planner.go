@@ -666,7 +666,7 @@ func (s *delivery) decide(ctx context.Context, block txsender.BlockRef, action a
 	}
 	switch {
 	case action.Kind == recoverBond && action.Generation != (common.Hash{}):
-		call, err = s.childRecoveryCall(ctx, app, action.Epoch, action.Target, block, facts)
+		call, err = s.childRecoveryCall(ctx, app, action.Epoch, action.Target, block, facts, true)
 	case action.Kind == recoverBond:
 		call, err = s.rootRecoveryCall(ctx, app, action.Epoch, action.Target, block)
 	default:

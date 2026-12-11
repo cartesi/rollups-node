@@ -65,7 +65,7 @@ type fakeExecutor struct {
 	processed      uint64
 	advanceErr     error
 	advanceCalls   []model.ReplayInput
-	computeHashes  []bool
+	layouts        []*model.PRTLayout
 	wrongResultPos bool
 	fullPRTResult  bool
 	statuses       map[uint64]model.InputCompletionStatus
@@ -80,7 +80,7 @@ func (executor *fakeExecutor) Advance(
 	data []byte,
 	epochIndex uint64,
 	inputIndex uint64,
-	computeHashes bool,
+	layout *model.PRTLayout,
 ) (*model.AdvanceResult, error) {
 	if executor.advanceErr != nil {
 		return nil, executor.advanceErr
@@ -90,7 +90,7 @@ func (executor *fakeExecutor) Advance(
 		InputIndex: inputIndex,
 		RawData:    data,
 	})
-	executor.computeHashes = append(executor.computeHashes, computeHashes)
+	executor.layouts = append(executor.layouts, layout)
 	executor.processed++
 	resultIndex := inputIndex
 	if executor.wrongResultPos {
@@ -116,6 +116,21 @@ func (executor *fakeExecutor) Advance(
 	return result, nil
 }
 
+var canonicalTestPRTLayout = func() *model.PRTLayout {
+	layout, err := model.NewPRTLayout(38)
+	if err != nil {
+		panic(err)
+	}
+	return &layout
+}()
+
+func testReplayLayout(app *model.Application) *model.PRTLayout {
+	if app.IsDaveConsensus() {
+		return canonicalTestPRTLayout
+	}
+	return nil
+}
+
 func newBig(value uint64) *big.Int { return new(big.Int).SetUint64(value) }
 
 func replayRecords(count uint64) []*model.ReplayRecord {
@@ -137,7 +152,7 @@ func replayRecords(count uint64) []*model.ReplayRecord {
 }
 
 func replayOptions(consensus model.Consensus, from, to uint64) Options {
-	return Options{
+	options := Options{
 		Application: &model.Application{
 			ID:                  7,
 			Name:                "app",
@@ -150,6 +165,10 @@ func replayOptions(consensus model.Consensus, from, to uint64) Options {
 		BatchSize:        2,
 		Verification:     repository.ReplayVerificationCanonical,
 	}
+	if consensus == model.Consensus_PRT {
+		options.Application.PRTRootLog2Step = new(uint64(38))
+	}
+	return options
 }
 
 func TestRunCanonicalRangeAndPagination(t *testing.T) {
@@ -165,7 +184,7 @@ func TestRunCanonicalRangeAndPagination(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(3), result.ReplayedInputs)
 	require.Equal(t, uint64(5), executor.ProcessedInputs())
-	require.Equal(t, []bool{false, false, false}, executor.computeHashes)
+	require.Equal(t, []*model.PRTLayout{nil, nil, nil}, executor.layouts)
 	require.Equal(t, []common.Address{opts.Application.IApplicationAddress}, source.summaryApps)
 	require.Equal(t, []repository.ReplayPageRequest{
 		{ApplicationID: 7, FromInput: 2, ToInputExclusive: 5, Limit: 2, Verification: repository.ReplayVerificationCanonical},
@@ -258,21 +277,27 @@ func TestRunRejectsCompletedPrefixRegression(t *testing.T) {
 }
 
 func TestRunFullPRTComputesHashes(t *testing.T) {
-	record := replayRecords(1)[0]
-	record.StateHashes = []model.ReplayStateHash{{
-		MachineHash: model.FinalStateEntry(*record.Input.MachineHash), Repetitions: model.InputHashCollectionCapacity,
-	}}
-	source := &fakeSource{
-		summary: model.ReplaySummary{ApplicationID: 7, ProcessedInputs: 1, Consensus: model.Consensus_PRT},
-		records: []*model.ReplayRecord{record},
-	}
-	executor := &fakeExecutor{fullPRTResult: true}
-	opts := replayOptions(model.Consensus_PRT, 0, 1)
-	opts.Verification = repository.ReplayVerificationFull
+	for _, tc := range []struct{ step, height uint64 }{{29, 15}, {30, 14}, {38, 6}} {
+		record := replayRecords(1)[0]
+		record.StateHashes = []model.ReplayStateHash{{
+			MachineHash: model.FinalStateEntry(*record.Input.MachineHash, tc.height),
+			Repetitions: model.InputHashCollectionCapacity,
+		}}
+		source := &fakeSource{
+			summary: model.ReplaySummary{ApplicationID: 7, ProcessedInputs: 1, Consensus: model.Consensus_PRT},
+			records: []*model.ReplayRecord{record},
+		}
+		executor := &fakeExecutor{fullPRTResult: true}
+		opts := replayOptions(model.Consensus_PRT, 0, 1)
+		opts.Application.PRTRootLog2Step = &tc.step
+		opts.Verification = repository.ReplayVerificationFull
 
-	_, err := Run(context.Background(), source, executor, opts)
-	require.NoError(t, err)
-	require.Equal(t, []bool{true}, executor.computeHashes)
+		_, err := Run(t.Context(), source, executor, opts)
+		require.NoError(t, err, "root log2step %d", tc.step)
+		require.Len(t, executor.layouts, 1)
+		require.Equal(t, tc.step, executor.layouts[0].RootLog2Step())
+		require.Equal(t, tc.height, executor.layouts[0].BundleHeight())
+	}
 }
 
 func TestRunCaughtUpStillValidatesSummary(t *testing.T) {
@@ -348,7 +373,7 @@ func TestReplayRemainsAcceptedWithWrongDeclaredLength(t *testing.T) {
 			record.Input.Status = storedStatus
 			tohost := common.Hash{16: 31, 20: 1, 22: 1, 23: 2}
 			record.StateHashes = []model.ReplayStateHash{{
-				MachineHash: model.FinalStateEntry(*record.Input.MachineHash),
+				MachineHash: model.FinalStateEntry(*record.Input.MachineHash, 6),
 				Repetitions: model.InputHashCollectionCapacity,
 			}}
 			source := &fakeSource{
@@ -375,7 +400,7 @@ func TestReplayRemainsAcceptedWithWrongDeclaredLength(t *testing.T) {
 				require.Equal(t, "status", detail.Field)
 			}
 			require.Equal(t, storedStatus, record.Input.Status, "replay must not rewrite stored completion")
-			require.Equal(t, []bool{true}, executor.computeHashes)
+			require.Equal(t, []*model.PRTLayout{canonicalTestPRTLayout}, executor.layouts)
 		})
 	}
 }

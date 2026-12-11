@@ -28,8 +28,18 @@ func TestDeploymentVerificationConditionalWriteAndProjection(t *testing.T) {
 	wrong.Identity.ApplicationAddress = repotest.UniqueAddress()
 	require.ErrorIs(t, r.StoreDisputeDeploymentVerification(ctx, wrong), repository.ErrNoUpdate)
 	wrong = mismatch
+	wrong.Identity.PRTRootLog2Step = 29
+	wrong.MachineIdentity = nil
+	require.ErrorIs(t, r.StoreDisputeDeploymentVerification(ctx, wrong), repository.ErrNoUpdate)
+	_, err := r.GetDeploymentCompletionState(ctx, wrong.Identity, 0)
+	require.ErrorIs(t, err, repository.ErrNoUpdate)
+	wrong = mismatch
 	wrong.MachineIdentity = []byte(`{"marchid":42}`)
 	require.ErrorIs(t, r.StoreDisputeDeploymentVerification(ctx, wrong), repository.ErrNoUpdate)
+	require.NoError(t, r.StoreDisputeDeploymentVerification(ctx, mismatch))
+	mismatch.MachineIdentity = nil
+	mismatch.Block = 12
+	mismatch.Cause = new("unsupported_tournament_table")
 	require.NoError(t, r.StoreDisputeDeploymentVerification(ctx, mismatch))
 	require.NoError(t, r.UpdateApplicationEnabled(ctx, app.ID, false))
 	require.NoError(t, r.RecordRegistrationMismatch(ctx, repository.NewDaveInputSource(app), 12, "input_box"))
@@ -43,7 +53,7 @@ func TestDeploymentVerificationConditionalWriteAndProjection(t *testing.T) {
 			Result: model.VerificationMismatch, Cause: new("input_box"), Block: hexutil.Uint64(12),
 		},
 		DisputeDeployment: &model.ApplicationVerification{
-			Result: model.VerificationMismatch, Cause: new("marchid"), Block: hexutil.Uint64(11),
+			Result: model.VerificationMismatch, Cause: mismatch.Cause, Block: hexutil.Uint64(mismatch.Block),
 		},
 	}
 	require.Equal(t, want, got.Verification)

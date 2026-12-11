@@ -62,7 +62,7 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 		if cause != nil {
 			identity.cause = cause.Error()
 		}
-		stopped := cause != nil || state == deploymentGeneration || assessmentCause == deploymentCauseIdentityInvalid
+		stopped := cause != nil || state == deploymentMismatch || assessmentCause == deploymentCauseIdentityInvalid
 		if state != deploymentCompatible {
 			identity.cause += "|deployment " + string(state)
 			identity.cause += ":" + string(assessmentCause)
@@ -109,7 +109,7 @@ func (s *Service) reportIncompatibleBonds(app *model.Application, stored []*mode
 	assessment deploymentSnapshot,
 ) {
 	current := make(map[protectionNoticeKey]struct{})
-	if assessment.State == deploymentGeneration && s.txOptsFactory != nil {
+	if assessment.State == deploymentMismatch && s.txOptsFactory != nil {
 		signer := s.txOptsFactory.From()
 		for _, root := range stored {
 			bond := root.Snapshot.BondRecovery

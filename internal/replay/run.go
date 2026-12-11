@@ -21,7 +21,7 @@ type Executor interface {
 		input []byte,
 		epochIndex uint64,
 		inputIndex uint64,
-		computeHashes bool,
+		layout *model.PRTLayout,
 	) (*model.AdvanceResult, error)
 }
 
@@ -76,8 +76,14 @@ func Run(
 		return Result{}, err
 	}
 
-	isPRT := opts.Application.IsDaveConsensus()
-	computeHashes := opts.Verification == repository.ReplayVerificationFull && isPRT
+	var layout *model.PRTLayout
+	if opts.Verification == repository.ReplayVerificationFull && opts.Application.IsDaveConsensus() {
+		prtLayout, err := opts.Application.PRTLayout()
+		if err != nil {
+			return Result{}, err
+		}
+		layout = &prtLayout
+	}
 	contradiction := func(inputIndex uint64, field string, expected, actual any) error {
 		return newContradiction(applicationLabel, nil, inputIndex, field, expected, actual)
 	}
@@ -106,7 +112,7 @@ func Run(
 				input.RawData,
 				input.EpochIndex,
 				input.InputIndex,
-				computeHashes,
+				layout,
 			)
 			if err != nil {
 				return Result{}, fmt.Errorf(
@@ -120,7 +126,7 @@ func Run(
 			if err := compareRecord(
 				applicationLabel,
 				opts.Application.ID,
-				isPRT,
+				layout,
 				opts.Verification,
 				record,
 				actual,

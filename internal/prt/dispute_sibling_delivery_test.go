@@ -35,8 +35,8 @@ func TestDisputeInventoryPrunesOnlyUnusedFactsAtSharedChildPosition(t *testing.T
 
 	root := &model.Tournament{
 		Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
-		MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: model.Log2EpochComputationHashLeafCount,
-		Log2Step: model.Log2RootTournamentStride, StartInstant: f.epoch.LastBlock,
+		MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: canonicalRootHeight,
+		Log2Step: childDisputeHeight, StartInstant: f.epoch.LastBlock,
 	}
 	local, peer := *f.epoch.Commitment, common.HexToHash("0x42")
 	parent := siblingEvidenceParent(root.Address, f.block.Number, local, peer)
@@ -82,14 +82,16 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 		slowApplication bool
 		identityChanged bool
 		evidenceError   string
+		badDescriptor   bool
 	}{
-		{"omitted join log", false, false, false, false, false, "CommitmentJoined event count mismatch: expected 1, fetched 0"},
-		{"duplicate child creation", true, false, false, false, false, "multiple creations of child tournament"},
+		{"omitted join log", false, false, false, false, false, "CommitmentJoined event count mismatch: expected 1, fetched 0", false},
+		{"duplicate child creation", true, false, false, false, false, "multiple creations of child tournament", false},
 		{"stop epoch with omitted join log", false, true, false, false, false,
-			"CommitmentJoined event count mismatch: expected 1, fetched 0"},
-		{"timed out child read", false, false, true, false, false, "cause=path_timeout"},
-		{"slow deployment read in another application", false, false, false, true, false, ""},
-		{"identity changes after signing", false, false, false, true, true, ""},
+			"CommitmentJoined event count mismatch: expected 1, fetched 0", false},
+		{"timed out child read", false, false, true, false, false, "cause=path_timeout", false},
+		{"slow deployment read in another application", false, false, false, true, false, "", false},
+		{"identity changes after signing", false, false, false, true, true, "", false},
+		{name: "descriptor wait", badDescriptor: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newDeliveryFixture(t)
@@ -111,8 +113,8 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 
 			root := &model.Tournament{
 				Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
-				MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: model.Log2EpochComputationHashLeafCount,
-				Log2Step: model.Log2RootTournamentStride, StartInstant: f.epoch.LastBlock,
+				MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: canonicalRootHeight,
+				Log2Step: childDisputeHeight, StartInstant: f.epoch.LastBlock,
 			}
 			local, peer := *f.epoch.Commitment, common.HexToHash("0x42")
 			rootAdapter := &tournamentAdapterMock{}
@@ -122,8 +124,14 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 			otherOne, otherTwo := common.HexToHash("0x43"), common.HexToHash("0x44")
 			ours := siblingEvidenceParent(root.Address, f.block.Number, local, peer)
 			foreign := siblingEvidenceParent(root.Address, f.block.Number, otherOne, otherTwo)
+			if test.badDescriptor {
+				foreign = siblingEvidenceParent(root.Address, f.block.Number, local, otherTwo)
+			}
 			child := siblingEvidenceCreation(root.Address, ours, common.HexToAddress("0x1234"), f.chainRef(105), 0)
 			damaged := siblingEvidenceCreation(root.Address, foreign, common.HexToAddress("0x5678"), f.chainRef(105), 1)
+			if test.badDescriptor {
+				damaged.Descriptor.Height--
+			}
 			children := []*itournament.ITournamentNewInnerTournament{damaged, child}
 			parents := []*model.Match{ours, foreign}
 			var slow *slowDisputeDeploymentRead
@@ -182,10 +190,23 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 			}
 			match, opening := f.expectHealthyChildTimeout(t, root, ours, child, matchReads)
 			if !test.invalidCreation && !test.slowApplication {
-				adapter := f.expectSiblingChildReads(t, damaged)
-				adapter.On("BondValue", mock.Anything).Return(big.NewInt(1), nil).Once()
+				standing := TournamentStanding{State: model.TournamentStandingMatchesActive}
 				counts := zeroStructuralEventCounts()
-				counts.CommitmentJoined.SetUint64(1)
+				if test.badDescriptor {
+					standing = TournamentStanding{State: model.TournamentStandingAwaitingClosure, AcceptsJoins: true}
+					address := damaged.ChildTournament.Hex()
+					f.repo.On("ListCommitments", mock.Anything, f.app.Name,
+						repository.CommitmentFilter{EpochIndex: &f.epoch.Index, TournamentAddress: &address},
+						repository.Pagination{}, false).
+						Return([]*model.Commitment(nil), uint64(0), nil)
+					f.repo.On("ListMatches", mock.Anything, f.app.Name,
+						repository.MatchFilter{EpochIndex: &f.epoch.Index, TournamentAddress: &address}, repository.Pagination{}, false).
+						Return([]*model.Match(nil), uint64(0), nil)
+				} else {
+					counts.CommitmentJoined.SetUint64(1)
+				}
+				adapter := f.expectSiblingChildReads(t, damaged, standing)
+				adapter.On("BondValue", mock.Anything).Return(big.NewInt(1), nil).Once()
 				adapter.On("StructuralEventCounts", mock.Anything).Return(counts, nil).Once()
 				readEvents := adapter.On("RetrieveAllEvents", mock.Anything,
 					TournamentEventQuery{Start: 105, End: f.block.Number, Previous: zeroStructuralEventCounts(), Current: counts}).Once()
@@ -234,6 +255,14 @@ func TestDisputePublishesHealthyChildTimeoutWithIncompleteSibling(t *testing.T) 
 				require.True(t, canIncludeBefore(f.block.Number, blocks, deadline), "the other application's timeout fits")
 				t.Logf("slow read=%s publication=%s after signing=%s head=%d deadline=%d estimated inclusion=%d blocks",
 					slow.elapsed, elapsed, time.Since(signedAt), f.block.Number, deadline, blocks)
+				return
+			}
+
+			if test.badDescriptor {
+				require.Contains(t, logs.String(), "condition="+descriptorMismatchCondition)
+				require.Contains(t, logs.String(), "tournament="+damaged.ChildTournament.Hex())
+				require.Contains(t, logs.String(), "deadline_block=115")
+				require.NotContains(t, logs.String(), "condition=prt_tournament_evidence_incomplete")
 				return
 			}
 
@@ -313,8 +342,8 @@ func siblingEvidenceCreation(root common.Address, parent *model.Match, address c
 	}
 }
 
-func (f *deliveryFixture) expectSiblingChildReads(t *testing.T,
-	event *itournament.ITournamentNewInnerTournament,
+func (f *deliveryFixture) expectSiblingChildReads(
+	t *testing.T, event *itournament.ITournamentNewInnerTournament, standing TournamentStanding,
 ) *tournamentAdapterMock {
 	t.Helper()
 	adapter := &tournamentAdapterMock{}
@@ -324,7 +353,7 @@ func (f *deliveryFixture) expectSiblingChildReads(t *testing.T,
 		InitialHash: desc.InitialHash, BaseCycle: desc.BaseCycle, Height: desc.Height, Level: desc.Level,
 		Kind: model.TournamentKindLeaf, StartInstant: desc.StartInstant, Allowance: desc.Allowance,
 	}, nil)
-	adapter.On("Standing", opts).Return(TournamentStanding{State: model.TournamentStandingMatchesActive}, nil)
+	adapter.On("Standing", opts).Return(standing, nil)
 	adapter.On("InnerResult", opts).Return(InnerResult{Disposition: model.InnerTournamentUnsettled}, nil)
 	adapter.On("BondRecovery", opts).Return(canonicalBondRecovery(model.BondDispositionTournamentRunning, common.Address{}, 0), nil)
 	f.factory.On("CreateTournamentAdapter", event.ChildTournament).Return(adapter, nil)
@@ -360,7 +389,7 @@ func (f *deliveryFixture) expectHealthyChildTimeout(t *testing.T, root *model.To
 		Return([]*model.Tournament{child}, uint64(1), nil)
 	counts := repository.TournamentEventCounts{CommitmentJoined: 2, MatchCreated: 1, LeafMatchSealed: 1, StandingChanged: 2}
 	f.repo.eventCounts = map[common.Address]repository.TournamentEventCounts{child.Address: counts}
-	adapter := f.expectSiblingChildReads(t, event)
+	adapter := f.expectSiblingChildReads(t, event, TournamentStanding{State: model.TournamentStandingMatchesActive})
 	adapter.On("StructuralEventCounts", mock.Anything).Return(structuralEventCounts(counts), nil)
 
 	opening := repository.ChildOpening{Left: common.HexToHash("0x71"), Right: common.HexToHash("0x72")}
@@ -380,7 +409,8 @@ func (f *deliveryFixture) expectHealthyChildTimeout(t *testing.T, root *model.To
 		CommitmentOne: opening.Root, CommitmentTwo: other, BlockNumber: head - 3, LeafSeal: seal}
 	address := child.Address.Hex()
 	f.repo.On("ListCommitments", mock.Anything, f.app.Name,
-		repository.CommitmentFilter{EpochIndex: &f.epoch.Index, TournamentAddress: &address}, repository.Pagination{}, false).
+		repository.CommitmentFilter{EpochIndex: &f.epoch.Index, TournamentAddress: &address},
+		repository.Pagination{}, false).
 		Return(commitments, uint64(2), nil)
 	f.repo.On("ListMatches", mock.Anything, f.app.Name,
 		repository.MatchFilter{EpochIndex: &f.epoch.Index, TournamentAddress: &address}, repository.Pagination{}, false).

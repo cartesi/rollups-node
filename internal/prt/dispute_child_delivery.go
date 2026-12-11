@@ -20,10 +20,17 @@ import (
 func (s *delivery) planDisputeChildren(
 	ctx context.Context, path disputePath, rootView recentTournament,
 	rootOpening disputeOpening, localParent common.Hash, expected *actionID,
+	descriptorClocks map[common.Hash][]descriptorObligation,
 ) ([]plannedAction, error) {
 	root := rootView.batch.Tournament
 	parents := make(map[common.Hash]*model.Match)
 	for _, match := range rootView.batch.Matches {
+		if descriptorClocks != nil {
+			if _, present := descriptorClocks[match.IDHash]; present {
+				parents[match.IDHash] = match
+			}
+			continue
+		}
 		if expected == nil && match.Snapshot.Phase == model.MatchPhaseUninitialized && match.Snapshot.AsOfBlock == path.head.Number {
 			// A child collection can serve another match in the same application scan.
 			for _, worker := range s.disputeWorkers() {
@@ -48,7 +55,7 @@ func (s *delivery) planDisputeChildren(
 		return nil, nil
 	}
 	var childViews map[common.Hash]*model.Tournament
-	if path.foreclosed && expected == nil {
+	if path.foreclosed && expected == nil && descriptorClocks == nil {
 		// Report each sealed parent even if the child evidence is unavailable.
 		childViews = make(map[common.Hash]*model.Tournament)
 		defer func() {
@@ -100,6 +107,24 @@ func (s *delivery) planDisputeChildren(
 		childCtx, cancel := s.disputeReadContext(ctx)
 		defer cancel()
 		recent, err := s.readRecentChild(childCtx, path.app, path.epoch, root, parent, stored, creation, path.head)
+		if descriptorClocks != nil {
+			// Keep the unknown clock unless the child evidence establishes its obligations.
+			if err != nil {
+				return
+			}
+			child := recent.batch.Tournament
+			decision, err := planChildReturn(path.head.Number, parent, child, localParent)
+			if err != nil {
+				return
+			}
+			closes, canJoin, err := childJoinWindow(child, path.head.Number)
+			if err == nil {
+				expectedEnd := childExpectedFinalState(parent, child, localParent)
+				descriptorClocks[parent.IDHash] = s.childDescriptorObligations(childCtx, path, parent, recent.batch,
+					decision, expectedEnd, canJoin, closes)
+			}
+			return
+		}
 		if err == nil {
 			if childViews != nil {
 				child := recent.batch.Tournament
@@ -168,6 +193,18 @@ func (s *delivery) planDisputeChildren(
 	return calls, errors.Join(errs...)
 }
 
+// The caller checks InnerResult with planChildReturn first.
+func childJoinWindow(child *model.Tournament, head uint64) (uint64, bool, error) {
+	if child.Snapshot.InnerResult.Disposition != model.InnerTournamentUnsettled {
+		return 0, false, nil
+	}
+	closes, valid := descriptorJoinEnd(child.StartInstant, child.Allowance, head)
+	if !valid {
+		return 0, false, fmt.Errorf("child %s has an invalid join clock", child.Address)
+	}
+	return closes, child.Snapshot.AcceptsJoins && canIncludeBefore(head, 1, closes), nil
+}
+
 func (s *delivery) planDisputeChild(
 	ctx context.Context, path disputePath, root *model.Tournament, parent *model.Match,
 	recent recentTournament, rootOpening disputeOpening, localParent common.Hash, expected *actionID,
@@ -175,12 +212,27 @@ func (s *delivery) planDisputeChild(
 	batch := recent.batch
 	child := batch.Tournament
 	path.parentMatch = parent.IDHash
-	if child.Kind != model.TournamentKindLeaf || child.Log2Step != 0 || child.Height != childDisputeHeight {
-		return nil, errProtocolWait
-	}
 	decision, err := planChildReturn(path.head.Number, parent, child, localParent)
 	if err != nil {
 		return nil, err
+	}
+	layout := path.layout
+	expectedEnd := childExpectedFinalState(parent, child, localParent)
+	// The descriptor warning runs before the move switch and needs the join
+	// clock of an unsettled child. A settled child gives no clock and no error.
+	// The projection rejects a clock that starts after the head.
+	closes, canJoin, err := childJoinWindow(child, path.head.Number)
+	if err != nil {
+		return nil, err
+	}
+	if !matchesStoredTournament(path.assessment, layout, model.TournamentLevelCount-1, child) {
+		key := descriptorWarningKey(path.app, path.epoch.Index, child.Address, defendDispute)
+		if warningDue(s.diagnostics.planningWarnings[key]) {
+			open := s.childDescriptorObligations(ctx, path, parent, batch, decision, expectedEnd, canJoin, closes)
+			s.warnDescriptorMismatch(path.app, path.epoch.Index, path.head, child.Address, path.assessment, layout,
+				child.Level, child.Log2Step, child.Height, child.Kind, defendDispute, open)
+		}
+		return nil, errProtocolWait
 	}
 	switch decision.move { //nolint:exhaustive // planChildReturn selects return, cleanup or wait.
 	case returnDisputeChild:
@@ -205,22 +257,11 @@ func (s *delivery) planDisputeChild(
 		!child.Snapshot.AcceptsJoins && child.Snapshot.Standing != model.TournamentStandingMatchesActive {
 		return nil, nil
 	}
-	var expectedEnd *common.Hash
-	switch matchSide(parent, localParent) {
-	case model.CommitmentSideOne:
-		expectedEnd = child.ContestedFinalStateOne
-	case model.CommitmentSideTwo:
-		expectedEnd = child.ContestedFinalStateTwo
-	}
 	if expectedEnd == nil {
 		return s.planDisputeMatches(ctx, path, batch, nil, disputeOpening{}, common.Hash{}, expected)
 	}
-	if child.Allowance > math.MaxUint64-child.StartInstant {
-		return nil, fmt.Errorf("child %s join clock overflows", child.Address)
-	}
-	closes := child.StartInstant + child.Allowance
 	path.generation = recent.generation
-	position, err := childDisputePosition(child)
+	position, err := childDisputePosition(child, layout)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +304,6 @@ func (s *delivery) planDisputeChild(
 	if joined != nil && joined.FinalStateHash != final {
 		return nil, fmt.Errorf("local child commitment has different final state")
 	}
-	canJoin := child.Snapshot.AcceptsJoins && canIncludeBefore(path.head.Number, 1, closes)
 	// Check the stored opening here. The later guard checks a pending opening before storage.
 	if joined == nil && canJoin && state.opening != nil && s.refuseSecondChildJoin(path, batch, local, closes, closes) {
 		canJoin = false
@@ -501,6 +541,9 @@ func (s *delivery) childJoinCall(
 	bond := policyChild.BondValue.ToBig()
 	if bond.Sign() <= 0 || policyChild.BondValue != child.BondValue {
 		return nil, fmt.Errorf("child %s join bond contradicts its policy creation", child.Address)
+	}
+	if got, want := uint64(len(siblings)), path.layout.RootLog2Step(); got != want {
+		return nil, fmt.Errorf("child %s proof has %d siblings, expected %d", child.Address, got, want)
 	}
 	data, err := packDisputeMove("joinTournament", final, hashSliceToByteSlice(siblings), opening.left, opening.right)
 	if err != nil {

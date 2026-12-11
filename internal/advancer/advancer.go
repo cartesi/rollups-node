@@ -329,6 +329,15 @@ func (s *Service) processInputs(
 		return 0, false, endedPass{fmt.Errorf("%w: inputs of application %d", repository.ErrApplicationRemoved, owner)}
 	}
 
+	var layout *PRTLayout
+	if app.IsDaveConsensus() {
+		prtLayout, err := app.PRTLayout()
+		if err != nil {
+			return 0, false, err
+		}
+		layout = &prtLayout
+	}
+
 	cadence, err := s.repository.SnapshotCadence(ctx, app.ID, inputs[0].EpochIndex)
 	if errors.Is(err, repository.ErrApplicationRemoved) {
 		s.Logger.Info("Application was removed before its snapshot cadence was read; ending its pass",
@@ -354,7 +363,7 @@ func (s *Service) processInputs(
 
 		// Advance the machine with this input
 		endWatch := s.inputWindows.watch(s.Logger, app, machine, input.EpochIndex, input.Index, cadence.Gap)
-		result, err := machine.Advance(ctx, input.RawData, input.EpochIndex, input.Index, app.IsDaveConsensus())
+		result, err := machine.Advance(ctx, input.RawData, input.EpochIndex, input.Index, layout)
 		endWatch()
 		input.RawData = nil // allow GC to collect payload while batch continues
 		if err != nil {

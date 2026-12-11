@@ -318,7 +318,7 @@ func TestFailedPRTObserverRequiresCompatibleDeployment(t *testing.T) {
 	f.app.Status = model.ApplicationStatus_Failed
 	f.epoch.HtifTohostDataBlock[16] = 31
 	f.repo.storedTournaments = nil
-	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentGeneration)
+	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentMismatch)
 	f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
 		Return([]*model.Epoch{f.epoch}, uint64(1), nil).Once()
 	facts := observerFacts(100)

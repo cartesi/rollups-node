@@ -194,7 +194,7 @@ func TestHeldSentryDeploymentRefusalsWait(t *testing.T) {
 		change func(*deploymentSnapshot)
 	}{
 		{"confirmed incompatible deployment", func(snapshot *deploymentSnapshot) {
-			snapshot.State = deploymentGeneration
+			snapshot.State = deploymentMismatch
 			snapshot.Cause = deploymentCauseMarchID
 		}},
 		{"transient deployment wait", func(snapshot *deploymentSnapshot) {
@@ -243,7 +243,7 @@ func TestHeldSentryClosureCanPrecedeConclusiveDeploymentWait(t *testing.T) {
 		change func(*deploymentSnapshot)
 	}{
 		{"incompatible deployment", func(snapshot *deploymentSnapshot) {
-			snapshot.State, snapshot.Cause = deploymentGeneration, deploymentCauseMarchID
+			snapshot.State, snapshot.Cause = deploymentMismatch, deploymentCauseMarchID
 		}},
 	} {
 		t.Run(gate.name, func(t *testing.T) {

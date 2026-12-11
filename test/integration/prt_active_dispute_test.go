@@ -114,7 +114,7 @@ func runSilentRival(t *testing.T) {
 	d.waitNodeJoined(root, *d.epoch.Commitment)
 	descriptor, err := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
 	d.r.NoError(err)
-	rivalTree := newEqualRivalTree(d.r, d.state, common.Hash(descriptor.InitialHash), model.Log2EpochComputationHashLeafCount)
+	rivalTree := newEqualRivalTree(d.r, d.state, common.Hash(descriptor.InitialHash), canonicalPRTRootHeight)
 	rivalRoot := rivalJoin(d.passiveDisputeFixture, root, d.rival, rivalTree)
 	joinFrom, err := client.BlockNumber(ctx)
 	d.r.NoError(err)
@@ -295,18 +295,18 @@ func runRivalPlaysToTheLeaf(t *testing.T) {
 	d.r.NotNil(epoch1)
 	d.r.NotNil(epoch1.MachineHash)
 	d.r.NotNil(epoch1.Commitment)
-	d.r.Len(epoch1.CommitmentProof, int(model.Log2EpochComputationHashLeafCount),
+	d.r.Len(epoch1.CommitmentProof, int(canonicalPRTRootHeight),
 		"the commitment must prove its last leaf with one sibling per level")
-	for k := 0; k < int(model.Log2EpochComputationHashLeafCount)-1; k++ {
+	for k := 0; k < int(canonicalPRTRootHeight)-1; k++ {
 		d.r.Equal(model.RepeatedStateHashRoot(*epoch1.MachineHash, uint64(k)), epoch1.CommitmentProof[k],
 			"sibling %d must be a repeated node state", k)
 	}
-	proof := &merkle.Proof{Pos: new(big.Int).SetUint64((1 << model.Log2EpochComputationHashLeafCount) - 1),
+	proof := &merkle.Proof{Pos: new(big.Int).SetUint64((1 << canonicalPRTRootHeight) - 1),
 		Node: *epoch1.MachineHash, Siblings: epoch1.CommitmentProof}
 	d.r.Equal(*epoch1.Commitment, proof.BuildRoot(), "the commitment must fold the node state with its siblings")
 	// 3. Build the rival tree that differs from the node's tree only at the
 	// last leaf, and join it.
-	tree := newLastLeafRivalTree(d.r, d.state, epoch1.CommitmentProof, model.Log2EpochComputationHashLeafCount)
+	tree := newLastLeafRivalTree(d.r, d.state, epoch1.CommitmentProof, canonicalPRTRootHeight)
 	rivalRoot := rivalJoin(d.passiveDisputeFixture, root, d.rival, tree)
 	id := d.matchWithNodeFirst(rootAddress, *d.epoch.Commitment, rivalRoot)
 	// The node logs the rival join; the full list needs the rival root.
@@ -322,7 +322,7 @@ func runRivalPlaysToTheLeaf(t *testing.T) {
 	d.r.Equal(model.MatchPhaseSealed, view.Phase, "the root match must be sealed")
 	d.r.NotNil(view.Sealed)
 	d.r.Equal(*epoch1.MachineHash, view.Sealed.AgreeState, "the agree state must be the node machine hash")
-	lastLeaf := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), uint(model.Log2EpochComputationHashLeafCount)), big.NewInt(1))
+	lastLeaf := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), uint(canonicalPRTRootHeight)), big.NewInt(1))
 	d.r.Equal(0, view.Sealed.DivergencePosition.Cmp(lastLeaf), "the divergence must be at the last leaf")
 	// 7. The sealed match created a child tournament that starts at the agree state.
 	childAddress := d.childOf(root, id)
@@ -350,7 +350,7 @@ func runRivalPlaysToTheLeaf(t *testing.T) {
 	prepLine, prepFound := d.nodeLogLine(d.childCollectionEndPattern(childAddress))
 	t.Logf("node disputed_input preparation for the child: found=%v line=%q", prepFound, prepLine)
 	// 9. The rival joins the child with the tree of equal leaves of its state.
-	childTree := newEqualRivalTree(d.r, d.state, common.Hash(childDescriptor.InitialHash), model.Log2RootTournamentStride)
+	childTree := newEqualRivalTree(d.r, d.state, common.Hash(childDescriptor.InitialHash), canonicalPRTRootLog2Step)
 	rivalChild := rivalJoin(d.passiveDisputeFixture, child, d.rival, childTree)
 	childJoinFrom, err := client.BlockNumber(ctx)
 	d.r.NoError(err)
@@ -491,7 +491,7 @@ func runNodeOffDuringItsClock(t *testing.T) {
 	d.waitNodeJoined(root, *d.epoch.Commitment)
 	descriptor, err := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
 	d.r.NoError(err)
-	rivalTree := newEqualRivalTree(d.r, d.state, common.Hash(descriptor.InitialHash), model.Log2EpochComputationHashLeafCount)
+	rivalTree := newEqualRivalTree(d.r, d.state, common.Hash(descriptor.InitialHash), canonicalPRTRootHeight)
 	rivalRoot := rivalJoin(d.passiveDisputeFixture, root, d.rival, rivalTree)
 	id := d.matchWithNodeFirst(rootAddress, *d.epoch.Commitment, rivalRoot)
 	joinIdentity := "condition=prt_different_final_state_joined application=" + regexp.QuoteMeta(d.appName) +
@@ -557,7 +557,7 @@ func runNodeOffDuringItsClock(t *testing.T) {
 	// 5. The rival wins the match by timeout while the node is off. Dave checks the
 	// winner's commitment against its two top children, so the rival presents the
 	// top-level children of its equal-leaf tree.
-	top := model.RepeatedStateHashRoot(d.state, model.Log2EpochComputationHashLeafCount-1)
+	top := model.RepeatedStateHashRoot(d.state, canonicalPRTRootHeight-1)
 	tx, err := root.WinMatchByTimeout(d.rival, id, [32]byte(top), [32]byte(top))
 	d.record(tx, err)
 	rootDescriptor, err := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
@@ -687,7 +687,7 @@ func runSignerWithoutFunds(t *testing.T) {
 	// cannot answer.
 	descriptor, err := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
 	d.r.NoError(err)
-	rivalTree := newEqualRivalTree(d.r, d.state, common.Hash(descriptor.InitialHash), model.Log2EpochComputationHashLeafCount)
+	rivalTree := newEqualRivalTree(d.r, d.state, common.Hash(descriptor.InitialHash), canonicalPRTRootHeight)
 	rivalRoot := rivalJoin(d.passiveDisputeFixture, root, d.rival, rivalTree)
 	id := d.matchWithNodeFirst(rootAddress, *d.epoch.Commitment, rivalRoot)
 	stop := func(int) bool { return true }
@@ -802,7 +802,7 @@ func runSignerWithoutFunds(t *testing.T) {
 	lossFrom, err := client.BlockNumber(ctx)
 	d.r.NoError(err)
 	d.mineTo(nodeStanding.ClockDeadline + 1)
-	top := model.RepeatedStateHashRoot(d.state, model.Log2EpochComputationHashLeafCount-1)
+	top := model.RepeatedStateHashRoot(d.state, canonicalPRTRootHeight-1)
 	tx, err := root.WinMatchByTimeout(d.rival, id, [32]byte(top), [32]byte(top))
 	d.record(tx, err)
 	rootDescriptor, err := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
@@ -938,7 +938,7 @@ func openFirstLeafDispute(
 	descriptor, err := root.TournamentDescriptor(&bind.CallOpts{Context: ctx})
 	d.r.NoError(err)
 	d.r.Equal(d.start, common.Hash(descriptor.InitialHash), "the root must start at the epoch 1 state")
-	tree := newEqualRivalTree(d.r, d.state, d.start, model.Log2EpochComputationHashLeafCount)
+	tree := newEqualRivalTree(d.r, d.state, d.start, canonicalPRTRootHeight)
 	rivalRoot := rivalJoin(d.passiveDisputeFixture, root, d.rival, tree)
 	id := d.matchWithNodeFirst(rootAddress, *d.epoch.Commitment, rivalRoot)
 	// The node logs the rival join; the full list needs the rival root.
@@ -969,7 +969,7 @@ func (s firstLeafDispute) playLeaf(nodeChild common.Hash) uint64 {
 	d := s.d
 	childJoinFrom, err := d.client.BlockNumber(d.ctx)
 	d.r.NoError(err)
-	childTree := newEqualRivalTree(d.r, d.state, d.start, model.Log2RootTournamentStride)
+	childTree := newEqualRivalTree(d.r, d.state, d.start, canonicalPRTRootLog2Step)
 	rivalChild := rivalJoin(d.passiveDisputeFixture, s.child, d.rival, childTree)
 	childID := d.matchWithNodeFirst(s.childAddress, nodeChild, rivalChild)
 	d.rivalPlay(s.child, s.childAddress, childID, false, childTree, nil)
