@@ -170,7 +170,7 @@ func (s *Sender[A]) PublishNext(ctx context.Context, planner Planner[A]) (report
 	if neutral {
 		decision.action = s.current.action
 		decision.request = Request{To: s.From(), Value: new(big.Int), GasLimit: intrinsicGas,
-			Logger: s.current.request.Logger}
+			Logger: s.current.request.Logger, ReserveFeeIncrease: s.current.request.ReserveFeeIncrease}
 	}
 	request := cloneRequest(decision.request)
 	if err := validRequest(request); err != nil {
@@ -185,15 +185,26 @@ func (s *Sender[A]) PublishNext(ctx context.Context, planner Planner[A]) (report
 	if err != nil {
 		return report, err
 	}
+	ceiling := s.policy.MaxFee
+	if request.ReserveFeeIncrease {
+		q, ceiling, err = reserveFeeIncrease(q, ceiling)
+		if err != nil {
+			return report, err
+		}
+	}
+	reuseQuote := sameIntent && old.legacy == q.legacy
+	if reuseQuote && request.ReserveFeeIncrease {
+		reuseQuote = old.cap.Cmp(ceiling) <= 0 && old.tip.Cmp(ceiling) <= 0
+	}
 	fundingCap := q.cap
-	if sameIntent && old.legacy == q.legacy {
+	if reuseQuote {
 		fundingCap = minimum(q.cap, old.cap) // Adequate held bytes can still be cheaper than the fresh quote.
 	}
 	if err := checkFunds(snap.balance, max(uint64(intrinsicGas), request.GasLimit), fundingCap, request.Value); err != nil {
 		return report, fmt.Errorf("minimum funding before gas estimation: %w", err)
 	}
 	sizingQuote := q
-	if sameIntent && old.legacy == q.legacy && coversQuotedTip(old.quote, q, snap.header.BaseFee) &&
+	if reuseQuote && coversQuotedTip(old.quote, q, snap.header.BaseFee) &&
 		!clearsReplacement(q, old.quote) {
 		sizingQuote = old.quote // Sizing must not demand funding for a quote whose bytes we intend to reuse.
 	}
@@ -202,17 +213,17 @@ func (s *Sender[A]) PublishNext(ctx context.Context, planner Planner[A]) (report
 		return report, err
 	}
 	candidate.quote = q
-	reusable := sameIntent && old.legacy == q.legacy && old.gas >= max(request.GasLimit, estimate) &&
+	reusable := reuseQuote && old.gas >= max(request.GasLimit, estimate) &&
 		old.gas <= snap.header.GasLimit && coversQuotedTip(old.quote, q, snap.header.BaseFee)
 	if reusable && !clearsReplacement(q, old.quote) {
 		retained := *old
 		retained.request, retained.block = request, snap.block
 		candidate = &retained
 	} else if old != nil && !reusable {
-		candidate.quote = s.replacementFees(q, old.quote)
+		candidate.quote = replacementFees(q, old.quote, ceiling)
 	}
 	class, err := s.send(ctx, planner, snap, candidate, &report)
-	if !priceRefusal(class) {
+	if !priceRefusal(class) || request.ReserveFeeIncrease {
 		return report, err
 	}
 	retryQuote := candidate.quote
@@ -461,6 +472,11 @@ func (s *Sender[A]) recheck(ctx context.Context, planner Planner[A], original ac
 	}
 	if err := s.canonical(ctx, original.block); err != nil {
 		return err
+	}
+	if preparer, ok := planner.(RecheckPreparer[A]); ok {
+		if err := preparer.PrepareRecheck(ctx, candidate.action); err != nil {
+			return err
+		}
 	}
 	fresh, err := s.account(ctx)
 	if err != nil {

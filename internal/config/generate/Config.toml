@@ -92,6 +92,14 @@ description = """
 If set to false, the node will not start the jsonrpc api service."""
 used-by = ["node"]
 
+[features.CARTESI_FEATURE_SENTRY_ENABLED]
+default = "false"
+go-type = "bool"
+description = """
+Enable PRT sentry declarations when the PRT signer has a sentry slot in DaveConsensus.
+Reader mode does not send declarations. This setting can change after restart."""
+used-by = ["node", "prt"]
+
 #
 # Rollups
 #

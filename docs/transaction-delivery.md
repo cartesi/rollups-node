@@ -286,6 +286,62 @@ A bond in a live tournament is already outside the signer's balance. Count it ag
 the signer can have to pay another bond of that amount. You can use a refund to reduce the
 funding requirement after it reaches the signer.
 
+When `CARTESI_FEATURE_SENTRY_ENABLED` is on, include one vote per epoch and Dave contract
+for each slot that the signer can use. A slot rotation can let the signer vote
+again in the same epoch. Also include a possible neutral self-transfer for an
+obsolete vote. The sender reserves one fee increase for an ordinary replacement.
+If a vote or its neutral is pending, keep that fee margin until the nonce
+advances. This also applies when you restart the node.
+
+All applications of the node use one PRT signer, and a pending sentry vote holds its
+nonce. While the node runs, it sends no vote for another application until that nonce
+advances. Ordinary PRT work can replace the vote. The neutral for an obsolete vote keeps
+the reserved fee margin, so the pool can refuse it. The nonce advances only when a
+transaction at that nonce is mined: the vote, its neutral or a replacement. A restart
+does not release the nonce. After a restart, the node does not know the pending vote.
+It can sign a new vote at the same nonce, also for another application. If the new vote
+has the same bytes as the pending vote, the pool can reply that it already knows that
+transaction. The `Transaction publication` INFO then shows `reply=already-known`, and the
+node keeps that vote as its pending vote. If the pool no longer has the pending vote, it
+can accept the new vote. Otherwise the pool refuses the new vote as an underpriced
+replacement, or the new vote replaces the pending vote if its fee is high enough.
+
+While the vote or its neutral holds the nonce, and ordinary PRT work lets optional work
+start, each other application with a ready vote gets a WARN with
+`condition=prt_sentry_wait` and `reason=sibling_nonce_held`. The first WARN comes after
+30 seconds, and the WARN repeats at most once in 30 seconds. Its `holding_application`,
+`holding_epoch`, `cause`, `nonce` and `error` fields identify the held vote. If `cause`
+is `vote_pending`, check the fee and the inclusion of the vote. Another `cause` tells why
+the held vote waits, or why it is obsolete and the node sends its neutral. If `error`
+shows a failed read, repair the provider or the database. If ordinary PRT work does not
+let optional work start, the WARN has `reason=signer_not_idle`, and its `cause` field
+gives the reason. If the cause belongs to one application, `holding_application`
+identifies it. Otherwise `holding_application` is the zero address. If the node knows the
+kind of the blocking work, `holding_action` names it. Otherwise `holding_action` shows
+`cancel obsolete transaction`, and this value does not identify a pending transaction. In
+this WARN, `nonce` is always 0. A held vote does not stop this `signer_not_idle` wait of
+the other applications. So when ordinary PRT work holds the signer again, that WARN can
+come at once, before a vote is lost.
+
+With more than 8 enabled PRT applications, the node sends no sentry declaration for any
+application and logs a WARN with `condition=prt_sentry_wait` and
+`reason=application_page_limit`, at most once in 30 seconds.
+
+If the opportunity of an application closes after the node recorded its vote as ready,
+the node reads the old slot. It does not read the slot if the closure already shows that
+this slot is used. It also does not read the slot after a closure with
+`reason=application_disabled` or `reason=deployment_changed`. If the slot is unused, the
+node logs a WARN with `condition=prt_sentry_missed`, and that vote is lost. If the node
+does not get the slot state, it logs INFO with `condition=prt_sentry_refused` and a
+`closed_epoch` field. After a `prt_sentry_missed` WARN, a later lost vote of that
+application in the same epoch has no WARN. The node keeps the record of a ready vote only
+in memory. After a restart, the node does not have this record. The node also removes the
+record when the application is no longer in its list of enabled applications. In these
+cases, a lost vote can have no WARN. Without a vote for that slot, the sentries cannot all
+claim the staged hash, so the acceptance waits for the end of the claim staging period. A
+sentry vote cannot stop an acceptance. Only a guardian foreclosure before the acceptance
+can stop it.
+
 For a refused funding check for a join or a dispute move, read the ERROR for the signer,
 deadline, balance, required amount and shortfall. The field `retained_attempt`
 is true when the sender holds an earlier signed transaction for the same action.
@@ -442,7 +498,7 @@ height. It does not establish complete coverage for all tournaments or set their
 common restart point.
 
 The publisher checks the seal and contract state for each action. A root
-join, stage or accept can proceed without a saved root projection.
+join, stage, accept or sentry vote can proceed without a saved root projection.
 For a tournament window, the publisher uses events through the lower of its
 read block and the stored cursor. It reads the remaining window and compares
 each of the six event counts with its contract counter at the read block hash.
@@ -848,6 +904,14 @@ It is ignored; there is no cumulative application revert breaker.
 | PRT cannot publish consensus action with the registered contracts | Check the named contract link or geometry; staging and acceptance for that application are paused |
 | Action prefixed with "cancel obsolete" | The node is trying to replace a sent action; check funds, the fee ceiling and pool replacement policy |
 | PRT cannot join a tournament | Check the named geometry, registration link or missed join window; protection for that epoch is unavailable |
+| `prt_sentry_config` | At startup, INFO with `effective=off` or `effective=on` gives the state of `CARTESI_FEATURE_SENTRY_ENABLED`. WARN with `effective=reader`: the option is on, but claim submission is off, so the node sends no sentry declaration. Turn the option off on a node in reader mode |
+| `prt_sentry_role_checked` | INFO at the first read of the sentry slot of the signer in the Dave contract of the application, and when the slot changes. `slot=0` means that the signer is not a sentry. Check that `slot` is the slot that you expect |
+| `prt_sentry_role_permanent` | WARN at the first check of the sentry list of the application. The Dave contract has no sentries, or the signer has no slot and the sentry manager is the zero address. No rotation can give a slot to the signer, so the node cannot declare for this application. If the node must declare, check the sentry configuration of the deployment with the application owner |
+| `prt_sentry_signer_not_registered` | WARN, at most once in 30 seconds in one epoch. The signer in the `signer` field has no sentry slot in the Dave contract of the application, so the node does not declare for it. If the signer must declare, ask the sentry manager to rotate a slot to that address |
+| `prt_sentry_slot_used` | INFO. The slot of the signer already has a declaration in the epoch, so the node sends no vote for it. With `closed_epoch`, the slot of a ready vote was used when the opportunity of that epoch closed. No action |
+| `prt_sentry_dissent` | WARN, one time for each epoch and hash. The node plans to declare its computed hash `declared_hash`, and the root winner has another hash, `winner_hash`. `phase` is `root_winner` before the stage and `staged` after it. With this vote, the sentries do not all claim the staged hash, so the acceptance waits for the end of the claim staging period. A vote cannot stop the acceptance. Check the result of this node first. If it is correct, ask the guardian to foreclose before the acceptance |
+| `prt_sentry_deployment_unverified` | WARN, at most once in 30 seconds. The deployment check of the application is not complete, or it changed while the node planned the vote, so the declaration waits. Read `dispute_deployment` with `cartesi-rollups-cli app status <application>` and the WARN `PRT deployment verification waits for evidence` |
+| `prt_sentry_deployment_refused` | WARN, at most once in 30 seconds. The deployment check refused the application, for example because the deployment is incompatible with this node and emulator, so the node sends no declaration for it. Follow [Runtime verification for Dave](epoch-settlement.md#runtime-verification-for-dave) |
 | `ior_settlement_withheld` | Inspect the declared and calculated roots, join evidence from the normal observers and guardian foreclosure options. See [invalid outputs root handling](invalid-outputs-root.md) |
 | `ior_result_staged` | An observed IOR result is staged. Check the source block, staging period and guardian options; the observation policy does not guarantee time to act |
 | `prt_failed_result_staged` | A pending epoch of a PRT application in `FAILED` is staged. Read the staged pair and `local_result`. Check the acceptance clock and the guardian's options on chain |

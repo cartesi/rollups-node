@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -20,9 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These tests check decision 1 of 2026-12-04: the stage and the accept wait
-// while the outputs validator field of the application is not the registered
-// DaveConsensus. The other actions do not read the field.
+// These tests check decision 1 of 2026-12-04: the stage, the accept and the
+// sentry declaration wait while the outputs validator field of the application
+// is not the registered DaveConsensus. The other actions do not read the field.
 
 var otherOutputsValidator = common.HexToAddress("0x0715")
 
@@ -277,4 +278,262 @@ func TestOnlySettlementActionsReadOutputsValidator(t *testing.T) {
 	require.ErrorIs(t, err, errProtocolWait)
 	require.Nil(t, call)
 	require.Zero(t, *reads, "the foreclosure rule comes first")
+}
+
+// PRTSentry Safety_VoteNeedsField, Safety_VoteInWindow and Safety_ObsoleteReleasable:
+// a declaration waits while the field at the action block differs, a field wait
+// releases no held vote, and a window that closes during the wait closes the vote.
+// It never goes late.
+func TestSentryDeclarationWaitsForRegisteredOutputsValidator(t *testing.T) {
+	f, dave := newSentryFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	ctx := t.Context()
+	ready, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.NotNil(t, ready.call, ready.reason)
+	held := ready.call.Key
+
+	// The field differs only at the action block f.block. The policy block still
+	// reads the registered consensus, so a read there would plan the vote.
+	selector := crypto.Keccak256([]byte("getOutputsMerkleRootValidator()"))[:4]
+	f.backend.onCall = func(_ context.Context, msg ethereum.CallMsg, ref txsender.BlockRef) error {
+		if msg.To != nil && *msg.To == f.app.IApplicationAddress && bytes.Equal(msg.Data, selector) {
+			f.backend.validators = nil
+			if ref == f.block {
+				f.backend.validators = map[common.Address]common.Address{f.app.IApplicationAddress: otherOutputsValidator}
+			}
+		}
+		return nil
+	}
+	for _, expected := range []*actionID{nil, &held} {
+		plan, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), expected)
+		require.NoError(t, err)
+		require.Nil(t, plan.call)
+		require.Equal(t, sentryOutputsValidator, plan.reason)
+		require.Equal(t, txsender.ProtocolWait, plan.eligibility(), "a field change releases no held vote")
+	}
+	requireOutputsValidatorWait(t, &logs, f.app, sentryClaim, otherOutputsValidator, nil)
+
+	// The staging period ends during the wait. Each pass reads the window again.
+	f.backend.onCall = nil
+	dave.period = new(big.Int).SetUint64(f.block.Number - dave.view.sealed.StagingBlockNumber)
+	dave.view.accept.IsClaimStagingPeriodOver = true
+	for _, field := range []map[common.Address]common.Address{{f.app.IApplicationAddress: otherOutputsValidator}, nil} {
+		f.backend.validators = field
+		plan, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), &held)
+		require.NoError(t, err)
+		require.True(t, plan.closed)
+		require.Equal(t, sentryPeriodElapsed, plan.reason)
+	}
+}
+
+// A declaration is never an existing obligation. A foreclosure closes a held vote
+// also when the deployment gate refuses it and a link read fails.
+func TestHeldSentryVoteClosesAtForeclosureBeforeLinkRead(t *testing.T) {
+	f, _ := newSentryFixture(t)
+	ctx := t.Context()
+	ready, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.NotNil(t, ready.call, ready.reason)
+	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentGeneration)
+	f.backend.foreclosure, f.backend.wrongConsensus = true, true
+	plan, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), &ready.call.Key)
+	require.NoError(t, err)
+	require.True(t, plan.closed)
+	require.Equal(t, sentryForeclosed, plan.reason)
+}
+
+// PRTSentry live_field_stuck.cfg and live_field_stuck_unknown.cfg, and the maintainer
+// decision of 2026-12-05 on a failed read: a new stage that waits on the field of its
+// application, also after a failed read, is not ordinary work for the optional turn,
+// and the vote of another application goes out. This holds for a new plan only: a
+// stage, an accept or a vote that the node sent and that waits holds the signer: no
+// other application gets the optional turn until that nonce advances. The check after
+// signing plans again with a private limiter, so the pass logs one field WARN.
+func TestSettlementFieldWaitLeavesTheSentryTurnOpen(t *testing.T) {
+	readFailure := errors.New("outputs validator read failed")
+	for _, test := range []struct {
+		name    string
+		read    *common.Address
+		failure error
+	}{
+		{"registered field", nil, nil},
+		{"another address", &otherOutputsValidator, nil},
+		{"failed read", nil, readFailure},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			f, _ := newSentryFixture(t)
+			var logs bytes.Buffer
+			f.d.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			sibling, epoch := addSentryInventorySibling(t, f)
+			f.d.adapterFactory.(sentryFixtureFactory).dave[sibling.IConsensusAddress].view = resultTestSnapshot(epoch, false)
+			stage, err := f.d.planAction(t.Context(), sibling, stageTournament, f.block, f.chainRef(100))
+			require.NoError(t, err)
+			require.NotNil(t, stage, "the sibling has a stage")
+			watchOutputsValidator(f, sibling.IApplicationAddress, test.failure)
+			if test.read != nil {
+				f.backend.validators = map[common.Address]common.Address{sibling.IApplicationAddress: *test.read}
+			}
+
+			require.NoError(t, f.d.tick(t.Context()))
+			records := prtIORRecords(t, &logs, "prt_outputs_validator_wait")
+			if test.read == nil && test.failure == nil {
+				require.Empty(t, records)
+				require.Len(t, f.backend.published, 1)
+				require.Equal(t, stage.Data, f.backend.published[0].Data(), "the ordinary stage goes before the vote")
+				return
+			}
+			require.Len(t, records, 1, "the check after signing does not log the field wait again")
+			requireSentryInventoryVote(t, f)
+		})
+	}
+}
+
+// One write of the application storage changes the field of the sibling and can set its
+// foreclosure flag with no Foreclosure event, so the database can lack the foreclosure.
+// DaveConsensus refuses a stage or an accept after a foreclosure, so a new stage or
+// accept of the foreclosed sibling is no ordinary work, and the vote of the other
+// application goes out (PRTSentry live_held_vote.cfg: Witness_NoTurnDuringSiblingForeclosure
+// with the control mut_foreclosure_blocks_idle.cfg for the stage, and
+// Witness_NoTurnDuringForeclosedAccept with the control mut_foreclosed_accept_blocks_idle.cfg
+// for the accept). The tournament has no foreclosure check, so a new root join of the
+// sibling at a foreclosure that the database lacks stays ordinary work and keeps the
+// turn closed. PRTSentry has no root join of the sibling; that case follows the decided
+// rule of the specification.
+func TestSentryTurnWithForeclosedSiblingWork(t *testing.T) {
+	const none, chainOnly, stored = "no foreclosure", "foreclosure on the chain only", "foreclosure in the database"
+	for _, test := range []struct {
+		work        actionKind
+		foreclosure string
+		vote        bool
+	}{
+		{stageTournament, none, true},
+		{stageTournament, chainOnly, true},
+		{stageTournament, stored, true},
+		{acceptTournament, chainOnly, true},
+		{joinTournament, chainOnly, false},
+	} {
+		t.Run(actionName(test.work)+"/"+test.foreclosure, func(t *testing.T) {
+			t.Parallel()
+			f, _ := newSentryFixture(t)
+			sibling, epoch := addSentryInventorySibling(t, f)
+			view := resultTestSnapshot(epoch, test.work == acceptTournament)
+			view.accept.IsClaimStagingPeriodOver = test.work == acceptTournament
+			if test.work == joinTournament {
+				view.stage.IsFinished = false
+				deliveryJoinAdapter(f, epoch, 50)
+			}
+			f.d.adapterFactory.(sentryFixtureFactory).dave[sibling.IConsensusAddress].view = view
+			work, err := f.d.planAction(t.Context(), sibling, test.work, f.block, f.chainRef(100))
+			require.NoError(t, err)
+			require.NotNil(t, work, "the sibling has this ordinary work")
+			f.backend.validators = map[common.Address]common.Address{sibling.IApplicationAddress: otherOutputsValidator}
+			if test.foreclosure != none {
+				f.backend.foreclosed = map[common.Address]bool{sibling.IApplicationAddress: true}
+			}
+			if test.foreclosure == stored {
+				sibling.ForecloseBlock = 50
+			}
+
+			err = f.d.tick(t.Context())
+			if test.foreclosure == chainOnly {
+				require.ErrorIs(t, err, errProtocolWait, "the work of the sibling still waits and the pass reports it")
+			} else {
+				require.NoError(t, err)
+			}
+			if !test.vote {
+				require.Empty(t, f.backend.published, "the root join of the sibling keeps the optional turn closed")
+				return
+			}
+			requireSentryInventoryVote(t, f)
+		})
+	}
+}
+
+// A vote that waits on the field of its own application ends nothing for another
+// application: the same visit goes on and plans the vote of the next application. In
+// PRTSentry, the vote of one application reads only the field of that application.
+func TestSentryFieldWaitLeavesTheNextVoteInTheVisit(t *testing.T) {
+	f, _ := newSentryFixture(t)
+	sibling, epoch := addSentryVotingSibling(t, f)
+	f.backend.validators = map[common.Address]common.Address{f.app.IApplicationAddress: otherOutputsValidator}
+
+	require.NoError(t, f.d.tick(t.Context()))
+	require.Len(t, f.backend.published, 1)
+	vote := f.backend.published[0]
+	require.Equal(t, sibling.IConsensusAddress, *vote.To(), "the vote of the next application in the visit")
+	require.Equal(t, sentryClaimCalldata(epoch.Index, *epoch.MachineHash), vote.Data())
+}
+
+// PRTSentry Safety_VoteNeedsField: the check after signing reads the field again.
+func TestSentryRecheckWaitsForRegisteredOutputsValidator(t *testing.T) {
+	f, _ := newSentryFixture(t)
+	ctx := t.Context()
+	plan, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan.call, plan.reason)
+	pass := &deliveryPass{delivery: f.d}
+	result, err := pass.recheckSentryForTest(ctx, f.block, plan.call.Key)
+	require.NoError(t, err)
+	require.Equal(t, txsender.Useful, result)
+
+	f.backend.validators = map[common.Address]common.Address{f.app.IApplicationAddress: otherOutputsValidator}
+	result, err = pass.recheckSentryForTest(ctx, f.block, plan.call.Key)
+	require.NoError(t, err)
+	require.Equal(t, txsender.ProtocolWait, result)
+}
+
+// A vote that waits on the field until its staging period ends is lost. The WARN
+// prt_sentry_missed names the field wait in last_wait, and the sentry report adds
+// no second WARN for that wait.
+func TestLostSentryVoteNamesTheFieldWait(t *testing.T) {
+	f, dave := newSentryFixture(t)
+	var logs bytes.Buffer
+	f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx := t.Context()
+	plan, err := f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan.call, plan.reason)
+	f.d.reportSentryPlan(ctx, f.app, f.block, plan, nil, false)
+
+	f.backend.validators = map[common.Address]common.Address{f.app.IApplicationAddress: otherOutputsValidator}
+	plan, err = f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.Equal(t, sentryOutputsValidator, plan.reason)
+	f.d.reportSentryPlan(ctx, f.app, f.block, plan, nil, false)
+	require.NotContains(t, logs.String(), "condition=prt_sentry_wait")
+
+	dave.period = new(big.Int).SetUint64(f.block.Number - dave.view.sealed.StagingBlockNumber)
+	dave.view.accept.IsClaimStagingPeriodOver = true
+	plan, err = f.d.planSentryDeclaration(ctx, f.app, f.block, f.chainRef(100), nil)
+	require.NoError(t, err)
+	require.Equal(t, sentryPeriodElapsed, plan.reason)
+	f.d.reportSentryPlan(ctx, f.app, f.block, plan, nil, false)
+
+	var missed []string
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "condition=prt_sentry_missed") {
+			missed = append(missed, line)
+		}
+	}
+	require.Len(t, missed, 1)
+	require.Contains(t, missed[0], "last_wait="+string(sentryOutputsValidator))
+}
+
+// A vote that waited on the field goes out in the first pass that reads the registered
+// DaveConsensus again. The sentry report keeps the field wait only for last_wait of the
+// missed-slot WARN; each plan reads the field again (PRTSentry live_field_returns.cfg;
+// the control mut_stored_field_wait.cfg fails).
+func TestReportedFieldWaitDoesNotHoldTheVote(t *testing.T) {
+	f, _ := newSentryFixture(t)
+	f.backend.validators = map[common.Address]common.Address{f.app.IApplicationAddress: otherOutputsValidator}
+	require.NoError(t, f.d.tick(t.Context()))
+	require.Empty(t, f.backend.published)
+	require.Equal(t, sentryOutputsValidator, f.d.sentry.application(f.app).wait, "the report keeps the field wait")
+
+	f.backend.validators = nil
+	require.NoError(t, f.d.tick(t.Context()))
+	requireSentryInventoryVote(t, f)
 }

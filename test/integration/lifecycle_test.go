@@ -436,7 +436,7 @@ func verifyReportReads(
 	}
 	apiArgs := []string{
 		"--jsonrpc=true", "--jsonrpc-api-url",
-		envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"),
+		jsonrpcAPIURL(),
 	}
 	apiReports, err := readReports(ctx, appName, apiArgs...)
 	require.NoError(err, "list reports through JSON-RPC")
@@ -600,7 +600,7 @@ func requireOutputExecutionRPC(ctx context.Context, t testing.TB, appName string
 	const listArgumentCount = 5
 	args := make([]string, 0, listArgumentCount)
 	args = append(args, "--jsonrpc=true", "--jsonrpc-api-url",
-		envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"))
+		jsonrpcAPIURL())
 	check := func(output *api.DecodedOutput) {
 		r.NotNil(output.Output)
 		r.Equal(outputIndex, output.Index)

@@ -107,8 +107,10 @@ publication estimates. Several slow reads can occur in one pass. Include
 signer, queue and inclusion delays. The estimates schedule work and give
 warnings. Contracts enforce the clocks.
 
-A defense read that reaches its limit gives the WARN
-`prt_tournament_evidence_incomplete` with `cause=path_timeout`.
+A defense or bond recovery read that reaches its limit gives the WARN
+`prt_tournament_evidence_incomplete` with `cause=path_timeout`. For recovery,
+the record gives `action="recover bond"`. The same rate limit applies to
+both warnings.
 
 A database without the `prt_child_attempt` table uses an earlier PRT
 dispute schema. The earlier schema can also report version 1. When all

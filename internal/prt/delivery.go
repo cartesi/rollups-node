@@ -65,6 +65,7 @@ type delivery struct {
 	rootSamples             repository.RootSampleRepository
 	rootSampleWrites        map[repository.RootSampleKey]rootSampleWrite
 	disputeArtifactWarnings map[disputeArtifactWarning]time.Time
+	sentry                  *sentryDiagnostics
 }
 
 type actionID struct {
@@ -88,6 +89,7 @@ type plannedAction struct {
 }
 
 // usesPublicationPolicy identifies ordinary actions that need a policy anchor.
+// Sentry votes obtain their recheck policy through PrepareRecheck.
 func usesPublicationPolicy(action actionID) bool {
 	switch action.Kind {
 	case joinTournament, stageTournament, acceptTournament:
@@ -96,7 +98,7 @@ func usesPublicationPolicy(action actionID) bool {
 		return action.Move == joinDisputeChild
 	case recoverBond:
 		return action.Generation != (common.Hash{})
-	case noAction:
+	case noAction, sentryClaim:
 	}
 	return false
 }
@@ -125,6 +127,7 @@ func (s *delivery) nextDeliveryApplications(ctx context.Context, kind actionKind
 	}
 	apps, err := s.repository.ListApplicationsByID(ctx, filter, sweep.after, sweep.through, deliveryApplicationPageSize)
 	if err == nil {
+		sentryInventoryOf(ctx).page(kind, sweep.after, sweep.through, apps)
 		if len(apps) == 0 {
 			delete(s.deliverySweeps, kind)
 		} else {
@@ -228,7 +231,7 @@ func (s *delivery) planEpochAction(
 			return nil, err
 		}
 	}
-	view, err := readDaveConsensusSnapshot(ctx, consensus, snap.Number)
+	view, err := readEpochSnapshot(ctx, app.IConsensusAddress, consensus, snap)
 	if err != nil {
 		return nil, fmt.Errorf("application %s (%s), consensus snapshot block %d hash %s: %w",
 			app.Name, app.IApplicationAddress, snap.Number, snap.Hash, err)
@@ -336,7 +339,7 @@ func (s *delivery) planEpochAction(
 		}
 	case noAction:
 		return nil, errors.New("neutral resolution has no PRT protocol plan")
-	case recoverBond, defendDispute:
+	case recoverBond, defendDispute, sentryClaim:
 		return nil, fmt.Errorf("%s uses its own plan", actionName(kind))
 	default:
 		return nil, fmt.Errorf("unsupported PRT action %d", kind)
@@ -353,6 +356,10 @@ func (s *delivery) planEpochAction(
 						reason: err.Error(), cause: err}
 				}
 				return nil, &consensusRefusal{key: actionID{ApplicationID: app.ID, Kind: kind, Epoch: epoch.Index}, reason: err}
+			}
+			if err == errProtocolWait && kind != joinTournament {
+				// The links wait only on a foreclosure at the action block.
+				return nil, &actionBlockForeclosure{}
 			}
 			return nil, err
 		}
@@ -407,8 +414,11 @@ func (s *delivery) planEpochAction(
 			if err == errProtocolWait && !revalidating {
 				// A new stage or accept that waits on the field gives no candidate and no
 				// planning error, also after a failed read of the field. A planning error
-				// would hold back the neutral of an obsolete pending action, although the
-				// wait concerns only this action.
+				// would hold back the neutral of an obsolete pending action and close the
+				// optional sentry turn of every other application, although the wait
+				// concerns only this action. After a failed read, the action that waits
+				// has no deadline, while the vote of another application must land in its
+				// window (PRTSentry live_field_stuck_unknown.cfg).
 				return nil, nil
 			}
 			// A change of the field neither sends nor cancels a transaction: the pass does not
@@ -442,6 +452,27 @@ func (s *delivery) call(
 	return plannedAction{Key: key, Request: request, Deadline: deadline}
 }
 
+// actionBlockForeclosure is the wait of a new stage or accept whose application is
+// foreclosed at the action block. The EVM Reader can lack this foreclosure: one write
+// of the application storage can set the flag with no Foreclosure event. The planner
+// and its logs use errors.Is, which finds errProtocolWait in this error, and the text
+// is that of errProtocolWait. A comparison with == does not match it: no check of a
+// new stage or accept compares its error with errProtocolWait by ==, and a sent action,
+// whose checks do, keeps errProtocolWait. Its own type lets the optional sentry turn
+// treat this wait as no ordinary work: DaveConsensus reverts a stage or an accept after
+// a foreclosure, so the wait of one application does not close the optional turn of
+// the others (PRTSentry live_held_vote.cfg; the old rule fails
+// mut_foreclosure_blocks_idle.cfg and mut_foreclosed_accept_blocks_idle.cfg). It
+// stays a planning error of the pass, as errProtocolWait does. Thus it holds back the
+// neutral of an obsolete action that the node sent for another application. A new
+// root join keeps errProtocolWait: the tournament has no foreclosure check, and only
+// the rule of the node withholds the join. Thus the wait of a root join stays ordinary
+// work and closes the optional turn.
+type actionBlockForeclosure struct{}
+
+func (*actionBlockForeclosure) Error() string { return errProtocolWait.Error() }
+func (*actionBlockForeclosure) Unwrap() error { return errProtocolWait }
+
 func (s *delivery) validateApplicationLinks(ctx context.Context, app *model.Application, snap txsender.BlockRef) error {
 	factory := s.deployments.capture(deploymentIdentity(app)).snapshot.Evidence.Factory
 	_, err := s.validateDeployedApplication(ctx, app, snap, factory, false)
@@ -453,7 +484,7 @@ func (s *delivery) validateApplicationLinks(ctx context.Context, app *model.Appl
 
 // checkOutputsValidator reads getOutputsMerkleRootValidator of the application
 // at the action block (decision 1 of 2026-12-04). Only actions that the
-// registered DaveConsensus executes call it: stage and accept.
+// registered DaveConsensus executes call it: stage, accept and the sentry declaration.
 // A root join, a defense and a bond recovery do not read the field.
 // The result is errProtocolWait unless the field is the registered DaveConsensus,
 // whose code the deployment check of the same pass read. Thus another address,
@@ -470,7 +501,9 @@ func (s *delivery) checkOutputsValidator(
 		return nil
 	}
 	key := outputsValidatorWarning{application: app.ID, kind: kind, epoch: epoch, read: read}
-	if s.planningWarningDue(key) {
+	// The check after signing a sentry vote plans again with a private limiter. Only the
+	// planning pass logs.
+	if !sentryPostSign(ctx) && s.planningWarningDue(key) {
 		s.Logger.Warn(outputsValidatorWaitMessage, "condition", "prt_outputs_validator_wait",
 			"application", app.Name, "address", app.IApplicationAddress, "action", actionName(kind), "epoch", epoch,
 			"registered_consensus", app.IConsensusAddress, "outputs_validator", read,
@@ -743,7 +776,7 @@ func consensusActionData(epoch *model.Epoch, kind actionKind) ([]byte, error) {
 		return contract.Pack("acceptStagedTournamentResult", new(big.Int).SetUint64(epoch.Index))
 	case noAction:
 		return nil, errors.New("neutral resolution has no consensus calldata")
-	case joinTournament, recoverBond, defendDispute:
+	case joinTournament, recoverBond, defendDispute, sentryClaim:
 		return nil, fmt.Errorf("unsupported consensus action %d", kind)
 	default:
 		return nil, fmt.Errorf("unsupported consensus action %d", kind)
@@ -761,6 +794,9 @@ func (s *delivery) planRecovery(
 		return nil, refusal
 	}
 	scan := s.rootBondRecoveryScans[app.ID]
+	if scan != nil {
+		recordSentryRecovery(ctx, app, "partial_root_recovery", nil)
+	}
 	if scan == nil {
 		last, e := s.repository.GetLastNonOpenEpochIndex(ctx, app.IApplicationAddress.Hex())
 		if e != nil {
@@ -785,8 +821,11 @@ func (s *delivery) planRecovery(
 			if txsender.PassInvalid(e) || ctx.Err() != nil {
 				return nil, errors.Join(e, ctx.Err())
 			}
-			s.Logger.Warn("PRT bond recovery candidate deferred", "application", app.Name,
-				"address", app.IApplicationAddress, "tournament", candidate.Tournament, "error", e)
+			recordSentryRecovery(ctx, app, "root_recovery", e)
+			if !sentryPostSign(ctx) {
+				s.Logger.Warn("PRT bond recovery candidate deferred", "application", app.Name,
+					"address", app.IApplicationAddress, "tournament", candidate.Tournament, "error", e)
+			}
 			continue
 		}
 		if call != nil {
@@ -795,6 +834,8 @@ func (s *delivery) planRecovery(
 	}
 	if len(candidates) < rootBondRecoveryPageSize || scan.AfterEpoch != nil && *scan.AfterEpoch >= scan.ThroughEpoch {
 		delete(s.rootBondRecoveryScans, app.ID)
+	} else {
+		recordSentryRecovery(ctx, app, "partial_root_recovery", nil)
 	}
 	return nil, nil
 }

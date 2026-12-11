@@ -69,6 +69,25 @@ func disputeReadError(ctx context.Context, err error) error {
 	return err
 }
 
+// A new live seal can precede its local row. Ordinary defense still waits.
+type disputeSealUnobserved struct{}
+
+func (*disputeSealUnobserved) Error() string { return errProtocolWait.Error() }
+func (*disputeSealUnobserved) Unwrap() error { return errProtocolWait }
+
+func disputeSealAwaitsObservation(epoch *model.Epoch, appID int64, sealedIndex uint64) bool {
+	if epoch == nil {
+		return true
+	}
+	if epoch.ApplicationID != appID {
+		return false
+	}
+	// The reader creates the open successor before it can observe that
+	// successor's seal. Its bounds can still reflect a partial input scan.
+	return epoch.Index < sealedIndex ||
+		epoch.Index == sealedIndex && epoch.Status == model.EpochStatus_Open && epoch.TournamentAddress == nil
+}
+
 func (s *delivery) disputeCalls(
 	ctx context.Context, app *model.Application, head, policy txsender.BlockRef, expected *actionID,
 ) (_ []plannedAction, err error) {
@@ -101,6 +120,7 @@ func (s *delivery) disputeCalls(
 	if err != nil {
 		return nil, err
 	}
+	sentryInventoryOf(ctx).rememberSeal(app.IConsensusAddress, head, sealed)
 	if expected != nil && sealed.EpochNumber != expected.Epoch {
 		if sealed.EpochNumber < expected.Epoch {
 			return nil, txsender.ErrInconclusive
@@ -108,11 +128,16 @@ func (s *delivery) disputeCalls(
 		return nil, errDisputeInactive
 	}
 	// The factory and the budget rows come from the assessment that the completion read was checked against.
-	completion, assessment, err := s.readDeploymentCompletion(rootCtx, app, sealed.EpochNumber, defendDispute)
+	view, assessment, err := s.readDeploymentCompletion(rootCtx, app, sealed.EpochNumber, defendDispute,
+		s.repository.GetDeploymentCompletionState)
 	if err != nil {
 		return nil, err
 	}
+	completion := view.Completion
 	current, epoch := completion.Application, completion.Epoch
+	if sentryInventoryOf(ctx) != nil && expected == nil && disputeSealAwaitsObservation(epoch, app.ID, sealed.EpochNumber) {
+		return nil, &disputeSealUnobserved{}
+	}
 	if epoch == nil || epoch.TournamentAddress == nil || epoch.Index != sealed.EpochNumber || epoch.ApplicationID != app.ID ||
 		*epoch.TournamentAddress != sealed.Tournament || epoch.InputIndexLowerBound != sealed.InputIndexLowerBound ||
 		epoch.InputIndexUpperBound != sealed.InputIndexUpperBound {

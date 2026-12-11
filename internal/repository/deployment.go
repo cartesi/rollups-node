@@ -54,6 +54,8 @@ type DisputeDeploymentVerification struct {
 type DeploymentCompletionState struct {
 	Completion      *EpochCompletionState
 	MachineIdentity json.RawMessage
+	// GetSentryCompletionState verifies this proof only for the exact stop epoch.
+	StopProofVerified bool
 }
 
 type DeploymentRepository interface {
@@ -62,4 +64,5 @@ type DeploymentRepository interface {
 	RecordRegistrationMismatch(context.Context, DaveInputSource, uint64, string) error
 	DeleteRegistrationMismatch(context.Context, DaveInputSource) error
 	GetDeploymentCompletionState(context.Context, DeploymentIdentity, uint64) (*DeploymentCompletionState, error)
+	GetSentryCompletionState(context.Context, DeploymentIdentity, uint64) (*DeploymentCompletionState, error)
 }

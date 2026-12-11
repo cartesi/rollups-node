@@ -24,8 +24,12 @@ func (s *delivery) planChildRecovery(
 	if s.disputeBonds == nil || facts.Hash == (common.Hash{}) || facts.Number > head.Number {
 		return nil, nil
 	}
+	after := s.childRecoveryAfter[app.ID]
+	if after != nil {
+		recordSentryRecovery(ctx, app, "partial_child_recovery", nil)
+	}
 	candidates, err := s.disputeBonds.ListRecoverableChildBonds(ctx, app.ID, s.txOptsFactory.From(),
-		s.childRecoveryAfter[app.ID], rootBondRecoveryPageSize)
+		after, rootBondRecoveryPageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +40,9 @@ func (s *delivery) planChildRecovery(
 			if txsender.PassInvalid(err) || ctx.Err() != nil {
 				return nil, err
 			}
-			if s.planningWarningDue(actionID{ApplicationID: app.ID, Target: candidate.Tournament, Kind: recoverBond}) {
+			recordSentryRecovery(ctx, app, "child_recovery", err)
+			scope := actionID{ApplicationID: app.ID, Target: candidate.Tournament, Kind: recoverBond}
+			if !sentryPostSign(ctx) && s.planningWarningDue(scope) {
 				s.Logger.Warn("PRT child bond recovery deferred", "application", app.IApplicationAddress, "epoch",
 					candidate.EpochIndex, "tournament", candidate.Tournament, "error", err)
 			}
@@ -48,6 +54,8 @@ func (s *delivery) planChildRecovery(
 	}
 	if len(candidates) < rootBondRecoveryPageSize {
 		delete(s.childRecoveryAfter, app.ID)
+	} else {
+		recordSentryRecovery(ctx, app, "partial_child_recovery", nil)
 	}
 	return nil, nil
 }

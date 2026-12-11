@@ -125,7 +125,7 @@ func (s *TerminalMachineStatesSuite) runInvalidOutputsRootLength(prt bool) {
 	proof, err := epoch.StateProof()
 	r.NoError(err)
 
-	rpc := jsonrpcclient.NewClient(envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"))
+	rpc := jsonrpcclient.NewClient(jsonrpcAPIURL())
 	requireIOREpochCause(ctx, s.T(), rpc, s.appName, epoch.Index, "length")
 	app := s.getApplication(rpc)
 	r.Equal(model.ApplicationStatus_OK, app.Status)
@@ -283,7 +283,7 @@ func (s *TerminalMachineStatesSuite) TestInvalidOutputsRootValue() {
 	s.Require().Equal(model.EpochStatus_ClaimComputed, stored.Status)
 	s.Require().Nil(stored.AcceptedTransactionHash)
 	s.Require().True(stored.HasInvalidOutputsRoot())
-	rpc := jsonrpcclient.NewClient(envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"))
+	rpc := jsonrpcclient.NewClient(jsonrpcAPIURL())
 	s.Require().Equal(model.ApplicationStatus_OK, s.getApplication(rpc).Status)
 }
 
@@ -397,7 +397,7 @@ func (s *TerminalMachineStatesSuite) TestInvalidTemplateOutputsRootInFirstPrtEpo
 	s.Require().NoError(err)
 	s.Require().Equal(model.InputCompletionStatus_Accepted, input.Status)
 	s.Require().Greater(input.EpochIndex, later.Index)
-	rpc := jsonrpcclient.NewClient(envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"))
+	rpc := jsonrpcclient.NewClient(jsonrpcAPIURL())
 	s.Require().Equal(model.ApplicationStatus_OK, s.getApplication(rpc).Status)
 }
 
@@ -410,7 +410,7 @@ func (s *TerminalMachineStatesSuite) requireComputedInvalidOutputsRoot(
 		return epoch.CalculatedOutputsRoot != nil
 	})
 	r.NoError(err)
-	rpc := jsonrpcclient.NewClient(envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"))
+	rpc := jsonrpcclient.NewClient(jsonrpcAPIURL())
 	app := s.getApplication(rpc)
 	r.Equal(model.ApplicationStatus_OK, app.Status)
 	r.Equal(processed, app.ProcessedInputs)

@@ -192,6 +192,13 @@ func (s *deliveryPass) nextForTest(ctx context.Context, block txsender.BlockRef,
 	return s.Next(ctx, block, current)
 }
 
+func (s *deliveryPass) recheckSentryForTest(ctx context.Context, block txsender.BlockRef, action actionID) (txsender.Eligibility, error) {
+	if err := s.PrepareRecheck(ctx, action); err != nil {
+		return txsender.ProtocolWait, err
+	}
+	return s.recheckSentry(ctx, block, action)
+}
+
 func (p singleAction) Next(context.Context, txsender.BlockRef, *txsender.Current[actionID]) (txsender.Decision[actionID], error) {
 	return txsender.Publish(p.action.Key, p.action.Request), nil
 }

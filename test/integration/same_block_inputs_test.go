@@ -597,7 +597,7 @@ func listInputsByRPC(
 	if err != nil {
 		return nil, err
 	}
-	url := envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc")
+	url := jsonrpcAPIURL()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

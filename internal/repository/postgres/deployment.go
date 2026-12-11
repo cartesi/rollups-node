@@ -94,6 +94,19 @@ func (r *PostgresRepository) writeApplicationVerification(ctx context.Context, q
 func (r *PostgresRepository) GetDeploymentCompletionState(
 	ctx context.Context, key repository.DeploymentIdentity, index uint64,
 ) (*repository.DeploymentCompletionState, error) {
+	return r.readDeploymentCompletionState(ctx, key, index, false)
+}
+
+// GetSentryCompletionState also verifies the stop input at the exact stop epoch.
+func (r *PostgresRepository) GetSentryCompletionState(
+	ctx context.Context, key repository.DeploymentIdentity, index uint64,
+) (*repository.DeploymentCompletionState, error) {
+	return r.readDeploymentCompletionState(ctx, key, index, true)
+}
+
+func (r *PostgresRepository) readDeploymentCompletionState(
+	ctx context.Context, key repository.DeploymentIdentity, index uint64, verifyStop bool,
+) (*repository.DeploymentCompletionState, error) {
 	ctx, cancel := beginDatabaseOperation(ctx)
 	defer cancel()
 	tx, err := beginReadTx(ctx, r.db)
@@ -112,6 +125,12 @@ func (r *PostgresRepository) GetDeploymentCompletionState(
 	err = tx.QueryRow(ctx, "SELECT value FROM node_config WHERE key=$1", model.AdvancerMachineIdentityKey).Scan(&value.MachineIdentity)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
+	}
+	if verifyStop && completion.Epoch != nil && completion.Problem != nil && index == completion.Problem.EpochIndex {
+		if _, _, err := readStoppedStateProof(ctx, tx, key.ApplicationID, completion.Epoch, *completion.Problem); err != nil {
+			return nil, err
+		}
+		value.StopProofVerified = true
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

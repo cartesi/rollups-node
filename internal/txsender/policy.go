@@ -14,7 +14,7 @@ const (
 	decimalBase                    = 10
 	uint256Bits                    = 256
 	percentBase                    = 100
-	legacyRetryPercent             = 10
+	replacementPercent             = 10
 	baseFeeMultiplier              = 2
 	gasPaddingDivisor              = 2
 	defaultCallBytes               = 128 << 10
@@ -74,7 +74,7 @@ func minimum(a, b *big.Int) *big.Int {
 
 // replacementMinimum is one rounded step, including a strict increase at zero.
 func replacementMinimum(x *big.Int) *big.Int {
-	rounded := new(big.Int).Mul(x, big.NewInt(percentBase+legacyRetryPercent))
+	rounded := new(big.Int).Mul(x, big.NewInt(percentBase+replacementPercent))
 	rounded.Add(rounded, big.NewInt(percentBase-1)).Div(rounded, big.NewInt(percentBase))
 	plusOne := new(big.Int).Add(x, big.NewInt(1))
 	if rounded.Cmp(plusOne) < 0 {

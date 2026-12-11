@@ -43,6 +43,22 @@ func (s *Sender[A]) fees(ctx context.Context, snap account) (quote, error) {
 	return q, nil
 }
 
+// reserveFeeIncrease keeps one rounded replacement step within the ordinary
+// ceiling. Without an operator ceiling, use the current ordinary quote.
+func reserveFeeIncrease(q quote, ceiling *big.Int) (quote, *big.Int, error) {
+	if ceiling == nil {
+		ceiling = q.cap
+	}
+	reduced := new(big.Int).Mul(ceiling, big.NewInt(percentBase))
+	reduced.Quo(reduced, big.NewInt(percentBase+replacementPercent))
+	if reduced.Sign() <= 0 || replacementMinimum(reduced).Cmp(ceiling) > 0 {
+		return quote{}, nil, limitError("fee ceiling with replacement reserve", replacementMinimum(big.NewInt(1)), ceiling)
+	}
+	q.cap = minimum(q.cap, reduced)
+	q.tip = minimum(q.tip, q.cap)
+	return q, reduced, nil
+}
+
 func (s *Sender[A]) retryFees(q quote) quote {
 	r := quote{legacy: q.legacy, cap: copyInt(q.cap), tip: copyInt(q.cap)}
 	if q.legacy {
@@ -75,9 +91,9 @@ func coversQuotedTip(old, fresh quote, baseFee *big.Int) bool {
 	return old.cap.Cmp(required) >= 0
 }
 
-func (s *Sender[A]) replacementFees(q, old quote) quote {
+func replacementFees(q, old quote, ceiling *big.Int) quote {
 	feeCap := maximum(q.cap, replacementMinimum(old.cap))
-	if s.policy.MaxFee != nil && feeCap.Cmp(s.policy.MaxFee) > 0 {
+	if ceiling != nil && feeCap.Cmp(ceiling) > 0 {
 		// The old copy may have left the pool. Try the fresh capped quote; a
 		// definitive refusal preserves the previous current request.
 		return q
