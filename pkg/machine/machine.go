@@ -5,6 +5,7 @@ package machine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -114,6 +115,9 @@ type AdvanceResponse struct {
 	// FinalStateEntry is the collector's entry of repeated final-state roots.
 	// It is zero when collection is disabled.
 	FinalStateEntry Hash
+	// FinalBundleSiblingHashes is the raw proof from the final collection
+	// response. Its target is the entry before the raw padding entry.
+	FinalBundleSiblingHashes json.RawMessage
 }
 
 // InspectResponse contains the result of an inspect operation. On incomplete
@@ -231,8 +235,8 @@ func DefaultConfig(path string) *MachineConfig {
 			AdvanceMaxCycles:   0,
 			InspectIncCycles:   1 << 22, //nolint:mnd
 			InspectMaxCycles:   0,
-			AdvanceIncDeadline: time.Second * 10,  //nolint:mnd
-			AdvanceMaxDeadline: time.Second * 180, //nolint:mnd
+			AdvanceIncDeadline: time.Second * 10, //nolint:mnd
+			AdvanceMaxDeadline: 0,
 			InspectIncDeadline: time.Second * 10,  //nolint:mnd
 			InspectMaxDeadline: time.Second * 180, //nolint:mnd
 			LoadDeadline:       time.Second * 300, //nolint:mnd

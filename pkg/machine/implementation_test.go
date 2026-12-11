@@ -1332,7 +1332,7 @@ func (s *ImplementationSuite) TestRunRejectsNonFixedPointReasonAtMachineMaximum(
 			}}
 
 			result, err := machine.runIncrementInterval(
-				context.Background(), ^uint64(0), ^uint64(0), 1, nil, time.Second,
+				context.Background(), AdvanceStateRequest, ^uint64(0), ^uint64(0), 1, nil, time.Second,
 			)
 
 			s.Equal(breakReason, result.breakReason)
@@ -1351,7 +1351,8 @@ func (s *ImplementationSuite) TestRunAcceptsFixedPointReasonAtMachineMaximum() {
 			backend.On("Run", ^uint64(0), mock.AnythingOfType("time.Duration")).Return(reason, nil).Once()
 			backend.On("ReadMCycle", mock.AnythingOfType("time.Duration")).Return(^uint64(0), nil).Once()
 			machine := &machineImpl{backend: backend, logger: s.logger}
-			result, err := machine.runIncrementInterval(context.Background(), ^uint64(0), ^uint64(0), 1, nil, time.Second)
+			result, err := machine.runIncrementInterval(context.Background(), AdvanceStateRequest,
+				^uint64(0), ^uint64(0), 1, nil, time.Second)
 			s.Require().NoError(err)
 			s.Equal(reason, result.breakReason)
 			s.Equal(^uint64(0), result.currentCycle)
@@ -2447,7 +2448,7 @@ func (s *ImplementationSuite) TestRunIncrementIntervalPreservesBreakReason() {
 			machine := &machineImpl{backend: backend, logger: s.logger}
 
 			result, err := machine.runIncrementInterval(
-				context.Background(), 100, 1000, 100, nil, time.Second,
+				context.Background(), AdvanceStateRequest, 100, 1000, 100, nil, time.Second,
 			)
 
 			s.Require().NoError(err)
@@ -2462,7 +2463,7 @@ func (s *ImplementationSuite) TestRunIncrementIntervalErrors() {
 	s.Run("already at limit", func() {
 		machine := &machineImpl{backend: NewMockBackend(), logger: s.logger}
 		result, err := machine.runIncrementInterval(
-			context.Background(), 1000, 1000, 100, nil, time.Second,
+			context.Background(), AdvanceStateRequest, 1000, 1000, 100, nil, time.Second,
 		)
 		s.Require().ErrorIs(err, ErrReachedLimitMcycle)
 		s.Equal(uint64(1000), result.currentCycle)
@@ -2474,7 +2475,7 @@ func (s *ImplementationSuite) TestRunIncrementIntervalErrors() {
 			Return(Failed, errors.New("run failed")).Once()
 		machine := &machineImpl{backend: backend, logger: s.logger}
 		_, err := machine.runIncrementInterval(
-			context.Background(), 100, 1000, 100, nil, time.Second,
+			context.Background(), AdvanceStateRequest, 100, 1000, 100, nil, time.Second,
 		)
 		s.Require().ErrorContains(err, "run failed")
 		backend.AssertExpectations(s.T())
@@ -2488,7 +2489,7 @@ func (s *ImplementationSuite) TestRunIncrementIntervalErrors() {
 			Return(uint64(0), errors.New("read cycle failed")).Once()
 		machine := &machineImpl{backend: backend, logger: s.logger}
 		_, err := machine.runIncrementInterval(
-			context.Background(), 100, 1000, 100, nil, time.Second,
+			context.Background(), AdvanceStateRequest, 100, 1000, 100, nil, time.Second,
 		)
 		s.Require().ErrorContains(err, "read cycle failed")
 		backend.AssertExpectations(s.T())
@@ -2502,7 +2503,7 @@ func (s *ImplementationSuite) TestRunIncrementIntervalErrors() {
 			Return(uint64(150), nil).Once()
 		machine := &machineImpl{backend: backend, logger: s.logger}
 		result, err := machine.runIncrementInterval(
-			context.Background(), 100, 1000, 100, nil, time.Second,
+			context.Background(), AdvanceStateRequest, 100, 1000, 100, nil, time.Second,
 		)
 		s.Require().ErrorIs(err, ErrMachineInternal)
 		s.Equal(BreakReason(99), result.breakReason)

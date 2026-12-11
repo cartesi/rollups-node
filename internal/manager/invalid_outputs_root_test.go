@@ -19,8 +19,10 @@ import (
 func (s *MachineInstanceSuite) TestNonstandardRootLengthPreservesFinalEvidence() {
 	for _, collect := range []bool{false, true} {
 		name := "authority"
+		var expectedPadding uint64
 		if collect {
 			name = "prt"
+			expectedPadding = machine.InputEntryCapacity - 1
 		}
 		s.Run(name, func() {
 			inner, fork, instance := s.setupAdvance()
@@ -43,7 +45,6 @@ func (s *MachineInstanceSuite) TestNonstandardRootLengthPreservesFinalEvidence()
 				finalEntry := machine.Hash(model.FinalStateEntry(postProof.MachineHash))
 				fork.AdvanceFinalStateEntryReturn = &finalEntry
 				fork.AdvanceLeafsReturn = []machine.Hash{newHash(0x31)}
-				fork.AdvanceRemainingReturn = machine.InputEntryCapacity - 1
 			}
 
 			result, err := instance.Advance(context.Background(), []byte("input"), 3, 5, collect)
@@ -55,7 +56,7 @@ func (s *MachineInstanceSuite) TestNonstandardRootLengthPreservesFinalEvidence()
 			s.Equal(*wantProof, result.StateProof)
 			s.NotEqual(preProof.MachineHash, postProof.MachineHash)
 			s.Equal(fork.AdvanceLeafsReturn, result.PeriodicStateHashes)
-			s.Equal(fork.AdvanceRemainingReturn, result.PaddingRepetitions)
+			s.Equal(expectedPadding, result.PaddingRepetitions)
 			s.Equal(collect, result.IsDaveConsensus)
 			s.Equal(expectedOutputs, result.Outputs)
 			s.Equal(expectedReports1, result.Reports)

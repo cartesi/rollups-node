@@ -338,7 +338,7 @@ func (s *Service) validateApplication(ctx context.Context, app *Application) (er
 		// root differs from the root calculated from local output bytes.
 		epoch.CalculatedOutputsRoot = merkleRoot
 		if app.IsDaveConsensus() {
-			commitment, proof, err := s.buildCommitment(ctx, app, epoch)
+			commitment, proof, err := s.buildCommitment(ctx, app, epoch, input)
 			if err != nil {
 				return fmt.Errorf("failed to compute commitment for epoch %v (%v) of application %v. %w",
 					epoch.Index, epoch.VirtualIndex, appAddress, err,
@@ -383,7 +383,9 @@ func (s *Service) validateApplication(ctx context.Context, app *Application) (er
 	return nil
 }
 
-func (s *Service) buildCommitment(ctx context.Context, app *Application, epoch *Epoch) (*common.Hash, *merkle.Proof, error) {
+func (s *Service) buildCommitment(
+	ctx context.Context, app *Application, epoch *Epoch, lastInput *Input,
+) (*common.Hash, *merkle.Proof, error) {
 	if app == nil || epoch == nil {
 		return nil, nil, fmt.Errorf("application or epoch is nil")
 	}
@@ -437,12 +439,7 @@ func (s *Service) buildCommitment(ctx context.Context, app *Application, epoch *
 		}
 	}
 
-	epochCommitmentTree, err := builder.finish(inputCount)
-	if err != nil {
-		return nil, nil, s.setApplicationCorrupted(ctx, app,
-			"failed to build commitment for epoch %d of application %s with error: %v", epoch.Index, app.Name, err)
-	}
-	commitment, proof, err := s.proveCommitment(ctx, app, epoch, epochCommitmentTree)
+	commitment, proof, err := s.finishCommitment(ctx, app, epoch, lastInput, builder, inputCount)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -450,6 +447,51 @@ func (s *Service) buildCommitment(ctx context.Context, app *Application, epoch *
 		"application", app.Name, "epoch", epoch.Index, "commitment", commitment.String(),
 		"state_hash_rows", rowsRead, "elapsed", time.Since(started))
 	return commitment, proof, nil
+}
+
+func (s *Service) finishCommitment(
+	ctx context.Context, app *Application, epoch *Epoch, lastInput *Input, builder *entryBuilder, inputCount uint64,
+) (*common.Hash, *merkle.Proof, error) {
+	// Epoch padding already opens the last leaf of a non-full epoch.
+	if builder.appendErr == nil && inputCount == MaxAdvanceStatesPerEpoch &&
+		builder.lastRow.MachineHash != builder.finalEntry.RootHash {
+		if err := s.openLastBundle(ctx, app, epoch, lastInput, builder); err != nil {
+			return nil, nil, err
+		}
+	}
+	tree, err := builder.finish(inputCount)
+	if err != nil {
+		return nil, nil, s.setApplicationCorrupted(ctx, app,
+			"failed to build commitment for epoch %d of application %s with error: %v", epoch.Index, app.Name, err)
+	}
+	return s.proveCommitment(ctx, app, epoch, tree)
+}
+
+func (s *Service) openLastBundle(
+	ctx context.Context, app *Application, epoch *Epoch, lastInput *Input, builder *entryBuilder,
+) error {
+	row := builder.lastRow
+	location := fmt.Sprintf("application %s epoch %d input %d state hash row %d", app.Name, epoch.Index, row.InputIndex, row.Index)
+	if row.Repetitions != 1 {
+		return s.setApplicationCorrupted(ctx, app, "%s: opaque final bundle has %d repetitions, expected 1", location, row.Repetitions)
+	}
+	if lastInput == nil || lastInput.FinalBundleSiblingHashes == nil {
+		return s.setApplicationCorrupted(ctx, app, "%s: missing final bundle proof", location)
+	}
+
+	// The target leaf is the right child at each level. Keep only that
+	// branch open, and use the stored siblings as the left subtree roots.
+	bundle := merkle.TreeLeaf(*epoch.MachineHash)
+	for _, sibling := range lastInput.FinalBundleSiblingHashes {
+		bundle = merkle.OpaqueTree(sibling, bundle.Height).Join(bundle)
+	}
+	if bundle.RootHash != row.MachineHash {
+		return s.setApplicationCorrupted(ctx, app, "%s: final bundle proof does not open stored root %v", location, row.MachineHash)
+	}
+	if err := builder.builder.ReplaceLast(bundle); err != nil {
+		return s.failCommitmentProof(ctx, app, fmt.Errorf("%s: failed to open final bundle: %w", location, err))
+	}
+	return nil
 }
 
 const stateHashPageSize uint64 = 10000
@@ -542,18 +584,7 @@ func (s *Service) proveCommitment(
 		// ProveLast derives its own valid index. Any traversal failure in this
 		// newly built tree is an internal error, even an out-of-range child index.
 		failure := fmt.Errorf("failed to retrieve commitment proof for epoch %d of application %s: %w", epoch.Index, app.Name, err)
-		if errors.Is(err, merkle.ErrOpaqueTree) {
-			failure = fmt.Errorf("%w: the epoch's last leaf lies inside a stored bundle: the last input fills its span, "+
-				"which needs a bundle opening that this node does not support, "+
-				"or its stored padding row is not the epoch's final entry", failure)
-		}
-		before := app.Status
-		statusErr := appstatus.SetFailed(ctx, s.Logger, s.repository, app, failure.Error())
-		prtprotection.ReportStop(ctx, s.Logger, s.repository, app, 0, failure)
-		if app.Status != before { // appstatus changes app only after the write succeeds.
-			return nil, nil, &claimStatusRecorded{failure}
-		}
-		return nil, nil, errors.Join(failure, statusErr)
+		return nil, nil, s.failCommitmentProof(ctx, app, failure)
 	}
 	// PRT reconstructs the root children from (epoch.MachineHash, proof).
 	// The tree's last leaf must therefore be the epoch's final machine hash.
@@ -562,5 +593,20 @@ func (s *Service) proveCommitment(
 			"epoch %v commitment last leaf %v does not match machine hash %v",
 			epoch.Index, proof.Node, *epoch.MachineHash)
 	}
+	const lastPosition = (1 << expectedHeight) - 1
+	if !proof.Pos.IsUint64() || proof.Pos.Uint64() != lastPosition || !proof.VerifyRoot(commitment) {
+		failure := fmt.Errorf("invalid final commitment proof for epoch %d of application %s", epoch.Index, app.Name)
+		return nil, nil, s.failCommitmentProof(ctx, app, failure)
+	}
 	return &commitment, proof, nil
+}
+
+func (s *Service) failCommitmentProof(ctx context.Context, app *Application, failure error) error {
+	before := app.Status
+	statusErr := appstatus.SetFailed(ctx, s.Logger, s.repository, app, failure.Error())
+	prtprotection.ReportStop(ctx, s.Logger, s.repository, app, 0, failure)
+	if app.Status != before { // appstatus changes app only after the write succeeds.
+		return &claimStatusRecorded{failure}
+	}
+	return errors.Join(failure, statusErr)
 }

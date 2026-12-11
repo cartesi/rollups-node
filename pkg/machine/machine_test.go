@@ -211,7 +211,7 @@ func (s *MachineSuite) TestDefaultConfig() {
 	require.Greater(config.ExecutionParameters.InspectIncCycles, uint64(0))
 	require.Zero(config.ExecutionParameters.InspectMaxCycles)
 	require.Greater(config.ExecutionParameters.AdvanceIncDeadline, time.Duration(0))
-	require.Greater(config.ExecutionParameters.AdvanceMaxDeadline, time.Duration(0))
+	require.Zero(config.ExecutionParameters.AdvanceMaxDeadline)
 	require.Greater(config.ExecutionParameters.InspectIncDeadline, time.Duration(0))
 	require.Greater(config.ExecutionParameters.InspectMaxDeadline, time.Duration(0))
 	require.Greater(config.ExecutionParameters.LoadDeadline, time.Duration(0))

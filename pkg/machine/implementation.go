@@ -37,6 +37,7 @@ type runResult struct {
 	periodicStateHashes      []Hash
 	paddingRepetitions       uint64
 	finalStateEntry          Hash
+	finalBundleSiblingHashes json.RawMessage
 }
 
 type processResult struct {
@@ -339,8 +340,15 @@ func isAcceptedManualYield(tohost uint64) bool {
 
 // Advance sends an input to the machine and processes it
 func (m *machineImpl) Advance(ctx context.Context, input []byte, checkpointHash Hash, computeHashes bool) (*AdvanceResponse, error) {
+	// The limit covers the whole call, including the result read.
+	ctx, cancel := withAdvanceDeadline(ctx, m.params.AdvanceMaxDeadline)
+	defer cancel()
+
 	result, err := m.process(ctx, input, AdvanceStateRequest, &checkpointHash, computeHashes)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
 	if !result.completion.status.IsCompleted() {
@@ -360,6 +368,7 @@ func (m *machineImpl) Advance(ctx context.Context, input []byte, checkpointHash 
 		PeriodicStateHashes:      result.periodicStateHashes,
 		PaddingRepetitions:       result.paddingRepetitions,
 		FinalStateEntry:          result.finalStateEntry,
+		FinalBundleSiblingHashes: result.finalBundleSiblingHashes,
 	}
 
 	if resp.Status == CompletionStatusException {
@@ -700,11 +709,9 @@ func (m *machineImpl) run(
 	currentCycle := bounds.start
 
 	stepTimeout := m.params.AdvanceIncDeadline
-	runTimeout := m.params.AdvanceMaxDeadline
 	increment := m.executionCycleIncrement(reqType)
 	if reqType == InspectStateRequest {
 		stepTimeout = m.params.InspectIncDeadline
-		runTimeout = m.params.InspectMaxDeadline
 	}
 	if computeHashes {
 		increment = min(increment, mcycleComputationHashChunkSize)
@@ -743,7 +750,7 @@ func (m *machineImpl) run(
 		if err := checkContext(ctx); err != nil {
 			return fail(err)
 		}
-		if time.Since(startTime) > runTimeout {
+		if reqType == InspectStateRequest && time.Since(startTime) > m.params.InspectMaxDeadline {
 			return fail(fmt.Errorf("run operation timed out: %w", ErrDeadlineExceeded))
 		}
 
@@ -756,6 +763,7 @@ func (m *machineImpl) run(
 		}
 		incrementResult, err := m.runIncrementInterval(
 			ctx,
+			reqType,
 			currentCycle,
 			bounds.limit,
 			increment,
@@ -882,6 +890,7 @@ func finalizeRunResult(
 	result.periodicStateHashes = kept
 	result.paddingRepetitions = padding
 	result.finalStateEntry = final
+	result.finalBundleSiblingHashes = collector.FinalBundleSiblingHashes
 	return result, runErr
 }
 
@@ -1062,16 +1071,21 @@ func executionLimitError(
 	if errors.Is(origin, ErrMcycleOverflow) {
 		source += " (machine imcyclemax)"
 	}
-	return fmt.Errorf(
+	err := fmt.Errorf(
 		"%s execution reached %s cycle limit without completing: %s: %w",
 		reqType, source, progress, origin,
 	)
+	if reqType == AdvanceStateRequest && bounds.span < model.MaxExecutionCycleSpan {
+		return &AdvanceCycleLimitError{Limit: bounds.span, cause: err}
+	}
+	return err
 }
 
 // runIncrementInterval runs the machine for at most incrementLimit mcycles (or
 // the distance left to limitCycle) and preserves the emulator's typed break
 // reason for the request loop to classify.
 func (m *machineImpl) runIncrementInterval(ctx context.Context,
+	reqType requestType,
 	currentCycle Cycle,
 	limitCycle Cycle,
 	incrementLimit Cycle,
@@ -1096,9 +1110,22 @@ func (m *machineImpl) runIncrementInterval(ctx context.Context,
 
 	m.logger.Debug("machine step before run", "currentCycle", currentCycle, "increment", increment)
 
-	// Runs the machine.
+	var deadline time.Time
+	if reqType == AdvanceStateRequest {
+		timeout, deadline = boundAdvanceIncrement(ctx, timeout)
+	}
 	breakReason, err := m.backendRun(currentCycle+increment, hashCollectorState, timeout)
 	if err != nil {
+		nativeTimeout := isEmulatorRPCTimeout(err)
+		switch {
+		case !deadline.IsZero() && (nativeTimeout || !time.Now().Before(deadline)):
+			// The RPC used the context's budget and can time out before
+			// Go delivers the corresponding context cancellation.
+			<-ctx.Done()
+			err = errors.Join(checkContext(ctx), err)
+		case reqType == AdvanceStateRequest && deadline.IsZero() && nativeTimeout:
+			err = fmt.Errorf("run call exceeded the increment deadline (advance_inc_deadline=%s): %w", timeout, err)
+		}
 		return incrementResult{currentCycle: currentCycle}, err
 	}
 	if hashCollectorState != nil && hashCollectorState.ConsoleIOError != "" {
@@ -1167,6 +1194,9 @@ func checkContext(ctx context.Context) error {
 	err := ctx.Err()
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
+		if deadline, ok := context.Cause(ctx).(*AdvanceDeadlineError); ok {
+			return deadline
+		}
 		return ErrDeadlineExceeded
 	case errors.Is(err, context.Canceled):
 		return ErrCanceled

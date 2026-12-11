@@ -7,12 +7,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/go-jet/jet/v2/postgres"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/table"
-	"github.com/go-jet/jet/v2/postgres"
 )
+
+const finalBundleProofSize = int(model.Log2StateHashesPerEntry) * common.HashLength
 
 func (r *PostgresRepository) GetInput(
 	ctx context.Context,
@@ -103,6 +108,7 @@ func (r *PostgresRepository) GetLastInput(
 			table.Input.SnapshotURI,
 			table.Input.CreatedAt,
 			table.Input.UpdatedAt,
+			table.Input.FinalBundleSiblingHashes,
 		).
 		FROM(
 			table.Input.
@@ -121,6 +127,7 @@ func (r *PostgresRepository) GetLastInput(
 	row := r.db.QueryRow(ctx, sqlStr, args...)
 
 	var inp model.Input
+	var proof []byte
 	err := row.Scan(
 		&inp.EpochApplicationID,
 		&inp.EpochIndex,
@@ -136,12 +143,26 @@ func (r *PostgresRepository) GetLastInput(
 		&inp.SnapshotURI,
 		&inp.CreatedAt,
 		&inp.UpdatedAt,
+		&proof,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if proof != nil {
+		if len(proof) != finalBundleProofSize {
+			return nil, fmt.Errorf(
+				"invalid final bundle proof length for application %s epoch %d input %d: got %d, want %d",
+				nameOrAddress, epochIndex, inp.Index, len(proof), finalBundleProofSize,
+			)
+		}
+		inp.FinalBundleSiblingHashes = new([model.Log2StateHashesPerEntry]common.Hash)
+		for i := range inp.FinalBundleSiblingHashes {
+			offset := i * common.HashLength
+			copy(inp.FinalBundleSiblingHashes[i][:], proof[offset:offset+common.HashLength])
+		}
 	}
 	return &inp, nil
 }

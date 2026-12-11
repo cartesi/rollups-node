@@ -121,13 +121,11 @@ func (r *PostgresRepository) CreateApplication(
 			INSERT(
 				table.ExecutionParameters.ApplicationID,
 				table.ExecutionParameters.AdvanceIncDeadline,
-				table.ExecutionParameters.AdvanceMaxDeadline,
 				table.ExecutionParameters.SnapshotGapInputs,
 			).
 			VALUES(
 				newID,
 				model.PrtAdvanceIncDeadline,
-				model.PrtAdvanceMaxDeadline,
 				gap,
 			).Sql()
 	case !options.WithExecutionParameters:
