@@ -213,7 +213,8 @@ func (s *Service) observeApplication(ctx context.Context, app *model.Application
 	if app.IsForeclosed() {
 		observeErr = errors.Join(observeErr, s.markForeclosedEpochs(ctx, app, facts.Number, generation))
 	}
-	reconcileErr := s.reconcileAcceptedEpochs(ctx, app, epochs, consensus, facts.Number, admission != nil)
+	reconcileErr := s.reconcileAcceptedEpochs(withLiveBlock(ctx, facts.Number, facts.Hash),
+		app, epochs, consensus, facts.Number, admission != nil)
 	wait, waiting := errors.AsType[*epochAdmissionWait](reconcileErr)
 	if waiting && ctx.Err() == nil {
 		if s.protectionNoticeDue(app.ID, protectionNoticeKey{kind: protectionEpochAdmission}, protectionNoticeIdentity{}) {

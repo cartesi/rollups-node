@@ -403,3 +403,23 @@ func TestDaveComparisonRejectsMissingPublishedCommitment(t *testing.T) {
 	require.ErrorIs(t, err, repository.ErrEpochEvidenceConflict)
 	f.client.AssertNumberOfCalls(t, "TransactionReceipt", 0)
 }
+
+func TestDaveAcceptanceRejectsChangedObservationHead(t *testing.T) {
+	f := newAcceptanceReceiptFixture(t)
+	f.service.defaultBlock = model.DefaultBlock_Finalized
+	f.expectReceipt()
+	expectPRTVerdict(f.repo, f.app, f.epoch, 100, repository.EpochClaimResult{}, nil)
+	f.consensus.On("ParseEpochSealed", *f.log).Return(&idaveconsensus.IDaveConsensusEpochSealed{
+		EpochNumber: big.NewInt(1), Raw: *f.log,
+	}, nil).Once()
+	changed := types.CopyHeader(f.header)
+	changed.Extra = []byte("replacement")
+	f.client.On("HeaderByNumber", mock.Anything, f.header.Number).Return(changed, nil).Once()
+
+	ctx := withLiveBlock(t.Context(), 100, f.header.Hash())
+	err := f.service.compareObservedEpoch(ctx, f.app, f.epoch, f.consensus, 1, 100, false)
+	require.ErrorIs(t, err, txsender.ErrFinality)
+	require.True(t, f.service.publicationStopped())
+	f.repo.AssertNumberOfCalls(t, "StorePRTChosenResult", 0)
+	f.repo.AssertNumberOfCalls(t, "ReconcileEpochClaim", 1)
+}

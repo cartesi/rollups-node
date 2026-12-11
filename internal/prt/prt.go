@@ -551,6 +551,11 @@ func (s *Service) observeEpochAcceptance(
 			return err
 		}
 		if event != nil {
+			if selected, ok := ctx.Value(liveBlockContextKey{}).(liveBlock); ok {
+				if err := s.validateObservationBlock(ctx, txsender.BlockRef{Number: selected.number, Hash: selected.hash}); err != nil {
+					return errors.Join(txsender.ErrStale, err)
+				}
+			}
 			acceptance := repository.EpochEvent{Block: event.Raw.BlockNumber, TransactionHash: event.Raw.TxHash}
 			machine, outputs := common.Hash(event.InitialMachineStateHash), common.Hash(event.OutputsMerkleRoot)
 			if err := s.repository.StorePRTChosenResult(ctx, deploymentIdentity(app), generation, epoch.Index,
