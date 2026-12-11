@@ -18,8 +18,9 @@ import (
 
 // A root join uses blocks of the clock that the commitment has for the full
 // dispute: the contract gives the joined commitment the root allowance minus
-// the blocks from the tournament start to the join block. The node logs this
-// use for each root join of its commitment. It warns while the join has not
+// the blocks from the tournament start to the join block. The node logs the
+// remaining commitment clock and the use of the deployment's delay budget
+// for each root join of its commitment. It warns while the join has not
 // landed and the use is more than the expected use. The node can join only
 // after its policy view shows the sealed root, and on a chain whose finality
 // moves in steps that view can show the seal some blocks after the start. So
@@ -35,12 +36,18 @@ import (
 const lateRootJoinWarningInterval = 10 * time.Minute
 
 const (
-	rootJoinClockCondition = "prt_root_join_clock_use"
-	lateRootJoinCondition  = "prt_root_join_late"
-	startBlockField        = "start_block"
-	clockUseField          = "clock_use"
-	expectedUseField       = "expected_use"
-	joinCloseBlockField    = "join_close_block"
+	rootJoinClockCondition        = "prt_root_join_clock_use"
+	lateRootJoinCondition         = "prt_root_join_late"
+	startBlockField               = "start_block"
+	clockUseField                 = "clock_use"
+	expectedUseField              = "expected_use"
+	joinCloseBlockField           = "join_close_block"
+	commitmentClockRemainingField = "commitment_clock_remaining_blocks"
+	delayBudgetField              = "delay_budget_blocks"
+	delayBudgetUsedField          = "delay_budget_used_blocks"
+	delayBudgetRemainingField     = "delay_budget_remaining_blocks"
+	delayBudgetExcessField        = "delay_budget_excess_blocks"
+	delayBudgetErrorField         = "delay_budget_error"
 )
 
 // rootSeal is the current seal of an application in the policy view of the
@@ -56,7 +63,9 @@ type rootSeal struct {
 // logRootJoinClock logs the clock use of the root join of the local
 // commitment. The observer calls it when it stores the join locator of the
 // epoch, which occurs one time for each join.
-func (s *Service) logRootJoinClock(ctx context.Context, app *model.Application, epoch *model.Epoch, join repository.EpochEvent) {
+func (s *Service) logRootJoinClock(
+	ctx context.Context, app *model.Application, epoch *model.Epoch, join repository.EpochEvent, deployment deploymentSnapshot,
+) {
 	if !s.submissionEnabled || epoch.TournamentAddress == nil || join.Block < epoch.LastBlock {
 		return
 	}
@@ -67,19 +76,64 @@ func (s *Service) logRootJoinClock(ctx context.Context, app *model.Application, 
 		rootJoinCommitmentField, epoch.Commitment, startBlockField, epoch.LastBlock, "join_block", join.Block,
 		"join_tx", join.TransactionHash, clockUseField, use}
 	root, err := s.repository.GetTournament(ctx, app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex())
-	if err == nil && (root == nil || root.StartInstant != epoch.LastBlock || root.Allowance <= use) {
+	if err == nil && (root == nil || root.ApplicationID != app.ID || root.EpochIndex != epoch.Index ||
+		root.Address != *epoch.TournamentAddress || !isRootTournament(root) ||
+		root.StartInstant != epoch.LastBlock || root.Allowance <= use) {
 		err = errors.New("the stored root does not contain this join")
 	}
 	if err != nil {
-		// The locator is stored one time, so log the use without the allowance.
-		s.Logger.Info("The local commitment joined the root tournament", append(fields, "allowance_error", err)...)
+		// The locator is stored one time, so log the use even without the root evidence.
+		fields = append(fields, "allowance_error", err, delayBudgetErrorField, "root tournament evidence is unavailable")
+		s.Logger.Info("The local commitment joined the root tournament", fields...)
 		return
 	}
-	fields = append(fields, "allowance", root.Allowance, "clock_rest", root.Allowance-use)
+	fields = append(fields, "allowance", root.Allowance, commitmentClockRemainingField, root.Allowance-use)
 	if closeBlock, err := prtprotection.ClosingBlock(root.StartInstant, root.Allowance); err == nil {
 		fields = append(fields, joinCloseBlockField, closeBlock)
 	}
+	if budget, err := rootJoinDelayBudget(root, deployment); err != nil {
+		fields = append(fields, delayBudgetErrorField, err.Error())
+	} else {
+		used := min(use, budget)
+		fields = append(fields, delayBudgetField, budget, delayBudgetUsedField, used,
+			delayBudgetRemainingField, budget-used, delayBudgetExcessField, use-used)
+	}
 	s.Logger.Info("The local commitment joined the root tournament", fields...)
+}
+
+// The verified factory supplies immutable parameters for current and historical roots.
+// The release budget formula applies when all rows use the same two budgets.
+func rootJoinDelayBudget(root *model.Tournament, deployment deploymentSnapshot) (uint64, error) {
+	evidence := deployment.Evidence
+	levels := evidence.Count
+	if deployment.Admission == nil || !deploymentAllowsVerdict(deployment.State) ||
+		levels == 0 || levels != uint64(len(evidence.Rows)) {
+		return 0, errors.New("verified tournament profile is unavailable")
+	}
+	profile := evidence.Rows[RootLevel]
+	if root.MaxLevel != levels || root.Log2Step != profile.Log2Step || root.Height != profile.Height ||
+		root.Allowance != profile.MaxAllowance {
+		return 0, errors.New("stored root does not match the verified tournament profile")
+	}
+	for _, row := range evidence.Rows[1:] {
+		if row.ResponseBudget != profile.ResponseBudget || row.CommitmentBudget != profile.CommitmentBudget {
+			return 0, errors.New("verified tournament profile has asymmetric budgets")
+		}
+	}
+
+	// C = A - 2G - (L-1)(T+2G). Combine the response terms, then
+	// check each product against the available allowance before multiplying.
+	if profile.ResponseBudget > root.Allowance/levels/2 {
+		return 0, errors.New("response reserves exceed the root allowance")
+	}
+	budget := root.Allowance - 2*profile.ResponseBudget*levels
+	if innerLevels := levels - 1; innerLevels > 0 {
+		if profile.CommitmentBudget > budget/innerLevels {
+			return 0, errors.New("commitment reserves exceed the root allowance after response reserves")
+		}
+		budget -= profile.CommitmentBudget * innerLevels
+	}
+	return budget, nil
 }
 
 // observeRootSeal records the current seal of the application at each pass

@@ -440,9 +440,19 @@ func TestRootJoinClockLogsTheUseOnceWhenTheJoinIsRecorded(t *testing.T) {
 			f.repo.On("StoreEpochSubmission", mock.Anything, f.app.ID, f.epoch.Index, join,
 				fixtureAdmission(f.app)).Return(nil).Once()
 			if submission {
+				key := deploymentIdentity(f.app)
+				deployment := f.service.deployments.capture(key).snapshot
+				deployment.Evidence.Rows = append([]DeploymentParameters(nil), deployment.Evidence.Rows...)
+				for i := range deployment.Evidence.Rows {
+					row := &deployment.Evidence.Rows[i]
+					row.MaxAllowance, row.ResponseBudget, row.CommitmentBudget = lateJoinAllowance, lateJoinBudget, 600
+				}
+				f.service.deployments.publish(key, deployment)
+				profile := deployment.Evidence.Rows[RootLevel]
 				f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), f.epoch.TournamentAddress.Hex()).
 					Return(&model.Tournament{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, Address: *f.epoch.TournamentAddress,
-						StartInstant: lateJoinStart, Allowance: lateJoinAllowance}, nil).Once()
+						StartInstant: lateJoinStart, Allowance: lateJoinAllowance,
+						MaxLevel: profile.Levels, Log2Step: profile.Log2Step, Height: profile.Height}, nil).Once()
 			}
 			epochs := []*model.Epoch{f.epoch}
 			require.NoError(t, f.service.reconcileAcceptedEpochs(t.Context(), f.app, epochs, f.consensus, head, false))
@@ -458,12 +468,16 @@ func TestRootJoinClockLogsTheUseOnceWhenTheJoinIsRecorded(t *testing.T) {
 				return
 			}
 			require.Len(t, records, 1)
+			require.NotContains(t, records[0], delayBudgetErrorField)
 			require.Subset(t, records[0], map[string]any{
 				slog.LevelKey: slog.LevelInfo.String(), stageApplicationField: f.app.Name, stageEpochIndexField: float64(f.epoch.Index),
 				stopRootTournamentField: f.epoch.TournamentAddress.Hex(), rootJoinCommitmentField: f.epoch.Commitment.Hex(),
 				startBlockField: float64(lateJoinStart), "join_block": float64(1_080), "join_tx": join.TransactionHash.Hex(),
-				clockUseField: float64(80), "allowance": float64(lateJoinAllowance), "clock_rest": float64(lateJoinAllowance - 80),
-				joinCloseBlockField: float64(lateJoinClose),
+				clockUseField: float64(80), "allowance": float64(lateJoinAllowance),
+				commitmentClockRemainingField: float64(1_920),
+				joinCloseBlockField:           float64(lateJoinClose),
+				delayBudgetField:              float64(1_300), delayBudgetUsedField: float64(80),
+				delayBudgetRemainingField: float64(1_220), delayBudgetExcessField: float64(0),
 			})
 		})
 	}
@@ -476,6 +490,16 @@ func TestRootJoinClockLogsTheUseWhenTheAcceptedEpochRecordsTheJoin(t *testing.T)
 	f.service.submissionEnabled = true
 	f.epoch.Status, f.epoch.LastBlock, f.epoch.SubmittedAtBlock = model.EpochStatus_ClaimAccepted, lateJoinStart, nil
 	const head = uint64(1_200)
+	key := deploymentIdentity(f.app)
+	deployment := f.service.deployments.capture(key).snapshot
+	deployment.Evidence.Head = lateJoinBlock(head)
+	deployment.Evidence.Rows = append([]DeploymentParameters(nil), deployment.Evidence.Rows...)
+	for i := range deployment.Evidence.Rows {
+		row := &deployment.Evidence.Rows[i]
+		row.MaxAllowance, row.ResponseBudget, row.CommitmentBudget = lateJoinAllowance, 25, 600
+	}
+	f.service.deployments.publish(key, deployment)
+	root := deployment.Evidence.Rows[RootLevel]
 	join := repository.EpochSubmission{Index: f.epoch.Index,
 		Event: repository.EpochEvent{Block: 1_080, TransactionHash: common.HexToHash("0x1080")}}
 	f.repo.On("ListAcceptedPRTSubmissions", mock.Anything, f.app.ID, head).
@@ -485,7 +509,8 @@ func TestRootJoinClockLogsTheUseWhenTheAcceptedEpochRecordsTheJoin(t *testing.T)
 	f.repo.On("GetEpoch", mock.Anything, f.app.IApplicationAddress.Hex(), f.epoch.Index).Return(f.epoch, nil).Once()
 	f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), f.epoch.TournamentAddress.Hex()).
 		Return(&model.Tournament{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, Address: *f.epoch.TournamentAddress,
-			StartInstant: lateJoinStart, Allowance: lateJoinAllowance}, nil).Once()
+			StartInstant: lateJoinStart, Allowance: lateJoinAllowance,
+			MaxLevel: root.Levels, Log2Step: root.Log2Step, Height: root.Height}, nil).Once()
 	epochs := []*model.Epoch{f.epoch}
 	require.NoError(t, f.service.reconcileAcceptedEpochs(t.Context(), f.app, epochs, f.consensus, head, false))
 
@@ -498,5 +523,8 @@ func TestRootJoinClockLogsTheUseWhenTheAcceptedEpochRecordsTheJoin(t *testing.T)
 	require.Subset(t, records[0], map[string]any{
 		slog.LevelKey: slog.LevelInfo.String(), stageEpochIndexField: float64(f.epoch.Index),
 		"join_block": float64(1_080), clockUseField: float64(80), joinCloseBlockField: float64(lateJoinClose),
+		commitmentClockRemainingField: float64(1_920), delayBudgetField: float64(1_300),
+		delayBudgetUsedField: float64(80), delayBudgetRemainingField: float64(1_220),
+		delayBudgetExcessField: float64(0),
 	})
 }

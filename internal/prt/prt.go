@@ -502,17 +502,17 @@ func (s *Service) reconcileAcceptedEpochs(
 	if deployment.Admission == nil || !deploymentAllowsVerdict(deployment.State) {
 		return nil
 	}
-	admission := deployment.Admission
 	var errs error
 	var missingAcceptedSubmission bool
 	for _, epoch := range epochs {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(errs, err)
 		}
-		err := s.compareObservedEpoch(ctx, app, epoch, consensus, admission, mostRecentBlock, backfillRoot)
+		err := s.compareObservedEpoch(ctx, app, epoch, consensus, deployment, mostRecentBlock, backfillRoot)
 		if errors.Is(err, repository.ErrEpochEvidenceConflict) {
 			return errors.Join(errs, err,
-				s.setAssessedApplicationCorrupted(ctx, app, admission, "epoch %d result evidence conflicts: %v", epoch.Index, err))
+				s.setAssessedApplicationCorrupted(ctx, app, deployment.Admission,
+					"epoch %d result evidence conflicts: %v", epoch.Index, err))
 		}
 		errs = errors.Join(errs, err)
 		if _, wait := errors.AsType[*epochAdmissionWait](err); wait || invalidObservation(err) {
@@ -529,13 +529,14 @@ func (s *Service) reconcileAcceptedEpochs(
 	if err := ctx.Err(); err != nil {
 		return errors.Join(errs, err)
 	}
-	return errors.Join(errs, s.recoverAcceptedSubmissions(ctx, app, admission, mostRecentBlock))
+	return errors.Join(errs, s.recoverAcceptedSubmissions(ctx, app, deployment, mostRecentBlock))
 }
 
 // recoverAcceptedSubmissions fills locators without reopening accepted verdicts.
 func (s *Service) recoverAcceptedSubmissions(
-	ctx context.Context, app *Application, admission *repository.DeploymentAssessment, head uint64,
+	ctx context.Context, app *Application, deployment deploymentSnapshot, head uint64,
 ) error {
+	admission := deployment.Admission
 	submissions, err := s.repository.ListAcceptedPRTSubmissions(ctx, app.ID, head)
 	if errors.Is(err, repository.ErrEpochEvidenceConflict) {
 		return errors.Join(err, s.setAssessedApplicationCorrupted(ctx, app, admission, "Dave submission evidence conflicts: %v", err))
@@ -564,7 +565,7 @@ func (s *Service) recoverAcceptedSubmissions(
 			if loadErr != nil || epoch == nil {
 				errs = errors.Join(errs, loadErr, fmt.Errorf("missing epoch %d for its root join clock use", submission.Index))
 			} else {
-				s.logRootJoinClock(ctx, app, epoch, submission.Event)
+				s.logRootJoinClock(ctx, app, epoch, submission.Event, deployment)
 			}
 		}
 	}
@@ -573,7 +574,7 @@ func (s *Service) recoverAcceptedSubmissions(
 
 func (s *Service) compareObservedEpoch(
 	ctx context.Context, app *Application, epoch *Epoch, consensus DaveConsensusAdapter,
-	admission *repository.DeploymentAssessment, head uint64, backfillRoot bool,
+	deployment deploymentSnapshot, head uint64, backfillRoot bool,
 ) error {
 	if epoch == nil || epoch.TournamentAddress == nil || epoch.LastBlock > head {
 		return nil
@@ -590,6 +591,7 @@ func (s *Service) compareObservedEpoch(
 		(epoch.MachineHash == nil || epoch.TxBufferDataBlock == nil || epoch.Commitment == nil) {
 		return fmt.Errorf("%w: epoch %d has an incomplete local result", repository.ErrEpochEvidenceConflict, epoch.Index)
 	}
+	admission := deployment.Admission
 	resultErr := s.observeEpochAcceptance(ctx, app, epoch, consensus, admission, head, backfillRoot)
 	_, waiting := errors.AsType[*epochAdmissionWait](resultErr)
 	if epoch.CalculatedOutputsRoot == nil || epoch.Status == EpochStatus_ClaimAccepted || epoch.SubmittedAtBlock != nil ||
@@ -606,7 +608,7 @@ func (s *Service) compareObservedEpoch(
 	}
 	err = s.repository.StoreEpochSubmission(ctx, app.ID, epoch.Index, *submission, admission)
 	if err == nil {
-		s.logRootJoinClock(ctx, app, epoch, *submission)
+		s.logRootJoinClock(ctx, app, epoch, *submission, deployment)
 	}
 	return errors.Join(resultErr, epochWriteError(storeEpochSubmissionWriter, epoch.Index, err))
 }

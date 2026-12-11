@@ -406,7 +406,8 @@ func TestDaveAcceptedJoinRecoveryStopsWhenDeploymentAdmissionChanges(t *testing.
 func TestDaveComparisonRejectsMissingPublishedCommitment(t *testing.T) {
 	f := newAcceptanceReceiptFixture(t)
 	f.epoch.Commitment = nil
-	err := f.service.compareObservedEpoch(t.Context(), f.app, f.epoch, f.consensus, fixtureAdmission(f.app), 100, false)
+	deployment := deploymentSnapshot{Admission: fixtureAdmission(f.app)}
+	err := f.service.compareObservedEpoch(t.Context(), f.app, f.epoch, f.consensus, deployment, 100, false)
 	require.ErrorIs(t, err, repository.ErrEpochEvidenceConflict)
 	f.client.AssertNumberOfCalls(t, "TransactionReceipt", 0)
 }

@@ -162,7 +162,8 @@ func TestDivergedStopObserverReportsLaterStageAndAcceptance(t *testing.T) {
 	f.repo.On("StorePRTChosenResult", mock.Anything, *fixtureAdmission(f.app), f.epoch.Index,
 		repository.EpochEvent{Block: 101, TransactionHash: txHash}, foreign, common.Hash{}).Return(nil).Once()
 	for range 2 {
-		require.NoError(t, f.d.compareObservedEpoch(t.Context(), f.app, f.epoch, f.consensus, fixtureAdmission(f.app), 102, true))
+		deployment := deploymentSnapshot{Admission: fixtureAdmission(f.app)}
+		require.NoError(t, f.d.compareObservedEpoch(t.Context(), f.app, f.epoch, f.consensus, deployment, 102, true))
 		f.d.reportProtectionStops(t.Context(), f.app, nil, facts, deploymentCompatible, nil)
 	}
 	accept := prtIORRecords(t, &logs, "stop_epoch_false_result_accepted")
