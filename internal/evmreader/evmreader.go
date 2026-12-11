@@ -95,6 +95,7 @@ type appContracts struct {
 	applicationContract ApplicationContractAdapter
 	inputSource         InputSourceAdapter
 	daveConsensus       DaveConsensusAdapter
+	finalizedHead       *types.Header
 }
 
 func listEnabledApplications(ctx context.Context, er EvmReaderRepository) ([]*Application, uint64, error) {
@@ -111,7 +112,7 @@ func (r *Service) setApplicationCorrupted(ctx context.Context, app *Application,
 }
 
 func (r *Service) Tick(ctx context.Context) (bool, error) {
-	blockNumber, err := r.fetchMostRecentHeader(ctx, r.defaultBlock)
+	header, err := r.fetchMostRecentHeader(ctx, r.defaultBlock)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return false, nil
@@ -119,6 +120,7 @@ func (r *Service) Tick(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
+	blockNumber := header.Number.Uint64()
 	if blockNumber != r.lastBlockNumber.Load() {
 		r.lastBlockNumber.Store(blockNumber)
 		r.Logger.Info("Got new block header", "block", blockNumber, "policy", r.defaultBlock)
@@ -126,7 +128,7 @@ func (r *Service) Tick(ctx context.Context) (bool, error) {
 
 	// Scans run under the service context: cancellable on shutdown, free to take
 	// as long as catch-up needs. Per-request bounds live on the HTTP transport.
-	scanOK := r.processBlockHead(ctx, blockNumber, r.resolver)
+	scanOK := r.processBlockHead(ctx, header, r.resolver)
 	if ctx.Err() != nil {
 		return false, nil
 	}
@@ -153,7 +155,7 @@ const maxConsecutiveScanFailures = 3
 
 func (r *Service) processBlockHead(
 	ctx context.Context,
-	blockNumber uint64,
+	header *types.Header,
 	resolver *applicationAdapterResolver,
 ) bool {
 	r.Logger.Debug("Retrieving enabled applications")
@@ -185,7 +187,12 @@ func (r *Service) processBlockHead(
 		return false
 	}
 
-	return r.runBlockScanners(ctx, apps, blockNumber) && len(apps) == len(observableApps)
+	if r.defaultBlock == DefaultBlock_Finalized {
+		for i := range apps {
+			apps[i].finalizedHead = header
+		}
+	}
+	return r.runBlockScanners(ctx, apps, header.Number.Uint64()) && len(apps) == len(observableApps)
 }
 
 // runBlockScanners reports whether observation completed without shared failures.
@@ -240,7 +247,7 @@ func (r *Service) runBlockScanners(
 func (r *Service) fetchMostRecentHeader(
 	ctx context.Context,
 	defaultBlock DefaultBlock,
-) (uint64, error) {
+) (*types.Header, error) {
 
 	var defaultBlockNumber int64
 	switch defaultBlock {
@@ -253,7 +260,7 @@ func (r *Service) fetchMostRecentHeader(
 	case DefaultBlock_Safe:
 		defaultBlockNumber = rpc.SafeBlockNumber.Int64()
 	default:
-		return 0, fmt.Errorf("default block '%v' not supported", defaultBlock)
+		return nil, fmt.Errorf("default block '%v' not supported", defaultBlock)
 	}
 
 	header, err :=
@@ -261,16 +268,19 @@ func (r *Service) fetchMostRecentHeader(
 			ctx,
 			new(big.Int).SetInt64(defaultBlockNumber))
 	if err != nil {
-		return 0, fmt.Errorf("failed to retrieve header: %w", err)
+		return nil, fmt.Errorf("failed to retrieve header: %w", err)
 	}
 
 	if header == nil {
-		return 0, fmt.Errorf("returned header is nil")
+		return nil, fmt.Errorf("returned header is nil")
 	}
 	if header.Number == nil {
-		return 0, fmt.Errorf("returned header number is nil")
+		return nil, fmt.Errorf("returned header number is nil")
 	}
-	return header.Number.Uint64(), nil
+	if !header.Number.IsUint64() {
+		return nil, fmt.Errorf("invalid header number %s", header.Number)
+	}
+	return header, nil
 }
 
 type AdapterFactory interface {

@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -173,24 +174,20 @@ func (s *EvmReaderSuite) TestOutputExecution() {
 func (s *EvmReaderSuite) TestOutputExecutionOnFinalizedBlocks() {
 	s.evmReader.defaultBlock = DefaultBlock_Finalized
 
-	s.client.On("HeaderByNumber",
-		mock.Anything,
-		mock.Anything,
-	).Return(&header0, nil).Once()
-	s.client.On("HeaderByNumber",
-		mock.Anything,
-		mock.Anything,
-	).Return(&header1, nil).Once()
-	s.client.On("HeaderByNumber",
-		mock.Anything,
-		mock.Anything,
-	).Return(&header2, nil).Once()
+	tag := big.NewInt(rpc.FinalizedBlockNumber.Int64())
+	enqueueFinalizedHead := func(header *types.Header) *mock.Call {
+		return s.client.On("HeaderByNumber", mock.Anything, tag).Return(header, nil)
+	}
+	for _, header := range []*types.Header{&header0, &header1, &header2} {
+		s.client.On("HeaderByNumber", mock.Anything, header.Number).Return(header, nil).Maybe()
+		enqueueFinalizedHead(header).Once()
+	}
 
 	s.setupOutputExecution()
 
-	s.client.EnqueueNewHead(0x11).Once()
-	s.client.EnqueueNewHead(0x12).Once()
-	called, blocked := newBlockedCallNotification(s.client.EnqueueNewHead(0x13))
+	enqueueFinalizedHead(&header0).Once()
+	enqueueFinalizedHead(&header1).Once()
+	called, blocked := newBlockedCallNotification(enqueueFinalizedHead(&header2))
 
 	// Start service
 	go s.evmReader.Serve(s.ctx) //nolint: errcheck

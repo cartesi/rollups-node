@@ -84,12 +84,11 @@ func (r *Service) checkForForeclosure(
 			)
 			continue
 		}
-		foreclosed, err := app.applicationContract.IsForeclosed(
-			&bind.CallOpts{
-				Context:     ctx,
-				BlockNumber: new(big.Int).SetUint64(mostRecentBlockNumber),
-			},
-		)
+		var headHash common.Hash
+		if app.finalizedHead != nil {
+			headHash = app.finalizedHead.Hash()
+		}
+		foreclosed, err := app.applicationContract.IsForeclosed(blockCallOpts(ctx, mostRecentBlockNumber, headHash))
 		if err != nil {
 			if abortForeclosureLoop(r, err, "isForeclosed") {
 				return false
@@ -102,6 +101,14 @@ func (r *Service) checkForForeclosure(
 			continue
 		}
 		if !foreclosed {
+			if err := r.requireSelectedObservationHead(ctx, app.finalizedHead); err != nil {
+				if abortForeclosureLoop(r, err, "checkForeclosureHead") {
+					return false
+				}
+				r.Logger.Warn("Foreclosure scan head could not be verified", "application", app.application.Name, "error", err)
+				success = false
+				continue
+			}
 			if app.application.LastForecloseCheckBlock < mostRecentBlockNumber {
 				if !r.advanceLastForecloseCheckBlock(ctx, app.application.ID, mostRecentBlockNumber) {
 					success = false
@@ -242,7 +249,10 @@ func (r *Service) certifyForeclosure(ctx context.Context, app appContracts, bloc
 	if !foreclosed {
 		return fmt.Errorf("application is not foreclosed at block %d (%s)", block, hash)
 	}
-	return r.requireObservationBlock(ctx, block, hash)
+	if err := r.requireObservationBlock(ctx, block, hash); err != nil {
+		return err
+	}
+	return r.requireSelectedObservationHead(ctx, app.finalizedHead)
 }
 
 // advanceLastForecloseCheckBlock saves a complete scan. A failed write leaves the range retryable.

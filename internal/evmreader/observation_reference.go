@@ -10,6 +10,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 )
 
 func blockCallOpts(ctx context.Context, number uint64, hash common.Hash) *bind.CallOpts {
@@ -36,4 +37,11 @@ func (r *Service) requireObservationBlock(ctx context.Context, block uint64, exp
 		return fmt.Errorf("%w: observation block %d changed from %s to %s", errInconclusiveEpochView, block, expected, hash)
 	}
 	return nil
+}
+
+func (r *Service) requireSelectedObservationHead(ctx context.Context, selected *types.Header) error {
+	if selected == nil {
+		return nil
+	}
+	return r.requireObservationBlock(ctx, selected.Number.Uint64(), selected.Hash())
 }

@@ -58,7 +58,7 @@ func TestObservationDatabaseErrorReporting(t *testing.T) {
 					case applicationList:
 						repo.On("ListApplications", mock.Anything, mock.Anything, mock.Anything, false).
 							Run(fail).Return([]*model.Application(nil), uint64(0), test.err).Once()
-						require.False(t, reader.processBlockHead(ctx, 110, nil))
+						require.False(t, reader.processBlockHead(ctx, nil, nil))
 					case pendingOutputs:
 						app := appContracts{application: &model.Application{
 							ID: 1, Name: "output-scan-app", IApplicationAddress: app1Addr, LastOutputCheckBlock: 100,

@@ -286,9 +286,18 @@ func (r *Service) processApplicationSealedEpochs(
 		"most_recent_block", mostRecentBlockNumber,
 	)
 
-	head, err := r.observationBlockHash(ctx, mostRecentBlockNumber)
-	if err != nil {
+	if err := r.requireSelectedObservationHead(ctx, app.finalizedHead); err != nil {
 		return err
+	}
+	var head common.Hash
+	var err error
+	if app.finalizedHead != nil && app.finalizedHead.Number.Uint64() == mostRecentBlockNumber {
+		head = app.finalizedHead.Hash()
+	} else {
+		head, err = r.observationBlockHash(ctx, mostRecentBlockNumber)
+		if err != nil {
+			return err
+		}
 	}
 	references := map[uint64]common.Hash{mostRecentBlockNumber: head}
 	counts := make(map[uint64]*big.Int)
@@ -343,6 +352,10 @@ func (r *Service) processApplicationSealedEpochs(
 		if err := r.requireObservationBlock(ctx, mostRecentBlockNumber, head); err != nil {
 			return err
 		}
+		// The scan may end at a foreclosure below the selected finalized head.
+		if err := r.requireSelectedObservationHead(ctx, app.finalizedHead); err != nil {
+			return err
+		}
 		err := r.repository.StoreSealedEpochs(ctx, app.application.ID, cursor, through, seals)
 		if errors.Is(err, repository.ErrEpochEvidenceConflict) {
 			return r.reportSealConflict(ctx, app.application, through, err)
@@ -360,6 +373,9 @@ func (r *Service) processApplicationSealedEpochs(
 		inputReferences := map[uint64]common.Hash{block: references[block]}
 		seals, next, err := r.prepareEpochTransition(ctx, app, block, previous, epochZeroFirstBlock, inputReferences)
 		if errors.Is(err, repository.ErrEpochEvidenceConflict) {
+			if viewErr := r.requireSelectedObservationHead(ctx, app.finalizedHead); viewErr != nil {
+				return viewErr
+			}
 			return r.reportSealConflict(ctx, app.application, block, err)
 		}
 		if err != nil {

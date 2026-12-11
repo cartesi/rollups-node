@@ -214,7 +214,9 @@ func TestCheckForForeclosure_FinalizedRequiresCanonicalEvent(t *testing.T) {
 		foreclosedAtF bool
 		checkStateAtF bool
 		publish       bool
+		splitHead     bool
 	}{
+		{name: "numbered head disagrees with finalized tag", foreclosedAtF: true, checkStateAtF: true, splitHead: true},
 		{name: "matching event and state", foreclosedAtF: true, checkStateAtF: true, publish: true},
 		{name: "state at event block disagrees", checkStateAtF: true},
 		{name: "noncanonical event hash", modify: func(log *types.Log) { log.BlockHash = testBlockHash(block + 1) }},
@@ -247,9 +249,12 @@ func TestCheckForForeclosure_FinalizedRequiresCanonicalEvent(t *testing.T) {
 				repo.On("UpdateApplicationForeclosure", t.Context(), app.ID, block, event.Raw.TxHash, head).Return(nil).Once()
 			}
 
-			require.Equal(t, test.publish, reader.checkForForeclosure(t.Context(), []appContracts{
-				foreclosureAppContracts(app, contract),
-			}, head))
+			contracts := foreclosureAppContracts(app, contract)
+			contracts.finalizedHead, _ = reader.client.HeaderByNumber(t.Context(), new(big.Int).SetUint64(head))
+			if test.splitHead {
+				contracts.finalizedHead.Extra = []byte("different finalized hash")
+			}
+			require.Equal(t, test.publish, reader.checkForForeclosure(t.Context(), []appContracts{contracts}, head))
 			if test.publish {
 				require.Equal(t, block, app.ForecloseBlock)
 				require.Equal(t, head, app.LastForecloseCheckBlock)
