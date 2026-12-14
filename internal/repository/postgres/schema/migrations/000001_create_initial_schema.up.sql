@@ -41,7 +41,6 @@ CREATE TYPE "EpochStatus" AS ENUM (
     'CLAIM_REJECTED',
     'CLAIM_FORECLOSED');
 
-CREATE TYPE "SnapshotPolicy" AS ENUM ('NONE', 'EVERY_INPUT', 'EVERY_EPOCH');
 
 CREATE TYPE "Consensus" AS ENUM ('AUTHORITY', 'QUORUM', 'PRT');
 
@@ -270,7 +269,7 @@ CREATE TABLE "deployment_admission_state" (
 
 CREATE TABLE "execution_parameters" (
     "application_id" INT PRIMARY KEY,
-    "snapshot_policy" "SnapshotPolicy" NOT NULL DEFAULT 'NONE',
+    "snapshot_gap_inputs" uint64 NOT NULL DEFAULT 0,
     "advance_inc_cycles" BIGINT NOT NULL CHECK ("advance_inc_cycles" > 0) DEFAULT 4194304, -- 1 << 22
     "advance_max_cycles" BIGINT NOT NULL CHECK ("advance_max_cycles" >= 0 AND "advance_max_cycles" <= 281474976710655) DEFAULT 0, -- 0 uses the machine's fixed (1 << 48) - 1 cycle span
     "inspect_inc_cycles" BIGINT NOT NULL CHECK ("inspect_inc_cycles" > 0) DEFAULT 4194304, -- 1 << 22
@@ -288,6 +287,23 @@ CREATE TABLE "execution_parameters" (
     CONSTRAINT "execution_parameters_application_id_fkey" FOREIGN KEY ("application_id") REFERENCES "application"("id") ON DELETE CASCADE
 );
 
+CREATE FUNCTION check_snapshot_gap_inputs()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.snapshot_gap_inputs = 0 AND EXISTS (
+        SELECT FROM application WHERE id = NEW.application_id AND consensus_type = 'PRT'
+    ) THEN
+        RAISE EXCEPTION 'snapshot_gap_inputs must be at least 1 for a PRT application'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "execution_parameters_check_snapshot_gap"
+    BEFORE INSERT OR UPDATE OF "snapshot_gap_inputs" ON "execution_parameters"
+    FOR EACH ROW EXECUTE FUNCTION check_snapshot_gap_inputs();
+
 CREATE TRIGGER "execution_parameters_set_updated_at" BEFORE UPDATE ON "execution_parameters"
 FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
@@ -299,6 +315,7 @@ CREATE TABLE "epoch"
     "last_block" uint64 NOT NULL,
     "input_index_lower_bound" uint64 NOT NULL,
     "input_index_upper_bound" uint64 NOT NULL,
+    "snapshot_gap_inputs" uint64,
     "machine_hash" hash,
     "tx_buffer_data_block" hash,
     "calculated_outputs_root" hash,
@@ -392,6 +409,8 @@ CREATE TABLE "epoch"
 
 CREATE INDEX "epoch_last_block_idx" ON "epoch"("application_id", "last_block");
 CREATE INDEX "epoch_status_idx" ON "epoch"("application_id", "status");
+CREATE INDEX "epoch_accepted_snapshot_idx" ON "epoch"("application_id", "index")
+    WHERE "status" = 'CLAIM_ACCEPTED';
 -- Seek an unvalidated predecessor without scanning a future suffix.
 CREATE INDEX "epoch_unvalidated_idx" ON "epoch"("application_id", "first_block")
     WHERE NOT "claim_validated";
@@ -552,6 +571,9 @@ CREATE TABLE "input"
     -- cannot replace the unique key required by that foreign key.
     CONSTRAINT "input_epoch_index_unique" UNIQUE ("epoch_application_id", "epoch_index", "index"),
     CONSTRAINT "input_application_id_tx_hash_log_index_unique" UNIQUE ("epoch_application_id", "transaction_hash", "log_index"),
+    CONSTRAINT "input_snapshot_completion_check" CHECK (
+        "snapshot_uri" IS NULL OR "status" IN ('ACCEPTED', 'REJECTED')
+    ),
     CONSTRAINT "input_completed_hashes_check" CHECK (
         ("status" = 'NONE' AND "machine_hash" IS NULL AND "tx_buffer_data_block" IS NULL)
         OR
@@ -565,6 +587,9 @@ CREATE INDEX "input_status_idx" ON "input"("epoch_application_id", "status");
 CREATE INDEX "input_unprocessed_idx" ON "input"("epoch_application_id", "epoch_index", "index")
     WHERE "status" = 'NONE';
 
+CREATE INDEX "input_snapshot_idx" ON "input"("epoch_application_id", "index")
+    WHERE "snapshot_uri" IS NOT NULL;
+
 CREATE INDEX "input_sender_idx" ON "input" ("epoch_application_id", substring("raw_data" FROM 81 FOR 20));
 
 -- The input table has a hot update pattern: status changes from NONE to a
@@ -575,6 +600,12 @@ ALTER TABLE "input" SET (autovacuum_vacuum_scale_factor = 0.02);
 CREATE FUNCTION enforce_input_completion_immutability()
 RETURNS TRIGGER AS $$
 BEGIN
+    IF OLD.snapshot_uri IS NOT NULL AND NEW.snapshot_uri IS NOT NULL
+        AND OLD.snapshot_uri IS DISTINCT FROM NEW.snapshot_uri THEN
+        RAISE EXCEPTION 'cannot replace an input snapshot reference'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
     IF OLD.status <> 'NONE' AND (
         NEW.epoch_application_id IS DISTINCT FROM OLD.epoch_application_id
         OR NEW.epoch_index IS DISTINCT FROM OLD.epoch_index
@@ -595,7 +626,7 @@ $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER "input_completion_immutability_check"
     BEFORE UPDATE OF "epoch_application_id", "epoch_index", "index", "raw_data",
-        "status", "exception_data", "machine_hash", "tx_buffer_data_block" ON "input"
+        "status", "exception_data", "machine_hash", "tx_buffer_data_block", "snapshot_uri" ON "input"
     FOR EACH ROW
     EXECUTE FUNCTION enforce_input_completion_immutability();
 
@@ -708,6 +739,9 @@ CREATE TABLE "node_config"
     "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+INSERT INTO "node_config" ("key", "value")
+    VALUES ('snapshot_database_id', to_jsonb(gen_random_uuid()));
 
 CREATE TRIGGER "config_set_updated_at" BEFORE UPDATE ON "node_config"
 FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();

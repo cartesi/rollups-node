@@ -534,7 +534,6 @@ func newDeterminismHarness(
 		Status:              model.ApplicationStatus_OK,
 		ProcessedInputs:     processedInputs,
 		ExecutionParameters: model.ExecutionParameters{
-			SnapshotPolicy:        model.SnapshotPolicy_None,
 			AdvanceMaxDeadline:    advanceDeadline,
 			InspectMaxDeadline:    determinismWaitTimeout,
 			LoadDeadline:          determinismWaitTimeout,
@@ -559,6 +558,7 @@ func newDeterminismHarness(
 		inputBatchSize: 500,
 		machineManager: provider,
 		repository:     repo,
+		snapshots:      &snapshotTestWriter{},
 	}
 	return &determinismHarness{
 		app: app, instance: instance, service: service, factory: factory, provider: provider,
@@ -965,7 +965,13 @@ func (p *determinismMachineProvider) Applications() []*model.Application {
 	return []*model.Application{p.app}
 }
 
-func (p *determinismMachineProvider) UpdateMachines(context.Context) error { return nil }
+func (p *determinismMachineProvider) UpdateMachines(context.Context, func(context.Context, *model.Application) error) error {
+	return nil
+}
+
+func (p *determinismMachineProvider) FenceSnapshotCorruption(app *model.Application, reason string) {
+	p.FenceApplicationFailure(app, reason)
+}
 
 func (p *determinismMachineProvider) FenceApplicationFailure(app *model.Application, reason string) {
 	p.mu.Lock()

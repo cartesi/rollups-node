@@ -246,11 +246,12 @@ func seedPRTCapacityApplications(
 	var lastDeployment uint64
 	for index := range prtCapacityApplications {
 		salt := crypto.Keccak256Hash(signer.From.Bytes(), big.NewInt(int64(index)).Bytes())
+		proof := repotest.KeccakStateProof(salt)
 		withdrawal := idaveappfactory.WithdrawalConfig{}
-		addresses, err := factory.CalculateDaveAppAddress(&bind.CallOpts{Context: ctx}, salt, big.NewInt(1_000_000),
+		addresses, err := factory.CalculateDaveAppAddress(&bind.CallOpts{Context: ctx}, proof.MachineHash, big.NewInt(1_000_000),
 			signer.From, nil, withdrawal, salt)
 		require.NoError(t, err)
-		tx, err := factory.NewDaveApp(signer, salt, big.NewInt(1_000_000), signer.From, nil, withdrawal, salt)
+		tx, err := factory.NewDaveApp(signer, proof.MachineHash, big.NewInt(1_000_000), signer.From, nil, withdrawal, salt)
 		require.NoError(t, err)
 		receipt := prtCapacityMined(ctx, t, client, tx)
 		lastDeployment = receipt.BlockNumber.Uint64()
@@ -262,18 +263,18 @@ func seedPRTCapacityApplications(
 		app := repotest.NewApplicationBuilder().WithName(fmt.Sprintf("prt-capacity-%02d", index)).
 			WithAddress(addresses.AppContractAddress).WithConsensus(model.Consensus_PRT).WithEpochLength(1).
 			WithClaimStagingPeriod(1_000_000).WithWithdrawalConfig(model.WithdrawalConfig{}).Build()
-		app.IConsensusAddress, app.TemplateHash = addresses.DaveConsensusAddress, salt
+		app.IConsensusAddress, app.TemplateHash = addresses.DaveConsensusAddress, proof.MachineHash
 		app.IInputBoxAddress = common.HexToAddress("0xEbE915623f5887426C23C89fbD1de5c497e0e08E")
 		app.IInputBoxBlock, app.LastInputCheckBlock = lastDeployment, lastDeployment
-		app.ID, err = repo.CreateApplication(ctx, app, false)
+		app.ID, err = repo.CreateApplication(ctx, app, repository.ApplicationCreateOptions{})
 		require.NoError(t, err)
 		epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
 			WithBlocks(lastDeployment, lastDeployment).
 			WithInputBounds(sealed.InputIndexLowerBound, sealed.InputIndexUpperBound).Build()
 		epoch.TournamentAddress = &sealed.Tournament
 		require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, lastDeployment))
-		proof := repotest.KeccakStateProof(salt)
-		require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, 0, &proof))
+
+		require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, 0, &proof, repotest.SnapshotBoundary(0)))
 		epoch, err = repo.GetEpoch(ctx, app.Name, 0)
 		require.NoError(t, err)
 		epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)

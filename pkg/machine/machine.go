@@ -12,6 +12,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 
+	"github.com/cartesi/rollups-node/internal/errutil"
 	"github.com/cartesi/rollups-node/internal/model"
 )
 
@@ -206,6 +207,7 @@ type MachineConfig struct { //nolint:revive // Keep the established public API n
 	ExecutionParameters       model.ExecutionParameters // Execution parameters for the machine
 	RuntimeConfig             *string
 	RequirePrtMachineIdentity bool
+	ExpectedSnapshotRoot      *Hash          // Set only for a stored boundary that requires byte verification.
 	BackendFactoryFn          BackendFactory // Optional factory for custom backend creation
 }
 
@@ -287,11 +289,20 @@ func Load(ctx context.Context, logger *slog.Logger, config *MachineConfig) (Mach
 	}
 
 	// Loads the machine stored at path into the server.
-	err = machine.backend.Load(config.Path, *config.RuntimeConfig, machine.params.LoadDeadline)
+	if config.ExpectedSnapshotRoot == nil {
+		err = backend.Load(config.Path, *config.RuntimeConfig, machine.params.LoadDeadline)
+	} else {
+		err = loadVerifiedSnapshot(ctx, backend, config, *config.RuntimeConfig)
+	}
 	if err != nil {
-		machine.Close()
+		if errutil.IsOnlyCancellation(err) {
+			// Only the caller's cancellation stops a verified load with this
+			// error. Report it as the other context checks here do, not as a
+			// machine fault.
+			return nil, errors.Join(ErrCanceled, machine.Close())
+		}
 		err = fmt.Errorf("could not load the machine: %w", err)
-		return nil, errors.Join(ErrMachineInternal, err)
+		return nil, errors.Join(ErrMachineInternal, err, machine.Close())
 	}
 
 	if err := checkContext(ctx); err != nil {

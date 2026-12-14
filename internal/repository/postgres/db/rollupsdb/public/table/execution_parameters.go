@@ -18,7 +18,7 @@ type executionParametersTable struct {
 
 	// Columns
 	ApplicationID         postgres.ColumnInteger
-	SnapshotPolicy        postgres.ColumnString
+	SnapshotGapInputs     postgres.ColumnFloat
 	AdvanceIncCycles      postgres.ColumnInteger
 	AdvanceMaxCycles      postgres.ColumnInteger
 	InspectIncCycles      postgres.ColumnInteger
@@ -75,7 +75,7 @@ func newExecutionParametersTable(schemaName, tableName, alias string) *Execution
 func newExecutionParametersTableImpl(schemaName, tableName, alias string) executionParametersTable {
 	var (
 		ApplicationIDColumn         = postgres.IntegerColumn("application_id")
-		SnapshotPolicyColumn        = postgres.StringColumn("snapshot_policy")
+		SnapshotGapInputsColumn     = postgres.FloatColumn("snapshot_gap_inputs")
 		AdvanceIncCyclesColumn      = postgres.IntegerColumn("advance_inc_cycles")
 		AdvanceMaxCyclesColumn      = postgres.IntegerColumn("advance_max_cycles")
 		InspectIncCyclesColumn      = postgres.IntegerColumn("inspect_inc_cycles")
@@ -90,9 +90,9 @@ func newExecutionParametersTableImpl(schemaName, tableName, alias string) execut
 		MaxConcurrentInspectsColumn = postgres.IntegerColumn("max_concurrent_inspects")
 		CreatedAtColumn             = postgres.TimestampzColumn("created_at")
 		UpdatedAtColumn             = postgres.TimestampzColumn("updated_at")
-		allColumns                  = postgres.ColumnList{ApplicationIDColumn, SnapshotPolicyColumn, AdvanceIncCyclesColumn, AdvanceMaxCyclesColumn, InspectIncCyclesColumn, InspectMaxCyclesColumn, AdvanceIncDeadlineColumn, AdvanceMaxDeadlineColumn, InspectIncDeadlineColumn, InspectMaxDeadlineColumn, LoadDeadlineColumn, StoreDeadlineColumn, FastDeadlineColumn, MaxConcurrentInspectsColumn, CreatedAtColumn, UpdatedAtColumn}
-		mutableColumns              = postgres.ColumnList{SnapshotPolicyColumn, AdvanceIncCyclesColumn, AdvanceMaxCyclesColumn, InspectIncCyclesColumn, InspectMaxCyclesColumn, AdvanceIncDeadlineColumn, AdvanceMaxDeadlineColumn, InspectIncDeadlineColumn, InspectMaxDeadlineColumn, LoadDeadlineColumn, StoreDeadlineColumn, FastDeadlineColumn, MaxConcurrentInspectsColumn, CreatedAtColumn, UpdatedAtColumn}
-		defaultColumns              = postgres.ColumnList{SnapshotPolicyColumn, AdvanceIncCyclesColumn, AdvanceMaxCyclesColumn, InspectIncCyclesColumn, InspectMaxCyclesColumn, AdvanceIncDeadlineColumn, AdvanceMaxDeadlineColumn, InspectIncDeadlineColumn, InspectMaxDeadlineColumn, LoadDeadlineColumn, StoreDeadlineColumn, FastDeadlineColumn, MaxConcurrentInspectsColumn, CreatedAtColumn, UpdatedAtColumn}
+		allColumns                  = postgres.ColumnList{ApplicationIDColumn, SnapshotGapInputsColumn, AdvanceIncCyclesColumn, AdvanceMaxCyclesColumn, InspectIncCyclesColumn, InspectMaxCyclesColumn, AdvanceIncDeadlineColumn, AdvanceMaxDeadlineColumn, InspectIncDeadlineColumn, InspectMaxDeadlineColumn, LoadDeadlineColumn, StoreDeadlineColumn, FastDeadlineColumn, MaxConcurrentInspectsColumn, CreatedAtColumn, UpdatedAtColumn}
+		mutableColumns              = postgres.ColumnList{SnapshotGapInputsColumn, AdvanceIncCyclesColumn, AdvanceMaxCyclesColumn, InspectIncCyclesColumn, InspectMaxCyclesColumn, AdvanceIncDeadlineColumn, AdvanceMaxDeadlineColumn, InspectIncDeadlineColumn, InspectMaxDeadlineColumn, LoadDeadlineColumn, StoreDeadlineColumn, FastDeadlineColumn, MaxConcurrentInspectsColumn, CreatedAtColumn, UpdatedAtColumn}
+		defaultColumns              = postgres.ColumnList{SnapshotGapInputsColumn, AdvanceIncCyclesColumn, AdvanceMaxCyclesColumn, InspectIncCyclesColumn, InspectMaxCyclesColumn, AdvanceIncDeadlineColumn, AdvanceMaxDeadlineColumn, InspectIncDeadlineColumn, InspectMaxDeadlineColumn, LoadDeadlineColumn, StoreDeadlineColumn, FastDeadlineColumn, MaxConcurrentInspectsColumn, CreatedAtColumn, UpdatedAtColumn}
 	)
 
 	return executionParametersTable{
@@ -100,7 +100,7 @@ func newExecutionParametersTableImpl(schemaName, tableName, alias string) execut
 
 		//Columns
 		ApplicationID:         ApplicationIDColumn,
-		SnapshotPolicy:        SnapshotPolicyColumn,
+		SnapshotGapInputs:     SnapshotGapInputsColumn,
 		AdvanceIncCycles:      AdvanceIncCyclesColumn,
 		AdvanceMaxCycles:      AdvanceMaxCyclesColumn,
 		InspectIncCycles:      InspectIncCyclesColumn,

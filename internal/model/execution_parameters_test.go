@@ -13,7 +13,7 @@ import (
 
 func TestExecutionParametersJSONRoundtrip(t *testing.T) {
 	original := ExecutionParameters{
-		SnapshotPolicy:        SnapshotPolicy_EveryInput,
+		SnapshotGapInputs:     1,
 		AdvanceIncCycles:      101,
 		AdvanceMaxCycles:      111,
 		InspectIncCycles:      202,
@@ -37,7 +37,7 @@ func TestExecutionParametersJSONRoundtrip(t *testing.T) {
 
 	var decoded ExecutionParameters
 	require.NoError(t, json.Unmarshal(data, &decoded))
-	require.Equal(t, original.SnapshotPolicy, decoded.SnapshotPolicy)
+	require.Equal(t, original.SnapshotGapInputs, decoded.SnapshotGapInputs)
 	require.Equal(t, original.AdvanceIncCycles, decoded.AdvanceIncCycles)
 	require.Equal(t, original.AdvanceMaxCycles, decoded.AdvanceMaxCycles)
 	require.Equal(t, original.InspectIncCycles, decoded.InspectIncCycles)
@@ -67,11 +67,11 @@ func TestExecutionParametersZeroCycleMaximumsRoundtrip(t *testing.T) {
 func TestExecutionParametersCycleMaximumBounds(t *testing.T) {
 	for _, value := range []uint64{0, 1, MaxExecutionCycleSpan} {
 		params := ExecutionParameters{
-			SnapshotPolicy:   SnapshotPolicy_None,
-			AdvanceIncCycles: 1,
-			AdvanceMaxCycles: value,
-			InspectIncCycles: 1,
-			InspectMaxCycles: value,
+			SnapshotGapInputs: 0,
+			AdvanceIncCycles:  1,
+			AdvanceMaxCycles:  value,
+			InspectIncCycles:  1,
+			InspectMaxCycles:  value,
 		}
 		require.NoError(t, params.Validate())
 	}
@@ -85,9 +85,9 @@ func TestExecutionParametersCycleMaximumBounds(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			params := ExecutionParameters{
-				SnapshotPolicy:   SnapshotPolicy_None,
-				AdvanceIncCycles: 1,
-				InspectIncCycles: 1,
+				SnapshotGapInputs: 0,
+				AdvanceIncCycles:  1,
+				InspectIncCycles:  1,
 			}
 			test.mutate(&params)
 			require.ErrorContains(t, params.Validate(), "must be between 0 and 281474976710655")
@@ -114,9 +114,9 @@ func TestExecutionParametersRejectZeroCycleIncrements(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			params := ExecutionParameters{
-				SnapshotPolicy:   SnapshotPolicy_None,
-				AdvanceIncCycles: 1,
-				InspectIncCycles: 1,
+				SnapshotGapInputs: 0,
+				AdvanceIncCycles:  1,
+				InspectIncCycles:  1,
 			}
 			test.mutate(&params)
 

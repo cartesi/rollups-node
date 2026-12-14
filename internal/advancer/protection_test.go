@@ -56,8 +56,7 @@ func (s *AdvancerSuite) TestProtectionDeadlineConsumers() {
 				env.app.AdvanceError = errors.New("runtime failed")
 				env.repo.UpdateApplicationStatusError = errors.New("status write failed")
 			case "snapshot failure":
-				app.ExecutionParameters.SnapshotPolicy = model.SnapshotPolicy_EveryInput
-				env.service.snapshotsDir = s.T().TempDir()
+				enableSnapshotTest(env, 1)
 				instance := env.mm.Map[app.ID]
 				instance.createSnapshotError = errors.New("snapshot failed")
 				instance.destroyAfterSnapshotError = true
@@ -134,12 +133,17 @@ func TestProtectionAlertDoesNotTurnShutdownIntoFailure(t *testing.T) {
 func (s *AdvancerSuite) TestFatalStopsReportAllPRTProtection() {
 	for _, consensus := range model.ConsensusAllValues {
 		for _, test := range []struct {
-			name                 string
-			statusRace, shutdown bool
+			name       string
+			storeErr   error // nil when the store is canceled at shutdown
+			closeFails bool
 		}{
-			{name: "ambiguous persistence"},
-			{name: "close after status race", statusRace: true},
-			{name: "close during shutdown", shutdown: true},
+			{name: "ambiguous persistence", storeErr: errors.New("commit outcome unavailable")},
+			// The application row exists, so a missing input row is a failure.
+			{name: "missing input row", storeErr: repository.ErrNotFound},
+			{name: "cursor mismatch", storeErr: repository.ErrAdvanceCursorMismatch},
+			{name: "close after status race", storeErr: repository.ErrApplicationNotRunnable, closeFails: true},
+			{name: "close after removal", storeErr: repository.ErrApplicationRemoved, closeFails: true},
+			{name: "close during shutdown", closeFails: true},
 		} {
 			s.Run(consensus.String()+"/"+test.name, func() {
 				env := s.setupOneApp()
@@ -150,18 +154,16 @@ func (s *AdvancerSuite) TestFatalStopsReportAllPRTProtection() {
 				env.service.Logger = slog.New(slog.NewTextHandler(&output, nil))
 				ctx, cancel := context.WithCancel(s.T().Context())
 				defer cancel()
-				switch {
-				case test.statusRace:
-					env.repo.StoreAdvanceError = repository.ErrApplicationNotRunnable
-					env.mm.Map[app.ID].closeError = errors.New("runtime close failed")
-				case test.shutdown:
+				env.repo.StoreAdvanceError = test.storeErr
+				if test.storeErr == nil {
 					env.repo.StoreAdvanceHook = func(context.Context) error { cancel(); return context.Canceled }
+				}
+				if test.closeFails {
 					env.mm.Map[app.ID].closeError = errors.New("runtime close failed")
-				default:
-					env.repo.StoreAdvanceError = errors.New("commit outcome unavailable")
 				}
 				_, _, err := env.service.processInputs(ctx, app, []*model.Input{newInput(app.ID, 1, 0, marshal(randomAdvanceResult(0)))})
 				require.Error(s.T(), err)
+				require.False(s.T(), isEndedPass(err), "a stop is a tick error, not an ended pass")
 				require.True(s.T(), env.supervisor.StopCalled.Load())
 				require.Contains(s.T(), output.String(), "PRT global protection deadline inventory unavailable")
 				require.Contains(s.T(), output.String(), "affected_applications=\"all enabled PRT applications\"")

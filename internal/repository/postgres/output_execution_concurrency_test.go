@@ -33,7 +33,9 @@ func TestStoreClaimAndProofsConcurrentOutputExecution(t *testing.T) {
 			repo := newEpochPublicationRepository(t)
 			app, epoch := seedEpochPublication(t, repo)
 			require.NoError(t, repo.UpdateEventLastCheckBlock(ctx, []int64{app.ID}, model.MonitoredEvent_OutputExecuted, 100))
-			require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.Name, epoch.Index, repotest.DummyStateProof()))
+			proof := repotest.SnapshotStateProof(ctx, t, repo, app.Name, epoch.InputIndexUpperBound)
+			require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, epoch.Index, proof,
+				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			epoch, err := repo.GetEpoch(ctx, app.Name, epoch.Index)
 			require.NoError(t, err)
 			epoch.CalculatedOutputsRoot = epoch.TxBufferDataBlock

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,40 +87,6 @@ func NewMachineInstance(
 ) (MachineInstance, error) {
 	factory := &DefaultMachineRuntimeFactory{CheckTemplateHash: checkTemplateHash}
 	return NewMachineInstanceWithFactory(ctx, app, 0, logger, factory)
-}
-
-// NewMachineInstanceFromSnapshot creates a new machine instance from a snapshot
-func NewMachineInstanceFromSnapshot(
-	ctx context.Context,
-	app *model.Application,
-	logger *slog.Logger,
-	snapshotPath string,
-	expectedHash common.Hash,
-	inputIndex uint64,
-) (MachineInstance, error) {
-	return newMachineInstanceFromSnapshot(
-		ctx, app, logger, snapshotPath, expectedHash, inputIndex, nil,
-	)
-}
-
-func newMachineInstanceFromSnapshot(
-	ctx context.Context,
-	app *model.Application,
-	logger *slog.Logger,
-	snapshotPath string,
-	expectedHash common.Hash,
-	inputIndex uint64,
-	loader machineLoader,
-) (MachineInstance, error) {
-	if inputIndex == math.MaxUint64 {
-		return nil, fmt.Errorf("%w: snapshot input index cannot be incremented", ErrInvalidSnapshotPoint)
-	}
-	factory := &SnapshotMachineRuntimeFactory{
-		SnapshotPath: snapshotPath,
-		ExpectedHash: expectedHash,
-		loader:       loader,
-	}
-	return NewMachineInstanceWithFactory(ctx, app, inputIndex+1, logger, factory)
 }
 
 // NewMachineInstanceWithFactory creates a new machine instance with a custom factory
@@ -708,16 +673,16 @@ type machineLoader func(
 	config *machine.MachineConfig,
 ) (machine.Machine, error)
 
-// createMachineRuntimeCommon contains the shared logic for creating machine runtimes
-func createMachineRuntimeCommon(
-	ctx context.Context,
-	app *model.Application,
-	logger *slog.Logger,
-	verifyExpectedHash bool,
-	machinePath string,
-	sourceType string,
-	expectedHash common.Hash,
-	loader machineLoader,
+// DefaultMachineRuntimeFactory is the standard template implementation of
+// MachineRuntimeFactory. Template verification remains configurable for
+// backwards compatibility.
+type DefaultMachineRuntimeFactory struct {
+	CheckTemplateHash bool
+	loader            machineLoader
+}
+
+func (f *DefaultMachineRuntimeFactory) CreateMachineRuntime(
+	ctx context.Context, app *model.Application, logger *slog.Logger,
 ) (machine.Machine, error) {
 	if logger == nil {
 		return nil, ErrInvalidLogger
@@ -726,17 +691,18 @@ func createMachineRuntimeCommon(
 	appAddress := app.IApplicationAddress.String()
 
 	// Load the machine
-	logger.Info(fmt.Sprintf("Loading machine runtime from %s", sourceType),
+	logger.Info("Loading machine runtime from template",
 		"application", app.Name,
 		"address", appAddress,
-		"path", machinePath)
+		"path", app.TemplateURI)
 
 	// Create machine configuration
-	config := machine.DefaultConfig(machinePath)
+	config := machine.DefaultConfig(app.TemplateURI)
 	config.ExecutionParameters = app.ExecutionParameters
 	config.RequirePrtMachineIdentity = app.IsDaveConsensus()
 
 	// Create the machine
+	loader := f.loader
 	if loader == nil {
 		loader = machine.Load
 	}
@@ -749,16 +715,16 @@ func createMachineRuntimeCommon(
 		return nil, errors.New("machine loader returned nil runtime without an error")
 	}
 
-	logger.Debug(fmt.Sprintf("Machine loaded from %s", sourceType),
+	logger.Debug("Machine loaded from template",
 		"application", app.Name,
 		"address", appAddress,
 		"remote-machine", m.Address(),
-		"path", machinePath)
+		"path", app.TemplateURI)
 
 	// Verify the machine hash if required.
 	// This compares the loaded root without verifying stored bytes against the
 	// hash tree. Emulator 0.23 documents cm_verify_hash_tree for internal tests.
-	if verifyExpectedHash {
+	if f.CheckTemplateHash {
 		logger.Debug("Verifying machine hash",
 			"application", app.Name,
 			"address", appAddress)
@@ -768,71 +734,20 @@ func createMachineRuntimeCommon(
 			return nil, errors.Join(err, m.Close())
 		}
 
-		if common.Hash(machineHash) != expectedHash {
+		if common.Hash(machineHash) != app.TemplateHash {
 			logger.Error("Machine hash mismatch",
 				"application", app.Name,
 				"address", appAddress,
 				"machine-hash", common.Hash(machineHash).Hex(),
-				"expected-hash", expectedHash.Hex())
+				"expected-hash", app.TemplateHash.Hex())
 
 			err = fmt.Errorf("machine hash mismatch: expected %s, got %s",
-				expectedHash, machineHash)
+				app.TemplateHash.Hex(), common.Hash(machineHash).Hex())
 			return nil, errors.Join(err, m.Close())
 		}
 	}
 
 	return m, nil
-}
-
-// DefaultMachineRuntimeFactory is the standard template implementation of
-// MachineRuntimeFactory. Template verification remains configurable for
-// backwards compatibility; snapshot verification is always mandatory.
-type DefaultMachineRuntimeFactory struct {
-	CheckTemplateHash bool
-	loader            machineLoader
-}
-
-// CreateMachineRuntime creates a new machine runtime for an application
-func (f *DefaultMachineRuntimeFactory) CreateMachineRuntime(
-	ctx context.Context,
-	app *model.Application,
-	logger *slog.Logger,
-) (machine.Machine, error) {
-	return createMachineRuntimeCommon(
-		ctx,
-		app,
-		logger,
-		f.CheckTemplateHash,
-		app.TemplateURI,
-		"template",
-		app.TemplateHash,
-		f.loader,
-	)
-}
-
-// SnapshotMachineRuntimeFactory creates machine runtimes from snapshots
-type SnapshotMachineRuntimeFactory struct {
-	SnapshotPath string
-	ExpectedHash common.Hash
-	loader       machineLoader
-}
-
-// CreateMachineRuntime creates a new machine runtime from a snapshot
-func (f *SnapshotMachineRuntimeFactory) CreateMachineRuntime(
-	ctx context.Context,
-	app *model.Application,
-	logger *slog.Logger,
-) (machine.Machine, error) {
-	return createMachineRuntimeCommon(
-		ctx,
-		app,
-		logger,
-		true,
-		f.SnapshotPath,
-		"snapshot",
-		f.ExpectedHash,
-		f.loader,
-	)
 }
 
 // toInputStatus converts only completed, deterministic machine statuses to

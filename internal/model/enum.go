@@ -11,11 +11,7 @@ import (
 // scanEnum accepts the database representations supported by every string enum.
 // An invalid value leaves the receiver unchanged.
 func scanEnum[T ~string](dst *T, value any, values []T, name string) error {
-	// Keep the existing public error text, including these two naming exceptions.
-	prefix := "invalid value"
-	if name == "SnapshotPolicy" {
-		prefix = "invalid scan value"
-	}
+	// Keep the existing public error text, including the consensus naming exception.
 	typeName := name
 	if name == "Consensus" {
 		typeName = "ConsensusType"
@@ -27,11 +23,11 @@ func scanEnum[T ~string](dst *T, value any, values []T, name string) error {
 	case []byte:
 		text = string(value)
 	default:
-		return fmt.Errorf("%s for %s enum. Enum value has to be of type string or []byte", prefix, typeName)
+		return fmt.Errorf("invalid value for %s enum. Enum value has to be of type string or []byte", typeName)
 	}
 	parsed := T(text)
 	if !slices.Contains(values, parsed) {
-		return fmt.Errorf("%s '%s' for %s enum", prefix, text, name)
+		return fmt.Errorf("invalid value '%s' for %s enum", text, name)
 	}
 	*dst = parsed
 	return nil

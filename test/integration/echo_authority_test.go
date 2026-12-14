@@ -7,7 +7,11 @@ package integration
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +67,40 @@ func (s *EchoAuthoritySuite) TestEchoAuthorityLifecycle() {
 	})
 
 	s.T().Log("=== Authority lifecycle complete: L1 → Machine → Proofs → L1 execution verified ===")
+}
+
+func (s *EchoAuthoritySuite) TestExecutionParametersRejectUnknownKeys() {
+	const input = `{"advance_inc_cycles":"0x10","inspect_inc_cycles":"0x10","snapshot_gap_input":"0x1"}`
+	const want = `json: unknown field "snapshot_gap_input"`
+	fixture := filepath.Join(s.T().TempDir(), "execution-parameters.json")
+	s.Require().NoError(os.WriteFile(fixture, []byte(input), 0600))
+	dappPath := envOrDefault("CARTESI_TEST_DAPP_PATH", "applications/echo-dapp")
+
+	s.Run("deploy", func() {
+		_, err := deployApplication(s.ctx, uniqueAppName("strict-deploy"), dappPath,
+			"--salt", uniqueSalt(), "--execution-parameters-file", fixture)
+		s.Require().ErrorContains(err, want)
+	})
+
+	s.appName = uniqueAppName("strict-execution-parameters")
+	address, err := deployApplication(s.ctx, s.appName, dappPath, "--salt", uniqueSalt())
+	s.Require().NoError(err)
+	s.Run("register", func() {
+		_, err := runCLI(s.ctx, "app", "register", "--name", uniqueAppName("strict-register"), "--address", address,
+			"--template-path", dappPath, "--execution-parameters-file", fixture)
+		s.Require().ErrorContains(err, want)
+	})
+
+	s.Run("load", func() {
+		ctx, cancel := context.WithTimeout(s.ctx, cliCommandTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, cliBinary, "app", "execution-parameters", "load", s.appName)
+		cmd.Stdin = strings.NewReader(input)
+		output, err := cmd.CombinedOutput()
+		var exitErr *exec.ExitError
+		s.Require().ErrorAs(err, &exitErr)
+		s.Require().Contains(string(output), want)
+	})
 }
 
 // TestInspect verifies the inspect API happy path: a deployed echo-dapp

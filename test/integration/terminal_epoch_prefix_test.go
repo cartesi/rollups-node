@@ -8,6 +8,7 @@ package integration
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/repository/factory"
+	"github.com/cartesi/rollups-node/internal/snapshot"
 	"github.com/cartesi/rollups-node/internal/validator"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/service"
@@ -59,12 +61,14 @@ func newTerminalPrefixFixture(ctx context.Context, t *testing.T) *terminalPrefix
 	require.NoError(t, err)
 	f := &terminalPrefixFixture{t: t, ctx: ctx, repo: repo, client: client, cfg: cfg, reader: readerService.(*evmreader.Service)}
 	logger := service.NewLogger("terminal-prefix-fixture", cfg.LogLevel, cfg.LogColor)
-	f.machines = manager.NewMachineManager(repo, logger, cfg.FeatureMachineHashCheckEnabled, cfg.AdvancerInputBatchSize)
+	boundaries := snapshot.NewWriter(repo, cfg.SnapshotsDir, logger)
+	f.machines = manager.NewMachineManager(repo, logger, cfg.FeatureMachineHashCheckEnabled, cfg.AdvancerInputBatchSize,
+		manager.WithBoundaryLoader(snapshot.NewLoader(repo, cfg.SnapshotsDir, logger)))
 	f.supervisor, err = service.NewSupervisor(ctx, &service.SupervisorConfigs{
 		BaseConfigs: service.BaseConfigs{Name: "terminal-prefix-fixture", Logger: logger},
 		Factories: []service.FactoryFunction{func(ctx context.Context, sup service.Supervisor) (service.SupervisedService, error) {
 			svc, createErr := advancer.Create(ctx, &advancer.CreateInfo{Config: *cfg.ToAdvancerConfig(), Logger: logger,
-				Repository: repo, Machines: f.machines, Supervisor: sup})
+				Repository: repo, Machines: f.machines, Supervisor: sup, Snapshots: boundaries})
 			if createErr == nil {
 				f.advancer = svc.(*advancer.Service)
 			}
@@ -109,7 +113,7 @@ func (f *terminalPrefixFixture) snapshotEveryInput(name string) {
 	f.t.Helper()
 	app, err := f.repo.GetApplication(f.ctx, name)
 	require.NoError(f.t, err)
-	app.ExecutionParameters.SnapshotPolicy = model.SnapshotPolicy_EveryInput
+	app.ExecutionParameters.SnapshotGapInputs = 1
 	require.NoError(f.t, f.repo.UpdateExecutionParameters(f.ctx, &app.ExecutionParameters))
 }
 
@@ -144,7 +148,7 @@ func (f *terminalPrefixFixture) validateEarlier(name string, earlier, terminal *
 func (f *terminalPrefixFixture) preserveSnapshotOnTeardown(name string, input *model.Input) {
 	f.t.Helper()
 	require.NotNil(f.t, input.SnapshotURI)
-	_, err := os.Stat(*input.SnapshotURI)
+	_, err := os.Stat(filepath.Join(f.cfg.SnapshotsDir, filepath.FromSlash(*input.SnapshotURI)))
 	require.NoError(f.t, err)
 	app, err := f.repo.GetApplication(f.ctx, name)
 	require.NoError(f.t, err)
@@ -157,7 +161,7 @@ func (f *terminalPrefixFixture) preserveSnapshotOnTeardown(name string, input *m
 	require.NoError(f.t, err)
 	require.Equal(f.t, input.SnapshotURI, stored.SnapshotURI)
 	require.Equal(f.t, input.MachineHash, stored.MachineHash)
-	_, err = os.Stat(*input.SnapshotURI)
+	_, err = os.Stat(filepath.Join(f.cfg.SnapshotsDir, filepath.FromSlash(*input.SnapshotURI)))
 	require.NoError(f.t, err, "terminal teardown preserves the recovery snapshot")
 }
 

@@ -23,9 +23,14 @@ var (
 	// ErrEpochForeclosed means a stale epoch publication lost to foreclosure.
 	// The stored epoch is CLAIM_FORECLOSED; no new claim or proof was stored.
 	ErrEpochForeclosed = errors.New("epoch publication superseded by foreclosure")
-	// ErrApplicationNotRunnable means an advance result cannot be stored because
-	// the application's durable status does not allow machine execution.
+	// ErrApplicationNotRunnable means an advance result or an epoch state proof
+	// cannot be stored because the application's durable status does not allow
+	// machine execution.
 	ErrApplicationNotRunnable = errors.New("application is not runnable")
+	// ErrApplicationRemoved means that the write found no row of the caller's
+	// application: no application row, or, for a write that selects the
+	// application by name or address, the row of a different application.
+	ErrApplicationRemoved = errors.New("application was removed")
 	// ErrAdvanceCursorMismatch means an advance result does not match the next
 	// unprocessed input selected by the application's durable cursor.
 	ErrAdvanceCursorMismatch = errors.New("advance result does not match application cursor")
@@ -156,8 +161,14 @@ type WithdrawalFilter struct {
 	AccountIndex *uint64
 }
 
+type ApplicationCreateOptions struct {
+	WithExecutionParameters bool
+	// SnapshotGapInputs overrides only the cadence, including when other parameters use defaults.
+	SnapshotGapInputs *uint64
+}
+
 type ApplicationRepository interface {
-	CreateApplication(ctx context.Context, app *Application, withExecutionParameters bool) (int64, error)
+	CreateApplication(ctx context.Context, app *Application, options ApplicationCreateOptions) (int64, error)
 	GetApplication(ctx context.Context, nameOrAddress string) (*Application, error)
 	GetProcessedInputCount(ctx context.Context, nameOrAddress string) (uint64, error)
 	UpdateApplication(ctx context.Context, app *Application) error
@@ -210,8 +221,6 @@ type ApplicationRepository interface {
 	// UpdateEventLastCheckBlock advances the event cursor monotonically. Lower
 	// or equal block numbers are no-ops.
 	UpdateEventLastCheckBlock(ctx context.Context, appIDs []int64, event MonitoredEvent, blockNumber uint64) error
-
-	GetLastSnapshot(ctx context.Context, nameOrAddress string) (*Input, error)
 }
 
 type EpochRepository interface {
@@ -227,7 +236,13 @@ type EpochRepository interface {
 
 	UpdateEpochClaimTransactionHash(ctx context.Context, nameOrAddress string, e *Epoch) error
 	UpdateEpochStatus(ctx context.Context, nameOrAddress string, e *Epoch) error
-	UpdateEpochInputsProcessed(ctx context.Context, nameOrAddress string, epochIndex uint64, proof *StateProof) error
+	// UpdateEpochInputsProcessed selects the application by name or address.
+	// It returns ErrApplicationRemoved when no row has that name or address,
+	// or when that row is not appID.
+	UpdateEpochInputsProcessed(
+		ctx context.Context, appID int64, nameOrAddress string, epochIndex uint64, proof *StateProof,
+		boundary SnapshotBoundary,
+	) error
 
 	ListEpochs(ctx context.Context, nameOrAddress string, f EpochFilter, p Pagination, descending bool) ([]*Epoch, uint64, error)
 
@@ -281,7 +296,6 @@ type InputRepository interface {
 	GetLastProcessedInput(ctx context.Context, appAddress string) (*Input, error)
 	ListInputs(ctx context.Context, nameOrAddress string, f InputFilter, p Pagination, descending bool) ([]*Input, uint64, error)
 	GetNumberOfInputs(ctx context.Context, nameOrAddress string) (uint64, error)
-	UpdateInputSnapshotURI(ctx context.Context, appId int64, inputIndex uint64, snapshotURI string) error
 }
 
 const MaxOutputRangeRows uint64 = 65_536
@@ -533,6 +547,7 @@ type Repository interface {
 	DeploymentRepository
 	DeliveryRepository
 	ReplayRepository
+	SnapshotRepository
 	ApplicationRepository
 	EpochRepository
 	InputRepository

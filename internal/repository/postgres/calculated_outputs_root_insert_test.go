@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -15,7 +16,8 @@ import (
 func TestCalculatedOutputsRootInsertRequiresComputedLifecycle(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app, source, proof := machinePublicationEpoch(t, r, false)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, source.Index, proof))
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, source.Index, proof,
+		repotest.SnapshotBoundary(source.InputIndexUpperBound)))
 	calculated := common.Hash{}
 	tests := []struct {
 		name      string

@@ -32,7 +32,9 @@ func deploymentDrainFixture(t *testing.T, computed bool) (
 	_, sealErr := r.db.Exec(t.Context(), `UPDATE epoch SET tournament_address=$3 WHERE application_id=$1 AND index=$2`,
 		app.ID, epoch.Index, address[:])
 	require.NoError(t, sealErr)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.Name, epoch.Index, repotest.DummyStateProof()))
+	proof := repotest.SnapshotStateProof(t.Context(), t, r, app.Name, epoch.InputIndexUpperBound)
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
+		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 20, repotest.UniqueHash(), 20))
 	_, err := r.db.Exec(t.Context(), `UPDATE application SET last_epoch_check_block=20,last_input_check_block=20 WHERE id=$1`, app.ID)
 	require.NoError(t, err)

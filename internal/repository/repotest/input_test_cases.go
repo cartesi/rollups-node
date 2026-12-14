@@ -586,12 +586,14 @@ func (s *InputSuite) TestGetNumberOfInputs() {
 	})
 }
 
-func (s *InputSuite) TestUpdateInputSnapshotURI() {
+func (s *InputSuite) TestStoreAdvanceResultWithSnapshotURI() {
 	s.Run("SetsSnapshotURI", func() {
 		seed := Seed(s.Ctx, s.T(), s.Repo)
 		uri := "/snapshots/test"
 
-		err := s.Repo.UpdateInputSnapshotURI(s.Ctx, seed.App.ID, 0, uri)
+		err := s.Repo.StoreAdvanceResult(s.Ctx, seed.App.ID, &AdvanceResult{
+			Status: InputCompletionStatus_Accepted, StateProof: *DummyStateProof(), SnapshotURI: &uri,
+		})
 		s.Require().NoError(err)
 
 		got, err := s.Repo.GetInput(s.Ctx, seed.App.IApplicationAddress.String(), 0)

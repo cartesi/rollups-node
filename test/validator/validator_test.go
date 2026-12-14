@@ -113,16 +113,19 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsPristineClaim() {
 			Status:              model.ApplicationStatus_OK,
 			ConsensusType:       model.Consensus_Authority,
 		}
-		_, err := s.repository.CreateApplication(s.ctx, app, false)
+		appID, err := s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().Nil(err)
+		app.ID = appID
 
 		epoch := model.Epoch{
-			ApplicationID: 1,
-			Index:         0,
-			VirtualIndex:  0,
-			Status:        model.EpochStatus_Closed,
-			FirstBlock:    0,
-			LastBlock:     9,
+			ApplicationID:        app.ID,
+			Index:                0,
+			VirtualIndex:         0,
+			InputIndexLowerBound: 0,
+			InputIndexUpperBound: 1,
+			Status:               model.EpochStatus_Closed,
+			FirstBlock:           0,
+			LastBlock:            9,
 		}
 
 		input := model.Input{
@@ -139,11 +142,10 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsPristineClaim() {
 		s.Require().Nil(err)
 
 		// Store the input advance result
-		machinehash1 := crypto.Keccak256Hash([]byte("machine-hash1"))
 		advanceResult := model.AdvanceResult{
 			InputIndex: input.Index,
 			Status:     model.InputCompletionStatus_Accepted,
-			StateProof: completeStateProof(machinehash1, pristineRootHash),
+			StateProof: repotest.KeccakStateProof(pristineRootHash),
 		}
 		err = s.storeAdvanceAndPublishEpoch(app, &advanceResult)
 		s.Require().Nil(err)
@@ -179,19 +181,22 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsPreviousClaim() {
 			Status:              model.ApplicationStatus_OK,
 			ConsensusType:       model.Consensus_Authority,
 		}
-		_, err := s.repository.CreateApplication(s.ctx, app, false)
+		appID, err := s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().Nil(err)
+		app.ID = appID
 
 		// insert the first epoch — will be advanced to CLAIM_COMPUTED
 		// via StoreClaimAndProofs after storing the advance result
 		firstEpochClaim := pristineRootHash
 		firstEpoch := model.Epoch{
-			ApplicationID: 1,
-			Index:         0,
-			VirtualIndex:  0,
-			Status:        model.EpochStatus_Closed,
-			FirstBlock:    0,
-			LastBlock:     9,
+			ApplicationID:        app.ID,
+			Index:                0,
+			VirtualIndex:         0,
+			InputIndexLowerBound: 0,
+			InputIndexUpperBound: 1,
+			Status:               model.EpochStatus_Closed,
+			FirstBlock:           0,
+			LastBlock:            9,
 		}
 
 		// we add an input to the epoch because they must have at least one and
@@ -207,12 +212,14 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsPreviousClaim() {
 
 		// create the second epoch with no outputs
 		secondEpoch := model.Epoch{
-			ApplicationID: 1,
-			Index:         1,
-			VirtualIndex:  1,
-			Status:        model.EpochStatus_Closed,
-			FirstBlock:    10,
-			LastBlock:     19,
+			ApplicationID:        app.ID,
+			Index:                1,
+			VirtualIndex:         1,
+			InputIndexLowerBound: 1,
+			InputIndexUpperBound: 2,
+			Status:               model.EpochStatus_Closed,
+			FirstBlock:           10,
+			LastBlock:            19,
 		}
 
 		secondEpochInput := model.Input{
@@ -231,12 +238,11 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsPreviousClaim() {
 		s.Require().Nil(err)
 
 		// Store the input advance result
-		machinehash1 := crypto.Keccak256Hash([]byte("machine-hash1"))
 		advanceResult := model.AdvanceResult{
 			EpochIndex: firstEpochInput.EpochIndex,
 			InputIndex: firstEpochInput.Index,
 			Status:     model.InputCompletionStatus_Accepted,
-			StateProof: completeStateProof(machinehash1, firstEpochClaim),
+			StateProof: repotest.KeccakStateProof(firstEpochClaim),
 		}
 		err = s.storeAdvanceAndPublishEpoch(app, &advanceResult)
 		s.Require().Nil(err)
@@ -247,14 +253,13 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsPreviousClaim() {
 		s.Require().Nil(err)
 
 		// Store the input advance result
-		machinehash2 := crypto.Keccak256Hash([]byte("machine-hash2"))
 		advanceResult = model.AdvanceResult{
 			EpochIndex: secondEpochInput.EpochIndex,
 			InputIndex: secondEpochInput.Index,
 			Status:     model.InputCompletionStatus_Accepted,
 			// since there are no new outputs in the second epoch,
 			// the machine TxBufferDataBlock will remain the same
-			StateProof: completeStateProof(machinehash2, firstEpochClaim),
+			StateProof: repotest.KeccakStateProof(firstEpochClaim),
 		}
 		err = s.storeAdvanceAndPublishEpoch(app, &advanceResult)
 		s.Require().Nil(err)
@@ -287,16 +292,19 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 			Status:              model.ApplicationStatus_OK,
 			ConsensusType:       model.Consensus_Authority,
 		}
-		_, err := s.repository.CreateApplication(s.ctx, app, false)
+		appID, err := s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().Nil(err)
+		app.ID = appID
 
 		epoch := model.Epoch{
-			ApplicationID: 1,
-			Index:         0,
-			VirtualIndex:  0,
-			Status:        model.EpochStatus_Closed,
-			FirstBlock:    10,
-			LastBlock:     19,
+			ApplicationID:        app.ID,
+			Index:                0,
+			VirtualIndex:         0,
+			InputIndexLowerBound: 0,
+			InputIndexUpperBound: 1,
+			Status:               model.EpochStatus_Closed,
+			FirstBlock:           10,
+			LastBlock:            19,
 		}
 
 		input := model.Input{
@@ -328,12 +336,11 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 		s.Require().NotNil(expectedProofs)
 
 		// Store the input advance result
-		machinehash1 := crypto.Keccak256Hash([]byte("machine-hash1"))
 		advanceResult := model.AdvanceResult{
 			InputIndex: input.Index,
 			Status:     model.InputCompletionStatus_Accepted,
 			Outputs:    [][]byte{outputRawData},
-			StateProof: completeStateProof(machinehash1, expectedClaim),
+			StateProof: repotest.KeccakStateProof(expectedClaim),
 		}
 		err = s.storeAdvanceAndPublishEpoch(app, &advanceResult)
 		s.Require().Nil(err)
@@ -374,16 +381,19 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 			Status:              model.ApplicationStatus_OK,
 			ConsensusType:       model.Consensus_Authority,
 		}
-		_, err := s.repository.CreateApplication(s.ctx, app, false)
+		appID, err := s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().Nil(err)
+		app.ID = appID
 
 		firstEpoch := model.Epoch{
-			ApplicationID: 1,
-			Index:         0,
-			VirtualIndex:  0,
-			Status:        model.EpochStatus_Closed,
-			FirstBlock:    0,
-			LastBlock:     9,
+			ApplicationID:        app.ID,
+			Index:                0,
+			VirtualIndex:         0,
+			InputIndexLowerBound: 0,
+			InputIndexUpperBound: 1,
+			Status:               model.EpochStatus_Closed,
+			FirstBlock:           0,
+			LastBlock:            9,
 		}
 
 		firstInput := model.Input{
@@ -402,7 +412,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 		firstOutputData := []byte("output1")
 		firstOutputHash := crypto.Keccak256Hash(firstOutputData)
 		firstOutput := model.Output{
-			InputEpochApplicationID: 1,
+			InputEpochApplicationID: app.ID,
 			InputIndex:              firstInput.Index,
 			Index:                   0,
 			RawData:                 firstOutputData,
@@ -417,12 +427,11 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 		s.Require().Nil(err)
 		s.Require().NotNil(firstEpochClaim)
 
-		machinehash1 := crypto.Keccak256Hash([]byte("machine-hash1"))
 		advanceResult := model.AdvanceResult{
 			InputIndex: firstInput.Index,
 			Status:     model.InputCompletionStatus_Accepted,
 			Outputs:    [][]byte{firstOutputData},
-			StateProof: completeStateProof(machinehash1, firstEpochClaim),
+			StateProof: repotest.KeccakStateProof(firstEpochClaim),
 		}
 		err = s.storeAdvanceAndPublishEpoch(app, &advanceResult)
 		s.Require().Nil(err)
@@ -436,12 +445,14 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 
 		// setup second epoch
 		secondEpoch := model.Epoch{
-			ApplicationID: 1,
-			Index:         1,
-			VirtualIndex:  1,
-			Status:        model.EpochStatus_Closed,
-			FirstBlock:    10,
-			LastBlock:     19,
+			ApplicationID:        app.ID,
+			Index:                1,
+			VirtualIndex:         1,
+			InputIndexLowerBound: 1,
+			InputIndexUpperBound: 2,
+			Status:               model.EpochStatus_Closed,
+			FirstBlock:           10,
+			LastBlock:            19,
 		}
 
 		secondInput := model.Input{
@@ -469,13 +480,12 @@ func (s *ValidatorRepositoryIntegrationSuite) TestItReturnsANewClaimAndProofs() 
 		s.Require().NotNil(expectedEpochClaim)
 		s.Require().NotNil(expectedProofs)
 
-		machinehash2 := crypto.Keccak256Hash([]byte("machine-hash2"))
 		advanceResult = model.AdvanceResult{
 			EpochIndex: secondInput.EpochIndex,
 			InputIndex: secondInput.Index,
 			Status:     model.InputCompletionStatus_Accepted,
 			Outputs:    [][]byte{secondOutputData},
-			StateProof: completeStateProof(machinehash2, expectedEpochClaim),
+			StateProof: repotest.KeccakStateProof(expectedEpochClaim),
 		}
 		err = s.storeAdvanceAndPublishEpoch(app, &advanceResult)
 		s.Require().Nil(err)
@@ -528,14 +538,16 @@ func (s *ValidatorRepositoryIntegrationSuite) storeAdvanceAndPublishEpoch(
 	app *model.Application,
 	result *model.AdvanceResult,
 ) error {
-	if err := s.repository.StoreAdvanceResult(s.ctx, 1, result); err != nil {
+	if err := s.repository.StoreAdvanceResult(s.ctx, app.ID, result); err != nil {
 		return err
 	}
 	return s.repository.UpdateEpochInputsProcessed(
 		s.ctx,
+		app.ID,
 		app.IApplicationAddress.String(),
 		result.EpochIndex,
 		&result.StateProof,
+		repotest.SnapshotBoundary(result.InputIndex+1),
 	)
 }
 
@@ -549,7 +561,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestPagedDaveCommitments() {
 			TemplateURI: "/template/path", EpochLength: 10, Enabled: true,
 			Status: model.ApplicationStatus_OK, ConsensusType: model.Consensus_PRT,
 		}
-		_, err = s.repository.CreateApplication(s.ctx, app, false)
+		_, err = s.repository.CreateApplication(s.ctx, app, repository.ApplicationCreateOptions{})
 		s.Require().NoError(err)
 		app, err = s.repository.GetApplication(s.ctx, app.Name)
 		s.Require().NoError(err)
@@ -585,7 +597,8 @@ func (s *ValidatorRepositoryIntegrationSuite) TestPagedDaveCommitments() {
 				StateProof: proof, PeriodicStateHashes: hashes,
 				PaddingRepetitions: model.InputHashCollectionCapacity - uint64(len(hashes))}
 			s.Require().NoError(s.repository.StoreAdvanceResult(s.ctx, app.ID, result))
-			s.Require().NoError(s.repository.UpdateEpochInputsProcessed(s.ctx, app.Name, epoch.Index, &proof))
+			s.Require().NoError(s.repository.UpdateEpochInputsProcessed(s.ctx, app.ID, app.Name, epoch.Index, &proof,
+				repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 			runs := make([]merkletest.Run, 0, len(hashes)+1)
 			for _, hash := range hashes {
 				runs = append(runs, merkletest.Run{Hash: hash, Count: 1})

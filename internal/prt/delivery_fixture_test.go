@@ -144,7 +144,21 @@ type singleAction struct {
 // Direct sender tests create one fresh pass, like delivery.tick does in production.
 func (d *delivery) Next(ctx context.Context, block txsender.BlockRef,
 	current *txsender.Current[actionID]) (txsender.Decision[actionID], error) {
-	return (&deliveryPass{delivery: d}).Next(ctx, block, current)
+	return (&deliveryPass{delivery: d}).nextForTest(ctx, block, current)
+}
+
+func (d *delivery) Recheck(ctx context.Context, block txsender.BlockRef, action actionID) (txsender.Eligibility, error) {
+	pass := &deliveryPass{delivery: d, selected: new(action), selectedPolicy: d.observedFacts, planningPolicy: d.observedFacts}
+	return pass.Recheck(ctx, block, action)
+}
+
+// Direct planner tests prepare the observation that the production tick captures before the account.
+func (s *deliveryPass) nextForTest(ctx context.Context, block txsender.BlockRef,
+	current *txsender.Current[actionID]) (txsender.Decision[actionID], error) {
+	if !s.planned {
+		s.capturePolicy(ctx)
+	}
+	return s.Next(ctx, block, current)
 }
 
 func (p singleAction) Next(context.Context, txsender.BlockRef, *txsender.Current[actionID]) (txsender.Decision[actionID], error) {

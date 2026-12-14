@@ -13,19 +13,22 @@ package integration
 
 import (
 	"context"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
 
-type SnapshotPolicySuite struct {
+type SnapshotCadenceSuite struct {
 	suite.Suite
 	LogChecker
 	ctx     context.Context
@@ -41,20 +44,20 @@ var snapshotRestartExpectedLogs = []ExpectedLog{
 	},
 }
 
-func TestSnapshotPolicy(t *testing.T) {
+func TestSnapshotCadence(t *testing.T) {
 	if !isNodeSelfManaged() {
 		t.Skip("skipping: node is externally managed (compose); " +
 			"snapshot policy tests require test-managed node for restart")
 	}
-	suite.Run(t, new(SnapshotPolicySuite))
+	suite.Run(t, new(SnapshotCadenceSuite))
 }
 
-func (s *SnapshotPolicySuite) SetupSuite() {
+func (s *SnapshotCadenceSuite) SetupSuite() {
 	s.ctx, s.cancel = context.WithTimeout(
 		context.Background(), 30*time.Minute)
 }
 
-func (s *SnapshotPolicySuite) TearDownSuite() {
+func (s *SnapshotCadenceSuite) TearDownSuite() {
 	// If a test failed mid-restart, the node may be stopped. Restart it
 	// so subsequent test suites have a running node.
 	if sharedNode == nil {
@@ -64,12 +67,12 @@ func (s *SnapshotPolicySuite) TearDownSuite() {
 	s.cancel()
 }
 
-func (s *SnapshotPolicySuite) SetupTest() {
+func (s *SnapshotCadenceSuite) SetupTest() {
 	s.StartLogCapture()
 	s.appName = ""
 }
 
-func (s *SnapshotPolicySuite) TearDownTest() {
+func (s *SnapshotCadenceSuite) TearDownTest() {
 	if s.appName != "" {
 		s.T().Logf("Disabling application %s", s.appName)
 		if err := disableApplication(s.ctx, s.appName); err != nil {
@@ -80,12 +83,11 @@ func (s *SnapshotPolicySuite) TearDownTest() {
 	s.CheckLogs(s.T())
 }
 
-// deployWithSnapshotPolicy deploys an echo-dapp in disabled state, sets the
-// snapshot policy via CLI, then enables the application. This approach avoids
-// creating a JSON execution-parameters file with all the default values.
-func (s *SnapshotPolicySuite) deployWithSnapshotPolicy(
+// deployWithSnapshotGap verifies the interval saved by the deployment flag
+// before it enables the application.
+func (s *SnapshotCadenceSuite) deployWithSnapshotGap(
 	appName, dappPath string,
-	policy model.SnapshotPolicy,
+	gap uint64,
 	extraDeployArgs ...string,
 ) string {
 	require := s.Require()
@@ -94,6 +96,7 @@ func (s *SnapshotPolicySuite) deployWithSnapshotPolicy(
 	deployArgs := append(
 		[]string{"--salt", uniqueSalt(), "--enable=false"},
 		extraDeployArgs...)
+	deployArgs = append(deployArgs, "--snapshot-gap-inputs", strconv.FormatUint(gap, 10))
 
 	t.Logf("    deploying %s in disabled state...", appName)
 	addr, err := deployApplication(
@@ -101,11 +104,9 @@ func (s *SnapshotPolicySuite) deployWithSnapshotPolicy(
 	require.NoError(err, "deploy echo-dapp (disabled)")
 	t.Logf("    deployed at %s (disabled)", addr)
 
-	t.Logf("    setting snapshot_policy=%s via CLI...", policy)
-	_, err = runCLI(s.ctx,
-		"app", "execution-parameters", "set",
-		appName, "snapshot_policy", string(policy))
-	require.NoError(err, "set snapshot policy")
+	configured, err := runCLI(s.ctx, "app", "execution-parameters", "get", appName, "snapshot_gap_inputs")
+	require.NoError(err, "read snapshot cadence after deploy")
+	require.Equal(strconv.FormatUint(gap, 10), strings.TrimSpace(configured))
 
 	t.Logf("    enabling application %s...", appName)
 	_, err = runCLI(s.ctx,
@@ -115,10 +116,10 @@ func (s *SnapshotPolicySuite) deployWithSnapshotPolicy(
 	return addr
 }
 
-// snapshotPolicyConfig configures a snapshot policy test.
-type snapshotPolicyConfig struct {
+// snapshotCadenceConfig configures a snapshot policy test.
+type snapshotCadenceConfig struct {
 	// Policy is the snapshot policy to test.
-	Policy model.SnapshotPolicy
+	Gap uint64
 	// ExtraDeployArgs are additional CLI flags for deploy (e.g., "--prt").
 	ExtraDeployArgs []string
 	// PreClaimHook, if non-nil, is called before claim/execution verification.
@@ -128,14 +129,13 @@ type snapshotPolicyConfig struct {
 	)
 }
 
-// runSnapshotPolicyTest runs the shared test flow for a given snapshot policy:
+// runSnapshotCadenceTest runs the shared test flow for a given snapshot policy:
 // deploy with policy, send input, restart node, send another, verify pipeline.
-func (s *SnapshotPolicySuite) runSnapshotPolicyTest(cfg snapshotPolicyConfig) {
+func (s *SnapshotCadenceSuite) runSnapshotCadenceTest(cfg snapshotCadenceConfig) {
 	require := s.Require()
 	dappPath := envOrDefault(
 		"CARTESI_TEST_DAPP_PATH", "applications/echo-dapp")
-	policyStr := strings.ToLower(
-		strings.ReplaceAll(string(cfg.Policy), "_", "-"))
+	policyStr := strconv.FormatUint(cfg.Gap, 10)
 	s.appName = uniqueAppName("snap-" + policyStr)
 	defer timed(s.T(), "snapshot "+policyStr+" test")()
 
@@ -144,8 +144,8 @@ func (s *SnapshotPolicySuite) runSnapshotPolicyTest(cfg snapshotPolicyConfig) {
 	s.T().Logf(
 		"--- Setup: deploying echo-dapp with %s snapshot policy ---",
 		policyStr)
-	addr := s.deployWithSnapshotPolicy(
-		s.appName, dappPath, cfg.Policy, cfg.ExtraDeployArgs...)
+	addr := s.deployWithSnapshotGap(
+		s.appName, dappPath, cfg.Gap, cfg.ExtraDeployArgs...)
 
 	err := anvilSetBalance(s.ctx, addr, oneEtherWei)
 	require.NoError(err, "fund application contract")
@@ -214,6 +214,20 @@ func (s *SnapshotPolicySuite) runSnapshotPolicyTest(cfg snapshotPolicyConfig) {
 		s.T().Log("    second input ACCEPTED after restart")
 	}()
 
+	if cfg.Gap == 1 {
+		// The test harness owns this log and supplies its path.
+		log, err := os.ReadFile(os.Getenv("CARTESI_TEST_NODE_LOG_FILE")) //nolint:gosec
+		require.NoError(err, "read node log")
+		var found bool
+		for line := range strings.SplitSeq(string(log), "\n") {
+			if strings.Contains(line, "Loaded verified snapshot boundary") && strings.Contains(line, s.appName) {
+				found = true
+				break
+			}
+		}
+		require.True(found, "restart must load a verified snapshot for this application")
+	}
+
 	outputsAfter, err := readOutputs(s.ctx, s.appName)
 	require.NoError(err, "read outputs after restart")
 	require.Equal(
@@ -264,30 +278,30 @@ func (s *SnapshotPolicySuite) runSnapshotPolicyTest(cfg snapshotPolicyConfig) {
 	s.T().Logf("=== Snapshot %s test complete ===", policyStr)
 }
 
-// TestSnapshotPolicyEveryInput tests the EVERY_INPUT snapshot policy
+// TestSnapshotCadenceEveryInput tests a gap of one input
 // with Authority consensus.
-func (s *SnapshotPolicySuite) TestSnapshotPolicyEveryInput() {
+func (s *SnapshotCadenceSuite) TestSnapshotCadenceEveryInput() {
 	// The node restart mid-test interrupts in-flight RPC queries against
 	// Anvil; the reader-side scan can also briefly outpace block
 	// production. Tolerate the transient error class — it retries.
 	s.SetExpectedLogs(s.T(), snapshotRestartExpectedLogs...)
-	s.runSnapshotPolicyTest(snapshotPolicyConfig{
-		Policy: model.SnapshotPolicy_EveryInput,
+	s.runSnapshotCadenceTest(snapshotCadenceConfig{
+		Gap: 1,
 	})
 }
 
-// TestSnapshotPolicyEveryEpoch tests the EVERY_EPOCH snapshot policy
+// TestSnapshotCadenceEveryEpoch tests a zero gap
 // with Authority consensus.
-func (s *SnapshotPolicySuite) TestSnapshotPolicyEveryEpoch() {
+func (s *SnapshotCadenceSuite) TestSnapshotCadenceEveryEpoch() {
 	s.SetExpectedLogs(s.T(), snapshotRestartExpectedLogs...)
-	s.runSnapshotPolicyTest(snapshotPolicyConfig{
-		Policy: model.SnapshotPolicy_EveryEpoch,
+	s.runSnapshotCadenceTest(snapshotCadenceConfig{
+		Gap: 0,
 	})
 }
 
-// TestSnapshotPolicyEveryInputPrt tests the EVERY_INPUT snapshot policy
+// TestSnapshotCadenceEveryInputPrt tests a gap of one input
 // with PRT (Dave) consensus.
-func (s *SnapshotPolicySuite) TestSnapshotPolicyEveryInputPrt() {
+func (s *SnapshotCadenceSuite) TestSnapshotCadenceEveryInputPrt() {
 	// PRT settlement mines hundreds of blocks rapidly, which can cause
 	// transient BlockOutOfRangeError in the EVM reader.
 	s.SetExpectedLogs(s.T(), snapshotRestartExpectedLogs...)
@@ -298,8 +312,8 @@ func (s *SnapshotPolicySuite) TestSnapshotPolicyEveryInputPrt() {
 	s.Require().NoError(err, "dial ethclient")
 	defer ethClient.Close()
 
-	s.runSnapshotPolicyTest(snapshotPolicyConfig{
-		Policy:          model.SnapshotPolicy_EveryInput,
+	s.runSnapshotCadenceTest(snapshotCadenceConfig{
+		Gap:             1,
 		ExtraDeployArgs: []string{"--prt"},
 		PreClaimHook: func(
 			ctx context.Context, t testing.TB,
@@ -310,9 +324,9 @@ func (s *SnapshotPolicySuite) TestSnapshotPolicyEveryInputPrt() {
 	})
 }
 
-// TestSnapshotPolicyEveryEpochPrt tests the EVERY_EPOCH snapshot policy
+// TestSnapshotCadenceDefaultGapPrt tests the default periodic gap
 // with PRT (Dave) consensus.
-func (s *SnapshotPolicySuite) TestSnapshotPolicyEveryEpochPrt() {
+func (s *SnapshotCadenceSuite) TestSnapshotCadenceDefaultGapPrt() {
 	// PRT settlement mines hundreds of blocks rapidly, which can cause
 	// transient BlockOutOfRangeError in the EVM reader.
 	s.SetExpectedLogs(s.T(), snapshotRestartExpectedLogs...)
@@ -323,8 +337,8 @@ func (s *SnapshotPolicySuite) TestSnapshotPolicyEveryEpochPrt() {
 	s.Require().NoError(err, "dial ethclient")
 	defer ethClient.Close()
 
-	s.runSnapshotPolicyTest(snapshotPolicyConfig{
-		Policy:          model.SnapshotPolicy_EveryEpoch,
+	s.runSnapshotCadenceTest(snapshotCadenceConfig{
+		Gap:             model.PrtDefaultSnapshotGapInputs,
 		ExtraDeployArgs: []string{"--prt"},
 		PreClaimHook: func(
 			ctx context.Context, t testing.TB,
@@ -334,4 +348,58 @@ func (s *SnapshotPolicySuite) TestSnapshotPolicyEveryEpochPrt() {
 			finalizePrtEpoch(ctx, t, require, ethClient, appName, 1)
 		},
 	})
+}
+
+func (s *SnapshotCadenceSuite) TestSnapshotCadenceChangeAppliesToNextEpoch() {
+	s.SetExpectedLogs(s.T(), snapshotRestartExpectedLogs...)
+	r := s.Require()
+	s.appName = uniqueAppName("snap-change")
+	dappPath := envOrDefault("CARTESI_TEST_DAPP_PATH", "applications/echo-dapp")
+	const epochLength = 128
+	s.deployWithSnapshotGap(s.appName, dappPath, 1, "--epoch-length", strconv.FormatUint(epochLength, 10))
+
+	client := newIntegrationEthClient(s.ctx, s.T())
+	defer client.Close()
+	head, err := client.BlockNumber(s.ctx)
+	r.NoError(err)
+	r.NoError(anvilMine(s.ctx, int(epochLength-head%epochLength)), "start before the first input of a full epoch")
+
+	repo, err := factory.NewRepositoryFromConnectionString(s.ctx, os.Getenv("CARTESI_DATABASE_CONNECTION"))
+	r.NoError(err)
+	defer repo.Close()
+	send := func(payload string) *model.Input {
+		index, _, err := sendInput(s.ctx, s.appName, payload)
+		r.NoError(err)
+		ctx, cancel := context.WithTimeout(s.ctx, inputProcessingTimeout)
+		defer cancel()
+		result, err := waitForInputProcessed(ctx, s.T(), s.appName, index)
+		r.NoError(err)
+		r.Equal(model.InputCompletionStatus_Accepted, result.Status)
+		input, err := repo.GetInput(ctx, s.appName, index)
+		r.NoError(err)
+		return input
+	}
+
+	first := send("before cadence change")
+	r.NotNil(first.SnapshotURI, "the deploy flag requests a snapshot after the first input")
+	_, err = runCLI(s.ctx, "app", "execution-parameters", "set", s.appName, "snapshot_gap_inputs", "0")
+	r.NoError(err)
+	second := send("after cadence change in the same epoch")
+	r.Equal(first.EpochIndex, second.EpochIndex)
+	r.NotNil(second.SnapshotURI, "the open epoch keeps the gap fixed by its first input")
+	minePastEpochBoundary(s.ctx, s.T(), r, s.appName, second.EpochIndex)
+
+	third := send("first input of the next epoch")
+	r.Greater(third.EpochIndex, second.EpochIndex)
+	r.Nil(third.SnapshotURI, "the next epoch uses the new end-of-epoch cadence")
+
+	minePastEpochBoundary(s.ctx, s.T(), r, s.appName, third.EpochIndex)
+	ctx, cancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
+	defer cancel()
+	epoch, err := waitForEpochStatus(ctx, s.T(), s.appName, third.EpochIndex, model.EpochStatus_ClaimAccepted)
+	r.NoError(err)
+	input, err := repo.GetInput(ctx, s.appName, third.Index)
+	r.NoError(err)
+	r.NotNil(input.SnapshotURI, "closing the epoch publishes its final boundary even with gap zero")
+	r.Equal(epoch.MachineHash, input.MachineHash, "the final boundary uses the machine Merkle root in the claim")
 }

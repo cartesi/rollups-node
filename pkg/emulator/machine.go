@@ -114,6 +114,15 @@ func (m *Machine) ClearHashTree() error {
 	return err
 }
 
+// SyncStored flushes the files and directory entries of a closed machine image.
+func SyncStored(path string) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cPath := C.CString(path)
+	defer C.free(unsafe.Pointer(cPath))
+	return newError(C.cm_sync_stored(nil, cPath))
+}
+
 // get_default_config
 func (m *Machine) GetDefaultConfig() (string, error) {
 	var cfg *C.char

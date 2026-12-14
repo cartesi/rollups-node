@@ -673,7 +673,8 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResultPreflight() {
 		s.Equal(uint64(0), count)
 	})
 
-	// Missing applications are rejected while acquiring the aggregate row.
+	// A missing application row is a removal. The store finds it while it
+	// acquires the aggregate row, before it writes anything.
 	s.Run("RejectsUnknownApplication", func() {
 		seed := Seed(s.Ctx, s.T(), s.Repo)
 
@@ -687,7 +688,8 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResultPreflight() {
 		}
 
 		err := s.Repo.StoreAdvanceResult(s.Ctx, 999999, result)
-		s.Require().ErrorIs(err, repository.ErrNotFound)
+		s.Require().ErrorIs(err, repository.ErrApplicationRemoved)
+		s.Require().NotErrorIs(err, repository.ErrNotFound)
 
 		// Verify the original input is untouched
 		input, err := s.Repo.GetInput(
@@ -702,6 +704,44 @@ func (s *BulkOperationsSuite) TestStoreAdvanceResultPreflight() {
 		s.Require().NoError(err)
 		s.Empty(outputs)
 		s.Equal(uint64(0), total)
+	})
+
+	// The application row exists and its cursor names the result's input, but
+	// that input row does not exist. The locked application was not removed,
+	// so this is a missing row and not a removal.
+	s.Run("RejectsMissingInputRow", func() {
+		app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
+		epoch := NewEpochBuilder(app.ID).WithIndex(0).WithStatus(EpochStatus_Closed).
+			WithBlocks(0, 9).WithInputBounds(0, 1).Build()
+		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app.Name, map[*Epoch][]*Input{epoch: nil}, 10))
+		cursor, err := s.Repo.GetProcessedInputCount(s.Ctx, app.Name)
+		s.Require().NoError(err)
+		s.Require().Zero(cursor, "the cursor must name input 0")
+
+		err = s.Repo.StoreAdvanceResult(s.Ctx, app.ID, &AdvanceResult{
+			EpochIndex: 0,
+			InputIndex: 0,
+			Status:     InputCompletionStatus_Accepted,
+			Outputs:    [][]byte{[]byte("must-not-be-inserted")},
+			Reports:    [][]byte{[]byte("must-not-be-inserted")},
+			StateProof: *DummyStateProof(),
+		})
+		s.Require().ErrorIs(err, repository.ErrNotFound)
+		s.Require().NotErrorIs(err, repository.ErrApplicationRemoved)
+
+		outputs, total, err := s.Repo.ListOutputs(
+			s.Ctx, app.Name, repository.OutputFilter{}, repository.Pagination{Limit: 10}, false)
+		s.Require().NoError(err)
+		s.Empty(outputs)
+		s.Zero(total)
+		reports, total, err := s.Repo.ListReports(
+			s.Ctx, app.Name, repository.ReportFilter{}, repository.Pagination{Limit: 10}, false)
+		s.Require().NoError(err)
+		s.Empty(reports)
+		s.Zero(total)
+		cursor, err = s.Repo.GetProcessedInputCount(s.Ctx, app.Name)
+		s.Require().NoError(err)
+		s.Zero(cursor)
 	})
 
 	// A Dave result that names the wrong epoch is also rejected by locked-row

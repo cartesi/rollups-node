@@ -27,6 +27,9 @@ type Executor interface {
 
 // Options selects an absolute, application-local, half-open replay range.
 type Options struct {
+	// ToHead uses the processed-input count read by Run as the exclusive end.
+	// Leave ToInputExclusive zero in this mode.
+	ToHead           bool
 	Application      *model.Application
 	FromInput        uint64
 	ToInputExclusive uint64
@@ -37,6 +40,7 @@ type Options struct {
 // Result summarizes a successfully verified replay.
 type Result struct {
 	ReplayedInputs uint64
+	Terminal       bool // The replay ended with a terminal input.
 }
 
 // Run reconstructs and verifies a machine over the requested input range. It
@@ -62,7 +66,13 @@ func Run(
 	if err != nil {
 		return Result{}, classifySourceError(applicationLabel, err)
 	}
-	if err := verifySummary(applicationLabel, opts.Application, summary, opts.FromInput); err != nil {
+	end := opts.ToInputExclusive
+	minimum := end
+	if opts.ToHead {
+		end = summary.ProcessedInputs
+		minimum = opts.FromInput
+	}
+	if err := verifySummary(applicationLabel, opts.Application, summary, opts.FromInput, minimum); err != nil {
 		return Result{}, err
 	}
 
@@ -71,15 +81,15 @@ func Run(
 	contradiction := func(inputIndex uint64, field string, expected, actual any) error {
 		return newContradiction(applicationLabel, nil, inputIndex, field, expected, actual)
 	}
-	var replayed uint64
-	for opts.FromInput+replayed < opts.ToInputExclusive {
-		from := opts.FromInput + replayed
-		remaining := opts.ToInputExclusive - from
+	var result Result
+	for opts.FromInput+result.ReplayedInputs < end {
+		from := opts.FromInput + result.ReplayedInputs
+		remaining := end - from
 		limit := min(opts.BatchSize, remaining)
 		records, err := source.ReplayPage(ctx, repository.ReplayPageRequest{
 			ApplicationID:    summary.ApplicationID,
 			FromInput:        from,
-			ToInputExclusive: opts.ToInputExclusive,
+			ToInputExclusive: end,
 			Limit:            limit,
 			Verification:     opts.Verification,
 		})
@@ -116,7 +126,8 @@ func Run(
 			); err != nil {
 				return Result{}, err
 			}
-			if input.Status.IsTerminal() && input.InputIndex != summary.ProcessedInputs-1 {
+			result.Terminal = input.Status.IsTerminal()
+			if result.Terminal && input.InputIndex != summary.ProcessedInputs-1 {
 				return Result{}, newContradiction(
 					applicationLabel,
 					knownEpochIndex(input.EpochIndex),
@@ -126,7 +137,7 @@ func Run(
 					input.InputIndex,
 				)
 			}
-			replayed++
+			result.ReplayedInputs++
 			if expected := input.InputIndex + 1; executor.ProcessedInputs() != expected {
 				return Result{}, contradiction(
 					input.InputIndex,
@@ -137,7 +148,7 @@ func Run(
 			}
 		}
 	}
-	return Result{ReplayedInputs: replayed}, nil
+	return result, nil
 }
 
 func verifySummary(
@@ -145,6 +156,7 @@ func verifySummary(
 	expected *model.Application,
 	actual model.ReplaySummary,
 	firstInput uint64,
+	minimum uint64,
 ) error {
 	contradiction := func(field string, expected, actual any) error {
 		return newContradiction(application, nil, firstInput, field, expected, actual)
@@ -155,11 +167,12 @@ func verifySummary(
 	if actual.Consensus != expected.ConsensusType {
 		return contradiction("consensus", expected.ConsensusType, actual.Consensus)
 	}
-	// Only a shrink contradicts, since completed inputs are never revoked.
-	if actual.ProcessedInputs < expected.ProcessedInputs {
+	// The summary must cover both the request and the previously observed prefix.
+	minimum = max(minimum, expected.ProcessedInputs)
+	if actual.ProcessedInputs < minimum {
 		return contradiction(
 			"processed_inputs.count",
-			expected.ProcessedInputs,
+			minimum,
 			actual.ProcessedInputs,
 		)
 	}
@@ -178,19 +191,14 @@ func validateOptions(source repository.ReplayRepository, executor Executor, opts
 		return fmt.Errorf("%w: unsupported verification level %d", ErrInvalidOptions, opts.Verification)
 	case opts.BatchSize == 0:
 		return fmt.Errorf("%w: replay batch size must be greater than zero", ErrInvalidOptions)
-	case opts.FromInput > opts.ToInputExclusive:
+	case opts.ToHead && opts.ToInputExclusive != 0:
+		return fmt.Errorf("%w: replay to head also specifies an exclusive upper bound", ErrInvalidOptions)
+	case !opts.ToHead && opts.FromInput > opts.ToInputExclusive:
 		return fmt.Errorf(
 			"%w: lower bound %d exceeds upper bound %d",
 			ErrInvalidOptions,
 			opts.FromInput,
 			opts.ToInputExclusive,
-		)
-	case opts.ToInputExclusive > opts.Application.ProcessedInputs:
-		return fmt.Errorf(
-			"%w: upper bound %d exceeds application processed input count %d",
-			ErrInvalidOptions,
-			opts.ToInputExclusive,
-			opts.Application.ProcessedInputs,
 		)
 	case executor.ProcessedInputs() != opts.FromInput:
 		return fmt.Errorf(
