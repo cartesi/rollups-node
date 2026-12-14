@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Changed `first_block` of epoch 0 of a PRT application from the InputBox deployment block to the earlier deployment block of the application and its consensus, not before the InputBox deployment block
 
+### Removed
+
+- Removed `CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED` and `--machine-hash-check` from the node, Advancer, and `app register`.
+  An application registered with the check disabled and a mismatched template becomes `FAILED` at the next template load.
+
 ## [2.0.0-beta.1] 2026-11-30
 
 First beta release of v2. The node was rewritten in Go around the v3 Rollups/PRT contracts.

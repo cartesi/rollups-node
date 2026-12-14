@@ -34,11 +34,13 @@ func prtProtectionStopLog(application string, address common.Address, epoch uint
 	case prtPinnedClockSource:
 		sourcePattern += ` at block [0-9]+ \(0x[[:xdigit:]]{64}\)`
 	}
+	// The observer appends its head and may append deployment or registration fields.
+	const observerFields = `(?: observation_block=[0-9]+(?: .+)?)?$`
 	return ExpectedLog{
 		Pattern: regexp.MustCompile(`PRT protection stopped .*application=` + regexp.QuoteMeta(application) +
 			` address=` + regexp.QuoteMeta(strings.ToLower(address.Hex())) + fmt.Sprintf(` epoch_index=%d root_tournament=`, epoch) +
 			regexp.QuoteMeta(strings.ToLower(root.Hex())) + ` cause="[^"]*` + regexp.QuoteMeta(cause) +
-			`" clock_source="` + sourcePattern + `" ` + clock + `$`),
+			`" clock_source="` + sourcePattern + `" ` + clock + observerFields),
 		Level: LevelError, Required: true,
 		Reason: "the automatic stop identifies this epoch, root, cause, clock source, and exclusive join deadline",
 	}

@@ -172,9 +172,9 @@ type ApplicationRepository interface {
 	GetProcessedInputCount(ctx context.Context, nameOrAddress string) (uint64, error)
 	UpdateApplication(ctx context.Context, app *Application) error
 	UpdateApplicationEnabled(ctx context.Context, appID int64, enabled bool) error
-	// EnableApplicationAndResetDeployment atomically enables and resets deployment admission.
+	// EnableApplication enables an application.
 	// clearFailed requires observed FAILED status and operator recovery consent.
-	EnableApplicationAndResetDeployment(ctx context.Context, appID int64, clearFailed bool) error
+	EnableApplication(ctx context.Context, appID int64, clearFailed bool) error
 	UpdateApplicationStatus(ctx context.Context, appID int64, status ApplicationStatus, reason *string) error
 	// UpdateApplicationForeclosure records the one-shot Foreclosure() event
 	// and advances the foreclosure scan cursor in
@@ -228,6 +228,11 @@ type EpochRepository interface {
 	// listed. It writes only when one application row has both app.ID and
 	// app.IApplicationAddress. Otherwise it returns ErrNotFound and writes
 	// nothing.
+	// It is the writer of the IConsensus input scan. The node must never pass
+	// it a PRT (Dave) application, because it does not check the Dave input
+	// source that the EVM Reader confirmed. Only the scan plan of the EVM Reader
+	// (buildBlockScanPlan) keeps PRT applications away from it. PRT inputs and
+	// epochs use CreateDaveOpenEpochInputs and StoreDaveSealedEpochs.
 	CreateEpochsAndInputs(ctx context.Context, app *Application, epochInputMap map[*Epoch][]*Input, blockNumber uint64) error
 
 	GetEpoch(ctx context.Context, nameOrAddress string, index uint64) (*Epoch, error)
@@ -371,11 +376,11 @@ type TournamentRepository interface {
 	ListTournaments(ctx context.Context, nameOrAddress string, f TournamentFilter,
 		p Pagination, descending bool) ([]*Tournament, uint64, error)
 	// ListRecoverableRootBonds lists owned RECOVERABLE roots in ascending epoch order,
-	// regardless of local claim status or join history. observedBlock must not exceed
-	// the configured observation head. Each row certifies its own observation.
+	// regardless of local claim status or join history. Each candidate has
+	// its own observation. The chain read decides whether to send.
 	// afterEpoch is exclusive (nil includes epoch zero); throughEpoch is inclusive.
 	// limit must be positive and fit in a PostgreSQL signed integer. No count is read.
-	ListRecoverableRootBonds(ctx context.Context, appID int64, claimer common.Address, observedBlock uint64,
+	ListRecoverableRootBonds(ctx context.Context, appID int64, claimer common.Address,
 		afterEpoch *uint64, throughEpoch uint64, limit uint64) ([]RootBondRecoveryCandidate, error)
 }
 
@@ -454,7 +459,19 @@ type ClaimerRepository interface {
 	SelectQuorumSubmissionsPage(ctx context.Context, cursor ClaimCursor, limit uint64) (ClaimPage, error)
 }
 
+type AdvancerIdentityWriter interface {
+	StoreAdvancerMachineIdentity(context.Context, AdvancerMachineIdentity) (json.RawMessage, error)
+	StoreAdvancerEmulatorVersion(context.Context, EmulatorVersion) error
+}
+
+type DaveInputRepository interface {
+	CreateDaveOpenEpochInputs(context.Context, DaveInputSource, map[*Epoch][]*Input, uint64) error
+	StoreDaveSealedEpochs(context.Context, DaveInputSource, uint64, uint64, []SealedEpoch) error
+}
+
 type Repository interface {
+	DaveInputRepository
+	AdvancerIdentityWriter
 	DeploymentRepository
 	DeliveryRepository
 	ReplayRepository

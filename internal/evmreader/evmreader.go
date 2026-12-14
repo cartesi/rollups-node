@@ -26,6 +26,9 @@ import (
 
 // Interface for the node repository
 type EvmReaderRepository interface {
+	repository.DaveInputRepository
+	RecordRegistrationMismatch(context.Context, repository.DaveInputSource, uint64, string) error
+	DeleteRegistrationMismatch(context.Context, repository.DaveInputSource) error
 	GetApplication(ctx context.Context, nameOrAddress string) (*Application, error)
 	UpdateApplicationForeclosure(
 		ctx context.Context,
@@ -71,7 +74,6 @@ type EvmReaderRepository interface {
 	GetEpoch(ctx context.Context, nameOrAddress string, index uint64) (*Epoch, error)
 	ListEpochs(ctx context.Context, nameOrAddress string, f repository.EpochFilter,
 		p repository.Pagination, descending bool) ([]*Epoch, uint64, error)
-	StoreSealedEpochs(ctx context.Context, appID int64, from, through uint64, seals []repository.SealedEpoch) error
 	GetLastNonOpenEpoch(ctx context.Context, nameOrAddress string) (*Epoch, error)
 
 	GetNumberOfInputs(ctx context.Context, nameOrAddress string) (uint64, error)
@@ -95,6 +97,9 @@ type appContracts struct {
 	applicationContract ApplicationContractAdapter
 	inputSource         InputSourceAdapter
 	daveConsensus       DaveConsensusAdapter
+	// The Dave input source that checkDaveInputSource confirmed for this scan.
+	// The sealed-epoch and open-epoch writes of a Dave application require it.
+	checkedInputSource *repository.DaveInputSource
 }
 
 func listEnabledApplications(ctx context.Context, er EvmReaderRepository) ([]*Application, uint64, error) {

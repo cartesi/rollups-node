@@ -52,7 +52,7 @@ func TestForeclosedClassificationKeepsIndependentRecoveryOutcomes(t *testing.T) 
 			f.repo.On("ListEpochs", mock.Anything, f.app.Name, repository.EpochFilter{HasTournament: new(true)},
 				repository.Pagination{}, false).Return([]*model.Epoch(nil), uint64(0), loadErr).Once()
 			if loadErr == nil {
-				expectMarkForeclosed(f.repo.prtRepositoryMock, f.app, 100, 1, repository.ForeclosureResult{Ready: tc.ready}, markErr)
+				expectMarkForeclosed(f.repo.prtRepositoryMock, f.app, 100, repository.ForeclosureResult{Ready: tc.ready}, markErr)
 			}
 			f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, f.app.IApplicationAddress.Hex()).Return(new(uint64(3)), nil)
 			failure := errors.New("recovery provider unavailable")

@@ -114,6 +114,11 @@ func TestLoadPrtMachineIdentity(t *testing.T) {
 				require.ErrorContains(t, err, tc.subject)
 			} else {
 				require.NoError(t, err)
+				measured, err := LoadedIdentity(loaded)
+				require.NoError(t, err)
+				require.Equal(t, tc.identity.MarchID, measured.MarchID)
+				require.EqualValues(t, tc.identity.UarchPristineStateHash, measured.PristineHash)
+				require.EqualValues(t, emulator.GetVersion(), measured.Version)
 				require.NoError(t, loaded.Close())
 			}
 			if tc.readErr != nil {
@@ -212,6 +217,15 @@ func TestLoadStoredPrtMachineIdentity(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				require.NotNil(t, loaded)
+				measured, err := LoadedIdentity(loaded)
+				if tc.flag {
+					require.NoError(t, err)
+					require.Equal(t, testRequiredMarchID, measured.MarchID)
+					require.Equal(t, model.UarchPristineStateHash(), measured.PristineHash)
+					require.EqualValues(t, emulator.GetVersion(), measured.Version)
+				} else {
+					require.Error(t, err)
+				}
 				require.NoError(t, loaded.Close())
 			}
 			require.NotNil(t, backend)

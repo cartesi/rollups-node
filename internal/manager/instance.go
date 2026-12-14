@@ -80,6 +80,11 @@ type MachineInstanceImpl struct {
 	logger *slog.Logger
 }
 
+// LoadedIdentity reads the measurement of an unexposed candidate.
+func (m *MachineInstanceImpl) LoadedIdentity() (model.AdvancerMachineIdentity, error) {
+	return machine.LoadedIdentity(m.runtime)
+}
+
 var (
 	ErrInvalidLogger = errors.New("logger must not be nil")
 )
@@ -89,9 +94,8 @@ func NewMachineInstance(
 	ctx context.Context,
 	app *model.Application,
 	logger *slog.Logger,
-	checkTemplateHash bool,
 ) (MachineInstance, error) {
-	factory := &DefaultMachineRuntimeFactory{CheckTemplateHash: checkTemplateHash}
+	factory := &DefaultMachineRuntimeFactory{}
 	return NewMachineInstanceWithFactory(ctx, app, 0, logger, factory)
 }
 
@@ -749,11 +753,9 @@ type machineLoader func(
 ) (machine.Machine, error)
 
 // DefaultMachineRuntimeFactory is the standard template implementation of
-// MachineRuntimeFactory. Template verification remains configurable for
-// backwards compatibility.
+// MachineRuntimeFactory.
 type DefaultMachineRuntimeFactory struct {
-	CheckTemplateHash bool
-	loader            machineLoader
+	loader machineLoader
 }
 
 func (f *DefaultMachineRuntimeFactory) CreateMachineRuntime(
@@ -775,13 +777,11 @@ func (f *DefaultMachineRuntimeFactory) CreateMachineRuntime(
 	config := machine.DefaultConfig(app.TemplateURI)
 	config.ExecutionParameters = app.ExecutionParameters
 	config.RequirePrtMachineIdentity = app.IsDaveConsensus()
-	if f.CheckTemplateHash {
-		// The loader compares the loaded root with the registered hash before it
-		// reads the yield, so a yield error belongs to the registered template.
-		// This compares the loaded root without verifying stored bytes against the
-		// hash tree. Emulator 0.23 documents cm_verify_hash_tree for internal tests.
-		config.ExpectedTemplateRoot = new(machine.Hash(app.TemplateHash))
-	}
+	// The loader compares the loaded root with the registered hash before it
+	// reads the yield, so a yield error belongs to the registered template.
+	// This compares the loaded root without verifying stored bytes against the
+	// hash tree. Emulator 0.23 documents cm_verify_hash_tree for internal tests.
+	config.ExpectedTemplateRoot = new(machine.Hash(app.TemplateHash))
 
 	// Create the machine
 	loader := f.loader

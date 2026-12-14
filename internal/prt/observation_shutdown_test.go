@@ -235,6 +235,7 @@ func TestTournamentJoinReadsPreserveDependencyErrors(t *testing.T) {
 		for _, cause := range []error{context.Canceled, context.DeadlineExceeded, errors.New("database unavailable")} {
 			t.Run(operation+"/"+cause.Error(), func(t *testing.T) {
 				f := newDeliveryFixture(t)
+				f.epoch.LastBlock = 100
 				view := resultTestSnapshot(f.epoch, false)
 				view.stage.IsFinished = false
 				f.snapshot(view)
@@ -251,7 +252,7 @@ func TestTournamentJoinReadsPreserveDependencyErrors(t *testing.T) {
 					}
 					adapter.On("Descriptor", mock.Anything).Return(TournamentDescriptor{Height: model.Log2EpochComputationHashLeafCount,
 						Log2Stride:   model.Log2RootTournamentStride,
-						StartInstant: 100, Allowance: 30}, readErr)
+						StartInstant: 100, Allowance: 30, Kind: model.TournamentKindNonLeaf, BaseCycle: big.NewInt(0)}, readErr)
 				}
 				if readErr == nil {
 					if operation == standingReadName {

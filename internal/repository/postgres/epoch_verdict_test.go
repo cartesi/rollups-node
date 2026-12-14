@@ -59,21 +59,23 @@ func TestPRTReconcilesAcceptedResultObservedBeforeLocalProof(t *testing.T) {
 	request := seedDaveForeclosure(t, r)
 	id := request.ApplicationID
 	seal := successorAtForeclosure(1, 10, 0, 0)
-	require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
+	require.NoError(t, r.StoreDaveSealedEpochs(ctx, progressSource(t, r), sealForeclosureBlock-1, sealForeclosureBlock,
+		[]repository.SealedEpoch{seal}))
 	// The fixture publishes the same hash as both local roots later.
 	expected := common.HexToHash("0x42")
 	acceptance := *seal.Acceptance
-	stale := request.ResetGeneration + 1
-	require.ErrorIs(t, r.StorePRTChosenResult(ctx, *request.Deployment, stale, 0, acceptance, expected, expected), repository.ErrNoUpdate)
+	stale := *request.Deployment
+	stale.MachineIdentity = []byte(`{"marchid":42}`)
+	require.ErrorIs(t, r.StorePRTChosenResult(ctx, stale, 0, acceptance, expected, expected), repository.ErrNoUpdate)
 	wrong := acceptance
 	wrong.TransactionHash = repotest.UniqueHash()
-	require.ErrorIs(t, r.StorePRTChosenResult(ctx, *request.Deployment, request.ResetGeneration, 0, wrong, expected, expected),
+	require.ErrorIs(t, r.StorePRTChosenResult(ctx, *request.Deployment, 0, wrong, expected, expected),
 		repository.ErrNoUpdate)
 	require.Nil(t, requireProgressEpoch(t, r, 0).ChainMachineHash)
-	require.NoError(t, r.StorePRTChosenResult(ctx, *request.Deployment, request.ResetGeneration, 0, acceptance, expected, expected))
+	require.NoError(t, r.StorePRTChosenResult(ctx, *request.Deployment, 0, acceptance, expected, expected))
 
 	reconcile := repository.EpochClaimRequest{ApplicationID: id, Index: 0, ObservedBlock: sealForeclosureBlock,
-		Deployment: &repository.DeploymentAssessment{Identity: *request.Deployment, ResetGeneration: request.ResetGeneration}}
+		Deployment: request.Deployment}
 	result, err := r.ReconcileEpochClaim(ctx, reconcile)
 	require.NoError(t, err)
 	require.Equal(t, model.EpochStatus_Closed, result.Status)
@@ -180,7 +182,7 @@ func TestPRTReconcilesAcceptedResultObservedBeforeLocalProof(t *testing.T) {
 	_, err = r.db.Exec(ctx, "UPDATE epoch SET commitment_proof=NULL WHERE application_id=$1 AND index=0", id)
 	requireConstraint(t, err, "epoch_evidence_immutable")
 
-	err = r.StorePRTChosenResult(ctx, *request.Deployment, request.ResetGeneration, 0, acceptance, expected, repotest.UniqueHash())
+	err = r.StorePRTChosenResult(ctx, *request.Deployment, 0, acceptance, expected, repotest.UniqueHash())
 	requireConstraint(t, err, "epoch_evidence_immutable")
 	_, err = r.db.Exec(ctx, "UPDATE epoch SET accepted_transaction_hash=$2 WHERE application_id=$1 AND index=0",
 		id, repotest.UniqueHash().Bytes())
@@ -229,13 +231,14 @@ func TestEpochAcceptanceWithoutSubmissionRequiresPRT(t *testing.T) {
 	dave := seedDaveForeclosure(t, r)
 	id := dave.ApplicationID
 	seal := successorAtForeclosure(1, 10, 0, 0)
-	require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
+	require.NoError(t, r.StoreDaveSealedEpochs(ctx, progressSource(t, r), sealForeclosureBlock-1, sealForeclosureBlock,
+		[]repository.SealedEpoch{seal}))
 	computeProgressPRTEpoch(t, r, id, 0)
 	root := common.HexToHash("0x42")
-	require.NoError(t, r.StorePRTChosenResult(ctx, *dave.Deployment, dave.ResetGeneration, 0, *seal.Acceptance, root, root))
+	require.NoError(t, r.StorePRTChosenResult(ctx, *dave.Deployment, 0, *seal.Acceptance, root, root))
 	result, err := r.ReconcileEpochClaim(ctx, repository.EpochClaimRequest{
 		ApplicationID: id, Index: 0, ObservedBlock: sealForeclosureBlock,
-		Deployment: &repository.DeploymentAssessment{Identity: *dave.Deployment, ResetGeneration: dave.ResetGeneration},
+		Deployment: dave.Deployment,
 	})
 	require.NoError(t, err)
 	require.Equal(t, model.EpochStatus_ClaimAccepted, result.Status)
@@ -283,7 +286,8 @@ func TestPRTAdmitsProofAtForeclosureAndComparesCoveredRootWinner(t *testing.T) {
 	request := seedDaveForeclosure(t, r)
 	id := request.ApplicationID
 	seal := successorAtForeclosure(1, 10, 0, 0)
-	require.NoError(t, r.StoreSealedEpochs(ctx, id, sealForeclosureBlock-1, sealForeclosureBlock, []repository.SealedEpoch{seal}))
+	require.NoError(t, r.StoreDaveSealedEpochs(ctx, progressSource(t, r), sealForeclosureBlock-1, sealForeclosureBlock,
+		[]repository.SealedEpoch{seal}))
 	require.NoError(t, r.CreateEpochsAndInputs(ctx, progressApplication(t, r), nil, sealForeclosureBlock))
 	flag, err := r.MarkForeclosedEpochs(ctx, request)
 	require.NoError(t, err)
@@ -304,7 +308,7 @@ func TestPRTAdmitsProofAtForeclosureAndComparesCoveredRootWinner(t *testing.T) {
 	root.Snapshot.Candidate = root.Snapshot.WinnerCommitment
 	root.Snapshot.FinalStateHash = new(repotest.UniqueHash())
 	root.Snapshot.BondRecovery.Disposition = model.BondDispositionRecovered
-	deployment := &repository.DeploymentAssessment{Identity: *request.Deployment, ResetGeneration: request.ResetGeneration}
+	deployment := request.Deployment
 	require.NoError(t, r.StoreTournamentInterval(ctx, id, nil,
 		[]*repository.TournamentEventBatch{{Tournament: root, RootResultAdmission: deployment}}))
 

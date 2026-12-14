@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestPublishedRecoveryWaitsForPaidObservation(t *testing.T) {
+func TestRootBondRecoveryWaitsForPaidObservation(t *testing.T) {
 	f := newRecoveryPortFixture(t)
 	f.adapter.recovery.Disposition = model.BondDispositionRecovered
 	for _, head := range []uint64{120, 110, 130} {
@@ -27,7 +27,7 @@ func TestPublishedRecoveryWaitsForPaidObservation(t *testing.T) {
 	require.NotNil(t, call, "a changed canonical live state reverses temporary suppression")
 }
 
-func TestPublishedRecoveryPrunesPaidRootsAbsentFromQuery(t *testing.T) {
+func TestRootBondRecoveryPrunesPaidRootsAbsentFromQuery(t *testing.T) {
 	f := newRecoveryPortFixture(t)
 	f.repo.recoveries = nil
 	call, err := f.plan(t.Context())
@@ -37,7 +37,7 @@ func TestPublishedRecoveryPrunesPaidRootsAbsentFromQuery(t *testing.T) {
 	require.Empty(t, f.adapter.reads)
 }
 
-func TestPublishedRecoveryUsesProtectedFactsAndPerRowCoverage(t *testing.T) {
+func TestRootBondRecoveryDoesNotGateOnApplicationCursor(t *testing.T) {
 	for _, bounds := range []struct{ facts, cursor uint64 }{{100, 120}, {120, 100}} {
 		f := newRecoveryPortFixture(t)
 		r := &recoveryRepositoryPort{deliveryRepoFake: f.repo}
@@ -46,11 +46,11 @@ func TestPublishedRecoveryUsesProtectedFactsAndPerRowCoverage(t *testing.T) {
 		call, err := f.d.planAction(t.Context(), f.app, recoverBond, f.block, txsender.BlockRef{Number: bounds.facts})
 		require.NoError(t, err)
 		require.NotNil(t, call)
-		require.Equal(t, bounds.facts, r.queries[0].observed)
+		require.Len(t, r.queries, 1)
 	}
 }
 
-func TestPublishedRecoveryPaidMarkersAreIsolatedAndLostOnRestart(t *testing.T) {
+func TestRootBondRecoveryPaidMarkersAreIsolatedAndLostOnRestart(t *testing.T) {
 	f := newRecoveryPortFixture(t)
 	f.adapter.recovery.Disposition = model.BondDispositionRecovered
 	call, err := f.plan(t.Context())

@@ -157,7 +157,27 @@ func (r *Service) scanDaveConsensusEpochsAndInputs(
 			"consensus_address", app.application.IConsensusAddress)
 
 		observationEndBlock := foreclosureBoundedEndBlock(app.application, mostRecentBlockNumber)
-		err := r.processApplicationSealedEpochs(ctx, app, observationEndBlock)
+		source, err := r.checkDaveInputSource(ctx, app, mostRecentBlockNumber)
+		if err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
+			if errors.Is(err, repository.ErrNoUpdate) {
+				r.Logger.Warn("Dave registration changed before the mismatch could be recorded; retrying from the saved cursors",
+					"application", app.application.Name, "address", app.application.IApplicationAddress,
+					"block", mostRecentBlockNumber, "error", err)
+			} else if !errors.Is(err, errContractNotDeployedAtBlock) {
+				success = false
+				r.Logger.Warn("Dave input source check deferred", "application", app.application.Name,
+					"address", app.application.IApplicationAddress, "block", mostRecentBlockNumber, "error", err)
+			}
+			continue
+		}
+		if source == nil {
+			continue // A confirmed registration mismatch was recorded and reported.
+		}
+		app.checkedInputSource = source
+		err = r.processApplicationSealedEpochs(ctx, app, observationEndBlock)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return false // shutting down
@@ -194,6 +214,11 @@ func (r *Service) scanDaveConsensusEpochsAndInputs(
 					"from_block", app.application.LastEpochCheckBlock, "to_block", observationEndBlock, "error", err)
 				continue
 			}
+			if errors.Is(err, repository.ErrDaveInputSourceChanged) && txsender.WaitOnly(err, repository.ErrDaveInputSourceChanged) {
+				r.Logger.Warn("Dave input source changed; retrying from the saved cursor",
+					"application", app.application.Name, "address", app.application.IApplicationAddress, "error", err)
+				continue
+			}
 			r.Logger.Error("Error processing application sealed epochs",
 				"application", app.application.Name,
 				"consensus_address", app.application.IConsensusAddress,
@@ -217,11 +242,22 @@ func (r *Service) scanDaveConsensusEpochsAndInputs(
 				continue
 			}
 			success = false
+			if errors.Is(err, repository.ErrLockTimeout) && txsender.WaitOnly(err, repository.ErrLockTimeout) {
+				r.Logger.Warn("Open Dave epoch waits for a database lock; retrying from the saved cursor",
+					"application", app.application.Name, "address", app.application.IApplicationAddress,
+					"from_block", app.application.LastInputCheckBlock, "to_block", observationEndBlock, "error", err)
+				continue
+			}
 			if errors.Is(err, errInconclusiveInputView) {
 				r.Logger.Warn("Open epoch input reads disagree; retrying from the saved cursor",
 					"application", app.application.Name, "address", app.application.IApplicationAddress,
 					"consensus_address", app.application.IConsensusAddress,
 					"from_block", app.application.LastInputCheckBlock, "to_block", observationEndBlock, "error", err)
+				continue
+			}
+			if errors.Is(err, repository.ErrDaveInputSourceChanged) && txsender.WaitOnly(err, repository.ErrDaveInputSourceChanged) {
+				r.Logger.Warn("Dave input source changed; retrying from the saved cursor",
+					"application", app.application.Name, "address", app.application.IApplicationAddress, "error", err)
 				continue
 			}
 			r.Logger.Error("Error processing application open epoch",
@@ -343,7 +379,7 @@ func (r *Service) processApplicationSealedEpochs(
 		if err := r.requireObservationBlock(ctx, mostRecentBlockNumber, head); err != nil {
 			return err
 		}
-		err := r.repository.StoreSealedEpochs(ctx, app.application.ID, cursor, through, seals)
+		err := r.repository.StoreDaveSealedEpochs(ctx, *app.checkedInputSource, cursor, through, seals)
 		if errors.Is(err, repository.ErrEpochEvidenceConflict) {
 			return r.reportSealConflict(ctx, app.application, through, err)
 		}
@@ -599,12 +635,7 @@ func (r *Service) processApplicationOpenEpoch(
 	// Store epoch and inputs
 	epochInputMap := map[*Epoch][]*Input{openEpoch: inputs}
 
-	err = r.repository.CreateEpochsAndInputs(
-		ctx,
-		app.application,
-		epochInputMap,
-		mostRecentBlockNumber,
-	)
+	err = r.repository.CreateDaveOpenEpochInputs(ctx, *app.checkedInputSource, epochInputMap, mostRecentBlockNumber)
 
 	if err != nil {
 		if errors.Is(err, repository.ErrInputLogIdentityConflict) {

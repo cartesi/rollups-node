@@ -22,7 +22,6 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 var Cmd = &cobra.Command{
@@ -39,8 +38,7 @@ not support such an application and refuses it too.
 
 Supported Environment Variables:
   CARTESI_DATABASE_CONNECTION                    Database connection string
-  CARTESI_BLOCKCHAIN_HTTP_ENDPOINT               Blockchain HTTP endpoint
-  CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED     Enable machine hash check`,
+  CARTESI_BLOCKCHAIN_HTTP_ENDPOINT               Blockchain HTTP endpoint`,
 }
 
 const examples = `# Adds an application to Rollups Node:
@@ -54,7 +52,6 @@ var (
 	templateHash                 string
 	epochLength                  uint64
 	claimStagingPeriod           uint64
-	enableMachineHashCheck       bool
 	applicationTypePRT           bool
 	disabled                     bool
 	printAsJSON                  bool
@@ -96,10 +93,6 @@ func init() {
 		"JSON encoded execution parameters of the application. Default values will be used if not defined.")
 	cli.AddSnapshotGapInputsFlag(Cmd)
 
-	Cmd.Flags().BoolVar(&enableMachineHashCheck, "machine-hash-check", true,
-		"Enable or disable machine hash check (DO NOT DISABLE IN PRODUCTION)")
-	cobra.CheckErr(viper.BindPFlag(config.FEATURE_MACHINE_HASH_CHECK_ENABLED, Cmd.Flags().Lookup("machine-hash-check")))
-
 	Cmd.Flags().BoolVarP(&applicationTypePRT, "prt", "", false,
 		"Assert that the application consensus is a PRT (Dave) consensus.")
 
@@ -132,19 +125,15 @@ func run(cmd *cobra.Command, _ []string) {
 			os.Exit(1)
 		}
 		parsedTemplateHash = *contractTemplateHash
-		checkEnabled, err := config.GetFeatureMachineHashCheckEnabled()
-		cobra.CheckErr(err)
-		if checkEnabled {
-			snapshotTemplateHash, err := util.ReadRootHash(templatePath)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Read machine template hash failed: %v\n", err)
-				os.Exit(1)
-			}
-			if parsedTemplateHash != snapshotTemplateHash {
-				fmt.Fprintf(os.Stderr, "Template hash mismatch: contract has %s but machine has %s\n",
-					parsedTemplateHash.Hex(), snapshotTemplateHash.Hex())
-				os.Exit(1)
-			}
+		snapshotTemplateHash, err := util.ReadRootHash(templatePath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Read machine template hash failed: %v\n", err)
+			os.Exit(1)
+		}
+		if parsedTemplateHash != snapshotTemplateHash {
+			fmt.Fprintf(os.Stderr, "Template hash mismatch: contract has %s but machine has %s\n",
+				parsedTemplateHash.Hex(), snapshotTemplateHash.Hex())
+			os.Exit(1)
 		}
 	}
 

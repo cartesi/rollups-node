@@ -45,7 +45,6 @@ func TestTemplateHashMismatchPersistsFailure(t *testing.T) {
 	// A raw hash may contain byte sequences that PostgreSQL cannot store as UTF-8 text.
 	loadedHash := common.BytesToHash(bytes.Repeat([]byte{0xff}, common.HashLength))
 	runtimeFactory := &DefaultMachineRuntimeFactory{
-		CheckTemplateHash: true,
 		// Report the loaded root as machine.Load reports a root that differs from the expected one.
 		loader: func(_ context.Context, _ *slog.Logger, config *machine.MachineConfig) (machine.Machine, error) {
 			require.NotNil(t, config.ExpectedTemplateRoot)
@@ -53,7 +52,7 @@ func TestTemplateHashMismatchPersistsFailure(t *testing.T) {
 		},
 	}
 	instanceFactory := &realMachineInstanceFactory{runtimeFactory: runtimeFactory}
-	manager := NewMachineManager(repo, slog.New(slog.DiscardHandler), true, 10, WithInstanceFactory(instanceFactory))
+	manager := NewMachineManager(repo, slog.New(slog.DiscardHandler), 10, WithInstanceFactory(instanceFactory))
 	defer manager.Close()
 
 	updateErr := manager.UpdateMachines(ctx, nil)
@@ -103,7 +102,7 @@ func TestTemplateFailurePersistsWithRetryAndSibling(t *testing.T) {
 		return healthy, nil
 	}}
 	var output bytes.Buffer
-	manager := newTestMachineManager(repo, captureLogger(&output), false, 10, WithInstanceFactory(factory))
+	manager := newTestMachineManager(repo, captureLogger(&output), 10, WithInstanceFactory(factory))
 	t.Cleanup(manager.Close)
 	wantReason := "failed to create machine instance: template configuration is incompatible"
 	statusWrite := func() *mock.Call {
@@ -194,7 +193,7 @@ func TestTemplateFailureCancellation(t *testing.T) {
 				}
 			}
 			var output bytes.Buffer
-			manager := newTestMachineManager(repo, captureLogger(&output), false, 10, WithInstanceFactory(factory))
+			manager := newTestMachineManager(repo, captureLogger(&output), 10, WithInstanceFactory(factory))
 			t.Cleanup(manager.Close)
 			err := manager.UpdateMachines(ctx, nil)
 			if tc.shutdown {
@@ -268,7 +267,7 @@ func TestTemplateLoadCanceledAtShutdownThroughInstanceWrap(t *testing.T) {
 				},
 			}
 			var output bytes.Buffer
-			manager := newTestMachineManager(repo, captureLogger(&output), false, 10,
+			manager := newTestMachineManager(repo, captureLogger(&output), 10,
 				WithInstanceFactory(&realMachineInstanceFactory{runtimeFactory: runtimeFactory}))
 			t.Cleanup(manager.Close)
 
@@ -353,7 +352,7 @@ func TestReplayCanceledAtShutdownStaysQuiet(t *testing.T) {
 					return replay.Result{}, tc.failure
 				}
 			}
-			manager := NewMachineManager(repo, logger, false, 1, WithInstanceFactory(factory), withReplayRun(run))
+			manager := NewMachineManager(repo, logger, 1, WithInstanceFactory(factory), withReplayRun(run))
 			t.Cleanup(manager.Close)
 
 			err = manager.UpdateMachines(ctx, nil)
@@ -396,7 +395,7 @@ func TestTemplateBoundaryFailureExplainsGuardianAction(t *testing.T) {
 				Run(func(args mock.Arguments) { reason = args.Get(3).(*string) }).Return(nil).Once()
 			factory := &MockMachineInstanceFactory{Err: fmt.Errorf("load template: %w", boundary)}
 			var output bytes.Buffer
-			manager := newTestMachineManager(repo, captureLogger(&output), true, 10, WithInstanceFactory(factory))
+			manager := newTestMachineManager(repo, captureLogger(&output), 10, WithInstanceFactory(factory))
 			t.Cleanup(manager.Close)
 
 			require.NoError(t, manager.UpdateMachines(t.Context(), nil))

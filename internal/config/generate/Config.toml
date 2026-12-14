@@ -92,14 +92,6 @@ description = """
 If set to false, the node will not start the jsonrpc api service."""
 used-by = ["node"]
 
-[features.CARTESI_FEATURE_MACHINE_HASH_CHECK_ENABLED]
-default = "true"
-go-type = "bool"
-description = """
-If set to false, the node will *not* check whether the Cartesi machine hash from
-the snapshot matches the hash in the Application contract."""
-used-by = ["advancer", "node", "cli"]
-
 #
 # Rollups
 #

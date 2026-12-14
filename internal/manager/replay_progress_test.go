@@ -82,7 +82,7 @@ func checkManagerReplayDuringLoad(t *testing.T, status model.InputCompletionStat
 			return nil, ctx.Err()
 		}
 	}}
-	m := NewMachineManager(reader, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 1, WithInstanceFactory(instanceFactory))
+	m := NewMachineManager(reader, slog.New(slog.NewTextHandler(io.Discard, nil)), 1, WithInstanceFactory(instanceFactory))
 	defer m.Close()
 	updating := make(chan error, 1)
 	done := make(chan struct{})

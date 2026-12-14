@@ -97,7 +97,7 @@ func TestAnvilIncludedJoinReplansFromChain(t *testing.T) {
 		Return([]*model.Commitment{}, uint64(0), nil)
 	f.repo.On("ListMatches", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
 		Return([]*model.Match{}, uint64(0), nil)
-	admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
+	f.d.deployments = deploymentCache{}
 	var logs bytes.Buffer
 	f.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	f.d.client, f.d.adapterFactory, f.d.defaultBlock = client, NewDefaultAdapterFactory(client), model.DefaultBlock_Latest
@@ -111,6 +111,10 @@ func TestAnvilIncludedJoinReplansFromChain(t *testing.T) {
 		header, readErr := client.HeaderByNumber(ctx, nil)
 		require.NoError(t, readErr)
 		facts := txsender.BlockRef{Number: header.Number.Uint64(), Hash: header.Hash()}
+		view, err := f.d.observeDeployment(ctx, f.app, consensus, facts)
+		require.NoError(t, err)
+		require.Equal(t, deploymentCompatible, view.State)
+		f.app.Verification.DisputeDeployment = f.repo.verificationRows[f.app.ID]
 		require.NoError(t, f.d.observeWindow(ctx, f.app, []*model.Epoch{f.epoch}, consensus, facts))
 	}
 	// The producer can advance between the account and observation reads.

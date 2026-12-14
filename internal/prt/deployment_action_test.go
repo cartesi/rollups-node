@@ -5,6 +5,7 @@ package prt
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -13,33 +14,25 @@ import (
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
 func TestDeploymentActionPolicyUsesFreshAndDurableState(t *testing.T) {
 	for _, state := range []deploymentState{
-		deploymentNone, deploymentPending, deploymentGeneration, deploymentTable, deploymentCompatible,
+		deploymentNone, deploymentGeneration, deploymentTable, deploymentCompatible,
 	} {
 		for _, kind := range []actionKind{joinTournament, stageTournament, acceptTournament} {
 			t.Run(string(state)+"/"+actionName(kind), func(t *testing.T) {
 				f, call, _ := preparePRTAction(t, kind)
-				var tier *model.DeploymentTier
-				if state == deploymentGeneration {
-					tier = new(model.DeploymentTierGeneration)
-				}
-				if state == deploymentTable {
-					tier = new(model.DeploymentTierTable)
-				}
-				setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 1, state, tier)
+				setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, state)
 				eligibility, err := f.d.Recheck(t.Context(), f.block, call.Key)
 				switch {
-				case state == deploymentNone || state == deploymentPending:
-					require.ErrorIs(t, err, txsender.ErrInconclusive)
+				case state == deploymentNone:
+					require.NoError(t, err)
 					require.Equal(t, txsender.ProtocolWait, eligibility)
 				case state == deploymentGeneration || state == deploymentTable && kind == joinTournament:
 					require.NoError(t, err)
-					require.Equal(t, txsender.Obsolete, eligibility)
+					require.Equal(t, txsender.ProtocolWait, eligibility)
 				default:
 					require.NoError(t, err)
 					require.Equal(t, txsender.Useful, eligibility)
@@ -64,22 +57,20 @@ func TestDeploymentRecheckRejectsPublicationABAAndUsesCurrentEligibility(t *test
 				}
 				completion := *state
 				completion.Application = &owned
-				row, err := f.repo.GetDeploymentAdmissionState(ctx, identity)
-				require.NoError(t, err)
 				if changed {
 					key := deploymentIdentity(f.app)
 					captured := f.d.deployments.capture(key)
 					f.d.deployments.publish(key, captured.snapshot)
 				}
-				return &repository.DeploymentCompletionState{Completion: &completion, Deployment: row}, nil
+				return f.repo.deploymentView(&completion), nil
 			}
 			eligibility, err := f.d.Recheck(t.Context(), f.block, call.Key)
 			if changed {
-				require.ErrorIs(t, err, txsender.ErrInconclusive)
+				require.NoError(t, err)
 				require.Equal(t, txsender.ProtocolWait, eligibility)
 			} else {
 				require.NoError(t, err)
-				require.Equal(t, txsender.Obsolete, eligibility)
+				require.Equal(t, txsender.ProtocolWait, eligibility)
 				require.True(t, f.app.Enabled, "earlier planning metadata remains enabled")
 			}
 			require.Empty(t, f.backend.published)
@@ -89,12 +80,12 @@ func TestDeploymentRecheckRejectsPublicationABAAndUsesCurrentEligibility(t *test
 
 func TestDeploymentPreparedBytesSurviveResetAfterSnapshotAndAmbiguousPOST(t *testing.T) {
 	f, call, _ := preparePRTAction(t, stageTournament)
-	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 2, deploymentCompatible, nil)
+	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentCompatible)
 	preflights := 0
 	f.backend.onPreflight = func(context.Context, ethereum.CallMsg, txsender.BlockRef) error {
 		preflights++
 		if preflights == 2 {
-			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 3, deploymentCompatible, nil)
+			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentCompatible)
 		}
 		return nil
 	}
@@ -103,50 +94,39 @@ func TestDeploymentPreparedBytesSurviveResetAfterSnapshotAndAmbiguousPOST(t *tes
 	report, err := f.d.sender.PublishNext(t.Context(), singleAction{f.d, call})
 	require.ErrorIs(t, err, cause)
 	require.Equal(t, txsender.Uncertain, report.Class)
-	require.Equal(t, int64(3), f.repo.deploymentRows[f.app.ID].ResetGeneration)
+	require.NotNil(t, f.repo.verificationRows[f.app.ID])
 	require.Equal(t, call.Data, f.backend.published[0].Data())
 	require.Equal(t, call.To, *f.backend.published[0].To())
 	require.Equal(t, call.Value, f.backend.published[0].Value())
 }
 
-func TestDeploymentConfirmedCancellationDoesNotNeedProjectionAndRetainsSignedBytes(t *testing.T) {
-	f, call, _ := preparePRTAction(t, stageTournament)
-	submitPRTAction(t, f, call)
-	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 2, deploymentGeneration, new(model.DeploymentTierGeneration))
-	f.repo.publishedRoots = nil
-	neutralCalls := 0
-	f.backend.onCall = func(_ context.Context, msg ethereum.CallMsg, _ txsender.BlockRef) error {
-		if len(msg.Data) == 0 {
-			neutralCalls++
-			if neutralCalls == 2 {
-				setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 3, deploymentPending, new(model.DeploymentTierGeneration))
+func TestDeploymentLatestLinkWaitDoesNotAuthorizeNeutral(t *testing.T) {
+	for _, missing := range []bool{true, false} {
+		t.Run(map[bool]string{true: "absent latest bytecode", false: "contrary link"}[missing], func(t *testing.T) {
+			f, call, _ := preparePRTAction(t, joinTournament)
+			before := submitPRTAction(t, f, call)
+			if missing {
+				f.backend.code[f.app.IConsensusAddress] = nil
+			} else {
+				f.backend.wrongConsensus = true
 			}
-		}
-		return nil
+			report, err := f.d.sender.PublishNext(t.Context(), f.d)
+			require.NoError(t, err)
+			require.False(t, report.Attempted)
+			require.Equal(t, before.Current, report.Current)
+			require.Len(t, f.backend.published, 1)
+		})
 	}
-	cause := errors.New("ambiguous neutral POST")
-	f.backend.publishError = cause
-	report, err := f.d.sender.PublishNext(t.Context(), f.d)
-	require.ErrorIs(t, err, cause)
-	require.True(t, report.Current.Neutral)
-	require.Equal(t, int64(3), f.repo.deploymentRows[f.app.ID].ResetGeneration)
-	require.Empty(t, f.backend.published[1].Data())
-	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 4, deploymentGeneration, new(model.DeploymentTierGeneration))
-	f.backend.publishError = nil
-	again, err := f.d.sender.PublishNext(t.Context(), f.d)
-	require.NoError(t, err)
-	require.True(t, again.Current.Neutral)
-	require.Equal(t, f.backend.raw[1], f.backend.raw[2])
 }
 
 func TestDeploymentUnknownRetainsSignedRequestWithoutCancellation(t *testing.T) {
-	for _, state := range []deploymentState{deploymentNone, deploymentPending} {
+	for _, state := range []deploymentState{deploymentNone, deploymentGeneration} {
 		t.Run(string(state), func(t *testing.T) {
 			f, call, _ := preparePRTAction(t, stageTournament)
 			before := submitPRTAction(t, f, call)
-			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 1, state, new(model.DeploymentTierGeneration))
+			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, state)
 			report, err := f.d.sender.PublishNext(t.Context(), f.d)
-			require.ErrorIs(t, err, txsender.ErrInconclusive)
+			require.NoError(t, err)
 			require.False(t, report.Attempted)
 			require.False(t, report.Current.Neutral)
 			require.Equal(t, before.Current, report.Current)
@@ -161,7 +141,7 @@ func TestDeploymentTablePublishesTrueAlternateFinalResult(t *testing.T) {
 			f, _, view := preparePRTAction(t, kind)
 			view.stage.WinnerCommitment = common.HexToHash("0xdead")
 			updatePRTView(f, 110, view)
-			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 1, deploymentTable, new(model.DeploymentTierTable))
+			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentTable)
 			call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
 			require.NoError(t, err)
 			require.NotNil(t, call)
@@ -176,22 +156,17 @@ func TestDeploymentTablePublishesTrueAlternateFinalResult(t *testing.T) {
 }
 
 func TestDeploymentVerdictGatePreservesTrueResultPolicyAndConsensusBounds(t *testing.T) {
-	for _, state := range []deploymentState{deploymentNone, deploymentPending, deploymentGeneration, deploymentTable} {
+	for _, state := range []deploymentState{deploymentNone, deploymentGeneration, deploymentTable} {
 		t.Run(string(state), func(t *testing.T) {
 			f, _, _ := preparePRTAction(t, stageTournament)
 			f.epoch.ChainMachineHash = new(common.HexToHash("0xbad"))
-			var saved *model.DeploymentTier
-			if state == deploymentGeneration {
-				saved = new(model.DeploymentTierGeneration)
-			}
 			if state == deploymentTable {
-				saved = new(model.DeploymentTierTable)
 				expectPRTVerdict(f.repo.prtRepositoryMock, f.app, f.epoch, 100, repository.EpochClaimResult{
 					Changed: true, Status: model.EpochStatus_ClaimLost, ApplicationDiverged: true,
 				}, nil)
 				expectStoredProtection(t, f.repo.prtRepositoryMock, f.app)
 			}
-			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 1, state, saved)
+			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, state)
 			err := f.d.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, false)
 			require.NoError(t, err)
 			if state == deploymentTable {
@@ -218,9 +193,7 @@ func TestDeploymentFinalCheckDoesNotAuthorizeCancellationFromOldApplicationMetad
 		current.Enabled = true
 		owned := *completion
 		owned.Application = &current
-		row, err := f.repo.GetDeploymentAdmissionState(ctx, identity)
-		require.NoError(t, err)
-		return &repository.DeploymentCompletionState{Completion: &owned, Deployment: row}, nil
+		return f.repo.deploymentView(&owned), nil
 	}
 	eligibility, err := f.d.Recheck(t.Context(), f.block, call.Key)
 	require.NoError(t, err)
@@ -228,28 +201,55 @@ func TestDeploymentFinalCheckDoesNotAuthorizeCancellationFromOldApplicationMetad
 	require.False(t, f.app.Enabled)
 }
 
-func TestDeploymentConfirmedRetainedRefusalPrecedesIncompatibleProtocolReads(t *testing.T) {
-	f, call, _ := preparePRTAction(t, stageTournament)
-	submitPRTAction(t, f, call)
-	f.consensus.ExpectedCalls = nil
-	f.consensus.Calls = nil
-	f.consensus.On("GetCurrentSealedEpoch", mock.Anything).
-		Return(CurrentSealedEpoch{}, errors.New("incompatible static consensus view")).Maybe()
-	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 2, deploymentGeneration, new(model.DeploymentTierGeneration))
-	f.repo.publishedRoots = nil
-	report, err := f.d.sender.PublishNext(t.Context(), f.d)
-	require.NoError(t, err)
-	require.True(t, report.Attempted)
-	require.True(t, report.Current.Neutral)
-	f.consensus.AssertNotCalled(t, "GetCurrentSealedEpoch", mock.Anything)
+func TestDeploymentRefusalDistinguishesMissingMalformedAndMeasuredMismatch(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		raw        []byte
+		conclusive bool
+	}{
+		{name: "missing"},
+		{name: "malformed", raw: []byte(`{"marchid":114}`)},
+		{name: "measured mismatch", raw: encodeMeasuredIdentity(t, testedMachineIdentity.MarchID+1, 22000), conclusive: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, call, _ := preparePRTAction(t, joinTournament)
+			before := submitPRTAction(t, f, call)
+			f.repo.measuredIdentity = test.raw
+			_, err := f.d.checkDeploymentAction(t.Context(), f.app, call.Key.Epoch, joinTournament, f.block)
+			var refusal *model.DeploymentRefusal
+			require.ErrorAs(t, err, &refusal)
+			require.Equal(t, test.conclusive, refusal.Conclusive)
+			result, err := f.d.sender.PublishNext(t.Context(), f.d)
+			require.NoError(t, err)
+			require.Equal(t, before.Current, result.Current)
+			require.Len(t, f.backend.published, 1)
+		})
+	}
 }
 
-func TestDeploymentRecoveryRemainsIndependentOfAdmission(t *testing.T) {
-	for _, state := range []deploymentState{deploymentNone, deploymentPending, deploymentGeneration, deploymentTable} {
+func encodeMeasuredIdentity(t *testing.T, march uint64, version model.EmulatorVersion) []byte {
+	t.Helper()
+	identity := testedMachineIdentity
+	identity.MarchID, identity.Version = march, version
+	raw, err := json.Marshal(identity)
+	require.NoError(t, err)
+	return raw
+}
+
+func TestDeploymentRecoveryRequiresAdmission(t *testing.T) {
+	for _, state := range []deploymentState{deploymentNone, deploymentGeneration, deploymentTable, deploymentCompatible} {
 		t.Run(string(state), func(t *testing.T) {
 			f := newRecoveryPortFixture(t)
-			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 2, state, new(model.DeploymentTierGeneration))
+			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, state)
 			call, err := f.plan(t.Context())
+			if !deploymentAllowsVerdict(state) {
+				var refusal *model.DeploymentRefusal
+				require.ErrorAs(t, err, &refusal)
+				require.Nil(t, call)
+				require.Equal(t, state == deploymentGeneration, refusal.Conclusive)
+				require.Empty(t, f.backend.published)
+				return
+			}
 			require.NoError(t, err)
 			require.NotNil(t, call)
 			report, err := f.d.sender.PublishNext(t.Context(), singleAction{f.d, *call})
@@ -261,60 +261,47 @@ func TestDeploymentRecoveryRemainsIndependentOfAdmission(t *testing.T) {
 	}
 }
 
-func TestDeploymentDurableRestrictionPrecedesCachePublication(t *testing.T) {
-	for _, tier := range []model.DeploymentTier{model.DeploymentTierGeneration, model.DeploymentTierTable} {
-		for _, kind := range []actionKind{joinTournament, stageTournament} {
-			t.Run(string(tier)+"/"+actionName(kind), func(t *testing.T) {
-				f, call, _ := preparePRTAction(t, kind)
-				row := f.repo.deploymentRows[f.app.ID]
-				row.ConfirmedTier, row.DeploymentReason = new(tier), new("confirmed before cache publication")
-				f.repo.deploymentRows[f.app.ID] = row
-				require.Equal(t, deploymentCompatible, f.d.deployments.capture(deploymentIdentity(f.app)).snapshot.Assessment.State)
-				eligibility, err := f.d.Recheck(t.Context(), f.block, call.Key)
-				require.NoError(t, err)
-				if tier == model.DeploymentTierGeneration || kind == joinTournament {
-					require.Equal(t, txsender.Obsolete, eligibility)
-				} else {
-					require.Equal(t, txsender.Useful, eligibility)
-				}
-			})
-		}
+func TestDeploymentDurableMismatchPrecedesCachePublication(t *testing.T) {
+	for _, kind := range []actionKind{joinTournament, stageTournament, acceptTournament} {
+		t.Run(actionName(kind), func(t *testing.T) {
+			f, call, _ := preparePRTAction(t, kind)
+			f.repo.verificationRows[f.app.ID] = &model.ApplicationVerification{
+				Result: model.VerificationMismatch, Cause: new("marchid"),
+			}
+			require.Equal(t, deploymentCompatible, f.d.deployments.capture(deploymentIdentity(f.app)).snapshot.State)
+			eligibility, err := f.d.Recheck(t.Context(), f.block, call.Key)
+			require.NoError(t, err)
+			require.Equal(t, txsender.ProtocolWait, eligibility)
+		})
 	}
 }
 
-func TestDeploymentCompletionSnapshotSurvivesResetBeforeReadReturns(t *testing.T) {
+func TestDeploymentCompletionSnapshotAppliesToOneRead(t *testing.T) {
 	f, call, _ := preparePRTAction(t, stageTournament)
-	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 2, deploymentCompatible, nil)
 	reads := 0
-	f.repo.deploymentCompletion = func(ctx context.Context, identity repository.DeploymentIdentity, index uint64) (
+	f.repo.deploymentCompletion = func(ctx context.Context, key repository.DeploymentIdentity, index uint64) (
 		*repository.DeploymentCompletionState, error,
 	) {
-		completion, err := f.repo.GetEpochCompletionState(ctx, identity.ApplicationAddress.Hex(), index)
+		completion, err := f.repo.GetEpochCompletionState(ctx, key.ApplicationAddress.Hex(), index)
 		require.NoError(t, err)
-		row, err := f.repo.GetDeploymentAdmissionState(ctx, identity)
-		require.NoError(t, err)
+		snapshot := f.repo.deploymentView(completion)
 		reads++
 		if reads == 2 {
-			// These returned values belong to S. Reset commits after S while
-			// this unchanged immutable cache publication remains current.
-			reset := *row
-			reset.ResetGeneration = 3
-			f.repo.deploymentRows[f.app.ID] = reset
+			f.repo.measuredIdentity = encodeMeasuredIdentity(t, testedMachineIdentity.MarchID+1, 22000)
 		}
-		return &repository.DeploymentCompletionState{Completion: completion, Deployment: row}, nil
+		return snapshot, nil
 	}
 	eligibility, err := f.d.Recheck(t.Context(), f.block, call.Key)
 	require.NoError(t, err)
 	require.Equal(t, txsender.Useful, eligibility)
-	require.Equal(t, int64(3), f.repo.deploymentRows[f.app.ID].ResetGeneration)
 	eligibility, err = f.d.Recheck(t.Context(), f.block, call.Key)
-	require.ErrorIs(t, err, txsender.ErrInconclusive)
-	require.Equal(t, txsender.ProtocolWait, eligibility, "the next attempt must open a fresh snapshot")
+	require.NoError(t, err)
+	require.Equal(t, txsender.ProtocolWait, eligibility, "the next attempt opens a fresh snapshot")
 }
 
 func TestDeploymentFinalDatabaseReadHoldsNoPublicationLock(t *testing.T) {
 	f, call, _ := preparePRTAction(t, stageTournament)
-	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 2, deploymentCompatible, nil)
+	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentCompatible)
 	reads := 0
 	f.repo.deploymentCompletion = func(ctx context.Context, identity repository.DeploymentIdentity, index uint64) (
 		*repository.DeploymentCompletionState, error,
@@ -326,12 +313,38 @@ func TestDeploymentFinalDatabaseReadHoldsNoPublicationLock(t *testing.T) {
 		reads++
 		completion, err := f.repo.GetEpochCompletionState(ctx, identity.ApplicationAddress.Hex(), index)
 		require.NoError(t, err)
-		row, err := f.repo.GetDeploymentAdmissionState(ctx, identity)
-		require.NoError(t, err)
-		return &repository.DeploymentCompletionState{Completion: completion, Deployment: row}, nil
+		return f.repo.deploymentView(completion), nil
 	}
 	eligibility, err := f.d.Recheck(t.Context(), f.block, call.Key)
 	require.NoError(t, err)
 	require.Equal(t, txsender.Useful, eligibility)
 	require.Equal(t, 2, reads)
+}
+
+func TestPendingJoinDoesNotUseALaterLocalCommitmentAsProofOfObsolescence(t *testing.T) {
+	f, pending, _ := preparePRTAction(t, joinTournament)
+	before := submitPRTAction(t, f, pending)
+	require.Equal(t, *f.epoch.Commitment, pending.Key.Commitment)
+	f.epoch.Commitment = new(common.HexToHash("0x123456"))
+	pass := &deliveryPass{delivery: f.d, planned: true}
+	report, err := f.d.sender.PublishNext(t.Context(), pass)
+	require.NoError(t, err)
+	require.False(t, report.Attempted)
+	require.Equal(t, before.Current, report.Current)
+	require.Len(t, f.backend.published, 1)
+}
+
+func TestPendingNeutralWaitsDuringIncompleteTimedDiscovery(t *testing.T) {
+	f, pending, _ := preparePRTAction(t, stageTournament)
+	submitPRTAction(t, f, pending)
+	f.backend.foreclosure = true
+	report, err := f.d.sender.PublishNext(t.Context(), f.d)
+	require.NoError(t, err)
+	require.True(t, report.Current.Neutral)
+	pass := &deliveryPass{delivery: f.d, planned: true, timedJoinUnresolved: true}
+	after, err := f.d.sender.PublishNext(t.Context(), pass)
+	require.NoError(t, err)
+	require.False(t, after.Attempted)
+	require.Equal(t, report.Current, after.Current)
+	require.Len(t, f.backend.published, 2)
 }

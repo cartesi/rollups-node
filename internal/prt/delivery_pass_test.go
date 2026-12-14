@@ -196,7 +196,7 @@ func TestPRTPendingRefusalWarningsRetainContextWithoutANewCandidate(t *testing.T
 			var cause error
 			submitPRTAction(t, f, call)
 			if cancellation {
-				f.app.Enabled = false
+				f.backend.foreclosure = true
 				f.backend.balance = big.NewInt(1)
 				cause = txsender.ErrLimit
 			} else {

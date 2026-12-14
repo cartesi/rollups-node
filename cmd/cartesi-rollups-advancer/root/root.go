@@ -19,17 +19,16 @@ import (
 )
 
 var (
-	logLevel               string
-	logColor               bool
-	databaseConnection     string
-	pollInterval           string
-	maxStartupTime         string
-	telemetryAddress       string
-	inspectAddress         string
-	machinelogLevel        string
-	enableMachineHashCheck bool
-	enableInspect          bool
-	cfg                    *config.AdvancerConfig
+	logLevel           string
+	logColor           bool
+	databaseConnection string
+	pollInterval       string
+	maxStartupTime     string
+	telemetryAddress   string
+	inspectAddress     string
+	machinelogLevel    string
+	enableInspect      bool
+	cfg                *config.AdvancerConfig
 )
 
 var Cmd = &cobra.Command{
@@ -61,8 +60,6 @@ func init() {
 		"Maximum startup time in seconds")
 	cli.AddFlagBoolVar(flags, &enableInspect, "inspect-enabled", config.FEATURE_INSPECT_ENABLED,
 		"Enable or disable the inspect service")
-	cli.AddFlagBoolVar(flags, &enableMachineHashCheck, "machine-hash-check", config.FEATURE_MACHINE_HASH_CHECK_ENABLED,
-		"Enable or disable machine hash check (DO NOT USE IN PRODUCTION)")
 	cli.AddFlagStrVar(flags, &machinelogLevel, "machine-log-level", config.JSONRPC_MACHINE_LOG_LEVEL,
 		"Remote Machine log level: trace, debug, info, warning, error, fatal")
 
@@ -99,8 +96,8 @@ func run(cmd *cobra.Command, args []string) (runErr error) {
 	machineManager := manager.NewMachineManager(
 		repo,
 		logger,
-		cfg.FeatureMachineHashCheckEnabled,
 		cfg.AdvancerInputBatchSize,
+		manager.WithAdvancerIdentityWriter(repo.StoreAdvancerMachineIdentity),
 		manager.WithBoundaryLoader(snapshot.NewLoader(repo, cfg.SnapshotsDir, logger)),
 	)
 	defer machineManager.Close()

@@ -66,8 +66,9 @@ func newTerminalPrefixFixture(ctx context.Context, t *testing.T) *terminalPrefix
 	f := &terminalPrefixFixture{t: t, ctx: ctx, repo: repo, client: client, cfg: cfg, reader: readerService.(*evmreader.Service)}
 	logger := service.NewLogger("terminal-prefix-fixture", cfg.LogLevel, cfg.LogColor)
 	boundaries := snapshot.NewWriter(repo, cfg.SnapshotsDir, logger)
-	f.machines = manager.NewMachineManager(repo, logger, cfg.FeatureMachineHashCheckEnabled, cfg.AdvancerInputBatchSize,
-		manager.WithBoundaryLoader(snapshot.NewLoader(repo, cfg.SnapshotsDir, logger)))
+	f.machines = manager.NewMachineManager(repo, logger, cfg.AdvancerInputBatchSize,
+		manager.WithBoundaryLoader(snapshot.NewLoader(repo, cfg.SnapshotsDir, logger)),
+		manager.WithAdvancerIdentityWriter(repo.StoreAdvancerMachineIdentity))
 	f.supervisor, err = service.NewSupervisor(ctx, &service.SupervisorConfigs{
 		BaseConfigs: service.BaseConfigs{Name: "terminal-prefix-fixture", Logger: logger},
 		Factories: []service.FactoryFunction{func(ctx context.Context, sup service.Supervisor) (service.SupervisedService, error) {

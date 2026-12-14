@@ -4,51 +4,133 @@
 package prt
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
+)
+
+const deploymentVerificationWriter = "StoreDisputeDeploymentVerification"
+
+var (
+	errDeploymentVerificationWait = fmt.Errorf("%s: write refused: %w", deploymentVerificationWriter, txsender.ErrInconclusive)
+	errApplicationLinkWait        = fmt.Errorf("CheckDaveApplication waits for the registered links: %w", txsender.ErrInconclusive)
 )
 
 func (s *Service) observeDeployment(
 	ctx context.Context, app *model.Application, consensus DaveConsensusAdapter, head txsender.BlockRef,
 ) (deploymentSnapshot, error) {
 	key := deploymentIdentity(app)
-	captured, episodeErr := s.deploymentEpisode(ctx, app)
-	if episodeErr != nil {
-		return captured.snapshot, episodeErr
+	previous := s.deployments.capture(key).snapshot
+	identity, raw, identityErr := repository.LoadAdvancerMachineIdentity(ctx, s.repository)
+	if errors.Is(identityErr, repository.ErrNotFound) {
+		identityErr = nil
 	}
-	if captured.snapshot.Assessment.confirmed() ||
-		captured.snapshot.Assessment.State == deploymentCompatible && captured.snapshot.Head == head {
-		return captured.snapshot, nil
+	policyCurrent := previous.Admission != nil && !previous.Recheck &&
+		verificationMatches(app.Verification.DisputeDeployment, previous)
+	if policyCurrent && identityErr == nil && bytes.Equal(previous.Admission.MachineIdentity, raw) {
+		if previous.State == deploymentGeneration && warningDue(previous.LastNotice) {
+			next := previous
+			s.deploymentNotice(ctx, app, previous, &next, nil)
+			s.deployments.publish(key, next)
+			return next, nil
+		}
+		return previous, nil
 	}
-	evidence, readErr := consensus.ReadDeployment(ctx, head)
-	previousCanonical := true
-	prior := captured.snapshot.Assessment
-	if readErr == nil && hasDeploymentConfirmationPair(prior, evidence) {
-		previous, err := s.client.HeaderByNumber(ctx, new(big.Int).SetUint64(prior.PendingEvidence.Head.Number))
-		if err != nil {
-			readErr = fmt.Errorf("rechecking deployment confirmation head: %w", err)
+	compatibleRefresh := policyCurrent && deploymentAllowsVerdict(previous.State) && identityErr == nil &&
+		identity.MarchID == previous.Measured.MarchID && identity.PristineHash == previous.Measured.PristineHash &&
+		identity.Version.MajorMinor() == previous.Measured.Version.MajorMinor()
+
+	next := deploymentSnapshot{State: deploymentNone, LastNotice: previous.LastNotice, Measured: identity}
+	next.Evidence.Head = head
+	var resultErr error
+	if compatibleRefresh {
+		// A patch or encoding change can reuse checked immutable policy evidence.
+		next.Evidence = previous.Evidence
+		next.State, next.Cause = previous.State, previous.Cause
+	} else {
+		// Keep the gate closed until the new observation commits.
+		s.deployments.publish(key, next)
+		if linkErr := consensus.CheckDaveApplication(ctx, app.IApplicationAddress, head); linkErr != nil {
+			next.Cause = "application_link_unavailable"
+			if refusal, ok := errors.AsType[*model.DeploymentRefusal](linkErr); ok &&
+				!txsender.PassInvalid(linkErr) && txsender.WaitOnly(linkErr, refusal) {
+				next.Cause = deploymentCauseApplicationLinkMismatch
+				linkErr = errApplicationLinkWait
+			} else if !txsender.PassInvalid(linkErr) && txsender.WaitOnly(linkErr) {
+				linkErr = errApplicationLinkWait
+			}
+			s.deployments.publish(key, next)
+			return next, linkErr
+		}
+		evidence, readErr := consensus.ReadDeployment(ctx, head)
+		next.Evidence, next.Cause = evidence, evidence.Cause
+		resultErr = readErr
+		if readErr == nil {
+			next.State, next.Cause = classifyDeployment(evidence, identity)
+			if identityErr != nil && next.State == deploymentNone {
+				next.Cause = deploymentCauseIdentityReadUnavailable
+				if errors.Is(identityErr, repository.ErrInvalidAdvancerMachineIdentity) {
+					next.Cause = deploymentCauseIdentityInvalid
+				}
+				resultErr = identityErr
+			}
+		}
+	}
+	if next.State != deploymentNone {
+		admission := repository.DeploymentAssessment{Identity: key, MachineIdentity: raw}
+		request := repository.DisputeDeploymentVerification{DeploymentAssessment: admission, Block: next.Evidence.Head.Number,
+			Result: model.VerificationVerified}
+		if next.State == deploymentGeneration {
+			request.Result = model.VerificationMismatch
+			request.Cause = new(string(next.Cause))
+		}
+		writeErr := s.validateObservationBlock(ctx, next.Evidence.Head)
+		if writeErr == nil {
+			writeErr = s.repository.StoreDisputeDeploymentVerification(ctx, request)
+			if observerWriteRefused(writeErr) {
+				writeErr = errDeploymentVerificationWait
+			} else {
+				writeErr = nameNoUpdateWriter(deploymentVerificationWriter, writeErr)
+			}
+		}
+		if writeErr != nil {
+			next.State, next.Cause = deploymentNone, "verification_write_unconfirmed"
+			if compatibleRefresh && !errors.Is(writeErr, txsender.ErrFinality) {
+				// Keep the previous assessment and its revision on a patch-only refresh.
+				notice := protectionNoticeKey{kind: protectionVerificationRefresh}
+				if writeErr == errDeploymentVerificationWait && ctx.Err() == nil &&
+					s.protectionNoticeDue(app.ID, notice, protectionNoticeIdentity{}) {
+					s.deploymentNotice(ctx, app, previous, &next, writeErr)
+				}
+				return previous, writeErr
+			}
+			resultErr = errors.Join(resultErr, writeErr)
 		} else {
-			previousCanonical = previous != nil && previous.Hash() == prior.PendingEvidence.Head.Hash
+			next.Admission = &admission
 		}
 	}
-	next := planDeploymentAssessment(captured.snapshot, evidence, readErr, previousCanonical)
-	persistErr := s.persistDeployment(ctx, app, next)
-	if persistErr != nil {
-		if next.Assessment.confirmed() && captured.snapshot.Recovery {
-			captured.snapshot.Recovery = false
-			s.deployments.publish(key, captured.snapshot)
-		}
-		return captured.snapshot, errors.Join(readErr, persistErr)
-	}
-	if next.Assessment.State == deploymentCompatible || next.Assessment.confirmed() {
-		next.Recovery = false
-	}
-	s.deploymentNotice(ctx, app, captured.snapshot, &next, evidence, readErr)
+	s.deploymentNotice(ctx, app, previous, &next, resultErr)
 	s.deployments.publish(key, next)
-	return next, readErr
+	if next.Cause == deploymentCauseIdentityReadUnavailable || next.Cause == deploymentCauseIdentityInvalid {
+		// The notice above owns this diagnostic. The empty assessment still
+		// withholds actions and derived results on this pass.
+		return next, ctx.Err()
+	}
+	return next, resultErr
+}
+
+func verificationMatches(record *model.ApplicationVerification, snapshot deploymentSnapshot) bool {
+	if record == nil {
+		return false
+	}
+	if deploymentAllowsVerdict(snapshot.State) {
+		return record.Result == model.VerificationVerified
+	}
+	return snapshot.State == deploymentGeneration && record.Result == model.VerificationMismatch &&
+		record.Cause != nil && *record.Cause == string(snapshot.Cause)
 }

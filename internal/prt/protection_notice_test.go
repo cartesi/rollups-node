@@ -22,13 +22,14 @@ func TestProtectionNoticesKeepImmediateTransitions(t *testing.T) {
 	var output bytes.Buffer
 	f.s.Logger = slog.New(slog.NewTextHandler(&output, nil))
 	clock := prtprotection.Clock{EpochIndex: 1, Root: common.HexToAddress("0x123"), ClosingBlock: new(uint64(110))}
-	state, generation, readErr := deploymentNone, int64(0), errors.New("read unavailable")
+	state, readErr := deploymentNone, errors.New("read unavailable")
 	facts := observerFacts(100)
 	report := func(want int) {
 		t.Helper()
 		output.Reset()
-		f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, facts, state, generation, readErr)
-		require.Equal(t, want, strings.Count(output.String(), "PRT protection stopped"), output.String())
+		f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, facts, state, readErr)
+		require.Equal(t, want, strings.Count(output.String(), "PRT protection waits for evidence")+
+			strings.Count(output.String(), "PRT protection stopped"), output.String())
 	}
 	report(1)
 	report(0)
@@ -43,8 +44,6 @@ func TestProtectionNoticesKeepImmediateTransitions(t *testing.T) {
 	report(1)
 	require.Contains(t, output.String(), "clock_available=false")
 	clock.ClosingBlock, clock.Err = new(uint64(120)), nil
-	report(1)
-	generation++
 	report(1)
 	readErr = errors.New("same provider failure at another pinned head")
 	report(0)
@@ -71,11 +70,58 @@ func TestProtectionNoticesCombineHealthAndDeploymentStops(t *testing.T) {
 	f.s.Logger = slog.New(slog.NewTextHandler(&output, nil))
 	clock := prtprotection.Clock{Root: common.HexToAddress("0x123"), ClosingBlock: new(uint64(110))}
 	for range 2 {
-		f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, observerFacts(100), deploymentNone, 0, nil)
+		f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, observerFacts(100), deploymentNone, nil)
 	}
 	require.Equal(t, 1, strings.Count(output.String(), "PRT protection stopped"))
 	require.Contains(t, output.String(), "application status FAILED")
 	require.Contains(t, output.String(), "deployment assessment none")
+}
+
+func TestProtectionNoticesStopReportingFailedAfterForeclosure(t *testing.T) {
+	f := newObserverCheckpointFixture(t)
+	f.app.Status = model.ApplicationStatus_Failed
+	f.app.Reason = new("advance limit")
+	var output bytes.Buffer
+	f.s.Logger = slog.New(slog.NewTextHandler(&output, nil))
+	clock := prtprotection.Clock{Root: common.HexToAddress("0x123"), ClosingBlock: new(uint64(110))}
+	clocks := []prtprotection.Clock{clock}
+	key := protectionNoticeKey{root: clock.Root, kind: protectionRootStop}
+	report := func(block uint64, state deploymentState) {
+		output.Reset()
+		f.s.reportProtectionStops(t.Context(), f.app, clocks, observerFacts(block), state, nil)
+	}
+	report(100, deploymentCompatible)
+	require.Contains(t, output.String(), "PRT protection stopped")
+	require.Contains(t, output.String(), "advance limit")
+	require.Contains(t, f.s.protectionNotices[f.app.ID], key)
+
+	// Test a repeat that would be due without the observed foreclosure.
+	previous := f.s.protectionNotices[f.app.ID][key]
+	previous.warnedAt = time.Now().Add(-publicationWarningInterval)
+	f.s.protectionNotices[f.app.ID][key] = previous
+	f.app.ForecloseBlock = 101
+	report(101, deploymentCompatible)
+	require.Empty(t, output.String())
+	require.NotContains(t, f.s.protectionNotices[f.app.ID], key)
+
+	// Independent causes still report after foreclosure.
+	report(101, deploymentGeneration)
+	require.Contains(t, output.String(), "PRT protection stopped")
+	require.Contains(t, output.String(), "deployment assessment mismatch")
+	require.NotContains(t, output.String(), "advance limit")
+
+	f.app.Status = model.ApplicationStatus_Diverged
+	f.app.Reason = nil
+	report(101, deploymentCompatible)
+	require.Contains(t, output.String(), "PRT protection stopped")
+	require.Contains(t, output.String(), "application status DIVERGED")
+
+	f.app.Status = model.ApplicationStatus_Failed
+	f.s.stopPublication(errors.New("publication failed"))
+	report(101, deploymentCompatible)
+	require.Contains(t, output.String(), "PRT protection stopped")
+	require.Contains(t, output.String(), "publication failed")
+	require.NotContains(t, output.String(), "application status FAILED")
 }
 
 func TestProtectionNoticesKeepSiblingClocksOnOneHead(t *testing.T) {
@@ -87,13 +133,13 @@ func TestProtectionNoticesKeepSiblingClocksOnOneHead(t *testing.T) {
 		{EpochIndex: 2, Root: common.HexToAddress("0x456"), ClosingBlock: new(uint64(110))},
 	}
 	for range 2 {
-		f.s.reportProtectionStops(t.Context(), f.app, clocks, observerFacts(100), deploymentNone, 0, nil)
+		f.s.reportProtectionStops(t.Context(), f.app, clocks, observerFacts(100), deploymentNone, nil)
 	}
-	require.Equal(t, 2, strings.Count(output.String(), "PRT protection stopped"))
+	require.Equal(t, 2, strings.Count(output.String(), "PRT protection waits for evidence"))
 	output.Reset()
 	clocks[0].ClosingBlock, clocks[0].Err = new(uint64(120)), nil
-	f.s.reportProtectionStops(t.Context(), f.app, clocks, observerFacts(100), deploymentNone, 0, nil)
-	require.Equal(t, 1, strings.Count(output.String(), "PRT protection stopped"))
+	f.s.reportProtectionStops(t.Context(), f.app, clocks, observerFacts(100), deploymentNone, nil)
+	require.Equal(t, 1, strings.Count(output.String(), "PRT protection waits for evidence"))
 	require.Contains(t, output.String(), clocks[0].Root.Hex())
 }
 
@@ -129,4 +175,102 @@ func TestProtectionReadinessRequiresCalculatedSourceButAllowsIOR(t *testing.T) {
 	epoch.CalculatedOutputsRoot = new(common.HexToHash("0xbad"))
 	require.True(t, epoch.HasInvalidOutputsRoot())
 	require.True(t, protectionLocallyReady(epoch), "true execution is ready to join despite its invalid declaration")
+}
+
+func TestMissingAndMalformedAdvancerIdentityHaveDifferentProtectionSignals(t *testing.T) {
+	f := newObserverCheckpointFixture(t)
+	var logs bytes.Buffer
+	f.s.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	f.s.deployments = deploymentCache{}
+	facts := observerFacts(100)
+	clock := prtprotection.Clock{EpochIndex: 1, Root: common.Address{1}, ClosingBlock: new(uint64(110))}
+	f.repo.measuredIdentity = nil
+	next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, facts)
+	require.NoError(t, err)
+	f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, facts, next.State, err)
+	require.Contains(t, logs.String(), "level=WARN")
+	require.Contains(t, logs.String(), "PRT protection waits for evidence")
+	require.Contains(t, logs.String(), "reason=advancer_identity_unavailable")
+	require.Contains(t, logs.String(), "join_close_block=110")
+	require.NotContains(t, logs.String(), "PRT protection stopped")
+	require.NotContains(t, logs.String(), "level=ERROR", "a missing identity is a wait at the root as well")
+
+	logs.Reset()
+	f.repo.measuredIdentity = []byte("{\"marchid\":22}")
+	next, err = f.s.observeDeployment(t.Context(), f.app, f.consensus, facts)
+	require.NoError(t, err)
+	f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, facts, next.State, err)
+	require.Contains(t, logs.String(), "level=ERROR")
+	require.Contains(t, logs.String(), "PRT protection stopped")
+	require.Contains(t, logs.String(), "reason=advancer_identity_invalid")
+	require.Contains(t, logs.String(), "join_close_block=110")
+}
+
+func TestIncompatibleNoticeRepeatsFromCacheAndIncludesTheCommitmentClock(t *testing.T) {
+	f := newObserverCheckpointFixture(t)
+	var logs bytes.Buffer
+	f.s.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	setTestDeployment(f.s, f.repo, f.app, deploymentGeneration)
+	key := deploymentIdentity(f.app)
+	snapshot := f.s.deployments.capture(key).snapshot
+	snapshot.Cause = deploymentCauseGeometry
+	snapshot.Evidence.Count = 3
+	snapshot.Evidence.Rows = []DeploymentParameters{{Levels: 3, Height: 1}}
+	f.app.Verification.DisputeDeployment.Cause = new(string(snapshot.Cause))
+	snapshot.LastNotice = time.Now().Add(-publicationWarningInterval)
+	f.s.deployments.publish(key, snapshot)
+	f.consensus.deploymentRead = nil // The repeated alert uses the cached assessment.
+	facts := observerFacts(101)
+	next, err := f.s.observeDeployment(t.Context(), f.app, f.consensus, facts)
+	require.NoError(t, err)
+	require.Equal(t, deploymentGeneration, next.State)
+	require.Contains(t, logs.String(), "PRT deployment is incompatible")
+	require.Contains(t, logs.String(), "contract_level_count=3")
+	require.Contains(t, logs.String(), "canonical_level_count=2")
+
+	logs.Reset()
+	commitment := common.Hash{1}
+	clock := prtprotection.Clock{
+		EpochIndex: 1, Root: common.Address{2}, Commitment: &commitment, ClosingBlock: new(uint64(110)),
+	}
+	f.s.reportProtectionStops(t.Context(), f.app, []prtprotection.Clock{clock}, facts, next.State, nil)
+	require.Contains(t, logs.String(), "PRT protection stopped")
+	require.Contains(t, logs.String(), "commitment_close_block=110")
+	require.Contains(t, logs.String(), commitment.Hex())
+	require.Contains(t, logs.String(), "operator_action=")
+	require.Contains(t, logs.String(), "contract_geometry=")
+	require.NotContains(t, logs.String(), "join_close_block")
+}
+
+func TestIncompatibilityListsOnlyObservedRecoverableBondsOfTheSigner(t *testing.T) {
+	f := newDeliveryFixture(t)
+	service := f.d.Service
+	var logs bytes.Buffer
+	service.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	mismatch := deploymentSnapshot{State: deploymentGeneration, Cause: deploymentCauseMarchID}
+	facts := observerFacts(100)
+	own := &model.Tournament{EpochIndex: 2, Address: common.Address{2}, Snapshot: model.TournamentSnapshot{
+		AsOfBlock: 99, BondRecovery: model.TournamentBondRecovery{
+			Disposition: model.BondDispositionRecoverable, Claimer: new(f.repo.signer),
+		},
+	}}
+	foreign := *own
+	foreign.Address = common.Address{3}
+	foreign.Snapshot.BondRecovery.Claimer = new(common.Address{9})
+	future := *own
+	future.Address = common.Address{4}
+	future.Snapshot.AsOfBlock = 101
+	roots := []*model.Tournament{own, &foreign, &future}
+	for range 2 {
+		service.reportIncompatibleBonds(f.app, roots, facts, mismatch)
+	}
+	require.Equal(t, 1, strings.Count(logs.String(), "PRT recoverable bond waits"))
+	require.Contains(t, logs.String(), own.Address.Hex())
+	require.Contains(t, logs.String(), "root bond recovery has no deadline")
+	require.Contains(t, logs.String(), "operator_action=")
+	require.NotContains(t, logs.String(), foreign.Address.Hex())
+	require.NotContains(t, logs.String(), future.Address.Hex())
+
+	service.reportIncompatibleBonds(f.app, roots, facts, deploymentSnapshot{State: deploymentCompatible})
+	require.Empty(t, service.protectionNotices[f.app.ID])
 }

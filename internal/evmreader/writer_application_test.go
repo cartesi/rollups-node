@@ -79,25 +79,3 @@ func TestOutputScanWritesListedApplication(t *testing.T) {
 	repo.requireOneWriteOf(t, listed)
 	repo.AssertExpectations(t)
 }
-
-func TestDaveOpenEpochWritesListedApplication(t *testing.T) {
-	const head uint64 = 100
-	repo := &applicationRecorder{MockRepository: newMockRepository()}
-	inputBox := newMockInputBox()
-	app := newDaveAppContracts(inputBox, newMockDaveConsensus())
-	app.application.LastInputCheckBlock = head - 1
-	repo.On("GetLastNonOpenEpoch", mock.Anything, app1Addr.Hex()).
-		Return(&model.Epoch{Index: 0, LastBlock: head - 2, Status: model.EpochStatus_Closed}, nil).Once()
-	repo.On("GetEpoch", mock.Anything, app1Addr.Hex(), uint64(1)).Return(nil, nil).Once()
-	repo.On("GetEventLastCheckBlock", mock.Anything, app.application.ID, model.MonitoredEvent_InputAdded).
-		Return(head-1, nil).Once()
-	repo.On("GetNumberOfInputs", mock.Anything, app1Addr.Hex()).Return(uint64(0), nil).Once()
-	inputBox.On("GetNumberOfInputs", mock.Anything, app1Addr).Return(new(big.Int), nil)
-	repo.On("CreateEpochsAndInputs", mock.Anything, app1Addr.Hex(), mock.Anything, head).Return(nil).Once()
-	reader := &Service{repository: repo}
-	reader.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	require.NoError(t, reader.processApplicationOpenEpoch(t.Context(), app, head))
-	repo.requireOneWriteOf(t, app.application)
-	repo.AssertExpectations(t)
-}

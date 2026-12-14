@@ -25,6 +25,13 @@ func progressApplication(t *testing.T, r *PostgresRepository) *model.Application
 	return app
 }
 
+// progressSource is the Dave input source of the "progress" application, as
+// the reader builds it after a successful link check.
+func progressSource(t *testing.T, r *PostgresRepository) repository.DaveInputSource {
+	t.Helper()
+	return repository.NewDaveInputSource(progressApplication(t, r))
+}
+
 func openEpochProgressRepository(t *testing.T) *PostgresRepository {
 	t.Helper()
 	endpoint, err := db.GetTestDatabaseEndpoint()
@@ -174,7 +181,8 @@ func TestDaveSameBlockSealsCommitTogether(t *testing.T) {
 			TournamentAddress: new(common.HexToAddress("0x345"))},
 		Acceptance: &repository.EpochEvent{Block: 20},
 	}
-	require.ErrorIs(t, r.StoreSealedEpochs(t.Context(), appID, 10, 20, []repository.SealedEpoch{first, second}),
+	source := progressSource(t, r)
+	require.ErrorIs(t, r.StoreDaveSealedEpochs(t.Context(), source, 10, 20, []repository.SealedEpoch{first, second}),
 		repository.ErrEpochEvidenceConflict)
 	require.Nil(t, requireProgressEpoch(t, r, 0).AcceptedAtBlock)
 	missing, err := r.GetEpoch(t.Context(), "progress", 1)
@@ -186,8 +194,8 @@ func TestDaveSameBlockSealsCommitTogether(t *testing.T) {
 
 	second.Acceptance.TransactionHash = common.HexToHash("0x21")
 	seals := []repository.SealedEpoch{first, second}
-	require.NoError(t, r.StoreSealedEpochs(t.Context(), appID, 10, 20, seals))
-	require.NoError(t, r.StoreSealedEpochs(t.Context(), appID, 10, 20, seals))
+	require.NoError(t, r.StoreDaveSealedEpochs(t.Context(), source, 10, 20, seals))
+	require.NoError(t, r.StoreDaveSealedEpochs(t.Context(), source, 10, 20, seals))
 	require.Equal(t, first.Acceptance.TransactionHash, *requireProgressEpoch(t, r, 0).AcceptedTransactionHash)
 	require.Equal(t, second.Acceptance.TransactionHash, *requireProgressEpoch(t, r, 1).AcceptedTransactionHash)
 	require.Nil(t, requireProgressEpoch(t, r, 2).AcceptedAtBlock)

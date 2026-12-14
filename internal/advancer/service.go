@@ -12,6 +12,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/errutil"
 	"github.com/cartesi/rollups-node/internal/manager"
+	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/snapshot"
 	"github.com/cartesi/rollups-node/pkg/emulator"
@@ -28,6 +29,8 @@ type Service struct {
 	repository           AdvancerRepository
 	machineManager       manager.MachineProvider
 	reportedMachineStops map[int64]struct{}
+	versionWriter        repository.AdvancerIdentityWriter
+	startupVersion       model.EmulatorVersion
 }
 
 // CreateInfo contains the configuration for creating an advancer service
@@ -100,12 +103,12 @@ func Create(ctx context.Context, c *CreateInfo) (service.SupervisedService, erro
 	s.snapshots = c.Snapshots
 
 	identity, identityErr := machine.LinkedEmulatorIdentity()
-	version := emulator.GetVersion()
-	const semverComponentBase = 1000
+	version := model.EmulatorVersion(emulator.GetVersion())
+	s.versionWriter = c.Repository
+	s.startupVersion = version
 	attrs := []any{
 		"config", c.Config,
-		"version", fmt.Sprintf("%d.%d.%d", version/(semverComponentBase*semverComponentBase),
-			(version/semverComponentBase)%semverComponentBase, version%semverComponentBase),
+		"version", version.String(),
 		"marchid", identity.RuntimeMarchID,
 		"uarch_pristine_state_hash", identity.UarchPristineStateHash.Hex(),
 	}
@@ -126,6 +129,20 @@ func (s *Service) Ready() bool {
 }
 
 func (s *Service) Tick(ctx context.Context) (bool, error) {
+	if s.versionWriter != nil {
+		err := s.versionWriter.StoreAdvancerEmulatorVersion(ctx, s.startupVersion)
+		switch {
+		case err == nil:
+			s.versionWriter = nil
+		case errors.Is(ctx.Err(), context.Canceled):
+			return false, nil
+		case errors.Is(err, repository.ErrLockTimeout):
+			s.Logger.Warn("Advancer startup version write deferred", "cause", "database_lock_timeout", "error", err)
+		default:
+			s.Logger.Error("Advancer startup version write deferred", "error", err)
+		}
+	}
+
 	// Signal reschedule whenever work was done, even if some apps errored.
 	// Failed apps are marked Failed and removed by the machine manager,
 	// so they won't cause amplified retries on the next tick.

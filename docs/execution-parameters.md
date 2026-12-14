@@ -171,8 +171,10 @@ observes the foreclosure.
 
 A `FAILED` PRT application cannot join, stage or accept any epoch of that
 application. The PRT service can still report the join-close block for an
-open root, also when that root seals after the failure. If you disable the
-application, the EVM Reader stops its chain reads and the PRT service
+open root, also when that root seals after the failure. The ERROR
+`PRT protection stopped` with cause `application status FAILED` ends when
+the node observes foreclosure. If you disable the application, the EVM
+Reader stops its chain reads and the PRT service
 stops its observation, alerts and actions, including bond recovery.
 Before you disable a PRT application, make sure the node has observed
 foreclosure and has recovered its bonds, or that no bond is owed to its
@@ -181,8 +183,9 @@ signer. Check `bond_recovery.disposition` or the `BOND_RECOVERED` event in
 only that the node sent it. The backlog WARN can continue after foreclosure.
 
 If the application is wrong, do not clear `FAILED`. Ask the guardian to
-foreclose before the contracts accept a false result. Use the join-close
-block in a PRT alert to plan the action.
+foreclose before the contracts accept a false result. Use the block that
+the PRT alert gives in `join_close_block` or `commitment_close_block` to
+plan the action.
 
 If the application is correct, follow these steps.
 
@@ -205,7 +208,7 @@ disabled. No one can foreclose in that case.
 
 | Level | Message | Service | Block field |
 | --- | --- | --- | --- |
-| ERROR | `PRT protection stopped` | Advancer and PRT | `join_close_block` |
+| ERROR | `PRT protection stopped` | Advancer and PRT | `join_close_block` for a root without a join, `commitment_close_block` for a joined commitment |
 | ERROR | `PRT protection deadline discovery unavailable` | Advancer and PRT | None. `clock_available=false`. |
 | WARN | `PRT sealed epoch is not locally ready for a root join` | PRT | `join_close_block` |
 | WARN or ERROR | `condition=prt_failed_result_staged` | PRT | `acceptance_from_contract_block`, `acceptance_observed_eligible_block` when observed |

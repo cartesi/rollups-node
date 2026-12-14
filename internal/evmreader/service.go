@@ -42,6 +42,7 @@ type Service struct {
 	consecutiveScanFailures atomic.Uint32
 	readyMaxStaleness       time.Duration
 	sealConflicts           map[int64]sealConflictNotice
+	registrationNotices     map[int64]registrationNotice
 }
 
 const EvmReaderConfigKey = "evm-reader"

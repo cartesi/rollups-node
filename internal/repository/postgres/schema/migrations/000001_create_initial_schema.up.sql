@@ -255,23 +255,23 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER "application_validate_status_transition" BEFORE UPDATE ON "application"
 FOR EACH ROW EXECUTE FUNCTION validate_application_status_transition();
 
--- Private deployment restrictions are independent of application health.
--- Clearing retains the row. This counter fences explicit enable and startup
--- assessment episodes; an empty restriction never establishes compatibility.
-CREATE TABLE "deployment_admission_state" (
+CREATE TYPE "VerificationKind" AS ENUM ('REGISTRATION', 'DISPUTE_DEPLOYMENT');
+CREATE TYPE "VerificationResult" AS ENUM ('VERIFIED', 'MISMATCH');
+
+CREATE TABLE "application_verification" (
     "application_id" INT NOT NULL,
-    "reset_generation" BIGINT NOT NULL DEFAULT 0,
-    "confirmed_tier" TEXT,
-    "deployment_reason" TEXT,
-    CONSTRAINT "deployment_admission_state_pkey" PRIMARY KEY ("application_id"),
-    CONSTRAINT "deployment_admission_state_application_fkey"
+    "kind" "VerificationKind" NOT NULL,
+    "result" "VerificationResult" NOT NULL,
+    "cause" TEXT,
+    "block_number" uint64 NOT NULL,
+    "node_version" TEXT NOT NULL,
+    "checked_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT "application_verification_pkey" PRIMARY KEY ("application_id", "kind"),
+    CONSTRAINT "application_verification_application_fkey"
         FOREIGN KEY ("application_id") REFERENCES "application"("id") ON DELETE CASCADE,
-    CONSTRAINT "deployment_admission_state_reset_generation_check"
-        CHECK ("reset_generation" >= 0),
-    CONSTRAINT "deployment_admission_state_confirmed_tier_check"
-        CHECK ("confirmed_tier" IN ('generation', 'table')),
-    CONSTRAINT "deployment_admission_state_restriction_pair_check"
-        CHECK (("confirmed_tier" IS NULL) = ("deployment_reason" IS NULL))
+    CONSTRAINT "application_verification_cause_check"
+        CHECK (("result" = 'VERIFIED' AND "cause" IS NULL)
+            OR ("result" = 'MISMATCH' AND "cause" IS NOT NULL AND btrim("cause") <> ''))
 );
 
 CREATE TABLE "execution_parameters" (

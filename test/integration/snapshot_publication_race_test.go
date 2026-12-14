@@ -619,9 +619,8 @@ func (race *publicationRace) registrationRows(q rowQueryer, appID int64) string 
 	race.s.Require().NoError(q.QueryRow(race.s.ctx, `
 		SELECT jsonb_build_object(
 			'application', (SELECT to_jsonb(a) - 'updated_at' FROM application a WHERE a.id = $1),
-			'execution_parameters', (SELECT to_jsonb(p) - 'updated_at' FROM execution_parameters p WHERE p.application_id = $1),
-			'deployment_admission_state', (SELECT to_jsonb(d) - 'updated_at' FROM deployment_admission_state d
-				WHERE d.application_id = $1))::text`,
+			'execution_parameters', (SELECT to_jsonb(p) - 'updated_at' FROM execution_parameters p WHERE p.application_id = $1)
+		)::text`,
 		appID).Scan(&rows))
 	return rows
 }
@@ -1167,9 +1166,8 @@ func (race *publicationRace) boundaryPosition(tx pgx.Tx, epoch uint64) uint64 {
 
 // reregister removes the raced application A in tx and registers application
 // B at its address as `app register --enable=false` (CreateApplication) does:
-// the contract data of the address, zero cursors, status OK, default
-// deployment admission and the execution parameters of A. It returns B and
-// its registration rows.
+// the contract data of the address, zero cursors, status OK and the
+// execution parameters of A. It returns B and its registration rows.
 func (race *publicationRace) reregister(tx pgx.Tx) (raceApplication, string) {
 	s := race.s
 	r := s.Require()
@@ -1197,8 +1195,6 @@ func (race *publicationRace) reregister(tx pgx.Tx) (raceApplication, string) {
 		SELECT (jsonb_populate_record(NULL::execution_parameters, $1::jsonb || jsonb_build_object('application_id', $2::int))).*`,
 		parameters, other.id)
 	r.NoError(err)
-	_, err = tx.Exec(s.ctx, `INSERT INTO deployment_admission_state (application_id) VALUES ($1)`, other.id)
-	r.NoError(err)
 	return other, race.registrationRows(tx, other.id)
 }
 
@@ -1225,7 +1221,7 @@ func (race *publicationRace) requireRegistrationUnchanged(since time.Time, other
 	}), "no service may process the disabled application B")
 	r.Equal(registered, race.registrationRows(race.observer, other.id),
 		"the pass of A must not change the registration of B")
-	r.Empty(race.dependentRows(other.id, "execution_parameters", "deployment_admission_state"),
+	r.Empty(race.dependentRows(other.id, "execution_parameters"),
 		"the pass of A must not store an epoch, input, output, report or proof for B")
 	r.NoDirExists(race.snapshotArea(other.id), "the pass of A must not publish an image for B")
 	race.requireNodeRunning()

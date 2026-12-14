@@ -63,10 +63,9 @@ func (c *SealAcceptanceConflict) Error() string {
 func (c *SealAcceptanceConflict) Unwrap() error { return c.Cause }
 
 type ForeclosureRequest struct {
-	ApplicationID   int64
-	ObservedBlock   uint64
-	Deployment      *DeploymentIdentity
-	ResetGeneration int64
+	ApplicationID int64
+	ObservedBlock uint64
+	Deployment    *DeploymentAssessment
 }
 
 // ForeclosureWaitCause describes why the foreclosure statement skipped its update.
@@ -114,9 +113,8 @@ type EpochProgressRepository interface {
 	RefreshEpochStage(ctx context.Context, appID int64, index uint64, fact ClaimFact) error
 	ReadCoveringClaimAcceptance(ctx context.Context, appID int64, from, head uint64) (*CoveringClaimAcceptance, error)
 	StoreClaimFacts(ctx context.Context, applicationID int64, from, through uint64, facts []ClaimFact) error
-	StoreSealedEpochs(ctx context.Context, appID int64, from, through uint64, seals []SealedEpoch) error
 	StoreEpochSubmission(ctx context.Context, appID int64, index uint64, event EpochEvent, deployment *DeploymentAssessment) error
-	StorePRTChosenResult(ctx context.Context, deployment DeploymentIdentity, generation int64,
+	StorePRTChosenResult(ctx context.Context, deployment DeploymentAssessment,
 		index uint64, acceptance EpochEvent, machine, outputs common.Hash) error
 	FindRootJoinByCommitment(ctx context.Context, appID int64, index uint64, root common.Address,
 		commitment, machine common.Hash, head uint64) (*EpochEvent, error)

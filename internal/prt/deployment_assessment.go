@@ -3,63 +3,24 @@
 
 package prt
 
-import (
-	"slices"
+import "github.com/cartesi/rollups-node/internal/model"
 
-	"github.com/ethereum/go-ethereum/common"
-)
-
-// The selected head is checked separately from the decoded evidence identity.
-func sameDeploymentFacts(a, b DeploymentEvidence) bool {
-	return a.Consensus == b.Consensus && a.FactoryKnown == b.FactoryKnown && a.Factory == b.Factory &&
-		a.Alpha6Shape == b.Alpha6Shape &&
-		a.Transition == b.Transition &&
-		a.MarchID == b.MarchID &&
-		a.Pristine == b.Pristine &&
-		a.Count == b.Count && a.Candidate == b.Candidate && a.Cause == b.Cause &&
-		slices.Equal(a.Rows, b.Rows) && (a.Malformed == nil && b.Malformed == nil ||
-		a.Malformed != nil && b.Malformed != nil && *a.Malformed == *b.Malformed)
-}
-
-// planDeploymentAssessment changes no shared state or durable data.
-// A failed read updates diagnostic facts without erasing the previous conclusive evidence.
-func planDeploymentAssessment(
-	previous deploymentSnapshot, evidence DeploymentEvidence, readErr error, previousHeadCanonical bool,
-) deploymentSnapshot {
-	next := previous
-	if next.Assessment.State == "" {
-		next.Assessment.State = deploymentNone
+// classifyDeployment compares the measured values with one policy observation.
+func classifyDeployment(evidence DeploymentEvidence, identity model.AdvancerMachineIdentity) (deploymentState, deploymentCause) {
+	if evidence.Candidate == deploymentGeneration {
+		return deploymentGeneration, evidence.Cause
 	}
-	if evidence.FactoryKnown && next.Alpha6Shape && evidence.Factory != next.ShapeFactory {
-		next.Alpha6Shape = false
-		next.ShapeFactory = common.Address{}
+	if evidence.Candidate != deploymentCompatible && evidence.Candidate != deploymentTable {
+		return deploymentNone, evidence.Cause
 	}
-	if evidence.FactoryKnown && evidence.Alpha6Shape {
-		next.Alpha6Shape, next.ShapeFactory = true, evidence.Factory
+	if identity.Validate() != nil {
+		return deploymentNone, "advancer_identity_unavailable"
 	}
-	if readErr != nil || evidence.Candidate == deploymentNone || evidence.Candidate == "" ||
-		next.Assessment.confirmed() {
-		return next
+	if identity.MarchID != evidence.MarchID {
+		return deploymentGeneration, deploymentCauseMarchID
 	}
-	if evidence.Candidate == deploymentCompatible {
-		next.Assessment = deploymentAssessment{State: deploymentCompatible}
-		next.Head, next.Cause = evidence.Head, evidence.Cause
-		return next
+	if identity.PristineHash != evidence.Pristine {
+		return deploymentGeneration, deploymentCausePristine
 	}
-	if evidence.Candidate != deploymentGeneration && evidence.Candidate != deploymentTable {
-		return next
-	}
-	prior := next.Assessment
-	next.Head, next.Cause = evidence.Head, evidence.Cause
-	if hasDeploymentConfirmationPair(prior, evidence) && previousHeadCanonical {
-		next.Assessment = deploymentAssessment{State: evidence.Candidate}
-	} else {
-		next.Assessment = deploymentAssessment{State: deploymentPending, PendingEvidence: new(evidence)}
-	}
-	return next
-}
-
-func hasDeploymentConfirmationPair(prior deploymentAssessment, evidence DeploymentEvidence) bool {
-	return prior.State == deploymentPending && prior.PendingEvidence != nil &&
-		prior.PendingEvidence.Head.Hash != evidence.Head.Hash && sameDeploymentFacts(*prior.PendingEvidence, evidence)
+	return evidence.Candidate, evidence.Cause
 }

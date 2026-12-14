@@ -28,7 +28,7 @@ func foreclosedPublicationManager(t *testing.T, consensus model.Consensus, undra
 	repo.On("ListApplications", mock.Anything, foreclosedMachineDrainFilter(), repository.Pagination{}, false).
 		Return([]*model.Application{app}, uint64(1), nil)
 	repo.On("HasUndrainedEpochsBeforeBlock", mock.Anything, app.ID, app.ForecloseBlock).Return(undrained, nil)
-	m := NewMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), false, 1)
+	m := NewMachineManager(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), 1)
 	instance := &DummyMachineInstanceMock{application: app, processedInputs: 2}
 	m.addMachine(app.ID, instance)
 	t.Cleanup(m.Close)

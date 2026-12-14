@@ -100,15 +100,62 @@ func (r *PostgresRepository) CreateEpochsAndInputs(
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackDeliveryTx(tx)
 
 	if err := lockScannedApplication(ctx, tx, app); err != nil {
 		return err
 	}
-	if err := storeEpochInputs(ctx, tx, app.ID, epochInputsMap, false); err != nil {
+	return commitEpochInputs(ctx, tx, app.ID, epochInputsMap, blockNumber)
+}
+
+// CreateDaveOpenEpochInputs stores the open-epoch inputs of a PRT application.
+// Its lock takes the same row lock as lockScannedApplication, and it also
+// requires the input source that the reader checked, under a lock timeout:
+// no row gives ErrDaveInputSourceChanged.
+func (r *PostgresRepository) CreateDaveOpenEpochInputs(ctx context.Context, source repository.DaveInputSource,
+	epochs map[*model.Epoch][]*model.Input, block uint64,
+) (err error) {
+	ctx, cancel := beginDatabaseOperation(ctx)
+	defer cancel()
+
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
 		return err
 	}
-	if err := publishInputCoverage(ctx, tx, app.ID, blockNumber); err != nil {
+	defer rollbackDeliveryTx(tx)
+	defer classifyLockTimeout(&err)
+	if err := setLocalLockTimeout(ctx, tx); err != nil {
+		return err
+	}
+
+	a := table.Application
+	lockStmt := a.SELECT(a.ID).
+		WHERE(a.IapplicationAddress.EQ(postgres.Bytea(source.ApplicationAddress.Bytes())).
+			AND(a.ID.EQ(postgres.Int64(source.ApplicationID))).
+			AND(a.IconsensusAddress.EQ(postgres.Bytea(source.ConsensusAddress.Bytes()))).
+			AND(a.ConsensusType.EQ(postgres.NewEnumValue(model.Consensus_PRT.String()))).
+			AND(a.IinputboxAddress.EQ(postgres.Bytea(source.InputBox.Bytes()))).
+			AND(a.IinputboxBlock.EQ(uint64Expr(source.ScanFloor)))).
+		FOR(postgres.NO_KEY_UPDATE())
+	sqlStr, args := lockStmt.Sql()
+	var appID int64
+	if err := tx.QueryRow(ctx, sqlStr, args...).Scan(&appID); errors.Is(err, pgx.ErrNoRows) {
+		return repository.ErrDaveInputSourceChanged
+	} else if err != nil {
+		return err
+	}
+	return commitEpochInputs(ctx, tx, appID, epochs, block)
+}
+
+// commitEpochInputs stores the epochs and inputs of an application whose row
+// the transaction has locked, moves its input cursor and commits.
+func commitEpochInputs(ctx context.Context, tx pgx.Tx, appID int64,
+	epochInputsMap map[*model.Epoch][]*model.Input, blockNumber uint64,
+) error {
+	if err := storeEpochInputs(ctx, tx, appID, epochInputsMap, false); err != nil {
+		return err
+	}
+	if err := publishInputCoverage(ctx, tx, appID, blockNumber); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

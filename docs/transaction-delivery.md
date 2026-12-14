@@ -403,6 +403,9 @@ The application's LastTournamentCheckBlock reports the greatest saved tournament
 height. It does not establish complete coverage for all tournaments or set their
 common restart point.
 
+The publisher checks the seal and contract state for each action. A root
+join, stage or accept can proceed without a saved root projection.
+
 PRT finds event blocks with six cumulative contract counters and FindTransitions.
 It fetches all monitored topics once for each tournament address and discovered
 block. Standing and refund events accompany counted actions. A separate search
@@ -829,9 +832,8 @@ Readiness reports hard prerequisites. It does not prove that every application i
 progressing or that a deadline will be met. Monitor the progress warnings as well.
 The refusal of an application for `inputs_before_scan_start` does not change
 readiness. A failed read in that check does, as each failed EVM Reader pass does.
-A near-deadline join warning requires an identified current join. Before a root
-has complete committed observation, planning can wait at Debug level without
-that warning. Monitor epoch and tournament observation progress separately.
+A near-deadline join warning requires an identified current join. Monitor epoch
+and tournament observation progress separately.
 The sender reads no receipts: it cannot report each included revert or its gas
 cost. A repeated-action warning is only a symptom that the protocol still needs
 that action after nonce advancement.

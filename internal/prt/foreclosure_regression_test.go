@@ -23,8 +23,8 @@ func TestPRTFactsAtForeclosureDoNotHideLocalVerdict(t *testing.T) {
 			f.app.Status, f.app.ForecloseBlock = status, 100
 			f.expectReceipt()
 			f.expectAcceptance()
-			expectMarkForeclosed(f.repo, f.app, 100, 1, repository.ForeclosureResult{Ready: true, Block: 100}, nil)
-			require.NoError(t, f.service.markForeclosedEpochs(t.Context(), f.app, 100, 1))
+			expectMarkForeclosed(f.repo, f.app, 100, repository.ForeclosureResult{Ready: true, Block: 100}, nil)
+			require.NoError(t, f.service.markForeclosedEpochs(t.Context(), f.app, 100, fixtureAdmission(f.app)))
 			err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, false)
 			require.NoError(t, err)
 			require.Equal(t, model.EpochStatus_ClaimAccepted, f.epoch.Status)
@@ -72,7 +72,7 @@ func TestPRTCertifiedSiblingRootVerdictSurvivesSealAndReceiptFailures(t *testing
 	sealErr := errors.New("current sealed epoch unavailable")
 	expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, facts, earlier, later).
 		Return(CurrentSealedEpoch{}, sealErr)
-	expectMarkForeclosed(f.repo, f.app, facts.Number, 1, repository.ForeclosureResult{Ready: true, Block: 100}, nil)
+	expectMarkForeclosed(f.repo, f.app, facts.Number, repository.ForeclosureResult{Ready: true, Block: 100}, nil)
 	f.repo.On("ReconcileEpochClaim", mock.Anything, mock.MatchedBy(func(req repository.EpochClaimRequest) bool {
 		return req.Index == earlier.Index && req.ObservedBlock == facts.Number && !req.BackfillRoot
 	})).Return(repository.EpochClaimResult{}, nil).Once()

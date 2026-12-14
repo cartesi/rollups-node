@@ -102,6 +102,14 @@ func (s *Service) readProtectionClock(ctx context.Context, app *model.Applicatio
 		clock.Err = errors.New("sealed epoch identity does not match application")
 		return clock
 	}
+	if target.epoch != nil && target.epoch.SubmittedAtBlock != nil && *target.epoch.SubmittedAtBlock <= facts.Number {
+		clock.Commitment = target.epoch.Commitment
+		clock = prtprotection.ReadStoredCommitmentClock(ctx, s.repository, app, clock, facts.Number)
+		if errors.Is(clock.Err, prtprotection.ErrCommitmentClockUncovered) {
+			return s.readUncoveredCommitmentClock(ctx, target.epoch, clock, facts)
+		}
+		return clock
+	}
 	var descriptor TournamentDescriptor
 	var err error
 	stored, loadErr := s.repository.GetTournament(ctx, app.IApplicationAddress.Hex(), target.root.Hex())
@@ -137,6 +145,40 @@ func (s *Service) readProtectionClock(ctx context.Context, app *model.Applicatio
 		if addErr == nil {
 			clock.ClosingBlock = new(end)
 		}
+	}
+	return clock
+}
+
+func (s *Service) readUncoveredCommitmentClock(ctx context.Context, epoch *model.Epoch, clock prtprotection.Clock,
+	facts txsender.BlockRef,
+) prtprotection.Clock {
+	if facts.Hash == (common.Hash{}) {
+		clock.Err = errors.New("observation block hash is unavailable")
+		return clock
+	}
+	if epoch.TournamentAddress == nil || *epoch.TournamentAddress != clock.Root || epoch.LastBlock > facts.Number ||
+		epoch.MachineHash == nil || clock.Commitment == nil || *clock.Commitment == (common.Hash{}) {
+		clock.Err = errors.New("sealed epoch cannot authenticate the joined commitment")
+		return clock
+	}
+	clock.Source = fmt.Sprintf("pinned commitment standing at block %d (%s)", facts.Number, facts.Hash)
+	adapter, err := s.adapterFactory.CreateTournamentAdapter(clock.Root)
+	if err != nil {
+		clock.Err = err
+		return clock
+	}
+	ctx = withLiveBlock(ctx, facts.Number, facts.Hash)
+	standing, err := adapter.CommitmentStanding(pinnedCallOpts(ctx, facts.Number), *clock.Commitment)
+	switch {
+	case err != nil:
+		clock.Err = err
+	case !standing.Joined || standing.FinalState != *epoch.MachineHash || standing.Claimer == (common.Address{}):
+		clock.Err = errors.New("pinned standing does not identify a live joined commitment")
+	case !standing.ClockRunning || standing.ClockDeadline == 0:
+		clock.Err = errors.New("joined commitment clock is stopped or paused")
+	default:
+		clock.Err = nil
+		clock.ClosingBlock = new(standing.ClockDeadline)
 	}
 	return clock
 }
