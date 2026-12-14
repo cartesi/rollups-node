@@ -31,7 +31,7 @@ func setClaimTestStop(lookup *deliveryLookup, app *model.Application, cutoff uin
 		lookup.problems = map[int64]*model.ApplicationProblem{}
 	}
 	problem := &model.ApplicationProblem{EpochIndex: cutoff, Kind: kind}
-	if kind.IsExecutionTerminal() || kind == model.ApplicationStatus_InvalidOutputsRoot {
+	if kind.IsExecutionTerminal() {
 		problem.InputIndex = new(uint64(99))
 	}
 	lookup.problems[app.ID] = problem
@@ -41,7 +41,7 @@ func TestClaimPublicationCompletesTerminalPrefix(t *testing.T) {
 	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
 		for _, status := range []model.ApplicationStatus{model.ApplicationStatus_GuestException,
 			model.ApplicationStatus_MachineHalted, model.ApplicationStatus_McycleOverflow,
-			model.ApplicationStatus_UnexpectedYield, model.ApplicationStatus_InvalidOutputsRoot} {
+			model.ApplicationStatus_UnexpectedYield} {
 			for _, accept := range []bool{false, true} {
 				name := consensus.String() + "/" + status.String() + "/submit"
 				if accept {

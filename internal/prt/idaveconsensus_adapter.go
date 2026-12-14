@@ -10,6 +10,7 @@ import (
 	"math/big"
 
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/txsender"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -17,6 +18,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 
+	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/contracts/imultileveltournamentfactory"
 )
@@ -42,6 +44,33 @@ func NewDaveConsensusAdapter(
 
 func (a *DaveConsensusAdapterImpl) ParseEpochSealed(log types.Log) (*idaveconsensus.IDaveConsensusEpochSealed, error) {
 	return a.consensus.ParseEpochSealed(log)
+}
+
+// IsApplicationForeclosed reads the application predicate that Dave uses for acceptance.
+func (a *DaveConsensusAdapterImpl) IsApplicationForeclosed(ctx context.Context, app common.Address,
+	facts txsender.BlockRef,
+) (bool, error) {
+	if facts.Hash == (common.Hash{}) {
+		return false, fmt.Errorf("foreclosure observation requires an explicit block hash: %w", txsender.ErrInconclusive)
+	}
+	opts := &bind.CallOpts{Context: ctx, BlockHash: facts.Hash}
+	linkedApp, err := a.consensus.GetApplicationContract(opts)
+	if err != nil {
+		return false, fmt.Errorf("reading Dave application: %w", err)
+	}
+	if linkedApp != app {
+		return false, fmt.Errorf("linked Dave application %s differs from registered application %s: %w", linkedApp, app,
+			txsender.ErrInconclusive)
+	}
+	caller, err := iapplication.NewIApplicationCaller(app, readOnlyBackend{Client: a.client})
+	if err != nil {
+		return false, fmt.Errorf("binding application contract: %w", err)
+	}
+	foreclosed, err := caller.IsForeclosed(opts)
+	if err != nil {
+		return false, fmt.Errorf("reading application foreclosure: %w", err)
+	}
+	return foreclosed, nil
 }
 
 // Query only the exact accepting block, consensus and next-epoch event. A lost

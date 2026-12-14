@@ -451,7 +451,11 @@ func (s *ImplementationSuite) TestAdvance() {
 
 	// Test advance with exception
 	mockBackend3 := NewMockBackend()
-	mockBackend3.SetupException(AdvanceStateRequest)
+	const exceptionCapacity = 1 << 21
+	const exceptionDeclaredLength = exceptionCapacity + 9
+	exceptionPayload := make([]byte, exceptionCapacity)
+	exceptionPayload[0], exceptionPayload[exceptionCapacity-1] = 0x4c, 0xe7
+	mockBackend3.SetupException(AdvanceStateRequest, exceptionDeclaredLength, exceptionPayload)
 	machine3 := &machineImpl{
 		backend: mockBackend3,
 		logger:  s.logger,
@@ -466,7 +470,8 @@ func (s *ImplementationSuite) TestAdvance() {
 	require.NoError(err)
 	require.NotNil(resp)
 	require.Equal(CompletionStatusException, resp.Status)
-	require.Equal([]byte("exception data"), resp.ExceptionData)
+	require.Equal(exceptionPayload, resp.ExceptionData)
+	require.Equal(uint64(exceptionDeclaredLength), resp.ExceptionDataDeclaredLength)
 	mockBackend3.AssertExpectations(s.T())
 
 	// Halting is also a completed deterministic status and retains
@@ -597,7 +602,7 @@ func (s *ImplementationSuite) TestAdvance() {
 	require.Equal(CompletionStatusOverflow, resp.Status)
 	mockBackendOverflow.AssertExpectations(s.T())
 
-	// Test advance with invalid hash length
+	// Accept a completed advance with a wrong declaration length.
 	mockBackend5 := NewMockBackend()
 	mockBackend5.On("CmioRxBufferSize").Return(uint64(1024))
 	mockBackend5.SetupRequestYield()
@@ -621,7 +626,7 @@ func (s *ImplementationSuite) TestAdvance() {
 	resp, err = machine5.Advance(ctx, input, expectedHash, false)
 	require.NoError(err)
 	require.NotNil(resp)
-	require.Equal(CompletionStatusInvalidOutputsRoot, resp.Status)
+	require.Equal(CompletionStatusAccepted, resp.Status)
 	mockBackend5.AssertExpectations(s.T())
 }
 
@@ -1503,8 +1508,7 @@ func (s *ImplementationSuite) TestInspectUsesConfiguredCycleIncrement() {
 	).Return(nil)
 	mockBackend.On("Run", startCycle+inspectIncCycles, mock.AnythingOfType("time.Duration")).Return(YieldedManually, nil)
 	mockBackend.On("ReadMCycle", mock.AnythingOfType("time.Duration")).Return(startCycle+inspectIncCycles, nil).Once()
-	mockBackend.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).Return(
-		uint8(0), uint16(ManualYieldReasonAccepted), []byte(nil), nil)
+	mockBackend.SetupManualYield(ManualYieldReasonAccepted, 0)
 
 	machine := &machineImpl{
 		backend: mockBackend,
@@ -1571,7 +1575,11 @@ func (s *ImplementationSuite) TestInspect() {
 
 	// Test inspect with exception
 	mockBackend3 := NewMockBackend()
-	mockBackend3.SetupException(InspectStateRequest)
+	const exceptionCapacity = 1 << 21
+	const exceptionDeclaredLength = exceptionCapacity + 9
+	exceptionPayload := make([]byte, exceptionCapacity)
+	exceptionPayload[0], exceptionPayload[exceptionCapacity-1] = 0x4c, 0xe7
+	mockBackend3.SetupException(InspectStateRequest, exceptionDeclaredLength, exceptionPayload)
 	machine3 := &machineImpl{
 		backend: mockBackend3,
 		logger:  s.logger,
@@ -1585,7 +1593,8 @@ func (s *ImplementationSuite) TestInspect() {
 	response, err = machine3.Inspect(ctx, query)
 	require.NoError(err)
 	require.Equal(CompletionStatusException, response.Status)
-	require.Equal([]byte("exception data"), response.ExceptionData)
+	require.Equal(exceptionPayload, response.ExceptionData)
+	require.Equal(uint64(exceptionDeclaredLength), response.ExceptionDataDeclaredLength)
 	require.Empty(response.Reports)
 	mockBackend3.AssertExpectations(s.T())
 
@@ -1836,9 +1845,9 @@ func (s *ImplementationSuite) TestAdvanceCanonicalizesTerminalBoundaryHash() {
 					Return(MCycleComputationHashPeriod+1, nil).Once()
 			}
 			backend.SetupManualYield(test.yieldReason, HashSize)
-			if test.yieldReason != ManualYieldReasonAccepted {
-				backend.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).
-					Return(uint8(0), uint16(test.yieldReason), outputsHash[:], nil).Once()
+			if test.yieldReason == ManualYieldReasonException {
+				backend.On("ReadMemory", TxBufferAddress, uint64(HashSize), mock.Anything).
+					Return(outputsHash[:], nil).Once()
 			}
 
 			advanceIncrement := MCycleComputationHashPeriod
@@ -2152,9 +2161,7 @@ func (s *ImplementationSuite) TestHelperMethods() {
 
 	// Test readManualYieldResult
 	mockBackend3 := NewMockBackend()
-	expectedHash3 := randomFakeHash()
-	mockBackend3.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).Return(
-		uint8(0), uint16(ManualYieldReasonAccepted), expectedHash3[:], nil)
+	mockBackend3.SetupManualYield(ManualYieldReasonAccepted, HashSize)
 	machine3 := &machineImpl{
 		backend: mockBackend3,
 		logger:  s.logger,
@@ -2165,13 +2172,11 @@ func (s *ImplementationSuite) TestHelperMethods() {
 	manualResult, err := machine3.readManualYieldResult(ctx)
 	require.NoError(err)
 	require.Equal(CompletionStatusAccepted, manualResult.status)
-	require.NotNil(manualResult.data)
+	require.Nil(manualResult.data)
 	mockBackend3.AssertExpectations(s.T())
 
 	mockBackend4 := NewMockBackend()
-	expectedHash4 := randomFakeHash()
-	mockBackend4.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).Return(
-		uint8(0), uint16(ManualYieldReasonRejected), expectedHash4[:], nil)
+	mockBackend4.SetupManualYield(ManualYieldReasonRejected, HashSize)
 	machine4 := &machineImpl{
 		backend: mockBackend4,
 		logger:  s.logger,
@@ -2182,12 +2187,13 @@ func (s *ImplementationSuite) TestHelperMethods() {
 	manualResult, err = machine4.readManualYieldResult(ctx)
 	require.NoError(err)
 	require.Equal(CompletionStatusRejected, manualResult.status)
-	require.NotNil(manualResult.data)
+	require.Nil(manualResult.data)
 	mockBackend4.AssertExpectations(s.T())
 
 	mockBackend5 := NewMockBackend()
-	mockBackend5.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).Return(
-		uint8(0), uint16(ManualYieldReasonException), []byte("exception data"), nil)
+	mockBackend5.SetupManualYield(ManualYieldReasonException, uint32(len("exception data")))
+	mockBackend5.On("ReadMemory", TxBufferAddress, uint64(len("exception data")), mock.Anything).
+		Return([]byte("exception data"), nil).Once()
 	machine5 := &machineImpl{
 		backend: mockBackend5,
 		logger:  s.logger,
@@ -2202,8 +2208,7 @@ func (s *ImplementationSuite) TestHelperMethods() {
 	mockBackend5.AssertExpectations(s.T())
 
 	mockUnexpected := NewMockBackend()
-	mockUnexpected.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).Return(
-		uint8(0), uint16(0x7f), []byte("unexpected"), nil)
+	mockUnexpected.SetupManualYield(manualYieldReason(0x7f), uint32(len("unexpected")))
 	machineUnexpected := &machineImpl{
 		backend: mockUnexpected,
 		logger:  s.logger,

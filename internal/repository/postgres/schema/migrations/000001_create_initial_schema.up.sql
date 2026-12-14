@@ -15,8 +15,7 @@ CREATE TYPE "ApplicationStatus" AS ENUM (
     'GUEST_EXCEPTION',
     'MACHINE_HALTED',
     'MCYCLE_OVERFLOW',
-    'UNEXPECTED_YIELD',
-    'INVALID_OUTPUTS_ROOT');
+    'UNEXPECTED_YIELD');
 
 CREATE TYPE "InputCompletionStatus" AS ENUM (
     'NONE',
@@ -25,8 +24,7 @@ CREATE TYPE "InputCompletionStatus" AS ENUM (
     'EXCEPTION',
     'MACHINE_HALTED',
     'OVERFLOW',
-    'UNEXPECTED_YIELD',
-    'INVALID_OUTPUTS_ROOT');
+    'UNEXPECTED_YIELD');
 
 CREATE TYPE "DefaultBlock" AS ENUM ('FINALIZED', 'LATEST', 'PENDING', 'SAFE');
 
@@ -120,7 +118,7 @@ CREATE TABLE "application"
         OR ("problem_epoch_index" IS NOT NULL AND "problem_kind" IS NOT NULL
             AND "problem_input_index" IS NOT NULL
             AND "problem_kind" IN ('GUEST_EXCEPTION', 'MACHINE_HALTED',
-                'MCYCLE_OVERFLOW', 'UNEXPECTED_YIELD', 'INVALID_OUTPUTS_ROOT'))
+                'MCYCLE_OVERFLOW', 'UNEXPECTED_YIELD'))
     ),
     "last_epoch_check_block" uint64 NOT NULL,
     "last_input_check_block" uint64 NOT NULL,
@@ -152,8 +150,7 @@ CREATE TABLE "application"
             'GUEST_EXCEPTION',
             'MACHINE_HALTED',
             'MCYCLE_OVERFLOW',
-            'UNEXPECTED_YIELD',
-            'INVALID_OUTPUTS_ROOT')
+            'UNEXPECTED_YIELD')
         AND ("reason" IS NULL OR LENGTH("reason") = 0))),
     -- The foreclose pair is populated together by the atomic foreclosure
     -- marker+cursor repository write (set-once, first-writer-wins via WHERE
@@ -202,15 +199,7 @@ BEGIN
         RAISE EXCEPTION 'cannot enter execution-terminal status % from application status %', NEW.status, OLD.status;
     END IF;
 
-    -- IOR now permits valid earlier claims. It cannot erase an operational
-    -- failure whose ownership has not been repaired by the operator.
-    IF OLD.status = 'FAILED'::"ApplicationStatus"
-       AND NEW.status = 'INVALID_OUTPUTS_ROOT'::"ApplicationStatus"
-    THEN
-        RAISE EXCEPTION 'cannot replace FAILED with INVALID_OUTPUTS_ROOT';
-    END IF;
-
-    -- The first integrity failure is final. Execution/root stops can escalate
+    -- The first integrity failure is final. Execution stops can escalate
     -- to a genuine integrity finding while retaining their typed epoch boundary.
     IF OLD.status IN ('DIVERGED'::"ApplicationStatus", 'CORRUPTED'::"ApplicationStatus")
        AND (NEW.status <> OLD.status OR NEW.reason IS DISTINCT FROM OLD.reason)
@@ -220,8 +209,7 @@ BEGIN
 
     IF OLD.status IN (
         'GUEST_EXCEPTION'::"ApplicationStatus", 'MACHINE_HALTED'::"ApplicationStatus",
-        'MCYCLE_OVERFLOW'::"ApplicationStatus", 'UNEXPECTED_YIELD'::"ApplicationStatus",
-        'INVALID_OUTPUTS_ROOT'::"ApplicationStatus")
+        'MCYCLE_OVERFLOW'::"ApplicationStatus", 'UNEXPECTED_YIELD'::"ApplicationStatus")
        AND NOT (
            NEW.status IN ('DIVERGED'::"ApplicationStatus", 'CORRUPTED'::"ApplicationStatus")
            OR (NEW.status = OLD.status AND NEW.reason IS NOT DISTINCT FROM OLD.reason)

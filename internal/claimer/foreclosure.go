@@ -46,7 +46,7 @@ func foreclosedClaimDrainApplicationsFilter() repository.ApplicationFilter {
 		Enabled: new(true),
 		Statuses: []model.ApplicationStatus{
 			model.ApplicationStatus_OK, model.ApplicationStatus_GuestException, model.ApplicationStatus_MachineHalted,
-			model.ApplicationStatus_McycleOverflow, model.ApplicationStatus_UnexpectedYield, model.ApplicationStatus_InvalidOutputsRoot,
+			model.ApplicationStatus_McycleOverflow, model.ApplicationStatus_UnexpectedYield,
 		},
 		ConsensusTypes:      []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum},
 		ForeclosureRecorded: new(true),
@@ -184,6 +184,7 @@ func (s *Service) forecloseClaim(
 		return fmt.Errorf("marking epoch %d (%d) CLAIM_FORECLOSED: %w",
 			epoch.Index, epoch.VirtualIndex, err)
 	}
+	s.reportForeclosedIOR(app, epoch, observedBlock)
 	s.Logger.Info("Claim made terminal by application foreclosure",
 		"application", app.Name,
 		"address", app.IApplicationAddress.String(),

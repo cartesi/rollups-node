@@ -142,65 +142,50 @@ func randomFakeHash() Hash {
 	return hash
 }
 
-// SetupAccepted configures the mock for a successful advance/inspect operation
+// SetupAccepted configures the mock for a successful advance/inspect operation.
 func (m *MockBackend) SetupAccepted(reqType requestType) {
 	m.SetupRequestYield()
-	hash := randomFakeHash()
 	m.On("SendCmioResponse", uint16(reqType), mock.Anything, mock.Anything, mock.AnythingOfType("time.Duration")).Return(nil)
 	m.On("Run", mock.AnythingOfType("uint64"), mock.AnythingOfType("time.Duration")).Return(YieldedManually, nil)
 	m.On("ReadMCycle", mock.AnythingOfType("time.Duration")).Return(uint64(0), nil)
-	if reqType == AdvanceStateRequest {
-		m.SetupManualYield(ManualYieldReasonAccepted, HashSize)
-	} else {
-		m.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).Return(
-			uint8(0), uint16(ManualYieldReasonAccepted), hash[:], nil)
-	}
+	m.SetupManualYield(ManualYieldReasonAccepted, HashSize)
 	m.On("CmioRxBufferSize").Return(uint64(1024))
 }
 
-// SetupRejected configures the mock for a rejected advance/inspect operation
+// SetupRejected configures the mock for a rejected advance/inspect operation.
 func (m *MockBackend) SetupRejected(reqType requestType) {
 	m.SetupRequestYield()
-	hash := randomFakeHash()
 	m.On("SendCmioResponse", uint16(reqType), mock.Anything, mock.Anything, mock.AnythingOfType("time.Duration")).Return(nil)
 	m.On("Run", mock.AnythingOfType("uint64"), mock.AnythingOfType("time.Duration")).Return(YieldedManually, nil)
 	m.On("ReadMCycle", mock.AnythingOfType("time.Duration")).Return(uint64(0), nil)
-	m.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).Return(
-		uint8(0), uint16(ManualYieldReasonRejected), hash[:], nil)
+	m.SetupManualYield(ManualYieldReasonRejected, HashSize)
 	m.On("CmioRxBufferSize").Return(uint64(1024))
-	if reqType == AdvanceStateRequest {
-		m.SetupManualYield(ManualYieldReasonRejected, HashSize)
-	}
 }
 
-// SetupException configures the mock for an exception during advance/inspect
-func (m *MockBackend) SetupException(reqType requestType) {
+// SetupException configures the mock for an exception during advance/inspect.
+func (m *MockBackend) SetupException(reqType requestType, declared uint32, payload []byte) {
 	m.SetupRequestYield()
 	m.On("SendCmioResponse", uint16(reqType), mock.Anything, mock.Anything, mock.AnythingOfType("time.Duration")).Return(nil)
 	m.On("Run", mock.AnythingOfType("uint64"), mock.AnythingOfType("time.Duration")).Return(YieldedManually, nil)
 	m.On("ReadMCycle", mock.AnythingOfType("time.Duration")).Return(uint64(0), nil)
-	m.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).Return(
-		uint8(0), uint16(ManualYieldReasonException), []byte("exception data"), nil)
 	m.On("CmioRxBufferSize").Return(uint64(1024))
-	if reqType == AdvanceStateRequest {
-		m.SetupManualYield(ManualYieldReasonException, uint32(len("exception data")))
-	}
+	header := m.SetupManualYield(ManualYieldReasonException, declared)
+	m.On("ReadMemory", TxBufferAddress, uint64(len(payload)), mock.Anything).
+		Return(payload, nil).Once().NotBefore(header)
 }
 
 // SetupRequestYield registers the accepted boundary before any completion yield.
 func (m *MockBackend) SetupRequestYield() *mock.Call {
-	m.On("IsAtManualYield", mock.AnythingOfType("time.Duration")).Return(true, nil).Once()
-	tohost := htifDeviceYield<<htifDeviceShift | htifCommandManual<<htifCommandShift |
-		htifReasonInputAccepted<<htifReasonShift | HashSize
-	data := binary.LittleEndian.AppendUint64(nil, tohost)
-	return m.On("ReadMemory", htifTohostAddress, uint64(8), mock.AnythingOfType("time.Duration")).Return(data, nil).Once()
+	return m.SetupManualYield(ManualYieldReasonAccepted, HashSize)
 }
 
-func (m *MockBackend) SetupManualYield(reason manualYieldReason, length uint32) {
+func (m *MockBackend) SetupManualYield(reason manualYieldReason, length uint32) *mock.Call {
+	flags := m.On("IsAtManualYield", mock.AnythingOfType("time.Duration")).Return(true, nil).Once()
 	tohost := htifDeviceYield<<htifDeviceShift | htifCommandManual<<htifCommandShift |
 		uint64(reason)<<htifReasonShift | uint64(length)
 	data := binary.LittleEndian.AppendUint64(nil, tohost)
-	m.On("ReadMemory", htifTohostAddress, uint64(8), mock.AnythingOfType("time.Duration")).Return(data, nil)
+	return m.On("ReadMemory", htifTohostAddress, uint64(8), mock.AnythingOfType("time.Duration")).
+		Return(data, nil).Once().NotBefore(flags)
 }
 
 // SetupAutomaticYield scripts the HTIF observation and supported payload read.
@@ -224,12 +209,9 @@ func (m *MockBackend) SetupAutomaticYield(reason uint16, data []byte) {
 // SetupForLoad configures the mock for successful machine loading
 func (m *MockBackend) SetupForLoad() {
 	m.On("HashFunction", mock.AnythingOfType("time.Duration")).Return(testKeccakHashFunction, nil).Once()
-	hash := randomFakeHash()
 	m.On("NewMachineRuntimeConfig").Return(`{"concurrency":{"update_hash_tree":1}}`, nil).Once()
 	m.On("Load", mock.AnythingOfType("string"), mock.AnythingOfType("string"), mock.AnythingOfType("time.Duration")).Return(nil).Once()
-	m.On("IsAtManualYield", mock.AnythingOfType("time.Duration")).Return(true, nil).Once()
-	m.On("ReceiveCmioRequest", mock.AnythingOfType("time.Duration")).Return(
-		uint8(0), uint16(ManualYieldReasonAccepted), hash[:], nil).Once()
+	m.SetupManualYield(ManualYieldReasonAccepted, 1<<21+1)
 }
 
 // SetupForCleanup configures the mock for cleanup operations

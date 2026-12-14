@@ -16,8 +16,14 @@ import (
 	"github.com/cartesi/rollups-node/internal/manager/pmutex"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/machine"
+	"github.com/cartesi/rollups-node/pkg/service"
 	"github.com/ethereum/go-ethereum/common"
 	"golang.org/x/sync/semaphore"
+)
+
+const (
+	truncatedAutomaticYieldCondition = "automatic_yield_payload_truncated"
+	truncatedExceptionCondition      = "cmio_exception_truncated"
 )
 
 var (
@@ -246,6 +252,15 @@ func (m *MachineInstanceImpl) Advance(
 			"request", "advance", "epoch_index", epochIndex, "input_index", index,
 			ignoredAutomaticYieldAttr(advanceResp.IgnoredAutomaticYields))
 	}
+	m.warnTruncatedAutomaticYields(ctx, advanceResp.TruncatedAutomaticYields,
+		slog.String("request", "advance"), slog.Uint64("epoch_index", epochIndex), slog.Uint64("input_index", index))
+
+	if advanceResp.ExceptionDataDeclaredLength > uint64(len(advanceResp.ExceptionData)) {
+		m.logger.Warn("CMIO exception data was truncated",
+			"condition", truncatedExceptionCondition, "request", "advance",
+			"epoch_index", epochIndex, "input_index", index,
+			"declared_length", advanceResp.ExceptionDataDeclaredLength, "limit", len(advanceResp.ExceptionData))
+	}
 
 	// Create the result
 	result := &model.AdvanceResult{
@@ -286,8 +301,7 @@ func (m *MachineInstanceImpl) Advance(
 	case model.InputCompletionStatus_Exception,
 		model.InputCompletionStatus_MachineHalted,
 		model.InputCompletionStatus_Overflow,
-		model.InputCompletionStatus_UnexpectedYield,
-		model.InputCompletionStatus_InvalidOutputsRoot:
+		model.InputCompletionStatus_UnexpectedYield:
 		// Terminal execution preserves and proves the actual post-run state.
 		postMachineProof, proofErr := fork.StateProof(ctx)
 		if proofErr != nil {
@@ -388,6 +402,18 @@ func ignoredAutomaticYieldAttr(yields []machine.IgnoredAutomaticYield) slog.Attr
 	return slog.Group("ignored_automatic_yields", slog.Any("reasons", reasons), slog.Any("counts", counts))
 }
 
+func (m *MachineInstanceImpl) warnTruncatedAutomaticYields(
+	ctx context.Context, truncation machine.AutomaticYieldTruncation, identity ...slog.Attr,
+) {
+	if truncation.MaxDeclaredLength <= machine.TxBufferSize {
+		return
+	}
+	m.logger.LogAttrs(ctx, slog.LevelWarn, "CMIO automatic yield data was truncated", append(identity,
+		slog.String("condition", truncatedAutomaticYieldCondition),
+		slog.Uint64("declared_length", truncation.MaxDeclaredLength), slog.Uint64("limit", machine.TxBufferSize),
+		slog.Uint64("output_count", truncation.OutputCount), slog.Uint64("report_count", truncation.ReportCount))...)
+}
+
 // forkForInspect creates a copy of the machine for inspect operations
 // It returns the forked machine and the current processed inputs count
 func (m *MachineInstanceImpl) forkForInspect(ctx context.Context) (machine.Machine, uint64, error) {
@@ -440,6 +466,15 @@ func (m *MachineInstanceImpl) Inspect(ctx context.Context, query []byte) (*Inspe
 		ProcessedInputs: processedInputs,
 	}
 	if inspectResponse != nil {
+		m.warnTruncatedAutomaticYields(ctx, inspectResponse.TruncatedAutomaticYields,
+			slog.String("request", "inspect"), slog.Uint64("processed_inputs", processedInputs),
+			slog.String("request_id", service.RequestIDFromContext(ctx)))
+		if inspectResponse.ExceptionDataDeclaredLength > uint64(len(inspectResponse.ExceptionData)) {
+			m.logger.Warn("CMIO exception data was truncated",
+				"condition", truncatedExceptionCondition, "request", "inspect",
+				"processed_inputs", processedInputs, "request_id", service.RequestIDFromContext(ctx),
+				"declared_length", inspectResponse.ExceptionDataDeclaredLength, "limit", len(inspectResponse.ExceptionData))
+		}
 		result.Status = inspectResponse.Status
 		result.ExceptionData = inspectResponse.ExceptionData
 		result.Reports = inspectResponse.Reports
@@ -700,6 +735,13 @@ func (f *DefaultMachineRuntimeFactory) CreateMachineRuntime(
 	config := machine.DefaultConfig(app.TemplateURI)
 	config.ExecutionParameters = app.ExecutionParameters
 	config.RequirePrtMachineIdentity = app.IsDaveConsensus()
+	if f.CheckTemplateHash {
+		// The loader compares the loaded root with the registered hash before it
+		// reads the yield, so a yield error belongs to the registered template.
+		// This compares the loaded root without verifying stored bytes against the
+		// hash tree. Emulator 0.23 documents cm_verify_hash_tree for internal tests.
+		config.ExpectedTemplateRoot = new(machine.Hash(app.TemplateHash))
+	}
 
 	// Create the machine
 	loader := f.loader
@@ -707,6 +749,14 @@ func (f *DefaultMachineRuntimeFactory) CreateMachineRuntime(
 		loader = machine.Load
 	}
 	m, err := loader(ctx, logger, config)
+	var mismatch *machine.TemplateRootMismatch
+	if errors.As(err, &mismatch) {
+		logger.Error("Machine hash mismatch",
+			"application", app.Name,
+			"address", appAddress,
+			"machine-hash", common.Hash(mismatch.Observed).Hex(),
+			"expected-hash", common.Hash(mismatch.Expected).Hex())
+	}
 	if err != nil {
 		// Preserve a partially created runtime so the caller can close it.
 		return m, err
@@ -720,32 +770,6 @@ func (f *DefaultMachineRuntimeFactory) CreateMachineRuntime(
 		"address", appAddress,
 		"remote-machine", m.Address(),
 		"path", app.TemplateURI)
-
-	// Verify the machine hash if required.
-	// This compares the loaded root without verifying stored bytes against the
-	// hash tree. Emulator 0.23 documents cm_verify_hash_tree for internal tests.
-	if f.CheckTemplateHash {
-		logger.Debug("Verifying machine hash",
-			"application", app.Name,
-			"address", appAddress)
-
-		machineHash, err := m.Hash(ctx)
-		if err != nil {
-			return nil, errors.Join(err, m.Close())
-		}
-
-		if common.Hash(machineHash) != app.TemplateHash {
-			logger.Error("Machine hash mismatch",
-				"application", app.Name,
-				"address", appAddress,
-				"machine-hash", common.Hash(machineHash).Hex(),
-				"expected-hash", app.TemplateHash.Hex())
-
-			err = fmt.Errorf("machine hash mismatch: expected %s, got %s",
-				app.TemplateHash.Hex(), common.Hash(machineHash).Hex())
-			return nil, errors.Join(err, m.Close())
-		}
-	}
 
 	return m, nil
 }
@@ -766,8 +790,6 @@ func toInputStatus(status machine.CompletionStatus) (model.InputCompletionStatus
 		return model.InputCompletionStatus_Overflow, nil
 	case machine.CompletionStatusUnexpectedYield:
 		return model.InputCompletionStatus_UnexpectedYield, nil
-	case machine.CompletionStatusInvalidOutputsRoot:
-		return model.InputCompletionStatus_InvalidOutputsRoot, nil
 	case machine.CompletionStatusUnknown:
 		// Intentionally empty.
 	}

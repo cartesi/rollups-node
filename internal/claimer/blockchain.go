@@ -345,10 +345,10 @@ func (cb *claimerBlockchain) findClaimStagedEventAndSucc(
 	}
 }
 
-// findClaimAcceptedEventAndSucc scans for a ClaimAccepted event for this
-// epoch. It returns the first event with matching app and lastBlock, plus its
-// successor, if any. The caller compares roots to distinguish our claim from a
-// different claim for the same epoch.
+// findClaimAcceptedEventAndSucc finds the first accept of the epoch and
+// the first accept of a later epoch that covers its inputs. It confirms the
+// observation head after the scan independently of the epoch's getClaim read.
+// The caller compares roots before treating an accept as a matching result.
 func (cb *claimerBlockchain) findClaimAcceptedEventAndSucc(
 	ctx context.Context,
 	application *model.Application,
@@ -361,6 +361,10 @@ func (cb *claimerBlockchain) findClaimAcceptedEventAndSucc(
 	*iconsensus.IConsensusClaimAccepted,
 	error,
 ) {
+	head, err := cb.claimReference(ctx, toBlock)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	ic, err := iconsensus.NewIConsensus(application.IConsensusAddress, cb.client)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("creating IConsensus binding for accepted events: %w", err)
@@ -371,7 +375,8 @@ func (cb *claimerBlockchain) findClaimAcceptedEventAndSucc(
 		return nil, nil, nil, err
 	}
 	oracle := cb.newOracle(application.IApplicationAddress, caller.GetNumberOfAcceptedClaims)
-	events := []*iconsensus.IConsensusClaimAccepted{}
+	lastBlock := new(big.Int).SetUint64(epoch.LastBlock)
+	var current, covering *iconsensus.IConsensusClaimAccepted
 	filter := func(
 		opts *bind.FilterOpts,
 		_ []common.Address,
@@ -385,11 +390,18 @@ func (cb *claimerBlockchain) findClaimAcceptedEventAndSucc(
 			if err := cb.validateObservedLog(ctx, event.Raw, toBlock); err != nil {
 				return err
 			}
-			// Match only app and lastBlock. Do not require the Merkle root to
-			// match here. The caller still needs to see a ClaimAccepted event
-			// from a different claim, especially in Quorum.
-			if (len(events) > 0) || claimAcceptedEventMatchesEpoch(application, epoch, event) {
-				events = append(events, event)
+			if event.AppContract != application.IApplicationAddress {
+				return txsender.ErrInconclusive
+			}
+			switch event.LastProcessedBlockNumber.Cmp(lastBlock) {
+			case 0:
+				if current == nil {
+					current = event
+				}
+			case 1:
+				if covering == nil {
+					covering = event
+				}
 			}
 			return nil
 		},
@@ -405,14 +417,10 @@ func (cb *claimerBlockchain) findClaimAcceptedEventAndSucc(
 			application.IApplicationAddress, epoch.Index, epoch.VirtualIndex, err)
 	}
 
-	switch len(events) {
-	case 0:
-		return ic, nil, nil, nil
-	case 1:
-		return ic, events[0], nil, nil
-	default:
-		return ic, events[0], events[1], nil
+	if err := errors.Join(cb.checkClaimReference(ctx, head), ctx.Err()); err != nil {
+		return nil, nil, nil, err
 	}
+	return ic, current, covering, nil
 }
 
 func (cb *claimerBlockchain) getConsensusAddress(

@@ -155,7 +155,7 @@ func (s *Service) processComputedClaim(
 		}
 	}
 
-	if result, done := s.reconcileComputedAcceptedEvent(ctx, work, defaultBlockNumber); done {
+	if result, done := s.reconcileUnstagedClaimAcceptance(ctx, work, defaultBlockNumber); done {
 		return result
 	}
 
@@ -217,7 +217,7 @@ func (s *Service) processComputedClaim(
 	return claimNoProgress()
 }
 
-func (s *Service) reconcileComputedAcceptedEvent(
+func (s *Service) reconcileUnstagedClaimAcceptance(
 	ctx context.Context,
 	work claimWork,
 	defaultBlockNumber *big.Int,
@@ -225,7 +225,7 @@ func (s *Service) reconcileComputedAcceptedEvent(
 	app := work.app
 	currEpoch := work.epoch
 
-	// Look for ClaimAccepted events for this epoch.
+	// Look for ClaimAccepted events before projecting a submission or stage.
 	//
 	// If the event matches our machine root, we are just catching up from
 	// chain state and can mark the epoch ACCEPTED locally.
@@ -240,37 +240,39 @@ func (s *Service) reconcileComputedAcceptedEvent(
 		return claimNoProgress(), false
 	}
 	acceptScanFrom := work.scanFromBlock()
-	_, foreignAccepted, _, err := s.blockchain.findClaimAcceptedEventAndSucc(
+	_, accepted, covering, err := s.blockchain.findClaimAcceptedEventAndSucc(
 		ctx, app, currEpoch, acceptScanFrom, defaultBlockNumber.Uint64(),
 	)
 	if err != nil {
 		return s.fallbackIORObservation(ctx, work, defaultBlockNumber, fmt.Errorf(
-			"scanning ClaimAccepted for computed epoch %d (%d): %w",
+			"scanning ClaimAccepted for epoch %d (%d): %w",
 			currEpoch.Index, currEpoch.VirtualIndex, err)), true
 	}
-	if foreignAccepted == nil || !claimAcceptedEventMatchesEpoch(app, currEpoch, foreignAccepted) {
+	if accepted == nil || !claimAcceptedEventMatchesEpoch(app, currEpoch, accepted) {
+		s.observeCoveringAcceptance(work, covering, defaultBlockNumber.Uint64())
 		return claimNoProgress(), false
 	}
-	matches, ok := claimAcceptedEventMatches(app, currEpoch, foreignAccepted)
+	matches, ok := claimAcceptedEventMatches(app, currEpoch, accepted)
 	if !ok {
-		return claimDropped(s.markMatcherPrecondFailure(ctx, app, currEpoch, "submitClaimsAndUpdateDatabase(ClaimAccepted)")), true
+		return claimDropped(s.markMatcherPrecondFailure(ctx, app, currEpoch, "reconcileUnstagedClaimAcceptance")), true
 	}
 	if !matches {
-		return claimDropped(s.markAcceptedDivergence(ctx, app, currEpoch, foreignAccepted, "submitClaimsAndUpdateDatabase")), true
+		s.reportCoveredIOR(app, currEpoch, accepted, defaultBlockNumber.Uint64())
+		return claimDropped(s.markAcceptedDivergence(ctx, app, currEpoch, accepted, "reconcileUnstagedClaimAcceptance")), true
 	}
-	acceptedTxHash := foreignAccepted.Raw.TxHash
+	acceptedTxHash := accepted.Raw.TxHash
 	if err := s.repository.UpdateEpochWithAcceptedClaim(
 		ctx, currEpoch.ApplicationID, currEpoch.Index, &acceptedTxHash); err != nil {
 		return claimDropped(fmt.Errorf(
-			"reconciling COMPUTED→ACCEPTED for epoch %d (%d): %w",
+			"reconciling acceptance of epoch %d (%d): %w",
 			currEpoch.Index, currEpoch.VirtualIndex, err)), true
 	}
 	s.reportAcceptedIOR(app, currEpoch, "claim_accepted_event", defaultBlockNumber.Uint64(),
-		"event_block", foreignAccepted.Raw.BlockNumber, "event_transaction", acceptedTxHash)
-	s.Logger.Info("ClaimAccepted observed for computed epoch (deep catch-up; reconciled)",
+		"event_block", accepted.Raw.BlockNumber, "event_transaction", acceptedTxHash)
+	s.Logger.Info("Claim accepted before local stage projection",
 		"app", app.IApplicationAddress,
 		"epoch_index", currEpoch.Index,
-		"tx", foreignAccepted.Raw.TxHash,
+		"tx", acceptedTxHash,
 		"last_block", currEpoch.LastBlock,
 	)
 	return claimWorkCompleted(1), true
@@ -335,7 +337,7 @@ func (s *Service) planComputedClaim(
 	// epoch eligibility check. A later execution stop must not hide a DC finding.
 	status := app.Status
 	if !app.Enabled || app.ForecloseBlock != 0 ||
-		(status != model.ApplicationStatus_OK && !status.IsExecutionTerminal() && status != model.ApplicationStatus_InvalidOutputsRoot) {
+		(status != model.ApplicationStatus_OK && !status.IsExecutionTerminal()) {
 		return claimNoProgress()
 	}
 	_, err := currEpoch.StateProof()

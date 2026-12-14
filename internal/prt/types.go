@@ -152,6 +152,7 @@ type TournamentAdapter interface {
 // DaveConsensusAdapter wraps access to the IDaveConsensus contract.
 type DaveConsensusAdapter interface {
 	ReadDeployment(ctx context.Context, head txsender.BlockRef) (DeploymentEvidence, error)
+	IsApplicationForeclosed(ctx context.Context, app common.Address, facts txsender.BlockRef) (bool, error)
 	ParseEpochSealed(log types.Log) (*idaveconsensus.IDaveConsensusEpochSealed, error)
 	EpochSealedAt(ctx context.Context, blockHash common.Hash, epoch uint64) ([]*idaveconsensus.IDaveConsensusEpochSealed, error)
 	TournamentLevelCount(opts *bind.CallOpts) (uint64, error)

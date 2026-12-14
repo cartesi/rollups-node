@@ -109,7 +109,7 @@ func (s *Service) Tick(ctx context.Context) (reschedule bool, err error) {
 			return false, errors.Join(append(errs, err)...)
 		}
 		status := apps[idx].Status
-		if status != ApplicationStatus_OK && !status.IsExecutionTerminal() && status != ApplicationStatus_InvalidOutputsRoot {
+		if status != ApplicationStatus_OK && !status.IsExecutionTerminal() {
 			continue
 		}
 		if err := s.validateApplication(ctx, apps[idx]); err != nil {

@@ -35,8 +35,6 @@ type terminalMachineStateCase struct {
 	terminalInput     uint64
 	inputStatus       model.InputCompletionStatus
 	applicationStatus model.ApplicationStatus
-	reasonSuffix      string
-	deployArgs        []string
 }
 
 const (
@@ -131,8 +129,7 @@ func (s *TerminalMachineStatesSuite) runTerminalMachineState(tc terminalMachineS
 	dappPath := envOrDefault(tc.dappPathEnv, tc.defaultDappPath)
 
 	s.T().Logf("Deploying %s...", tc.description)
-	args := append([]string{terminalFixtureSaltFlag, uniqueSalt()}, tc.deployArgs...)
-	_, err := deployApplication(s.ctx, s.appName, dappPath, args...)
+	_, err := deployApplication(s.ctx, s.appName, dappPath, terminalFixtureSaltFlag, uniqueSalt())
 	require.NoError(err, "deploy %s", tc.defaultDappPath)
 
 	for index := range tc.terminalInput + 1 {
@@ -160,7 +157,7 @@ func (s *TerminalMachineStatesSuite) runTerminalMachineState(tc terminalMachineS
 	app := s.getApplication(rpc)
 	require.Equal(tc.applicationStatus, app.Status)
 	require.NotNil(app.Reason)
-	reason := fmt.Sprintf("input %d completed with %s%s", tc.terminalInput, tc.inputStatus, tc.reasonSuffix)
+	reason := fmt.Sprintf("input %d completed with %s", tc.terminalInput, tc.inputStatus)
 	require.Equal(reason, *app.Reason)
 	require.Equal(tc.terminalInput+1, app.ProcessedInputs)
 

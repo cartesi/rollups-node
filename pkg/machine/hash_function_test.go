@@ -5,6 +5,7 @@ package machine
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -104,8 +105,8 @@ func TestLoadChecksHashFunctionBeforeYield(t *testing.T) {
 			// Optional later calls let an incorrect admission fail an ordinary assertion.
 			yieldCall := backend.On("IsAtManualYield", config.ExecutionParameters.FastDeadline).
 				Return(true, nil).Maybe().NotBefore(hashCall)
-			backend.On("ReceiveCmioRequest", config.ExecutionParameters.FastDeadline).
-				Return(uint8(0), uint16(ManualYieldReasonAccepted), make([]byte, HashSize), nil).
+			backend.On("ReadMemory", htifTohostAddress, uint64(8), config.ExecutionParameters.FastDeadline).
+				Return(binary.LittleEndian.AppendUint64(nil, acceptedTohostTestValue()|HashSize), nil).
 				Maybe().NotBefore(yieldCall)
 			shutdownCall := backend.On("ShutdownServer", config.ExecutionParameters.FastDeadline).
 				Return(tc.shutdownErr).Once().NotBefore(hashCall)
@@ -131,7 +132,7 @@ func TestLoadChecksHashFunctionBeforeYield(t *testing.T) {
 				require.NotNil(t, loaded)
 				require.NoError(t, loaded.Close())
 				backend.AssertNumberOfCalls(t, "IsAtManualYield", 1)
-				backend.AssertNumberOfCalls(t, "ReceiveCmioRequest", 1)
+				backend.AssertNumberOfCalls(t, "ReadMemory", 1)
 			}
 			if tc.shutdownErr != nil {
 				require.ErrorIs(t, err, shutdownErr)
@@ -139,7 +140,7 @@ func TestLoadChecksHashFunctionBeforeYield(t *testing.T) {
 			}
 			if tc.readErr != nil || tc.algorithm != testKeccakHashFunction {
 				backend.AssertNotCalled(t, "IsAtManualYield", mock.Anything)
-				backend.AssertNotCalled(t, "ReceiveCmioRequest", mock.Anything)
+				backend.AssertNotCalled(t, "ReadMemory", mock.Anything, mock.Anything, mock.Anything)
 			}
 			backend.AssertNumberOfCalls(t, "HashFunction", 1)
 			backend.AssertNumberOfCalls(t, "ShutdownServer", 1)

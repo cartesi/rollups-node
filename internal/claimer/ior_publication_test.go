@@ -17,19 +17,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestClaimPublisherWithholdsIORAndUnknownResults(t *testing.T) {
+func TestClaimPublisherWithholdsUncertifiedResults(t *testing.T) {
+	sources := []struct {
+		name      string
+		set       func(*model.Epoch)
+		expectErr error
+	}{
+		{name: "different root value", set: func(epoch *model.Epoch) {
+			epoch.CalculatedOutputsRoot = new(common.HexToHash("0xbad"))
+		}},
+		{name: "wrong length with equal roots", set: func(epoch *model.Epoch) {
+			epoch.HtifTohostDataBlock[16] = 31
+		}},
+		{name: "stop with an accepted header and equal roots", set: func(epoch *model.Epoch) {
+			epoch.IflagsYDataBlock = new(common.Hash)
+		}},
+		{name: "automatic header with equal roots", set: func(epoch *model.Epoch) {
+			epoch.HtifTohostDataBlock[22] = 0
+		}},
+		{name: "unknown source", set: func(epoch *model.Epoch) {
+			epoch.CalculatedOutputsRoot = nil
+		}, expectErr: txsender.ErrInconclusive},
+	}
 	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
 		for _, staged := range []bool{false, true} {
-			for _, missing := range []bool{false, true} {
-				name := "submit"
+			for _, source := range sources {
+				action := submitClaimKind
 				if staged {
-					name = "accept external stage"
+					action = acceptClaimKind
+				} else if consensus == model.Consensus_Quorum {
+					action = quorumSubmitClaimKind
 				}
-				source := "IOR"
-				if missing {
-					source = "unknown source"
-				}
-				t.Run(consensus.String()+"/"+name+"/"+source, func(t *testing.T) {
+				t.Run(consensus.String()+"/"+claimKindName(action)+"/"+source.name, func(t *testing.T) {
 					s, backend, lookup := newDeliveryFixture(t, model.DefaultBlock_Latest)
 					app, epoch := deliveryApplication(1, consensus)
 					lookup.add(app, epoch)
@@ -43,27 +62,19 @@ func TestClaimPublisherWithholdsIORAndUnknownResults(t *testing.T) {
 					healthy, state, err := s.publisher.decide(t.Context(), block, work, false)
 					require.NoError(t, err)
 					require.Equal(t, txsender.Useful, state, "healthy control must reach a real publishable action")
-					epoch.CalculatedOutputsRoot = new(common.HexToHash("0xbad"))
-					if missing {
-						epoch.CalculatedOutputsRoot = nil
-					}
+					require.Equal(t, action, healthy.action.Kind)
+					// A synthetic source change checks the gate on fresh and retained work.
+					source.set(epoch)
 					for _, held := range []bool{false, true} {
 						_, state, err = s.publisher.decide(t.Context(), block, work, held)
-						if missing {
-							require.ErrorIs(t, err, txsender.ErrInconclusive)
-						} else {
-							require.NoError(t, err)
+						require.ErrorIs(t, err, source.expectErr)
+						if source.expectErr == nil {
 							require.Equal(t, txsender.Obsolete, state)
 						}
-						if !missing {
-							require.NotEqual(t, txsender.Useful, state)
-						}
 					}
-					_, state, err = s.publisher.currentDecision(t.Context(), block, healthy.action)
-					if missing {
-						require.ErrorIs(t, err, txsender.ErrInconclusive)
-					} else {
-						require.NoError(t, err)
+					state, err = s.publisher.Recheck(t.Context(), block, healthy.action)
+					require.ErrorIs(t, err, source.expectErr)
+					if source.expectErr == nil {
 						require.Equal(t, txsender.Obsolete, state)
 					}
 					require.Empty(t, backend.published)

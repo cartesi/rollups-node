@@ -27,7 +27,7 @@ func (s *EpochCompletionState) AllowsEpochCompletion() (bool, error) {
 		return false, fmt.Errorf("epoch %d does not belong to application %d", s.Epoch.Index, s.Application.ID)
 	}
 	status := s.Application.Status
-	stopped := status.IsExecutionTerminal() || status == model.ApplicationStatus_InvalidOutputsRoot
+	stopped := status.IsExecutionTerminal()
 	if status != model.ApplicationStatus_OK && !stopped {
 		return false, nil
 	}
@@ -38,7 +38,7 @@ func (s *EpochCompletionState) AllowsEpochCompletion() (bool, error) {
 		return true, nil
 	}
 	p := s.Problem
-	if !p.Kind.IsExecutionTerminal() && p.Kind != model.ApplicationStatus_InvalidOutputsRoot || p.InputIndex == nil {
+	if !p.Kind.IsExecutionTerminal() || p.InputIndex == nil {
 		return false, fmt.Errorf("application %d has an inconsistent epoch stop boundary", s.Application.ID)
 	}
 	return s.Epoch.Index < p.EpochIndex, nil

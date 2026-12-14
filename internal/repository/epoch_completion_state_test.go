@@ -22,7 +22,6 @@ func TestEpochCompletionStateBoundary(t *testing.T) {
 	}{
 		{name: "healthy", status: model.ApplicationStatus_OK, allowed: true},
 		{name: "earlier under ET", status: model.ApplicationStatus_MachineHalted, epoch: 1, problem: cut, allowed: true},
-		{name: "earlier under IOR", status: model.ApplicationStatus_InvalidOutputsRoot, epoch: 1, problem: cut, allowed: true},
 		{name: "at cutoff", status: model.ApplicationStatus_MachineHalted, epoch: 2, problem: cut},
 		{name: "after cutoff", status: model.ApplicationStatus_MachineHalted, epoch: 3, problem: cut},
 		{name: "healthy still respects persisted cutoff", status: model.ApplicationStatus_OK, epoch: 2, problem: cut},
@@ -31,16 +30,12 @@ func TestEpochCompletionStateBoundary(t *testing.T) {
 		{name: "CORRUPTED remains global", status: model.ApplicationStatus_Corrupted, problem: cut},
 		{name: "missing cutoff", status: model.ApplicationStatus_MachineHalted, inconclusive: true},
 		{name: "invalid kind", status: model.ApplicationStatus_MachineHalted,
-			problem: &model.ApplicationProblem{EpochIndex: 2, Kind: model.ApplicationStatus_OK}, inconclusive: true},
+			problem:      &model.ApplicationProblem{EpochIndex: 2, Kind: model.ApplicationStatus_OK, InputIndex: new(uint64(0))},
+			inconclusive: true},
 		{name: "ET without input", status: model.ApplicationStatus_MachineHalted,
 			problem: &model.ApplicationProblem{EpochIndex: 2, Kind: model.ApplicationStatus_MachineHalted}, inconclusive: true},
-		{name: "IOR without input", status: model.ApplicationStatus_InvalidOutputsRoot,
-			problem: &model.ApplicationProblem{EpochIndex: 2, Kind: model.ApplicationStatus_InvalidOutputsRoot}, inconclusive: true},
-		{name: "legacy IOR with input", status: model.ApplicationStatus_InvalidOutputsRoot, epoch: 1,
-			problem: &model.ApplicationProblem{EpochIndex: 2, Kind: model.ApplicationStatus_InvalidOutputsRoot,
-				InputIndex: new(uint64(7))}, allowed: true},
-		{name: "cutoff can be zero", status: model.ApplicationStatus_InvalidOutputsRoot,
-			problem: &model.ApplicationProblem{EpochIndex: 0, Kind: model.ApplicationStatus_InvalidOutputsRoot,
+		{name: "cutoff can be zero", status: model.ApplicationStatus_MachineHalted,
+			problem: &model.ApplicationProblem{EpochIndex: 0, Kind: model.ApplicationStatus_MachineHalted,
 				InputIndex: new(uint64(0))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

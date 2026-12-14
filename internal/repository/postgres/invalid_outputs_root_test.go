@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPostgresInvalidOutputsRootRollback(t *testing.T) {
+func TestPostgresTerminalAdvanceRollsBackStateHashes(t *testing.T) {
 	endpoint, err := db.GetTestDatabaseEndpoint()
 	if err != nil {
 		t.Skipf("Skipping: %v", err)
@@ -33,7 +33,7 @@ func TestPostgresInvalidOutputsRootRollback(t *testing.T) {
 	result := &model.AdvanceResult{
 		EpochIndex:          seed.Epoch.Index,
 		InputIndex:          seed.Input.Index,
-		Status:              model.InputCompletionStatus_InvalidOutputsRoot,
+		Status:              model.InputCompletionStatus_MachineHalted,
 		StateProof:          *repotest.DummyStateProof(),
 		IsDaveConsensus:     true,
 		PeriodicStateHashes: [][32]byte{repotest.UniqueHash()},
@@ -41,15 +41,15 @@ func TestPostgresInvalidOutputsRootRollback(t *testing.T) {
 	}
 	// Reject the final application update after StoreAdvanceResult has written
 	// the hash collection, input result, and epoch proof. All must roll back.
-	_, err = conn.Exec(ctx, `ALTER TABLE application ADD CONSTRAINT invalid_outputs_root_test_rejection
-		CHECK (status <> 'INVALID_OUTPUTS_ROOT') NOT VALID`)
+	_, err = conn.Exec(ctx, `ALTER TABLE application ADD CONSTRAINT terminal_advance_test_rejection
+		CHECK (status <> 'MACHINE_HALTED') NOT VALID`)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, err := conn.Exec(context.Background(), `ALTER TABLE application DROP CONSTRAINT invalid_outputs_root_test_rejection`)
+		_, err := conn.Exec(context.Background(), `ALTER TABLE application DROP CONSTRAINT terminal_advance_test_rejection`)
 		require.NoError(t, err)
 	})
 	err = repo.StoreAdvanceResult(ctx, seed.App.ID, result)
-	requirePostgresConstraint(t, err, "invalid_outputs_root_test_rejection")
+	requirePostgresConstraint(t, err, "terminal_advance_test_rejection")
 	input, err := repo.GetInput(ctx, seed.App.Name, seed.Input.Index)
 	require.NoError(t, err)
 	require.Equal(t, model.InputCompletionStatus_None, input.Status)
@@ -71,7 +71,7 @@ func TestPostgresInvalidOutputsRootRollback(t *testing.T) {
 	require.Zero(t, total)
 }
 
-func TestPostgresInvalidOutputsRootInputContract(t *testing.T) {
+func TestPostgresAcceptedInputWithShortRootIsImmutable(t *testing.T) {
 	endpoint, err := db.GetTestDatabaseEndpoint()
 	if err != nil {
 		t.Skipf("Skipping: %v", err)
@@ -86,17 +86,18 @@ func TestPostgresInvalidOutputsRootInputContract(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, conn.Close(context.Background())) })
 	seed := repotest.Seed(ctx, t, repo)
 
-	_, err = conn.Exec(ctx, `UPDATE input SET status = 'INVALID_OUTPUTS_ROOT'
+	_, err = conn.Exec(ctx, `UPDATE input SET status = 'ACCEPTED'
 		WHERE epoch_application_id = $1 AND index = $2`, seed.App.ID, seed.Input.Index)
 	requirePostgresConstraint(t, err, "input_completed_hashes_check")
 	proof := repotest.DummyStateProof()
+	proof.HtifTohostDataBlock[16] = 31
 	require.NoError(t, repo.StoreAdvanceResult(ctx, seed.App.ID, &model.AdvanceResult{
 		EpochIndex: seed.Epoch.Index,
 		InputIndex: seed.Input.Index,
-		Status:     model.InputCompletionStatus_InvalidOutputsRoot,
+		Status:     model.InputCompletionStatus_Accepted,
 		StateProof: *proof,
 	}))
-	_, err = conn.Exec(ctx, `UPDATE input SET status = 'ACCEPTED'
+	_, err = conn.Exec(ctx, `UPDATE input SET status = 'REJECTED'
 		WHERE epoch_application_id = $1 AND index = $2`, seed.App.ID, seed.Input.Index)
 	require.ErrorContains(t, err, "completed input result is immutable")
 	_, err = conn.Exec(ctx, `UPDATE input SET machine_hash = $3
@@ -104,6 +105,6 @@ func TestPostgresInvalidOutputsRootInputContract(t *testing.T) {
 	require.ErrorContains(t, err, "completed input result is immutable")
 	stored, err := repo.GetInput(ctx, seed.App.Name, seed.Input.Index)
 	require.NoError(t, err)
-	require.Equal(t, model.InputCompletionStatus_InvalidOutputsRoot, stored.Status)
+	require.Equal(t, model.InputCompletionStatus_Accepted, stored.Status)
 	require.Equal(t, &proof.MachineHash, stored.MachineHash)
 }

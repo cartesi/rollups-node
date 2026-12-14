@@ -30,12 +30,13 @@ const (
 )
 
 type runResult struct {
-	ignoredAutomaticYields []IgnoredAutomaticYield
-	outputs                []Output
-	reports                []Report
-	periodicStateHashes    []Hash
-	paddingRepetitions     uint64
-	finalStateEntry        Hash
+	ignoredAutomaticYields   []IgnoredAutomaticYield
+	truncatedAutomaticYields AutomaticYieldTruncation
+	outputs                  []Output
+	reports                  []Report
+	periodicStateHashes      []Hash
+	paddingRepetitions       uint64
+	finalStateEntry          Hash
 }
 
 type processResult struct {
@@ -49,8 +50,9 @@ type incrementResult struct {
 }
 
 type completionResult struct {
-	status CompletionStatus
-	data   []byte
+	status         CompletionStatus
+	data           []byte
+	declaredLength uint64
 }
 
 // executionBounds is the resolved cycle window for one request. A configured
@@ -102,7 +104,7 @@ const (
 	iflagsYAddress          uint64 = 0x308
 	htifTohostAddress       uint64 = 0x330
 	TxBufferAddress         uint64 = 0x60800000
-	txBufferSize            uint64 = 1 << 21
+	TxBufferSize            uint64 = 1 << 21
 	HashLog2Size                   = 5 // 32-byte data block
 	machineMemoryLog2Size   int32  = 64
 	memoryProofSiblingCount        = int(machineMemoryLog2Size) - HashLog2Size
@@ -327,10 +329,12 @@ func readMachineWord(dataBlock Hash, address uint64) uint64 {
 	return binary.LittleEndian.Uint64(dataBlock[offset : offset+8])
 }
 
+func isManualYield(tohost uint64) bool {
+	return tohost>>htifDeviceShift == htifDeviceYield && (tohost>>htifCommandShift)&0xff == htifCommandManual
+}
+
 func isAcceptedManualYield(tohost uint64) bool {
-	return tohost>>htifDeviceShift == htifDeviceYield &&
-		(tohost>>htifCommandShift)&0xff == htifCommandManual &&
-		(tohost>>htifReasonShift)&0xffff == htifReasonInputAccepted
+	return isManualYield(tohost) && (tohost>>htifReasonShift)&0xffff == htifReasonInputAccepted
 }
 
 // Advance sends an input to the machine and processes it
@@ -348,17 +352,19 @@ func (m *machineImpl) Advance(ctx context.Context, input []byte, checkpointHash 
 	}
 
 	resp := &AdvanceResponse{
-		IgnoredAutomaticYields: result.ignoredAutomaticYields,
-		Status:                 result.completion.status,
-		Outputs:                result.outputs,
-		Reports:                result.reports,
-		PeriodicStateHashes:    result.periodicStateHashes,
-		PaddingRepetitions:     result.paddingRepetitions,
-		FinalStateEntry:        result.finalStateEntry,
+		IgnoredAutomaticYields:   result.ignoredAutomaticYields,
+		TruncatedAutomaticYields: result.truncatedAutomaticYields,
+		Status:                   result.completion.status,
+		Outputs:                  result.outputs,
+		Reports:                  result.reports,
+		PeriodicStateHashes:      result.periodicStateHashes,
+		PaddingRepetitions:       result.paddingRepetitions,
+		FinalStateEntry:          result.finalStateEntry,
 	}
 
 	if resp.Status == CompletionStatusException {
 		resp.ExceptionData = append([]byte{}, result.completion.data...)
+		resp.ExceptionDataDeclaredLength = result.completion.declaredLength
 	}
 
 	return resp, nil
@@ -369,8 +375,9 @@ func (m *machineImpl) Inspect(ctx context.Context, query []byte) (*InspectRespon
 	// For inspect-state requests, revert_root_hash is not checked and can be NULL/empty
 	result, err := m.process(ctx, query, InspectStateRequest, nil, false)
 	response := &InspectResponse{
-		Reports:                result.reports,
-		IgnoredAutomaticYields: result.ignoredAutomaticYields,
+		Reports:                  result.reports,
+		IgnoredAutomaticYields:   result.ignoredAutomaticYields,
+		TruncatedAutomaticYields: result.truncatedAutomaticYields,
 	}
 	if err != nil {
 		return response, err
@@ -386,6 +393,7 @@ func (m *machineImpl) Inspect(ctx context.Context, query []byte) (*InspectRespon
 	}
 	if response.Status == CompletionStatusException {
 		response.ExceptionData = append([]byte{}, result.completion.data...)
+		response.ExceptionDataDeclaredLength = result.completion.declaredLength
 	}
 	return response, nil
 }
@@ -514,80 +522,87 @@ func (m *machineImpl) readTohostWord() (uint64, error) {
 
 // readAutomaticYieldRequest receives only supported automatic data. The caller
 // must have observed YieldedAutomatically, so execution is stopped while the
-// header and any known payload are read. Known decoding follows the emulator's
-// machine::receive_cmio_request. Unknown data bits are not interpreted.
-func (m *machineImpl) readAutomaticYieldRequest() (uint16, []byte, error) {
+// header and any known payload are read. An output or report returns its
+// declared length and at most the bytes in the TX buffer. Unknown data bits
+// are not interpreted.
+func (m *machineImpl) readAutomaticYieldRequest(ctx context.Context) (reason uint16, data []byte, declaredLength uint64, err error) {
 	tohost, err := m.readTohostWord()
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, 0, err
 	}
-	reason := uint16((tohost >> htifReasonShift) & math.MaxUint16)
+	reason = uint16((tohost >> htifReasonShift) & math.MaxUint16)
 	switch automaticYieldReason(reason) {
 	case AutomaticYieldReasonProgress:
-		return reason, binary.LittleEndian.AppendUint32(nil, uint32(tohost&math.MaxUint32)), nil
+		return reason, binary.LittleEndian.AppendUint32(nil, uint32(tohost&math.MaxUint32)), 0, nil
 	case AutomaticYieldReasonOutput, AutomaticYieldReasonReport:
-		length := tohost & math.MaxUint32
-		if length > txBufferSize {
-			return reason, nil, fmt.Errorf(
-				"automatic yield %d payload length %d exceeds CMIO transmit buffer capacity %d",
-				reason, length, txBufferSize,
-			)
-		}
-		if length == 0 {
-			return reason, []byte{}, nil
-		}
-		data, err := m.backend.ReadMemory(TxBufferAddress, length, m.params.FastDeadline)
-		return reason, data, err
+		declaredLength = tohost & math.MaxUint32
+		data, err = m.readTxPayload(ctx, declaredLength)
+		return reason, data, declaredLength, err
 	default:
-		return reason, nil, nil
+		return reason, nil, 0, nil
 	}
 }
 
-// readManualYieldResult returns the typed completion status and data reported by
-// the current manual yield. The machine MUST be at a manual yield when called.
-func (m *machineImpl) readManualYieldResult(ctx context.Context) (completionResult, error) {
-	if err := checkContext(ctx); err != nil {
-		return completionResult{}, err
-	}
-
-	_, yieldReason, data, err := m.backend.ReceiveCmioRequest(m.params.FastDeadline)
+// readManualYieldHeader classifies the boundary without reading the TX buffer.
+func (m *machineImpl) readManualYieldHeader(ctx context.Context) (completionResult, error) {
+	atYield, err := m.isAtManualYield(ctx)
 	if err != nil {
 		return completionResult{}, err
 	}
-
-	switch manualYieldReason(yieldReason) {
-	case ManualYieldReasonAccepted:
-		return completionResult{status: CompletionStatusAccepted, data: data}, nil
-	case ManualYieldReasonRejected:
-		return completionResult{status: CompletionStatusRejected, data: data}, nil
-	case ManualYieldReasonException:
-		return completionResult{status: CompletionStatusException, data: data}, nil
-	default:
-		return completionResult{status: CompletionStatusUnexpectedYield}, nil
-	}
-}
-
-// readAdvanceYieldResult checks the accepted root declaration before asking the
-// emulator to retrieve a guest-sized payload. A malformed length is a completed
-// advance, including when it exceeds the TX-buffer capacity. Load and Inspect
-// do not use this advance-specific rule.
-func (m *machineImpl) readAdvanceYieldResult(ctx context.Context) (completionResult, error) {
-	if err := checkContext(ctx); err != nil {
-		return completionResult{}, err
+	if !atYield {
+		return completionResult{}, ErrNotAtManualYield
 	}
 	tohost, err := m.readTohost()
 	if err != nil {
 		return completionResult{}, err
 	}
-	if isAcceptedManualYield(tohost) {
-		// The accepted root is retained by StateProof, not by this response.
-		// HTIF's low 32 bits declare its byte length.
-		if tohost&math.MaxUint32 != HashSize {
-			return completionResult{status: CompletionStatusInvalidOutputsRoot}, nil
-		}
-		return completionResult{status: CompletionStatusAccepted}, nil
+	if !isManualYield(tohost) {
+		return completionResult{status: CompletionStatusUnexpectedYield}, nil
 	}
-	return m.readManualYieldResult(ctx)
+
+	reason := manualYieldReason((tohost >> htifReasonShift) & math.MaxUint16)
+	switch reason {
+	case ManualYieldReasonAccepted:
+		return completionResult{status: CompletionStatusAccepted}, nil
+	case ManualYieldReasonRejected:
+		return completionResult{status: CompletionStatusRejected}, nil
+	case ManualYieldReasonException:
+		return completionResult{status: CompletionStatusException, declaredLength: tohost & math.MaxUint32}, nil
+	default:
+		return completionResult{status: CompletionStatusUnexpectedYield}, nil
+	}
+}
+
+// readManualYieldResult reads payload bytes only for an exception. The run
+// loop must have reported a manual yield before calling this method.
+func (m *machineImpl) readManualYieldResult(ctx context.Context) (completionResult, error) {
+	result, err := m.readManualYieldHeader(ctx)
+	if errors.Is(err, ErrNotAtManualYield) {
+		return result, errors.Join(ErrMachineInternal, err)
+	}
+	if err != nil || result.status != CompletionStatusException {
+		return result, err
+	}
+	result.data, err = m.readTxPayload(ctx, result.declaredLength)
+	return result, err
+}
+
+func (m *machineImpl) readTxPayload(ctx context.Context, declaredLength uint64) ([]byte, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	length := min(declaredLength, TxBufferSize)
+	if length == 0 {
+		return []byte{}, nil
+	}
+	data, err := m.backend.ReadMemory(TxBufferAddress, length, m.params.FastDeadline)
+	if err != nil {
+		return nil, fmt.Errorf("could not read CMIO TX buffer: %w", err)
+	}
+	if uint64(len(data)) != length {
+		return nil, fmt.Errorf("CMIO TX buffer read returned %d bytes, expected %d: %w", len(data), length, ErrMachineInternal)
+	}
+	return data, nil
 }
 
 // readMCycle reads the current cycle from the machine.
@@ -657,12 +672,7 @@ func (m *machineImpl) process(
 	result := processResult{runResult: execution}
 	switch {
 	case err == nil:
-		if reqType == AdvanceStateRequest {
-			result.completion, err = m.readAdvanceYieldResult(ctx)
-			return result, err
-		}
-		manualResult, err := m.readManualYieldResult(ctx)
-		result.completion = manualResult
+		result.completion, err = m.readManualYieldResult(ctx)
 		return result, err
 	case errors.Is(err, ErrMachineInternal):
 		return result, err
@@ -800,12 +810,13 @@ func (m *machineImpl) run(
 			return fail(err)
 		}
 
-		yieldReason, data, err := m.readAutomaticYieldRequest()
+		yieldReason, data, declaredLength, err := m.readAutomaticYieldRequest(ctx)
 		if err != nil {
 			werr := fmt.Errorf("could not read automatic yield: %w", err)
 			return fail(werr)
 		}
 
+		truncated := declaredLength > TxBufferSize
 		switch automaticYieldReason(yieldReason) {
 		case AutomaticYieldReasonProgress:
 			m.logger.Debug("ignoring yield reason progress", "value", fmt.Sprintf("%v", data))
@@ -816,6 +827,9 @@ func (m *machineImpl) run(
 				))
 			}
 			result.outputs = append(result.outputs, data)
+			if truncated {
+				result.truncatedAutomaticYields.OutputCount++
+			}
 		case AutomaticYieldReasonReport:
 			if len(result.reports) == maxReports {
 				return fail(executionResponseLimitError(
@@ -823,6 +837,9 @@ func (m *machineImpl) run(
 				))
 			}
 			result.reports = append(result.reports, data)
+			if truncated {
+				result.truncatedAutomaticYields.ReportCount++
+			}
 		default:
 			if ignoredYieldIndex == nil {
 				ignoredYieldIndex = make(map[uint16]int)
@@ -834,6 +851,9 @@ func (m *machineImpl) run(
 				result.ignoredAutomaticYields = append(result.ignoredAutomaticYields,
 					IgnoredAutomaticYield{Reason: yieldReason, Count: 1})
 			}
+		}
+		if truncated {
+			result.truncatedAutomaticYields.MaxDeclaredLength = max(result.truncatedAutomaticYields.MaxDeclaredLength, declaredLength)
 		}
 	}
 }

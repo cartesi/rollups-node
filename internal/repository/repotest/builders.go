@@ -700,15 +700,15 @@ func SnapshotStateProof(
 	return proof
 }
 
-// DummyStateProof returns a structurally complete machine state proof for
-// repository tests that exercise epoch state transitions rather than proof
-// cryptography. pkg/machine tests cover proof construction and verification.
+// DummyStateProof returns a structurally complete proof of an accepted
+// boundary for repository tests. Its sibling hashes are placeholder values.
 func DummyStateProof() *StateProof {
+	const htifYieldDevice = 2
 	proof := &StateProof{
 		TxBufferDataBlock:   UniqueHash(),
 		MachineHash:         UniqueHash(),
-		IflagsYDataBlock:    UniqueHash(),
-		HtifTohostDataBlock: UniqueHash(),
+		IflagsYDataBlock:    common.Hash{8: 1},
+		HtifTohostDataBlock: common.Hash{16: common.HashLength, 20: 1, 22: 1, 23: htifYieldDevice},
 	}
 	for range StateProofSiblingCount {
 		proof.TxBufferProof = append(proof.TxBufferProof, UniqueHash())

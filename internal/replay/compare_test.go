@@ -143,7 +143,6 @@ func TestCompareReplayRecordCompletionMatrix(t *testing.T) {
 		model.InputCompletionStatus_MachineHalted,
 		model.InputCompletionStatus_Overflow,
 		model.InputCompletionStatus_UnexpectedYield,
-		model.InputCompletionStatus_InvalidOutputsRoot,
 	}
 	consensuses := []model.Consensus{
 		model.Consensus_Authority,

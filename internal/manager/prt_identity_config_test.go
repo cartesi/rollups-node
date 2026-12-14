@@ -32,13 +32,14 @@ func TestTemplateFactorySelectsPrtMachineIdentity(t *testing.T) {
 				ConsensusType: tc.consensus, TemplateURI: "identity-template", TemplateHash: expectedHash,
 				ExecutionParameters: model.ExecutionParameters{AdvanceMaxDeadline: time.Second},
 			}
-			runtime := &MockRollupsMachine{HashReturn: machine.Hash(expectedHash)}
+			runtime := &MockRollupsMachine{}
 			calls := 0
 			loader := func(_ context.Context, _ *slog.Logger, cfg *machine.MachineConfig) (machine.Machine, error) {
 				calls++
 				require.Equal(t, tc.want, cfg.RequirePrtMachineIdentity)
 				require.Equal(t, app.ExecutionParameters, cfg.ExecutionParameters)
 				require.Equal(t, app.TemplateURI, cfg.Path)
+				require.Equal(t, new(machine.Hash(expectedHash)), cfg.ExpectedTemplateRoot)
 				return runtime, nil
 			}
 			factory := &DefaultMachineRuntimeFactory{CheckTemplateHash: true, loader: loader}
@@ -46,7 +47,6 @@ func TestTemplateFactorySelectsPrtMachineIdentity(t *testing.T) {
 			require.NoError(t, err)
 			require.Same(t, runtime, loaded)
 			require.Equal(t, 1, calls)
-			require.EqualValues(t, 1, runtime.HashCalls.Load())
 			require.NoError(t, loaded.Close())
 		})
 	}

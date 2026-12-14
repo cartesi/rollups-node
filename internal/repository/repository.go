@@ -89,7 +89,7 @@ func ExecutableApplicationsFilter() ApplicationFilter {
 }
 
 type EpochFilter struct {
-	// InvalidOutputsRoot restricts results to present, unequal output roots.
+	// InvalidOutputsRoot selects computed, settling epochs with an invalid outputs root.
 	InvalidOutputsRoot bool
 	Status             []EpochStatus
 	BeforeBlock        *uint64
@@ -248,7 +248,7 @@ type EpochRepository interface {
 
 	// HasUndrainedEpochsBeforeBlock reports whether any input for the given
 	// application has block_number <= blockBound and is still unprocessed
-	// in a non-terminal epoch and is still executable. ET/IOR excludes NONE
+	// in a non-terminal epoch and is still executable. An execution stop excludes NONE
 	// inputs at or beyond processed_inputs, independently of the epoch cutoff.
 	// The bound is inclusive because a valid InputAdded event in the same
 	// block as Foreclosure must have executed before the foreclosure
@@ -282,7 +282,7 @@ type EpochRepository interface {
 	HasUnreconciledClaimsBeforeBlock(ctx context.Context, appID int64, blockBound uint64) (bool, error)
 
 	// ForecloseUnacceptedEpochsAtOrAfterBlock marks Authority/Quorum epochs
-	// that overlap the foreclosure block as CLAIM_FORECLOSED. Under ET/IOR it
+	// that overlap the foreclosure block as CLAIM_FORECLOSED. Under an execution stop it
 	// also closes the suffix at or beyond the typed epoch cutoff: that suffix
 	// has no valid local claim path. Earlier epochs retain validation and
 	// reconciliation; CLAIM_ACCEPTED is preserved. FAILED/DC and disabled apps
@@ -525,7 +525,7 @@ type ClaimerRepository interface {
 	// as CLAIM_REJECTED and the application as DIVERGED. The returned result
 	// reports which conditional writes applied, so callers can mirror only the
 	// durable transitions. An existing DIVERGED/CORRUPTED diagnosis remains
-	// unchanged; execution/root stops may escalate while retaining their cutoff.
+	// unchanged; execution stops may escalate while retaining their cutoff.
 	// An epoch outside CLAIM_COMPUTED/CLAIM_SUBMITTED is
 	// likewise left unchanged.
 	RejectEpochAndSetApplicationDiverged(

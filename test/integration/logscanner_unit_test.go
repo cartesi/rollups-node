@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 func TestIntegrationLogScanner(t *testing.T) {
 	t.Run("PRT protection stop identity", testPrtProtectionStopLogs)
 	t.Run("PRT protection stop reporter", testPrtProtectionStopReporter)
+	t.Run("exactly one occurrence", testExactNodeLogMatch)
 	const anvilError = "BlockOutOfRangeError: block height is 3051 but requested was 3040"
 	for _, tc := range []struct {
 		name    string
@@ -64,6 +66,37 @@ func TestIntegrationLogScanner(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testExactNodeLogMatch(t *testing.T) {
+	const report = "condition=ior_inputs_finalized application=sample-app epoch_index=2"
+	expected := []ExpectedLog{{
+		Pattern: regexp.MustCompile(regexp.QuoteMeta(report) + `$`), Level: LevelError, ExactlyOnce: true,
+	}}
+	start := time.Now().Truncate(time.Millisecond)
+	file := filepath.Join(t.TempDir(), "node.log")
+	for _, path := range []string{"", file} {
+		t.Setenv("CARTESI_TEST_NODE_LOG_FILE", path)
+		_, _, err := readNodeLogMatches(start, start, expected)
+		require.ErrorIs(t, err, errNodeLogUnavailable)
+	}
+	// A directory opens successfully but cannot be scanned as a log file.
+	t.Setenv("CARTESI_TEST_NODE_LOG_FILE", filepath.Dir(file))
+	_, _, err := readNodeLogMatches(start, start, expected)
+	require.Error(t, err)
+	t.Setenv("CARTESI_TEST_NODE_LOG_FILE", file)
+	otherLevel := start.Format(nodeLogTimeFmt) + " INF " + report + "\n"
+	matching := start.Format(nodeLogTimeFmt) + " ERR " + report + "\n"
+	last := start.Add(3 * time.Second)
+	lateMatch := last.Format(nodeLogTimeFmt) + " ERR " + report + "\n"
+	require.NoError(t, os.WriteFile(file, []byte(otherLevel+matching+lateMatch), 0600))
+	_, matches, err := readNodeLogMatches(start, start, expected)
+	require.NoError(t, err)
+	require.Equal(t, []int{1}, matches, "polling sees only the first ERROR")
+	_, _, err = readNodeLogMatches(start, last, expected)
+	require.ErrorContains(t, err, "got 2", "the final scan rejects a later duplicate")
+	_, unmatched := scanNodeLogsBetween(t, last.Add(time.Second), last.Add(time.Second), expected)
+	require.Equal(t, []int{0}, unmatched, "a successful scan can find no matching event")
 }
 
 func testPrtProtectionStopReporter(t *testing.T) {

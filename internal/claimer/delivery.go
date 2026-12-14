@@ -107,7 +107,7 @@ func (s *claimPublisher) decide(
 	app := state.Application
 	status := app.Status
 	if app.ID != work.Application.ID || !app.Enabled ||
-		(status != model.ApplicationStatus_OK && !status.IsExecutionTerminal() && status != model.ApplicationStatus_InvalidOutputsRoot) ||
+		(status != model.ApplicationStatus_OK && !status.IsExecutionTerminal()) ||
 		(app.ConsensusType != model.Consensus_Authority && app.ConsensusType != model.Consensus_Quorum) {
 		return claimCandidate{}, txsender.Obsolete, nil
 	}

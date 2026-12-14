@@ -7,9 +7,8 @@
 // A request that reaches a deterministic guest completion returns a response
 // value with CompletionStatusAccepted, CompletionStatusRejected,
 // CompletionStatusException, CompletionStatusHalted,
-// CompletionStatusOverflow, or CompletionStatusUnexpectedYield. Advance can
-// also return CompletionStatusInvalidOutputsRoot when an accepted yield
-// declares a root length other than 32 bytes. Anything that
+// CompletionStatusOverflow, or CompletionStatusUnexpectedYield. An accepted
+// yield can declare a length other than 32 bytes. Anything that
 // prevents completion—including deadlines, local resource limits, backend
 // failures, and configured cycle exhaustion—returns an error. Advance then
 // returns no response; Inspect may return partial reports with
@@ -21,10 +20,10 @@
 // reason from HTIF and does not receive their payload. Advance and Inspect expose
 // counts per reason in IgnoredAutomaticYields. Inspect retains these diagnostics
 // on incomplete execution; Advance returns no response on error.
-// Known output and report payloads must fit the TX buffer and be readable.
-// A length above that capacity or an error while reading the header or a known
-// payload returns an error for incomplete execution. Automatic reception
-// preserves backend I/O error chains. An invalid HTIF word size is an internal
+// The node reads output and report payloads up to the TX buffer capacity.
+// TruncatedAutomaticYields gives the largest declared length and the count of
+// truncated payloads of each kind. A read failure returns an error with its
+// backend cause. An invalid header size or a partial payload read is an internal
 // error. Callers select application status and replay policy from these errors.
 //
 // PRT advances return canonical collections, as defined in model/input_hash_collection.go.

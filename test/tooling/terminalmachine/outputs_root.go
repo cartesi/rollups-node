@@ -37,8 +37,8 @@ var invalidOutputsRootProgram = []uint32{
 	0xfe5ff06f, // jal zero,-28: repeat after the next input
 }
 
-// After the first bad yield, copy the stored empty root on every later input.
-var recoveredOutputsRootProgram = []uint32{
+// Copy the root from RAM to the TX buffer before each accepted yield.
+var copyOutputsRootProgram = []uint32{
 	0x000ab283, // ld t0,0(x21)
 	0x005a3023, // sd t0,0(x20)
 	0x008ab283, // ld t0,8(x21)
@@ -85,9 +85,12 @@ func runInvalidOutputsRoot(args []string) error {
 	defer func() { _ = machine.Destroy() }()
 
 	instructions := invalidOutputsRootProgram
-	if *kind == rootKindRecovery {
+	switch *kind {
+	case rootKindLength:
+		instructions = copyOutputsRootProgram
+	case rootKindRecovery:
 		instructions = append([]uint32{}, invalidOutputsRootProgram[:len(invalidOutputsRootProgram)-1]...)
-		instructions = append(instructions, recoveredOutputsRootProgram...)
+		instructions = append(instructions, copyOutputsRootProgram...)
 	}
 	program := make([]byte, 4*len(instructions))
 	for i, instruction := range instructions {
@@ -102,7 +105,7 @@ func runInvalidOutputsRoot(args []string) error {
 			return fmt.Errorf("write initial outputs root: %w", err)
 		}
 	}
-	if *kind == rootKindRecovery {
+	if *kind == rootKindLength || *kind == rootKindRecovery {
 		root := merkle.CreatePostContext()[merkle.TREE_DEPTH]
 		if err := machine.WriteMemory(recoveryRootAddress, root[:]); err != nil {
 			return fmt.Errorf("write recovery outputs root: %w", err)

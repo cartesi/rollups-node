@@ -18,7 +18,7 @@ func TestKeccakStateProof(t *testing.T) {
 	require.True(t, proof.IsComplete())
 	require.Equal(t, outputsRoot, proof.TxBufferDataBlock)
 	require.Equal(t, uint64(1), binary.LittleEndian.Uint64(proof.IflagsYDataBlock[8:16]))
-	require.Equal(t, uint64(2)<<56|uint64(1)<<48|uint64(1)<<32, binary.LittleEndian.Uint64(proof.HtifTohostDataBlock[16:24]))
+	require.Equal(t, uint64(2)<<56|uint64(1)<<48|uint64(1)<<32|32, binary.LittleEndian.Uint64(proof.HtifTohostDataBlock[16:24]))
 	for _, leaf := range []struct {
 		name     string
 		address  uint64

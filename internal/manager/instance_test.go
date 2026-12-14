@@ -381,11 +381,6 @@ func (s *MachineInstanceSuite) TestAdvance() {
 			machine.CompletionStatusUnexpectedYield,
 			model.InputCompletionStatus_UnexpectedYield,
 			nil)
-
-		testCompletedStatus("InvalidOutputsRoot",
-			machine.CompletionStatusInvalidOutputsRoot,
-			model.InputCompletionStatus_InvalidOutputsRoot,
-			nil)
 	})
 
 	s.Run("Error", func() {
@@ -1352,11 +1347,13 @@ type MockRollupsMachine struct {
 
 	CompletionStatusReturn       machine.CompletionStatus
 	ExceptionDataReturn          []byte
+	ExceptionDataDeclaredLength  uint64
 	AdvanceOutputsReturn         []machine.Output
 	AdvanceReportsReturn         []machine.Report
 	AdvanceLeafsReturn           []machine.Hash
 	AdvanceRemainingReturn       uint64
 	AdvanceIgnoredYieldsReturn   []machine.IgnoredAutomaticYield
+	AdvanceTruncatedYieldsReturn machine.AutomaticYieldTruncation
 	AdvanceFinalStateEntryReturn *machine.Hash
 	StateProofReturn             *machine.StateProof
 	StateProofError              error
@@ -1418,14 +1415,16 @@ func (m *MockRollupsMachine) Advance(
 		}
 	}
 	return &machine.AdvanceResponse{
-		FinalStateEntry:        finalEntry,
-		Status:                 m.CompletionStatusReturn,
-		ExceptionData:          m.ExceptionDataReturn,
-		Outputs:                m.AdvanceOutputsReturn,
-		Reports:                m.AdvanceReportsReturn,
-		PeriodicStateHashes:    m.AdvanceLeafsReturn,
-		PaddingRepetitions:     m.AdvanceRemainingReturn,
-		IgnoredAutomaticYields: m.AdvanceIgnoredYieldsReturn,
+		FinalStateEntry:             finalEntry,
+		Status:                      m.CompletionStatusReturn,
+		ExceptionData:               m.ExceptionDataReturn,
+		ExceptionDataDeclaredLength: m.ExceptionDataDeclaredLength,
+		Outputs:                     m.AdvanceOutputsReturn,
+		Reports:                     m.AdvanceReportsReturn,
+		PeriodicStateHashes:         m.AdvanceLeafsReturn,
+		PaddingRepetitions:          m.AdvanceRemainingReturn,
+		IgnoredAutomaticYields:      m.AdvanceIgnoredYieldsReturn,
+		TruncatedAutomaticYields:    m.AdvanceTruncatedYieldsReturn,
 	}, nil
 }
 

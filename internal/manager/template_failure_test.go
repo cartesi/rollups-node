@@ -42,11 +42,12 @@ func TestTemplateHashMismatchPersistsFailure(t *testing.T) {
 	app := repotest.NewApplicationBuilder().Create(ctx, t, repo)
 	// A raw hash may contain byte sequences that PostgreSQL cannot store as UTF-8 text.
 	loadedHash := common.BytesToHash(bytes.Repeat([]byte{0xff}, common.HashLength))
-	runtime := &MockRollupsMachine{HashReturn: machine.Hash(loadedHash)}
 	runtimeFactory := &DefaultMachineRuntimeFactory{
 		CheckTemplateHash: true,
-		loader: func(context.Context, *slog.Logger, *machine.MachineConfig) (machine.Machine, error) {
-			return runtime, nil
+		// Report the loaded root as machine.Load reports a root that differs from the expected one.
+		loader: func(_ context.Context, _ *slog.Logger, config *machine.MachineConfig) (machine.Machine, error) {
+			require.NotNil(t, config.ExpectedTemplateRoot)
+			return nil, &machine.TemplateRootMismatch{Expected: *config.ExpectedTemplateRoot, Observed: machine.Hash(loadedHash)}
 		},
 	}
 	instanceFactory := &realMachineInstanceFactory{runtimeFactory: runtimeFactory}
@@ -219,6 +220,49 @@ func TestTemplateFailureCancellation(t *testing.T) {
 					require.True(t, manager.HasPendingApplicationFailures())
 					require.ErrorIs(t, err, ErrApplicationFailureNotDurable)
 				}
+			}
+			repo.AssertExpectations(t)
+		})
+	}
+}
+
+func TestTemplateBoundaryFailureExplainsGuardianAction(t *testing.T) {
+	for _, boundary := range []error{
+		machine.ErrNotAtManualYield, machine.ErrRejected, machine.ErrException, machine.ErrUnexpectedYield,
+	} {
+		t.Run(boundary.Error(), func(t *testing.T) {
+			app := &model.Application{
+				ID: 1, Name: "bad-boundary", IApplicationAddress: common.HexToAddress("0x123"),
+				Enabled: true, Status: model.ApplicationStatus_OK, ConsensusType: model.Consensus_Authority,
+			}
+			repo := &MockMachineRepository{}
+			repo.On("ListApplications", mock.Anything, repository.ExecutableApplicationsFilter(), repository.Pagination{}, false).
+				Return([]*model.Application{app}, uint64(1), nil).Once()
+			repo.On("ListApplications", mock.Anything, foreclosedMachineDrainFilter(), repository.Pagination{}, false).
+				Return([]*model.Application{}, uint64(0), nil).Once()
+
+			var reason *string
+			repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).
+				Run(func(args mock.Arguments) { reason = args.Get(3).(*string) }).Return(nil).Once()
+			factory := &MockMachineInstanceFactory{Err: fmt.Errorf("load template: %w", boundary)}
+			var output bytes.Buffer
+			manager := newTestMachineManager(repo, captureLogger(&output), true, 10, WithInstanceFactory(factory))
+			t.Cleanup(manager.Close)
+
+			require.NoError(t, manager.UpdateMachines(t.Context(), nil))
+			require.False(t, manager.HasMachine(app.ID))
+			require.Equal(t, model.ApplicationStatus_Failed, app.Status)
+			require.NotNil(t, reason)
+			require.Equal(t, reason, app.Reason)
+			require.Contains(t, output.String(), "level=ERROR")
+			for _, message := range []string{
+				"template must wait at a manual RX_ACCEPTED yield",
+				"No true epoch result can be accepted",
+				"The guardian must foreclose before a false result is accepted",
+				boundary.Error(),
+			} {
+				require.Contains(t, *reason, message)
+				require.Contains(t, output.String(), message)
 			}
 			repo.AssertExpectations(t)
 		})

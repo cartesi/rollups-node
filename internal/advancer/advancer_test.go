@@ -527,7 +527,6 @@ func (s *AdvancerSuite) TestProcess() {
 		InputCompletionStatus_MachineHalted,
 		InputCompletionStatus_Overflow,
 		InputCompletionStatus_UnexpectedYield,
-		InputCompletionStatus_InvalidOutputsRoot,
 	} {
 		s.Run("StopsAfterTerminal/"+status.String(), func() {
 			require := s.Require()
@@ -2279,8 +2278,10 @@ func randomAdvanceResult(inputIndex uint64) *AdvanceResult {
 		Outputs:    randomSliceOfBytes(),
 		Reports:    randomSliceOfBytes(),
 		StateProof: StateProof{
-			TxBufferDataBlock: randomHash(),
-			MachineHash:       randomHash(),
+			TxBufferDataBlock:   randomHash(),
+			MachineHash:         randomHash(),
+			IflagsYDataBlock:    common.Hash{8: 1},
+			HtifTohostDataBlock: common.Hash{16: 32, 20: 1, 22: 1, 23: 2},
 		},
 	}
 	return res

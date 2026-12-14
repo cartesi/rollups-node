@@ -477,11 +477,13 @@ func (s *Service) reconcileAcceptedEpochs(
 			return true, nil
 		}
 		if *epoch.MachineHash != event.InitialMachineStateHash {
+			s.reportDivergentAcceptanceIOR(app, epoch, &event.Raw)
 			return true, s.setApplicationDiverged(ctx, app,
 				"Epoch %d has inconsistent machine hash between off-chain (%s) and on-chain (%s)",
 				epoch.Index, epoch.MachineHash.String(), hexutil.Encode(event.InitialMachineStateHash[:]))
 		}
 		if *epoch.TxBufferDataBlock != event.OutputsMerkleRoot {
+			s.reportDivergentAcceptanceIOR(app, epoch, &event.Raw)
 			return true, s.setApplicationDiverged(ctx, app,
 				"Epoch %d has inconsistent claim hash between off-chain (%s) and on-chain (%s)",
 				epoch.Index, epoch.TxBufferDataBlock.String(), hexutil.Encode(event.OutputsMerkleRoot[:]))
