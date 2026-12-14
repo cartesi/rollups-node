@@ -182,41 +182,38 @@ func TestTournamentFinancialEventsRequireEachRefund(t *testing.T) {
 		{"child creation", TournamentEvents{NewInnerTournament: []*itournament.ITournamentNewInnerTournament{{}}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			require.ErrorContains(t, validateTournamentFinancialEvents(model.BondDispositionTournamentRunning,
+			require.ErrorContains(t, validateTournamentFinancialEvents(false,
 				model.BondDispositionTournamentRunning, &test.events), "PartialBondRefund event count mismatch")
 			for _, paid := range []bool{false, true} {
 				test.events.PartialBondRefund = []*itournament.ITournamentPartialBondRefund{{Value: big.NewInt(0), Success: paid}}
-				require.NoError(t, validateTournamentFinancialEvents(model.BondDispositionTournamentRunning,
+				require.NoError(t, validateTournamentFinancialEvents(false,
 					model.BondDispositionTournamentRunning, &test.events))
 			}
 			test.events.PartialBondRefund = append(test.events.PartialBondRefund, test.events.PartialBondRefund[0])
-			require.ErrorContains(t, validateTournamentFinancialEvents(model.BondDispositionTournamentRunning,
+			require.ErrorContains(t, validateTournamentFinancialEvents(false,
 				model.BondDispositionTournamentRunning, &test.events), "PartialBondRefund event count mismatch")
 		})
 	}
 }
 
 func TestTournamentFinancialEventsRequireOneRecoveryTransition(t *testing.T) {
-	for _, before := range []model.BondDisposition{model.BondDispositionTournamentRunning, model.BondDispositionRecoverable} {
-		t.Run(string(before), func(t *testing.T) {
-			events := &TournamentEvents{}
-			require.ErrorContains(t, validateTournamentFinancialEvents(before, model.BondDispositionRecovered, events),
-				"BondRecovered event count mismatch")
-			events.BondRecovered = []*itournament.ITournamentBondRecovered{{Payment: new(big.Int), Burned: new(big.Int)}}
-			require.NoError(t, validateTournamentFinancialEvents(before, model.BondDispositionRecovered, events))
-			events.BondRecovered = append(events.BondRecovered, events.BondRecovered[0])
-			require.ErrorContains(t, validateTournamentFinancialEvents(before, model.BondDispositionRecovered, events),
-				"BondRecovered event count mismatch")
-		})
-	}
+	events := &TournamentEvents{}
+	require.ErrorContains(t, validateTournamentFinancialEvents(false, model.BondDispositionRecovered, events),
+		"BondRecovered event count mismatch")
+	events.BondRecovered = []*itournament.ITournamentBondRecovered{{Payment: new(big.Int), Burned: new(big.Int)}}
+	require.NoError(t, validateTournamentFinancialEvents(false, model.BondDispositionRecovered, events))
+	events.BondRecovered = append(events.BondRecovered, events.BondRecovered[0])
+	require.ErrorContains(t, validateTournamentFinancialEvents(false, model.BondDispositionRecovered, events),
+		"BondRecovered event count mismatch")
 	for _, disposition := range []model.BondDisposition{model.BondDispositionTournamentRunning, model.BondDispositionNoWinner,
 		model.BondDispositionRecoverable, model.BondDispositionRecovered} {
 		// Failed payment remains recoverable; an already recovered retry is a no-op.
-		require.NoError(t, validateTournamentFinancialEvents(disposition, disposition, &TournamentEvents{}))
-		require.Error(t, validateTournamentFinancialEvents(disposition, disposition,
+		recovered := disposition == model.BondDispositionRecovered
+		require.NoError(t, validateTournamentFinancialEvents(recovered, disposition, &TournamentEvents{}))
+		require.Error(t, validateTournamentFinancialEvents(disposition == model.BondDispositionRecovered, disposition,
 			&TournamentEvents{BondRecovered: []*itournament.ITournamentBondRecovered{{}}}))
 	}
-	require.ErrorContains(t, validateTournamentFinancialEvents(model.BondDispositionRecovered, model.BondDispositionRecoverable,
+	require.ErrorContains(t, validateTournamentFinancialEvents(true, model.BondDispositionRecoverable,
 		&TournamentEvents{}), "regressed")
 }
 
@@ -245,6 +242,15 @@ func TestTournamentEventCountsCheckEveryStructuralStream(t *testing.T) {
 			require.ErrorContains(t, err, test.name+" event count mismatch")
 		})
 	}
+}
+
+func TestTournamentEventCountsRejectWrongStreamWithSameTotal(t *testing.T) {
+	before, after := zeroStructuralEventCounts(), zeroStructuralEventCounts()
+	after.MatchAdvanced.SetUint64(1)
+	events := &TournamentEvents{LeafMatchSealed: []*itournament.ITournamentLeafMatchSealed{{}}}
+	err := validateTournamentEventCounts(before, after, events)
+	require.ErrorIs(t, err, txsender.ErrInconclusive)
+	require.ErrorContains(t, err, tournamentEventMatchAdvanced+" event count mismatch")
 }
 
 func TestTournamentEventCountsKeepFullWidthAndRejectInvalidCounters(t *testing.T) {

@@ -168,6 +168,28 @@ func (s *LibCartesiSuite) TestRunAndCollectRootHashesMcycleOverflow() {
 	s.mockRemoteMachine.AssertExpectations(s.T())
 }
 
+// A dispute machine has no limit on a collection; the emulator client gets -1,
+// not the milliseconds of the largest duration (which expire at once).
+func (s *LibCartesiSuite) TestRunAndCollectRootHashesSendsMinusOneForNoLimit() {
+	require := s.Require()
+	state := &HashCollectorState{MCycleSamplingPeriod: 1}
+	result := []byte(`{"hashes":[],"mcycle_phase":0,"break_reason":"mcycle_overflow"}`)
+
+	s.mockRemoteMachine.On("SetTimeout", int64(-1)).Return(nil)
+	s.mockRemoteMachine.On(
+		"CollectMCycleRootHashes",
+		uint64(1000),
+		uint64(0),
+		uint64(0),
+		int32(0),
+		json.RawMessage(nil),
+	).Return(result, nil)
+
+	_, err := s.backend.RunAndCollectRootHashes(1000, state, noTimeLimit)
+	require.NoError(err)
+	s.mockRemoteMachine.AssertExpectations(s.T())
+}
+
 func (s *LibCartesiSuite) TestRunAndCollectRootHashesContinuesPartialBundle() {
 	require := s.Require()
 	previousPartialBundle := json.RawMessage(

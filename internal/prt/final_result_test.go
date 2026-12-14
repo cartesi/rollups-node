@@ -31,7 +31,8 @@ func TestTournamentFinalResultPlansForeignCommitment(t *testing.T) {
 			view.stage.WinnerCommitment = common.HexToHash("0x600")
 			view.accept.IsClaimStagingPeriodOver = true
 			f.snapshot(view)
-			call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+			f.d.observedFacts = f.chainRef(100)
+			call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.d.observedFacts)
 			require.NoError(t, err)
 			require.NotNil(t, call)
 			require.Equal(t, kind, call.Key.Kind)
@@ -147,7 +148,8 @@ func TestTournamentFinalResultRechecksAfterSigning(t *testing.T) {
 			view.stage.WinnerCommitment = common.HexToHash("0x600")
 			view.accept.IsClaimStagingPeriodOver = true
 			f.snapshot(view)
-			call, err := f.d.planAction(t.Context(), f.app, kind, f.block, observerFacts(100))
+			f.d.observedFacts = f.chainRef(100)
+			call, err := f.d.planAction(t.Context(), f.app, kind, f.block, f.d.observedFacts)
 			require.NoError(t, err)
 			require.NotNil(t, call)
 			factory := deliverySigningFactory{TransactOptsFactory: f.d.txOptsFactory, afterSign: func() {
@@ -170,7 +172,7 @@ func TestTournamentFinalResultPlansRejectFalseState(t *testing.T) {
 	view.stage.WinnerCommitment = common.HexToHash("0x600")
 	view.stage.WinnerPostEpochMachineStateHash[0] ^= 1
 	f.snapshot(view)
-	call, err := f.d.planAction(t.Context(), f.app, stageTournament, f.block, observerFacts(100))
+	call, err := f.d.planAction(t.Context(), f.app, stageTournament, f.block, f.chainRef(100))
 	require.ErrorContains(t, err, "inconsistent machine hash")
 	require.Nil(t, call)
 	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)

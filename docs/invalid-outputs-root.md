@@ -53,7 +53,8 @@ Both calls are permissionless. A root winner makes its result available for sett
 machine validity proof; this node's veto does not stop another actor. A join alone does not establish a winner.
 Without a participant and a winning candidate, the root can finish as `ROOT_FAILED` and cannot be staged.
 The guardian can instead foreclose the application. A root winner does not expire. A join alone is not active
-dispute defense; dispute moves are a separate component.
+dispute defense. The node defends its true commitment with dispute moves, also when another
+account joined it.
 
 Bond recovery is separate from settlement. A finished root tournament can permit recovery without stage or
 accept. The first join of a commitment fixes its claimer and recovery recipient. An actor that copies a join
@@ -327,4 +328,4 @@ The following limits remain:
 
 The limit of 65,536 outputs and 65,536 reports per input still applies. An advance that exceeds a count limit
 fails with an explicit execution error and can set the application to `FAILED`. Count and memory budgets,
-sentry sending, dispute moves and snapshot redesign remain separate work.
+sentry sending and snapshot redesign remain separate work.

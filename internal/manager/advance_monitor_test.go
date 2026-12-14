@@ -69,7 +69,7 @@ func TestWarnAdvanceLimits(t *testing.T) {
 			}
 			require.Contains(t, line, "stop the Advancer and then start it")
 			if test.consensus == model.Consensus_PRT {
-				require.Contains(t, line, "the node does not join, stage or accept any epoch")
+				require.Contains(t, line, "the node sends no new root join, stage or accept")
 			} else {
 				require.NotContains(t, line, "protection_effect=")
 			}

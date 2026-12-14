@@ -25,6 +25,7 @@ import (
 
 type prtRepository interface {
 	MarkAssessedPRTCorrupted(context.Context, repository.DeploymentAssessment, string) error
+	disputeInputReader
 	repository.DeliveryRepository
 	StoreDisputeDeploymentVerification(context.Context, repository.DisputeDeploymentVerification) error
 	GetDeploymentCompletionState(context.Context, repository.DeploymentIdentity, uint64) (*repository.DeploymentCompletionState, error)
@@ -32,6 +33,7 @@ type prtRepository interface {
 	ListApplications(ctx context.Context, f repository.ApplicationFilter,
 		p repository.Pagination, descending bool) ([]*Application, uint64, error)
 	MarkForeclosedEpochs(context.Context, repository.ForeclosureRequest) (repository.ForeclosureResult, error)
+	SweepChildPeriodChunks(context.Context) (map[int64]int64, error)
 	StoreEpochSubmission(context.Context, int64, uint64, repository.EpochEvent, *repository.DeploymentAssessment) error
 	StorePRTChosenResult(context.Context, repository.DeploymentAssessment, uint64,
 		repository.EpochEvent, common.Hash, common.Hash) error
@@ -165,6 +167,23 @@ func (s *Service) setAssessedApplicationCorrupted(ctx context.Context, app *Appl
 }
 
 func (s *Service) readTournament(
+	ctx context.Context, app *Application, epoch *Epoch, level TournamentLevel, parentMatchIDHash *common.Hash,
+	parentTournamentAddress *common.Address, address common.Address, adapter TournamentAdapter, levelCount, block uint64,
+) (*Tournament, error) {
+	t, err := s.readTournamentProjection(ctx, app, epoch, level, parentMatchIDHash, parentTournamentAddress, address,
+		adapter, levelCount, block)
+	if err != nil {
+		return nil, err
+	}
+	s.warnIfDisputeActive(app, epoch.Index, t)
+	if t.Snapshot.FinishedAtBlock == 0 {
+		s.Logger.Info("Found open tournament", "level", level, "application", app.Name,
+			"epoch", epoch.Index, "tournament_address", t.Address.String())
+	}
+	return t, nil
+}
+
+func (s *Service) readTournamentProjection(
 	ctx context.Context,
 	app *Application,
 	epoch *Epoch,
@@ -225,10 +244,6 @@ func (s *Service) readTournament(
 	if err := s.updateTournamentStanding(ctx, app, epoch, level, adapter, t, mostRecentBlock); err != nil {
 		return nil, err
 	}
-	if t.Snapshot.FinishedAtBlock == 0 {
-		s.Logger.Info("Found open tournament", "level", level, "application", app.Name,
-			"epoch", epoch.Index, "tournament_address", tournamentAddress.String())
-	}
 	return t, nil
 }
 
@@ -238,10 +253,16 @@ func (s *Service) logFailedRootTournament(app *Application, tournament *Tourname
 		!s.tournamentObservationComplete(tournament, tournament.Snapshot.AsOfBlock, head) {
 		return
 	}
+	key := protectionNoticeKey{kind: protectionFailedRoot, root: tournament.Address}
+	identity := protectionNoticeIdentity{epoch: tournament.EpochIndex, close: tournament.Snapshot.FinishedAtBlock}
+	if !s.protectionNoticeDue(app.ID, key, identity) {
+		return
+	}
 	s.Logger.Error("Root tournament finished without a winner; consensus cannot advance. "+
 		"If a guardian is configured, ask the guardian now to confirm the failure and call IApplication.foreclose(). "+
 		"New inputs and portal deposits can still be accepted until foreclosure. "+
 		"No protocol deadline applies to this call.",
+		"condition", "prt_root_no_winner", "finished_at_block", tournament.Snapshot.FinishedAtBlock, "observation_block", head,
 		"application", app.Name, "address", app.IApplicationAddress,
 		"epoch_index", tournament.EpochIndex, "tournament", tournament.Address)
 }
@@ -308,6 +329,28 @@ func isTerminalTournamentStanding(state TournamentStandingState) bool {
 }
 
 func (s *Service) refreshTournament(
+	ctx context.Context, app *Application, epoch *Epoch, level TournamentLevel,
+	adapter TournamentAdapter, t *Tournament, mostRecentBlock uint64,
+) error {
+	if err := s.refreshTournamentProjection(ctx, app, epoch, level, adapter, t, mostRecentBlock); err != nil {
+		return err
+	}
+	s.warnIfDisputeActive(app, epoch.Index, t)
+	return nil
+}
+
+func (s *Service) warnIfDisputeActive(app *Application, epoch uint64, t *Tournament) {
+	if t.Snapshot.Standing != TournamentStandingMatchesActive {
+		return
+	}
+	if s.submissionEnabled && s.delivery != nil && s.delivery.disputeWorker != nil &&
+		t.MaxLevel == TournamentLevelCount && IsCanonicalTournamentLevel(t.Level, t.Height, t.Log2Step) {
+		return
+	}
+	s.warnUnsupportedDispute(app, epoch, t)
+}
+
+func (s *Service) refreshTournamentProjection(
 	ctx context.Context,
 	app *Application,
 	epoch *Epoch,
@@ -330,7 +373,7 @@ func (s *Service) refreshTournament(
 	if t.Level != descriptor.Level || t.Log2Step != descriptor.Log2Stride || t.Height != descriptor.Height {
 		return fmt.Errorf("tournament %s descriptor does not match stored geometry", t.Address)
 	}
-	if t.InitialHash != descriptor.InitialHash || t.BaseCycle.ToBig().Cmp(descriptor.BaseCycle) != 0 ||
+	if t.InitialHash != descriptor.InitialHash || descriptor.BaseCycle == nil || t.BaseCycle.ToBig().Cmp(descriptor.BaseCycle) != 0 ||
 		t.Kind != descriptor.Kind || t.StartInstant != descriptor.StartInstant || t.Allowance != descriptor.Allowance {
 		return fmt.Errorf("tournament %s descriptor does not match stored configuration", t.Address)
 	}
@@ -357,9 +400,6 @@ func (s *Service) updateTournamentStanding(
 	}
 	if err := validateTournamentStanding(standing, mostRecentBlock); err != nil {
 		return fmt.Errorf("tournament %s: %w", t.Address, err)
-	}
-	if standing.State == TournamentStandingMatchesActive {
-		s.warnUnsupportedDispute(app, epoch.Index, t)
 	}
 	snapshot := TournamentSnapshot{
 		AsOfBlock: mostRecentBlock, Standing: standing.State, AcceptsJoins: standing.AcceptsJoins,
@@ -462,17 +502,17 @@ func (s *Service) reconcileAcceptedEpochs(
 	if deployment.Admission == nil || !deploymentAllowsVerdict(deployment.State) {
 		return nil
 	}
-	admission := deployment.Admission
 	var errs error
 	var missingAcceptedSubmission bool
 	for _, epoch := range epochs {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(errs, err)
 		}
-		err := s.compareObservedEpoch(ctx, app, epoch, consensus, admission, mostRecentBlock, backfillRoot)
+		err := s.compareObservedEpoch(ctx, app, epoch, consensus, deployment, mostRecentBlock, backfillRoot)
 		if errors.Is(err, repository.ErrEpochEvidenceConflict) {
 			return errors.Join(errs, err,
-				s.setAssessedApplicationCorrupted(ctx, app, admission, "epoch %d result evidence conflicts: %v", epoch.Index, err))
+				s.setAssessedApplicationCorrupted(ctx, app, deployment.Admission,
+					"epoch %d result evidence conflicts: %v", epoch.Index, err))
 		}
 		errs = errors.Join(errs, err)
 		if _, wait := errors.AsType[*epochAdmissionWait](err); wait || invalidObservation(err) {
@@ -489,13 +529,14 @@ func (s *Service) reconcileAcceptedEpochs(
 	if err := ctx.Err(); err != nil {
 		return errors.Join(errs, err)
 	}
-	return errors.Join(errs, s.recoverAcceptedSubmissions(ctx, app, admission, mostRecentBlock))
+	return errors.Join(errs, s.recoverAcceptedSubmissions(ctx, app, deployment, mostRecentBlock))
 }
 
 // recoverAcceptedSubmissions fills locators without reopening accepted verdicts.
 func (s *Service) recoverAcceptedSubmissions(
-	ctx context.Context, app *Application, admission *repository.DeploymentAssessment, head uint64,
+	ctx context.Context, app *Application, deployment deploymentSnapshot, head uint64,
 ) error {
+	admission := deployment.Admission
 	submissions, err := s.repository.ListAcceptedPRTSubmissions(ctx, app.ID, head)
 	if errors.Is(err, repository.ErrEpochEvidenceConflict) {
 		return errors.Join(err, s.setAssessedApplicationCorrupted(ctx, app, admission, "Dave submission evidence conflicts: %v", err))
@@ -517,13 +558,23 @@ func (s *Service) recoverAcceptedSubmissions(
 		if errors.Is(err, repository.ErrNoUpdate) || invalidObservation(err) {
 			break
 		}
+		if err == nil && s.submissionEnabled {
+			// Like compareObservedEpoch, this loop stores the locator of the root join of the local
+			// commitment one time, so it also logs the clock use.
+			epoch, loadErr := s.repository.GetEpoch(ctx, app.IApplicationAddress.Hex(), submission.Index)
+			if loadErr != nil || epoch == nil {
+				errs = errors.Join(errs, loadErr, fmt.Errorf("missing epoch %d for its root join clock use", submission.Index))
+			} else {
+				s.logRootJoinClock(ctx, app, epoch, submission.Event, deployment)
+			}
+		}
 	}
 	return errs
 }
 
 func (s *Service) compareObservedEpoch(
 	ctx context.Context, app *Application, epoch *Epoch, consensus DaveConsensusAdapter,
-	admission *repository.DeploymentAssessment, head uint64, backfillRoot bool,
+	deployment deploymentSnapshot, head uint64, backfillRoot bool,
 ) error {
 	if epoch == nil || epoch.TournamentAddress == nil || epoch.LastBlock > head {
 		return nil
@@ -540,6 +591,7 @@ func (s *Service) compareObservedEpoch(
 		(epoch.MachineHash == nil || epoch.TxBufferDataBlock == nil || epoch.Commitment == nil) {
 		return fmt.Errorf("%w: epoch %d has an incomplete local result", repository.ErrEpochEvidenceConflict, epoch.Index)
 	}
+	admission := deployment.Admission
 	resultErr := s.observeEpochAcceptance(ctx, app, epoch, consensus, admission, head, backfillRoot)
 	_, waiting := errors.AsType[*epochAdmissionWait](resultErr)
 	if epoch.CalculatedOutputsRoot == nil || epoch.Status == EpochStatus_ClaimAccepted || epoch.SubmittedAtBlock != nil ||
@@ -555,6 +607,9 @@ func (s *Service) compareObservedEpoch(
 		return errors.Join(resultErr, err)
 	}
 	err = s.repository.StoreEpochSubmission(ctx, app.ID, epoch.Index, *submission, admission)
+	if err == nil {
+		s.logRootJoinClock(ctx, app, epoch, *submission, deployment)
+	}
 	return errors.Join(resultErr, epochWriteError(storeEpochSubmissionWriter, epoch.Index, err))
 }
 
@@ -562,13 +617,17 @@ func (s *Service) observeEpochAcceptance(
 	ctx context.Context, app *Application, epoch *Epoch, consensus DaveConsensusAdapter,
 	admission *repository.DeploymentAssessment, head uint64, backfillRoot bool,
 ) error {
+	// A root verdict must survive a transient failure to read the successor.
 	if epoch.CalculatedOutputsRoot != nil {
-		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, admission, head, nil, backfillRoot); err != nil {
+		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, admission, head, nil, backfillRoot, nil); err != nil {
 			return err
 		}
 	}
 	var acceptanceLog *types.Log
-	if epoch.AcceptedAtBlock != nil && epoch.ChainOutputsRoot == nil {
+	// The stage can already provide both hashes. A nonterminal epoch still
+	// needs the successor seal to prove that this is the accepted pair.
+	if epoch.AcceptedAtBlock != nil && *epoch.AcceptedAtBlock <= head &&
+		(epoch.ChainOutputsRoot == nil || epoch.Status != EpochStatus_ClaimLost) {
 		event, err := s.readEpochAcceptance(ctx, app, epoch, consensus, head)
 		if err != nil {
 			return err
@@ -592,7 +651,7 @@ func (s *Service) observeEpochAcceptance(
 		if epoch.Status == EpochStatus_ClaimLost {
 			s.reportDivergentAcceptanceIOR(app, epoch, acceptanceLog)
 		}
-		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, admission, head, acceptanceLog, backfillRoot); err != nil {
+		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, admission, head, acceptanceLog, backfillRoot, nil); err != nil {
 			return err
 		}
 	}
@@ -601,11 +660,16 @@ func (s *Service) observeEpochAcceptance(
 
 func (s *Service) commitObservedPRTVerdict(ctx context.Context, app *Application, epoch *Epoch,
 	consensus DaveConsensusAdapter, admission *repository.DeploymentAssessment, head uint64, acceptanceLog *types.Log, backfillRoot bool,
+	stage *repository.PRTEpochStage,
 ) error {
-	result, err := s.repository.ReconcileEpochClaim(ctx, repository.EpochClaimRequest{
-		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: head, BackfillRoot: backfillRoot,
+	request := repository.EpochClaimRequest{
+		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: head, BackfillRoot: backfillRoot, PRTStage: stage,
 		Deployment: admission,
-	})
+	}
+	if acceptanceLog != nil {
+		request.PRTAcceptance = &repository.EpochEvent{Block: acceptanceLog.BlockNumber, TransactionHash: acceptanceLog.TxHash}
+	}
+	result, err := s.repository.ReconcileEpochClaim(ctx, request)
 	if err != nil || !result.Changed {
 		return epochWriteError(reconcileEpochClaimWriter, epoch.Index, err)
 	}
@@ -656,7 +720,7 @@ func (s *Service) commitObservedPRTVerdict(ctx context.Context, app *Application
 	case EpochStatus_ClaimLost:
 		s.reportDivergentAcceptanceIOR(app, epoch, acceptanceLog)
 	case EpochStatus_Open, EpochStatus_Closed, EpochStatus_InputsProcessed,
-		EpochStatus_ClaimComputed, EpochStatus_ClaimSubmitted, EpochStatus_ClaimStaged:
+		EpochStatus_ClaimComputed, EpochStatus_ClaimSubmitted, EpochStatus_ClaimWon, EpochStatus_ClaimStaged, EpochStatus_ClaimNoWinner:
 	}
 	return viewErr
 }
@@ -675,18 +739,18 @@ func (s *Service) gatherTournamentData(
 		return nil, err
 	}
 	created := t == nil
-	var previousAsOf uint64
-	previousBondDisposition := BondDispositionTournamentRunning
-	if !created {
-		previousAsOf = t.Snapshot.AsOfBlock
-		previousBondDisposition = t.Snapshot.BondRecovery.Disposition
-	}
+	var previous *tournamentPrefix
 	if !created {
 		if t.MaxLevel != levelCount || t.Level != uint64(level) {
 			return nil, fmt.Errorf("tournament %s database geometry does not match observed hierarchy", tournamentAddress)
 		}
 		if t.Snapshot.AsOfBlock >= mostRecentBlock || s.tournamentObservationComplete(t, t.Snapshot.AsOfBlock, mostRecentBlock) {
 			return nil, nil
+		}
+		// The observer captured this snapshot before refresh. Its recovery
+		// event and cursor were committed with the snapshot in one interval.
+		previous = &tournamentPrefix{
+			through: t.Snapshot.AsOfBlock, bondRecovered: t.Snapshot.BondRecovery.Disposition == BondDispositionRecovered,
 		}
 	}
 	adapter, err := s.adapterFactory.CreateTournamentAdapter(tournamentAddress)
@@ -733,25 +797,47 @@ func (s *Service) gatherTournamentData(
 		}
 	}
 
+	events, err := s.readTournamentWindow(ctx, t, adapter, previous)
+	if err != nil {
+		return nil, err
+	}
+	batch, err := s.tournamentEventBatch(ctx, app, epoch, t, adapter, events, mostRecentBlock, parent)
+	if err != nil {
+		return nil, fmt.Errorf("projecting tournament %s events: %w", tournamentAddress, err)
+	}
+	children, err := s.gatherInnerTournamentData(ctx, app, epoch, batch, events, mostRecentBlock)
+	if err != nil {
+		return nil, err
+	}
+	return append([]*repository.TournamentEventBatch{batch}, children...), nil
+}
+
+// tournamentPrefix contains the committed evidence before the RPC window.
+type tournamentPrefix struct {
+	through       uint64
+	bondRecovered bool
+}
+
+// readTournamentWindow authenticates the count delta from the last complete
+// observation. A first observation includes the clone's entire history.
+func (s *Service) readTournamentWindow(
+	ctx context.Context, t *Tournament, adapter TournamentAdapter, previous *tournamentPrefix,
+) (*TournamentEvents, error) {
 	nextSearchBlock := t.StartInstant
-	if !created {
-		if previousAsOf == math.MaxUint64 {
+	if previous != nil {
+		if previous.through == math.MaxUint64 {
 			return nil, errors.New("tournament cursor overflow")
 		}
-		nextSearchBlock = max(t.StartInstant, previousAsOf+1)
+		nextSearchBlock = max(t.StartInstant, previous.through+1)
 	}
 
-	if created {
-		// First observation must include the clone's history even if its
-		// creation is below this application's existing checkpoint.
-		nextSearchBlock = t.StartInstant
-	}
-	endBlock := mostRecentBlock
+	endBlock := t.Snapshot.AsOfBlock
+	bondWasRecovered := previous != nil && previous.bondRecovered
 	previousCounts := zeroStructuralEventCounts()
-	if !created && nextSearchBlock > t.StartInstant {
+	if previous != nil && nextSearchBlock > t.StartInstant {
 		// Committed events supply the seed without a historical cursor read.
 		// Changed counters still need state within the unread interval.
-		counts, countErr := s.repository.GetTournamentEventCounts(ctx, app.ID, epoch.Index, tournamentAddress, previousAsOf)
+		counts, countErr := s.repository.GetTournamentEventCounts(ctx, t.ApplicationID, t.EpochIndex, t.Address, previous.through)
 		if countErr != nil {
 			return nil, fmt.Errorf("reading committed tournament event counts: %w", countErr)
 		}
@@ -767,24 +853,24 @@ func (s *Service) gatherTournamentData(
 
 	events := &TournamentEvents{}
 	if nextSearchBlock <= endBlock {
-		s.Logger.Debug("Searching for tournament events", "level", level, "application", app.Name,
-			"epoch", epoch.Index, "tournament_address", tournamentAddress.String(),
+		s.Logger.Debug("Searching for tournament events", "level", t.Level, "application_id", t.ApplicationID,
+			"epoch", t.EpochIndex, "tournament_address", t.Address,
 			"next_search_block", nextSearchBlock, "end_block", endBlock)
 		events, err = adapter.RetrieveAllEvents(ctx, TournamentEventQuery{
 			Start: nextSearchBlock, End: endBlock, Previous: previousCounts, Current: currentCounts,
-			FindRecovery: previousBondDisposition != BondDispositionRecovered &&
+			FindRecovery: !bondWasRecovered &&
 				t.Snapshot.BondRecovery.Disposition == BondDispositionRecovered,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("retrieving tournament %s events: %w", tournamentAddress, err)
+			return nil, fmt.Errorf("retrieving tournament %s events: %w", t.Address, err)
 		}
 		if events == nil {
-			return nil, fmt.Errorf("tournament %s returned nil events", tournamentAddress)
+			return nil, fmt.Errorf("tournament %s returned nil events", t.Address)
 		}
 	}
 
-	s.Logger.Debug("Retrieved events for tournament", "level", level, "address", t.Address.String(),
-		"epoch", epoch.Index,
+	s.Logger.Debug("Retrieved events for tournament", "level", t.Level, "address", t.Address,
+		"epoch", t.EpochIndex,
 		"commitmentJoined", len(events.CommitmentJoined),
 		"matchCreated", len(events.MatchCreated),
 		"matchAdvanced", len(events.MatchAdvanced),
@@ -792,20 +878,12 @@ func (s *Service) gatherTournamentData(
 		"newInnerTournament", len(events.NewInnerTournament))
 
 	if err := validateTournamentEventCounts(previousCounts, currentCounts, events); err != nil {
-		return nil, fmt.Errorf("tournament %s: %w", tournamentAddress, err)
+		return nil, fmt.Errorf("tournament %s: %w", t.Address, err)
 	}
-	if err := validateTournamentFinancialEvents(previousBondDisposition, t.Snapshot.BondRecovery.Disposition, events); err != nil {
-		return nil, fmt.Errorf("tournament %s: %w", tournamentAddress, err)
+	if err := validateTournamentFinancialEvents(bondWasRecovered, t.Snapshot.BondRecovery.Disposition, events); err != nil {
+		return nil, fmt.Errorf("tournament %s: %w", t.Address, err)
 	}
-	batch, err := s.tournamentEventBatch(ctx, app, epoch, t, adapter, events, endBlock, parent)
-	if err != nil {
-		return nil, fmt.Errorf("projecting tournament %s events: %w", tournamentAddress, err)
-	}
-	children, err := s.gatherInnerTournamentData(ctx, app, epoch, batch, events, mostRecentBlock)
-	if err != nil {
-		return nil, err
-	}
-	return append([]*repository.TournamentEventBatch{batch}, children...), nil
+	return events, nil
 }
 
 // rootObservationCovers separates completed tournament observation from later
@@ -826,35 +904,55 @@ func isRootTournament(t *Tournament) bool {
 // Reader-only roots and foreign root bonds stop at that snapshot. Submitting
 // nodes retain their own pending bonds. An inner winner can still expire.
 func (s *Service) tournamentObservationComplete(t *Tournament, cursor, head uint64) bool {
+	return s.tournamentObservationRetirementReason(t, cursor, head) != ""
+}
+
+const tournamentReaderOnly = "reader_only"
+
+func (s *Service) tournamentObservationRetirementReason(t *Tournament, cursor, head uint64) string {
 	snapshot := t.Snapshot
-	if snapshot.FinishedAtBlock == 0 || snapshot.FinishedAtBlock > snapshot.AsOfBlock ||
-		snapshot.AsOfBlock > cursor || snapshot.AsOfBlock > head ||
+	if snapshot.AcceptsJoins || snapshot.FinishedAtBlock == 0 || snapshot.FinishedAtBlock > snapshot.AsOfBlock ||
+		snapshot.AsOfBlock < t.StartInstant || snapshot.AsOfBlock > cursor || snapshot.AsOfBlock > head ||
 		(t.Level != 0 && t.CreationEvent == nil) {
-		return false
+		return ""
 	}
+	bond := snapshot.BondRecovery
 	switch snapshot.Standing {
-	case TournamentStandingRootWinner, TournamentStandingRootFailed,
-		TournamentStandingInnerEliminableNoWinner, TournamentStandingInnerEliminableWinnerExpired:
-		if snapshot.BondRecovery.Disposition == BondDispositionNoWinner ||
-			snapshot.BondRecovery.Disposition == BondDispositionRecovered {
-			return true
+	case TournamentStandingRootFailed:
+		if isRootTournament(t) && bond.Disposition == BondDispositionNoWinner {
+			return "no_winner"
 		}
-		if snapshot.Standing != TournamentStandingRootWinner || !isRootTournament(t) ||
-			snapshot.AsOfBlock < t.StartInstant || snapshot.BondRecovery.Disposition != BondDispositionRecoverable ||
-			snapshot.BondRecovery.Claimer == nil || *snapshot.BondRecovery.Claimer == (common.Address{}) ||
-			snapshot.BondRecovery.Payment == nil {
-			return false
+	case TournamentStandingInnerEliminableNoWinner:
+		if t.Level != 0 && bond.Disposition == BondDispositionNoWinner {
+			return "no_winner"
+		}
+	case TournamentStandingInnerEliminableWinnerExpired:
+		if t.Level != 0 && bond.Disposition == BondDispositionRecovered {
+			return "bond_recovered"
+		}
+	case TournamentStandingRootWinner:
+		if !isRootTournament(t) {
+			return ""
+		}
+		if bond.Disposition == BondDispositionRecovered {
+			return "bond_recovered"
+		}
+		if bond.Disposition != BondDispositionRecoverable || bond.Claimer == nil ||
+			*bond.Claimer == (common.Address{}) || bond.Payment == nil {
+			return ""
 		}
 		if !s.submissionEnabled {
-			return true
+			return tournamentReaderOnly
 		}
-		return s.txOptsFactory != nil && s.txOptsFactory.From() != (common.Address{}) &&
-			*snapshot.BondRecovery.Claimer != s.txOptsFactory.From()
+		if s.txOptsFactory != nil && s.txOptsFactory.From() != (common.Address{}) && *bond.Claimer != s.txOptsFactory.From() {
+			return "foreign_beneficiary"
+		}
 	case TournamentStandingMatchesActive, TournamentStandingAwaitingClosure, TournamentStandingInnerWinner:
-		return false
+		return ""
 	default:
-		return false
+		return ""
 	}
+	return ""
 }
 
 func (s *Service) gatherInnerTournamentData(

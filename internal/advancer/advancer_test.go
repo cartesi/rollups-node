@@ -91,6 +91,7 @@ func newMockAdvancerServiceWithBatchSize(
 		repository:     repo,
 		supervisor:     sup,
 		snapshots:      &snapshotTestWriter{},
+		inputWindows:   newInputWindows(prtInputWindowLimit),
 	}
 	err := service.InitTickServiceTemplate(&s.TickServiceTemplate, &service.TickServiceConfigs{}, s)
 	if err != nil {
@@ -1807,10 +1808,12 @@ type MockFullRepository struct {
 type MockMachineImpl struct {
 	Application      *Application
 	AdvanceBlock     bool
+	AdvanceDelays    []time.Duration // one sleep for each call, in order
 	AdvanceError     error
 	StateProofReturn *StateProof
 	StateProofError  error
 	processedInputs  uint64
+	loadedInputs     uint64 // the load position of the instance
 }
 
 func (mock *MockMachineImpl) Advance(
@@ -1829,6 +1832,12 @@ func (mock *MockMachineImpl) Advance(
 			// This should never be reached in tests
 			return nil, errors.New("advance timeout without cancellation")
 		}
+	}
+
+	if len(mock.AdvanceDelays) > 0 {
+		delay := mock.AdvanceDelays[0]
+		mock.AdvanceDelays = mock.AdvanceDelays[1:]
+		time.Sleep(delay)
 	}
 
 	// Check for context cancellation
@@ -1999,6 +2008,10 @@ func (m *MockMachineInstance) Application() *Application {
 
 func (m *MockMachineInstance) ProcessedInputs() uint64 {
 	return m.machineImpl.processedInputs
+}
+
+func (m *MockMachineInstance) LoadedInputs() uint64 {
+	return m.machineImpl.loadedInputs
 }
 
 func (m *MockMachineInstance) StateProof(_ context.Context) (*StateProof, error) {

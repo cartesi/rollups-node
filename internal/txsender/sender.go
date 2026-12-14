@@ -263,13 +263,13 @@ func (s *Sender[A]) prepare(ctx context.Context, snap account, action A, request
 	}
 	estimateQuote := q
 	if request.EstimateWithZeroFees {
-		estimateQuote.cap, estimateQuote.tip = new(big.Int), new(big.Int)
+		estimateQuote = withZeroFees(q)
 	}
 	estimate, estimateErr := s.backend.Estimate(ctx, message(s.From(), request, 0, estimateQuote), snap.block)
 	var refusal rpc.Error
 	if errors.As(estimateErr, &refusal) {
 		if !request.EstimateWithZeroFees {
-			return nil, 0, fmt.Errorf("gas estimate refused: %w", estimateErr)
+			return nil, 0, s.refusedEstimate(ctx, snap, request, neutral, q, ceiling, estimateErr)
 		}
 		// Some providers enforce the base fee even for a zero-fee estimate.
 		realEstimate, err := s.backend.Estimate(ctx, message(s.From(), request, 0, q), snap.block)
@@ -292,20 +292,9 @@ func (s *Sender[A]) prepare(ctx context.Context, snap account, action A, request
 		// this request's existing gas; exact simulation still has to succeed.
 		gas, estimate = old.gas, old.gas
 	} else {
-		if estimate > ceiling {
-			return nil, 0, gasLimit("estimated transaction gas", estimate, ceiling)
-		}
-		padding := uint64(0)
-		if !neutral {
-			padding = max(estimate/gasPaddingDivisor, uint64(minimumGasPadding))
-			if request.Value.Sign() > 0 {
-				padding = max(estimate, uint64(minimumGasPadding))
-			}
-		}
-		if padding > ceiling-estimate {
-			gas = ceiling
-		} else {
-			gas = max(request.GasLimit, estimate+padding)
+		var err error
+		if gas, err = paddedGas(request, neutral, estimate, ceiling); err != nil {
+			return nil, 0, err
 		}
 	}
 	if gas < intrinsicGas || gas > ceiling {
@@ -314,6 +303,57 @@ func (s *Sender[A]) prepare(ctx context.Context, snap account, action A, request
 	candidate := &prepared[A]{action: action, neutral: neutral, request: request, nonce: snap.nonce,
 		block: snap.block, gas: gas, quote: q}
 	return candidate, estimate, nil
+}
+
+// paddedGas adds the padding of a contract call to an estimate, within ceiling.
+// A neutral self-transfer gets no padding.
+func paddedGas(request Request, neutral bool, estimate, ceiling uint64) (uint64, error) {
+	if estimate > ceiling {
+		return 0, gasLimit("estimated transaction gas", estimate, ceiling)
+	}
+	padding := uint64(0)
+	if !neutral {
+		padding = max(estimate/gasPaddingDivisor, uint64(minimumGasPadding))
+		if request.Value.Sign() > 0 {
+			padding = max(estimate, uint64(minimumGasPadding))
+		}
+	}
+	if padding > ceiling-estimate {
+		return ceiling, nil
+	}
+	return max(request.GasLimit, estimate+padding), nil
+}
+
+// refusedEstimate gives the error of a refused real-fee estimate. With
+// CheckFundsAfterRefusedEstimate, one zero-fee estimate shows whether the
+// balance can be the cause. If that estimate succeeds and the balance cannot pay
+// its padded gas at the fee cap of the refused estimate plus the value, the error
+// is the signer balance limit, as from the funding check after a successful
+// estimate. In each other case, also when the zero-fee estimate fails, the error
+// is the refusal.
+func (s *Sender[A]) refusedEstimate(ctx context.Context, snap account, request Request, neutral bool,
+	q quote, ceiling uint64, refused error) error {
+	err := fmt.Errorf("gas estimate refused: %w", refused)
+	if !request.CheckFundsAfterRefusedEstimate {
+		return err
+	}
+	estimate, estimateErr := s.backend.Estimate(ctx, message(s.From(), request, 0, withZeroFees(q)), snap.block)
+	if estimateErr != nil {
+		return err
+	}
+	gas, gasErr := paddedGas(request, neutral, estimate, ceiling)
+	if gasErr != nil {
+		return err
+	}
+	if fundsErr := checkFunds(snap.balance, gas, q.cap, request.Value); fundsErr != nil {
+		return fmt.Errorf("funding after a refused real-fee gas estimate: %w (refusal: %v)", fundsErr, refused)
+	}
+	return err
+}
+
+func withZeroFees(q quote) quote {
+	q.cap, q.tip = new(big.Int), new(big.Int)
+	return q
 }
 
 func message(from common.Address, request Request, gas uint64, q quote) ethereum.CallMsg {

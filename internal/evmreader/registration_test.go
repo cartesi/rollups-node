@@ -256,19 +256,23 @@ func TestDaveRegistrationRecordEndsWhenTheLinksMatchAgain(t *testing.T) {
 // The delete can fail in the pass that moves the last cursor of a foreclosed
 // application to its foreclose block. The application list of the next pass
 // still carries the record, so that pass checks the links again and deletes the
-// record. Both scans already cover the foreclose block and read nothing. A
-// registration record that is not a mismatch keeps no link check.
+// record. Both scans already cover the foreclose block, and the pass that
+// moved them read the stages through it, so this pass reads no input, no epoch
+// and no stage. A registration record that is not a mismatch keeps no link
+// check.
 func TestDaveRegistrationDeleteRetriesAfterTheForecloseBlock(t *testing.T) {
 	const forecloseBlock, head uint64 = 100, 120
 	repo := newMockRepository()
 	inputBox := newMockInputBox()
 	dave := newMockDaveConsensus()
-	reader := &Service{client: canonicalTestClient{}, repository: repo}
+	var stages stageReads
+	reader := &Service{client: canonicalTestClient{}, repository: stageCountingRepository{repo, &stages}}
 	reader.Logger = testLogger(t)
 	// listed gives the application as the list of a pass gives it. Its output and
 	// post-foreclosure scans have nothing to do at this head.
 	listed := func(inputCursor uint64) appContracts {
 		app := newDaveAppContracts(inputBox, dave)
+		app.daveConsensus = stageCountingDave{dave, &stages}
 		application := app.application
 		application.Enabled, application.ConsensusType = true, model.Consensus_PRT
 		application.ForecloseBlock, application.LastEpochCheckBlock = forecloseBlock, forecloseBlock
@@ -305,7 +309,9 @@ func TestDaveRegistrationDeleteRetriesAfterTheForecloseBlock(t *testing.T) {
 
 	require.True(t, reader.runBlockScanners(t.Context(), []appContracts{first, verified}, head),
 		"a failed delete does not fail the pass, and the verified application gets no link check")
+	require.Equal(t, stageReads{current: 1, windows: 1}, stages, "the first pass reads the stages through the foreclose block")
 	firstCalls, firstInputReads := len(repo.Calls), len(inputBox.Calls)
+	stages = stageReads{}
 	require.True(t, reader.runBlockScanners(t.Context(), []appContracts{listed(forecloseBlock), verified}, head))
 
 	repo.AssertExpectations(t)
@@ -315,6 +321,34 @@ func TestDaveRegistrationDeleteRetriesAfterTheForecloseBlock(t *testing.T) {
 	require.Equal(t, "DeleteRegistrationMismatch", second[0].Method)
 	require.Len(t, inputBox.Calls, firstInputReads, "the second pass reads no input")
 	require.Empty(t, dave.Calls, "the sealed cursor already covers the foreclose block")
+	require.Zero(t, stages, "the second pass reads no stage")
+}
+
+// stageReads counts the two stage reads of the Dave scan: the current stage of
+// the Dave contract and the accepted epochs with no stage in the epoch table.
+// The mocks give both with no call record.
+type stageReads struct{ current, windows int }
+
+type stageCountingDave struct {
+	*MockDaveConsensus
+	reads *stageReads
+}
+
+func (d stageCountingDave) ReadCurrentStage(ctx context.Context, head uint64) (*repository.PRTEpochStage, error) {
+	d.reads.current++
+	return d.MockDaveConsensus.ReadCurrentStage(ctx, head)
+}
+
+type stageCountingRepository struct {
+	*MockRepository
+	reads *stageReads
+}
+
+func (r stageCountingRepository) ListAcceptedPRTStageWindows(
+	ctx context.Context, appID int64, head, fromIndex uint64,
+) ([]repository.PRTStageWindow, error) {
+	r.reads.windows++
+	return r.MockRepository.ListAcceptedPRTStageWindows(ctx, appID, head, fromIndex)
 }
 
 type registrationClockRepository struct {

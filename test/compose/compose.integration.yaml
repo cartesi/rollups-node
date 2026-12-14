@@ -66,6 +66,8 @@ services:
       set -e
       echo "Building echo-dapp machine snapshot..."
       make echo-dapp
+      echo "Building report-echo-dapp machine snapshot..."
+      make report-echo-dapp
       echo "Building reject-loop-dapp machine snapshot..."
       make reject-loop-dapp
       echo "Building exception-loop-dapp machine snapshot..."
@@ -90,6 +92,7 @@ services:
       make erc20-withdrawal-nvram-dapp
       echo "Copying to shared volume..."
       cp -r applications/echo-dapp /dapps/echo-dapp
+      cp -r applications/report-echo-dapp /dapps/report-echo-dapp
       cp -r applications/reject-loop-dapp /dapps/reject-loop-dapp
       cp -r applications/exception-loop-dapp /dapps/exception-loop-dapp
       cp -r applications/halt-loop-dapp /dapps/halt-loop-dapp
@@ -162,6 +165,7 @@ services:
       GOTESTSUM_FORMAT: ${GOTESTSUM_FORMAT:-testdox}
       CARTESI_BLOCKCHAIN_DEFAULT_BLOCK: ${CARTESI_BLOCKCHAIN_DEFAULT_BLOCK:-latest}
       CARTESI_TEST_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/echo-dapp
+      CARTESI_TEST_REPORT_ECHO_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/report-echo-dapp
       CARTESI_TEST_REJECT_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/reject-loop-dapp
       CARTESI_TEST_EXCEPTION_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/exception-loop-dapp
       CARTESI_TEST_HALT_DAPP_PATH: /var/lib/cartesi-rollups-node/dapps/halt-loop-dapp

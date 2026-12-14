@@ -1,2 +1,3 @@
 https://github.com/cartesi/linux/releases/download/v6.18.56-ctsi-1/linux-6.18.56-ctsi-1.bin
 https://github.com/cartesi/machine-guest-tools/releases/download/v0.18.0/rootfs-tools.ext2
+https://github.com/cartesi/machine-emulator/releases/download/v0.23.0/computation-hash-corpus.tar.gz

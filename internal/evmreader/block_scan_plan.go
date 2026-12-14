@@ -3,6 +3,8 @@
 
 package evmreader
 
+import "github.com/cartesi/rollups-node/internal/model"
+
 type blockScanPlan struct {
 	iConsensusInputTargets []appContracts
 	daveEpochTargets       []appContracts
@@ -26,9 +28,7 @@ func buildBlockScanPlan(apps []appContracts) blockScanPlan {
 				// After both cursors reach the foreclose block, a stored
 				// registration mismatch keeps the link check: the delete of
 				// that record can fail in the pass that moves the cursors.
-				if application.LastEpochCheckBlock < application.ForecloseBlock ||
-					application.LastInputCheckBlock < application.ForecloseBlock ||
-					registrationMismatchRecorded(application) {
+				if !daveScansCoverForecloseBlock(application) || registrationMismatchRecorded(application) {
 					plan.daveEpochTargets = append(plan.daveEpochTargets, app)
 				}
 				continue
@@ -53,4 +53,12 @@ func buildBlockScanPlan(apps []appContracts) blockScanPlan {
 		}
 	}
 	return plan
+}
+
+// daveScansCoverForecloseBlock reports whether the sealed-epoch and input
+// cursors of a foreclosed application reached its foreclose block.
+func daveScansCoverForecloseBlock(application *model.Application) bool {
+	return application.IsForeclosed() &&
+		application.LastEpochCheckBlock >= application.ForecloseBlock &&
+		application.LastInputCheckBlock >= application.ForecloseBlock
 }

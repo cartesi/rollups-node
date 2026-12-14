@@ -11,10 +11,10 @@ import (
 
 func TestNonTerminalEpochStatusesPartitionAllValues(t *testing.T) {
 	partition := NonTerminalEpochStatuses()
-	terminal := []EpochStatus{EpochStatus_ClaimAccepted, EpochStatus_ClaimLost}
+	terminal := []EpochStatus{EpochStatus_ClaimAccepted, EpochStatus_ClaimLost, EpochStatus_ClaimNoWinner}
 	partition = append(partition, terminal...)
 	require.ElementsMatch(t, EpochStatusAllValues, partition,
-		"classify every epoch status exactly once and keep the epoch_unreconciled_idx predicate in sync")
+		"classify every epoch status exactly once")
 }
 
 func TestNonTerminalEpochStatusesReturnsOwnedSlice(t *testing.T) {

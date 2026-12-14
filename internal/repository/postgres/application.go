@@ -15,6 +15,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/enum"
 	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/table"
 )
 
@@ -1120,6 +1121,16 @@ func applicationConditions(f repository.ApplicationFilter) []postgres.BoolExpres
 		}
 	}
 
+	if f.HasDisputeCommitment {
+		epoch := table.Epoch
+		localRoot := epoch.SELECT(postgres.CAST(postgres.Int(1)).AS_BIGINT()).WHERE(postgres.AND(
+			epoch.ApplicationID.EQ(table.Application.ID),
+			epoch.TournamentAddress.IS_NOT_NULL(),
+			epoch.Commitment.IS_NOT_NULL(),
+			epoch.Status.NOT_IN(enum.EpochStatus.ClaimAccepted, enum.EpochStatus.ClaimLost),
+		))
+		conditions = append(conditions, postgres.EXISTS(localRoot))
+	}
 	if f.AfterID != nil {
 		conditions = append(conditions, table.Application.ID.GT(postgres.Int64(*f.AfterID)))
 	}

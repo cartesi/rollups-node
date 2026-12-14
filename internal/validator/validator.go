@@ -604,7 +604,7 @@ func (s *Service) proveCommitment(
 func (s *Service) failCommitmentProof(ctx context.Context, app *Application, failure error) error {
 	before := app.Status
 	statusErr := appstatus.SetFailed(ctx, s.Logger, s.repository, app, failure.Error())
-	prtprotection.ReportStop(ctx, s.Logger, s.repository, app, 0, failure)
+	prtprotection.ReportFailedStop(ctx, s.Logger, s.repository, app, failure)
 	if app.Status != before { // appstatus changes app only after the write succeeds.
 		return &claimStatusRecorded{failure}
 	}

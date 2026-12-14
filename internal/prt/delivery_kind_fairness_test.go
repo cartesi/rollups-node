@@ -47,13 +47,14 @@ func TestEarlierJoinScanHonorsParentCancellation(t *testing.T) {
 	view := resultTestSnapshot(f.epoch, false)
 	view.stage.IsFinished = false
 	f.snapshot(view)
+	f.d.pollInterval = time.Second
 	deliveryJoinAdapter(f, f.epoch, 15)
 	addSecondStageApplication(f)
 	f.d.adapterFactory = &delayedPlanFactory{AdapterFactory: f.factory,
 		application: f.app.IConsensusAddress, delay: 120 * time.Millisecond}
 	ctx, done := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer done()
-	urgent, _, err := f.d.candidates(ctx, f.block, observerFacts(100))
+	urgent, _, err := f.d.candidates(ctx, f.block, f.chainRef(100))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Nil(t, urgent)
 	require.Empty(t, f.backend.published, "scanning urgency only constructs a plan")

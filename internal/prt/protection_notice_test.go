@@ -5,10 +5,12 @@ package prt
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -124,6 +126,94 @@ func TestProtectionNoticesStopReportingFailedAfterForeclosure(t *testing.T) {
 	require.NotContains(t, output.String(), "application status FAILED")
 }
 
+func TestProtectionNoticesStopReportingFailedAfterClear(t *testing.T) {
+	type stopLog struct {
+		Level            string `json:"level"`
+		Message          string `json:"msg"`
+		Application      string `json:"application"`
+		Address          string `json:"address"`
+		EpochIndex       uint64 `json:"epoch_index"`
+		RootTournament   string `json:"root_tournament"`
+		Cause            string `json:"cause"`
+		ClockAvailable   bool   `json:"clock_available"`
+		JoinCloseBlock   uint64 `json:"join_close_block"`
+		ObservationBlock uint64 `json:"observation_block"`
+	}
+	for _, tc := range []struct {
+		name  string
+		clear bool
+	}{
+		{name: "remains_failed"},
+		{name: "cleared", clear: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newObserverCheckpointFixture(t)
+				admitTestDeployment(f.s, f.repo, f.app)
+				f.app.Status, f.app.Reason = model.ApplicationStatus_Failed, new("advance limit")
+
+				var output bytes.Buffer
+				f.s.Logger = slog.New(slog.NewJSONHandler(&output, nil))
+				clock := prtprotection.Clock{
+					EpochIndex: 1, Root: common.HexToAddress("0x123"), ClosingBlock: new(uint64(110)),
+					Source: "stored root descriptor",
+				}
+				clocks := []prtprotection.Clock{clock}
+				facts := observerFacts(100)
+				key := protectionNoticeKey{root: clock.Root, kind: protectionRootStop}
+				report := func() {
+					output.Reset()
+					f.s.reportProtectionStops(t.Context(), f.app, clocks, facts, deploymentCompatible, nil)
+				}
+				requireFailedStop := func() {
+					t.Helper()
+					var notice stopLog
+					require.NoError(t, json.Unmarshal(output.Bytes(), &notice), "expected exactly one log record: %s", &output)
+					require.Equal(t, stopLog{
+						Level:            slog.LevelError.String(),
+						Message:          "PRT protection stopped",
+						Application:      f.app.Name,
+						Address:          f.app.IApplicationAddress.Hex(),
+						EpochIndex:       clock.EpochIndex,
+						RootTournament:   clock.Root.Hex(),
+						Cause:            "application status FAILED: advance limit",
+						ClockAvailable:   true,
+						JoinCloseBlock:   *clock.ClosingBlock,
+						ObservationBlock: facts.Number,
+					}, notice)
+				}
+
+				require.Empty(t, f.s.protectionNotices)
+				firstReport := time.Now()
+				report()
+				requireFailedStop()
+				previous, present := f.s.protectionNotices[f.app.ID][key]
+				require.True(t, present)
+				require.Equal(t, firstReport, previous.warnedAt)
+
+				time.Sleep(publicationWarningInterval - time.Nanosecond)
+				report()
+				require.Empty(t, output.String(), "the notice must stay quiet before the repeat is due")
+				require.Equal(t, previous, f.s.protectionNotices[f.app.ID][key])
+				time.Sleep(time.Nanosecond)
+				require.Equal(t, publicationWarningInterval, time.Since(previous.warnedAt))
+
+				if tc.clear {
+					f.app.Status, f.app.Reason = model.ApplicationStatus_OK, nil
+					report()
+					require.Empty(t, output.String(), "the cleared application must stop reporting FAILED")
+					require.NotContains(t, f.s.protectionNotices[f.app.ID], key)
+					return
+				}
+
+				report()
+				requireFailedStop()
+				require.Equal(t, time.Now(), f.s.protectionNotices[f.app.ID][key].warnedAt)
+			})
+		})
+	}
+}
+
 func TestProtectionNoticesKeepSiblingClocksOnOneHead(t *testing.T) {
 	f := newObserverCheckpointFixture(t)
 	var output bytes.Buffer
@@ -149,21 +239,26 @@ func TestProtectionBacklogNoticeKeepsClockTransitions(t *testing.T) {
 	f.s.Logger = slog.New(slog.NewTextHandler(&output, nil))
 	epoch := checkpointEpoch(1, "0x123")
 	epoch.Status = model.EpochStatus_InputsProcessed
+	epoch.LastBlock = 70
 	clock := prtprotection.Clock{EpochIndex: epoch.Index, Root: *epoch.TournamentAddress}
 	target := protectionTarget{epoch: epoch, index: epoch.Index, root: clock.Root}
 	for range 2 {
-		f.s.reportSealBacklog(f.app, target, clock, observerFacts(100))
+		f.s.reportSealBacklog(t.Context(), f.app, target, clock, observerFacts(100), rootSeal{root: clock.Root},
+			new(lateJoinBudget), &target.epoch.LastBlock, nil)
 	}
 	require.Equal(t, 1, strings.Count(output.String(), "PRT sealed epoch is not locally ready"))
 	output.Reset()
 	clock.ClosingBlock = new(uint64(110))
-	f.s.reportSealBacklog(f.app, target, clock, observerFacts(100))
+	f.s.reportSealBacklog(t.Context(), f.app, target, clock, observerFacts(100), rootSeal{root: clock.Root},
+		new(lateJoinBudget), &target.epoch.LastBlock, nil)
 	require.Contains(t, output.String(), "join_close_block=110")
 	output.Reset()
-	f.s.reportSealBacklog(f.app, target, clock, observerFacts(109))
+	f.s.reportSealBacklog(t.Context(), f.app, target, clock, observerFacts(109), rootSeal{root: clock.Root},
+		new(lateJoinBudget), &target.epoch.LastBlock, nil)
 	require.Contains(t, output.String(), "PRT sealed epoch is not locally ready")
 	output.Reset()
-	f.s.reportSealBacklog(f.app, target, clock, observerFacts(110))
+	f.s.reportSealBacklog(t.Context(), f.app, target, clock, observerFacts(110), rootSeal{root: clock.Root},
+		new(lateJoinBudget), &target.epoch.LastBlock, nil)
 	require.Contains(t, output.String(), "join_window_closed=true")
 }
 
@@ -175,6 +270,13 @@ func TestProtectionReadinessRequiresCalculatedSourceButAllowsIOR(t *testing.T) {
 	epoch.CalculatedOutputsRoot = new(common.HexToHash("0xbad"))
 	require.True(t, epoch.HasInvalidOutputsRoot())
 	require.True(t, protectionLocallyReady(epoch), "true execution is ready to join despite its invalid declaration")
+	for _, status := range []model.EpochStatus{model.EpochStatus_ClaimWon, model.EpochStatus_ClaimStaged} {
+		epoch = resultTestEpoch(status)
+		epoch.SubmittedAtBlock = nil
+		require.True(t, protectionLocallyReady(epoch))
+		epoch.CalculatedOutputsRoot = nil
+		require.False(t, protectionLocallyReady(epoch))
+	}
 }
 
 func TestMissingAndMalformedAdvancerIdentityHaveDifferentProtectionSignals(t *testing.T) {

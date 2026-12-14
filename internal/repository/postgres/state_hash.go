@@ -30,12 +30,32 @@ func (r *PostgresRepository) CountEpochStateHashes(ctx context.Context, appID in
 func (r *PostgresRepository) ListEpochStateHashes(
 	ctx context.Context, appID int64, epochIndex uint64, afterIndex *uint64, limit uint64,
 ) ([]model.EpochStateHash, error) {
+	return r.listEpochStateHashes(ctx, appID, epochIndex, nil, afterIndex, limit)
+}
+
+func (r *PostgresRepository) ListEpochStateHashesInRange(
+	ctx context.Context, appID int64, epochIndex uint64, inputs repository.Range, afterIndex *uint64, limit uint64,
+) ([]model.EpochStateHash, error) {
+	if inputs.Start > inputs.End {
+		return nil, fmt.Errorf("invalid state hash input range %d to %d", inputs.Start, inputs.End)
+	}
+	return r.listEpochStateHashes(ctx, appID, epochIndex, &inputs, afterIndex, limit)
+}
+
+func (r *PostgresRepository) listEpochStateHashes(
+	ctx context.Context, appID int64, epochIndex uint64, inputs *repository.Range, afterIndex *uint64, limit uint64,
+) ([]model.EpochStateHash, error) {
 	if limit == 0 || limit > repository.MaxStateHashPageSize {
 		return nil, fmt.Errorf("state hash page limit must be between 1 and %d", repository.MaxStateHashPageSize)
 	}
 	conditions := []postgres.BoolExpression{
 		table.StateHashes.InputEpochApplicationID.EQ(postgres.Int64(appID)),
 		table.StateHashes.EpochIndex.EQ(uint64Expr(epochIndex)),
+	}
+	if inputs != nil {
+		conditions = append(conditions,
+			table.StateHashes.InputIndex.GT_EQ(uint64Expr(inputs.Start)),
+			table.StateHashes.InputIndex.LT_EQ(uint64Expr(inputs.End)))
 	}
 	if afterIndex != nil {
 		conditions = append(conditions, table.StateHashes.Index.GT(uint64Expr(*afterIndex)))

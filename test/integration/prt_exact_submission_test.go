@@ -8,6 +8,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"testing"
 	"time"
 
@@ -31,18 +32,20 @@ func TestPrtExactSubmission(t *testing.T) {
 		name      string
 		joinLocal bool
 		joinOther bool
+		joinRival bool
 	}{
 		{name: "only_local_root", joinLocal: true},
 		{name: "same_final_state_competitor_wins", joinLocal: true, joinOther: true},
 		{name: "only_other_root", joinOther: true},
+		{name: "same_final_state_winner_with_different_state_rival", joinOther: true, joinRival: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			runExactSubmission(t, test.joinLocal, test.joinOther)
+			runExactSubmission(t, test.joinLocal, test.joinOther, test.joinRival)
 		})
 	}
 }
 
-func runExactSubmission(t *testing.T, joinLocal, joinOther bool) {
+func runExactSubmission(t *testing.T, joinLocal, joinOther, joinRival bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), passiveObserverTimeout)
 	defer cancel()
@@ -66,7 +69,7 @@ func runExactSubmission(t *testing.T, joinLocal, joinOther bool) {
 	_, _, err := sendInput(ctx, f.appName, "Dave exact submission")
 	f.r.NoError(err)
 	initial := f.layers[0]
-	f.joinCommitment(initial.contract, 0, f.epoch.CommitmentProof)
+	f.joinCommitment(initial.contract, 0, *f.epoch.MachineHash, f.epoch.CommitmentProof)
 	f.mineTo(initial.descriptor.StartInstant + initial.descriptor.Allowance)
 	f.stageAndAccept()
 
@@ -75,12 +78,24 @@ func runExactSubmission(t *testing.T, joinLocal, joinOther bool) {
 	f.r.Greater(f.epoch.InputIndexUpperBound, f.epoch.InputIndexLowerBound)
 	f.r.NotNil(f.epoch.Commitment)
 	f.r.NotNil(f.epoch.TournamentAddress)
+	if joinLocal && joinOther {
+		logs.SetExpectedLogs(t, prtBlockOutOfRangeAllowlist, ExpectedLog{
+			Pattern: regexp.MustCompile("(?i)condition=prt_commitment_lost application=" + regexp.QuoteMeta(f.appName) +
+				".*root_tournament=" + regexp.QuoteMeta(f.epoch.TournamentAddress.Hex()) + ".*equal_final_state_still_competes=true"),
+			Level: LevelError, Required: true, Reason: "the exact local commitment loses to a rival with the same final state",
+		})
+	}
 	root, err := itournament.NewITournament(*f.epoch.TournamentAddress, client)
 	f.r.NoError(err)
 	opts := &bind.CallOpts{Context: ctx}
 	descriptor, err := root.TournamentDescriptor(opts)
 	f.r.NoError(err)
 	winner := *f.epoch.Commitment
+	if joinRival {
+		// The restarted observer must see both joins and the root winner
+		// together, with no prior observation of the live dispute.
+		stopSharedNode(t)
+	}
 	var otherLeft, otherRight, next common.Hash
 	if joinOther {
 		proof := append([]common.Hash(nil), f.epoch.CommitmentProof...)
@@ -88,25 +103,41 @@ func runExactSubmission(t *testing.T, joinLocal, joinOther bool) {
 		next = crypto.Keccak256Hash([]byte("different left subtree"), f.epoch.MachineHash[:])
 		otherLeft = crypto.Keccak256Hash(next[:], next[:])
 		proof[len(proof)-1] = otherLeft
-		_, otherRight = f.joinCommitment(root, 0, proof)
+		_, otherRight = f.joinCommitment(root, 0, *f.epoch.MachineHash, proof)
 		winner = crypto.Keccak256Hash(otherLeft[:], otherRight[:])
 		f.r.NotEqual(*f.epoch.Commitment, winner)
 	}
 	var localReceipt *types.Receipt
+	loser := *f.epoch.Commitment
 	if joinLocal {
 		side := 0
 		if joinOther {
 			side = 1
 		}
-		localReceipt, _ = f.joinCommitment(root, side, f.epoch.CommitmentProof)
+		localReceipt, _ = f.joinCommitment(root, side, *f.epoch.MachineHash, f.epoch.CommitmentProof)
 	}
-	if joinOther && joinLocal {
-		// The first joiner reveals its different left subtree, then the local
-		// commitment runs out of time on the next turn.
-		match := itournament.MatchId{CommitmentOne: winner, CommitmentTwo: *f.epoch.Commitment}
+	if joinRival {
+		initial := common.Hash(descriptor.InitialHash)
+		final := crypto.Keccak256Hash(initial[:], []byte("rival with a different final state"))
+		f.r.NotEqual(*f.epoch.MachineHash, final)
+		tree, err := newSparseDisputeCommitment(descriptor.Height, initial, final)
+		f.r.NoError(err)
+		_, siblings, err := tree.proof(tree.leafCount() - 1)
+		f.r.NoError(err)
+		proof := make([]common.Hash, len(siblings))
+		for i, sibling := range siblings {
+			proof[i] = sibling
+		}
+		f.joinCommitment(root, 1, final, proof)
+		loser = tree.root()
+	}
+	if joinOther && (joinLocal || joinRival) {
+		// The first joiner reveals its different left subtree, then the
+		// second commitment runs out of time on the next turn.
+		match := itournament.MatchId{CommitmentOne: winner, CommitmentTwo: loser}
 		tx, err := root.AdvanceMatch(f.actors[0], match, otherLeft, otherRight, next, next)
 		f.record(tx, err)
-		standing, err := root.CommitmentStanding(opts, *f.epoch.Commitment)
+		standing, err := root.CommitmentStanding(opts, loser)
 		f.r.NoError(err)
 		f.r.True(standing.ClockRunning)
 		f.mineTo(standing.ClockDeadline)
@@ -124,6 +155,13 @@ func runExactSubmission(t *testing.T, joinLocal, joinOther bool) {
 	f.r.Equal(winner, common.Hash(result.Candidate))
 	f.r.Equal(*f.epoch.MachineHash, common.Hash(result.FinalState))
 
+	if joinRival {
+		standing, err := root.CommitmentStanding(opts, *f.epoch.Commitment)
+		f.r.NoError(err)
+		f.r.False(standing.Joined, "the node's exact commitment did not join")
+		f.assertRivalNoticeAfterRestart(loser)
+		return
+	}
 	accepted := f.stageAndAccept()
 	if localReceipt != nil {
 		f.assertSubmission(localReceipt)
@@ -144,11 +182,33 @@ func runExactSubmission(t *testing.T, joinLocal, joinOther bool) {
 	f.r.Equal(*accepted.ChainOutputsRoot, provedRoot, "the output proof must match the accepted root")
 }
 
+func (f *passiveDisputeFixture) assertRivalNoticeAfterRestart(rival common.Hash) {
+	f.t.Helper()
+	start := time.Now()
+	startSharedNodeWithEnv(f.t, "CARTESI_FEATURE_CLAIM_SUBMISSION_ENABLED=false", "CARTESI_BLOCKCHAIN_DEFAULT_BLOCK=latest")
+	identity := fmt.Sprintf(" application=%s address=%s epoch_index=%d root_tournament=%s commitment=%s",
+		f.appName, f.appAddress.Hex(), f.epoch.Index, f.epoch.TournamentAddress.Hex(), rival.Hex())
+	info := ExpectedLog{Level: LevelInfo,
+		Pattern: regexp.MustCompile("(?i)" + regexp.QuoteMeta("condition=prt_different_final_state_joined"+identity))}
+	f.r.NoError(pollUntil(f.ctx, passiveObserverPoll, func() (bool, error) {
+		_, matches, err := readNodeLogMatches(start, time.Now(), []ExpectedLog{info})
+		return err == nil && matches[0] == 1, err
+	}), "the restarted reader must report the losing rival even after the root closes")
+	f.assertExactJoinAbsent()
+	// Wait for the observer pass that emitted the INFO to finish before
+	// checking that the same pass did not emit the WARN.
+	stopSharedNode(f.t)
+	warn := ExpectedLog{Level: LevelWarn,
+		Pattern: regexp.MustCompile("(?i)" + regexp.QuoteMeta("condition=prt_rival_without_node_join"+identity))}
+	_, matches, err := readNodeLogMatches(start, time.Now(), []ExpectedLog{warn})
+	f.r.NoError(err)
+	f.r.Equal([]int{0}, matches, "a winner with the local final state must suppress the rival WARN")
+}
+
 func (f *passiveDisputeFixture) joinCommitment(
-	root *itournament.ITournament, actor int, proof []common.Hash,
+	root *itournament.ITournament, actor int, machine common.Hash, proof []common.Hash,
 ) (*types.Receipt, common.Hash) {
 	f.t.Helper()
-	machine := *f.epoch.MachineHash
 	position := (uint64(1) << model.Log2EpochComputationHashLeafCount) - 1
 	left, right, err := merkle.RootChildrenFromProof(machine, proof, position)
 	f.r.NoError(err)

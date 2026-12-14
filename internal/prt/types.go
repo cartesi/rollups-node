@@ -43,6 +43,7 @@ type TournamentCreation struct {
 	BondValue              model.Uint256
 	ContestedFinalStateOne *common.Hash
 	ContestedFinalStateTwo *common.Hash
+	BlockHash              common.Hash
 	Event                  model.TournamentCreationEvent
 }
 
@@ -143,6 +144,7 @@ type TournamentEventQuery struct {
 
 // TournamentAdapter provides contract views and event decoding.
 type TournamentAdapter interface {
+	ChildCreatedAt(context.Context, txsender.BlockRef, common.Hash) ([]*itournament.ITournamentNewInnerTournament, error)
 	RetrieveAllEvents(ctx context.Context, query TournamentEventQuery) (*TournamentEvents, error)
 	Descriptor(opts *bind.CallOpts) (TournamentDescriptor, error)
 	Standing(opts *bind.CallOpts) (TournamentStanding, error)

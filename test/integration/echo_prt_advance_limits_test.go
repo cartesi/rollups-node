@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/cartesi/rollups-node/pkg/contracts/imultileveltournamentfactory"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -28,8 +30,10 @@ const (
 	advanceLimitOperator     = "Keep the application enabled."
 	advanceLimitRecovery     = "set a smaller positive advance_max_deadline, stop the Advancer and then start it."
 	advanceLimitGuardian     = "Ask the guardian to foreclose before a false result is accepted."
-	advanceLimitProtection   = "While the application is FAILED, the node does not join, stage or accept any epoch of the application." +
-		" The PRT service reports join-close blocks for open roots when it knows their clocks."
+	advanceLimitProtection   = "While the application is FAILED, this version of the node sends no new root join, stage or accept" +
+		" for any epoch. Moves, child-tournament joins with their bonds, cleanup calls and bond recovery continue for a commitment" +
+		" that the node computed and checked, whoever joined it." +
+		" Cleanup calls can also serve roots without that commitment."
 )
 
 func (s *EchoPrtSuite) TestAdvanceHasNoDeadlineByDefault() {
@@ -270,7 +274,7 @@ func (s *EchoPrtSuite) TestAdvanceDeadlineFailsBeforeEpochSeals() {
 	// the newly sealed root and its clock from the chain, not the node.
 	_, err = mineForTournamentTimeout(s.ctx, s.ethClient, root0.Address)
 	r.NoError(err)
-	s.acceptPrtEpochAsExternalSigner(consensus, consensusAddr, epoch0, local.SubmitterAddress)
+	seal := s.acceptPrtEpochAsExternalSigner(consensus, consensusAddr, epoch0, local.SubmitterAddress)
 	root, closeBlock := prtProtectionEnd(s.ctx, s.T(), s.ethClient, consensusAddr, affectedEpoch)
 	_, err = advanceFixtureFinality(s.ctx, s.ethClient, readerConfig.BlockchainDefaultBlock)
 	r.NoError(err)
@@ -289,6 +293,7 @@ func (s *EchoPrtSuite) TestAdvanceDeadlineFailsBeforeEpochSeals() {
 		return counts[0] == 1 && counts[1] > 0, nil
 	}), "warn about the time limit alone and report the saved failure with the new root's exact join-close block")
 
+	backlogFrom := time.Now()
 	r.NoError(guardianForeclose(s.ctx, s.appName, guardianIndex))
 	r.NoError(waitForApplicationForeclosed(s.ctx, s.T(), s.appName))
 	foreclosed, err := repo.GetApplication(s.ctx, s.appName)
@@ -296,21 +301,36 @@ func (s *EchoPrtSuite) TestAdvanceDeadlineFailsBeforeEpochSeals() {
 	r.True(foreclosed.IsForeclosed())
 	r.True(foreclosed.Enabled)
 	r.Equal(model.ApplicationStatus_Failed, foreclosed.Status)
-	s.requireNoFailedStopAfterForeclosure(root, prtConfig.PrtPollingInterval)
+
+	opts := &bind.CallOpts{Context: s.ctx, BlockHash: seal.BlockHash}
+	factoryAddress, err := consensus.GetTournamentFactory(opts)
+	r.NoError(err)
+	tournamentFactory, err := imultileveltournamentfactory.NewIMultiLevelTournamentFactory(factoryAddress, s.ethClient)
+	r.NoError(err)
+	profile, err := tournamentFactory.TournamentParameters(opts, 0)
+	r.NoError(err)
+	startBlock := seal.BlockNumber.Uint64()
+	r.Less(startBlock, closeBlock)
+	r.Less(profile.ResponseBudget, closeBlock-startBlock)
+	overdueBlock := startBlock + profile.ResponseBudget + 1
+	r.Less(overdueBlock, closeBlock, "the join window must stay open beyond the response budget")
+	s.requireNoFailedStopAfterForeclosure(
+		root, readerConfig.BlockchainDefaultBlock, max(overdueBlock, foreclosed.ForecloseBlock), closeBlock,
+		backlogFrom, prtConfig.PrtPollingInterval)
 }
 
-func (s *EchoPrtSuite) requireNoFailedStopAfterForeclosure(root common.Address, prtPoll time.Duration) {
+func (s *EchoPrtSuite) requireNoFailedStopAfterForeclosure(
+	root common.Address, policy model.DefaultBlock, backlogBlock, closeBlock uint64, backlogFrom time.Time, prtPoll time.Duration,
+) {
 	s.T().Helper()
+	r := s.Require()
 	rootFields := advanceAppField(s.appName) + `.*root_tournament=` + strings.ToLower(root.Hex()) + `\b`
-	expected := []ExpectedLog{
-		{
-			Pattern: regexp.MustCompile(`PRT sealed epoch is not locally ready for a root join.*` + rootFields),
-			Level:   LevelWarn,
-		},
-		{
-			Pattern: regexp.MustCompile(`PRT protection stopped.*` + rootFields + `.*application status FAILED`),
-			Level:   LevelError,
-		},
+	backlog := regexp.MustCompile(` WRN PRT sealed epoch is not locally ready for a root join.*` + rootFields)
+	backlogError := regexp.MustCompile(` (backlog|clock|profile|latest_block)_error=`)
+	closeField := fmt.Sprintf(" join_close_block=%d ", closeBlock)
+	stop := ExpectedLog{
+		Pattern: regexp.MustCompile(`PRT protection stopped.*` + rootFields + `.*application status FAILED`),
+		Level:   LevelError,
 	}
 	// Let the observer read the durable foreclosure before counting repeats.
 	timer := time.NewTimer(prtPoll)
@@ -318,25 +338,43 @@ func (s *EchoPrtSuite) requireNoFailedStopAfterForeclosure(root common.Address, 
 	select {
 	case <-timer.C:
 	case <-s.ctx.Done():
-		s.Require().NoError(s.ctx.Err())
+		r.NoError(s.ctx.Err())
 	}
 	const repeatInterval = 30 * time.Second
-	after := time.Now()
+	stopFrom := time.Now()
+	r.NoError(advancePrtFixturePolicyThrough(s.ctx, s.ethClient, policy, backlogBlock))
+	latest, err := s.ethClient.BlockNumber(s.ctx)
+	r.NoError(err)
+	r.Less(latest, closeBlock, "the overdue warning must be observed while the join window is open")
+
 	window := repeatInterval + 2*prtPoll
+	until := time.Now().Add(window)
 	ctx, cancel := context.WithTimeout(s.ctx, window+3*prtPoll+time.Second)
 	defer cancel()
-	s.Require().NoError(pollUntil(ctx, time.Second, func() (bool, error) {
-		_, counts, err := readNodeLogMatches(after, time.Now(), expected)
+	r.NoError(pollUntil(ctx, time.Second, func() (bool, error) {
+		now := time.Now()
+		_, counts, err := readNodeLogMatches(stopFrom, now, []ExpectedLog{stop})
 		if err != nil {
 			return false, err
 		}
-		if counts[1] > 0 {
+		if counts[0] > 0 {
 			return false, fmt.Errorf("repeated the FAILED protection stop after observing foreclosure")
 		}
 		// The two notices have separate timers. Seeing the backlog alone
 		// does not prove that a repeated stop would have been due.
-		return counts[0] > 0 && time.Since(after) >= window, nil
+		if now.Before(until) {
+			return false, nil
+		}
+		lines := rootLogLines(s.T(), backlog, "configured_head")
+		return slices.ContainsFunc(lines, func(line rootLogLine) bool {
+			return !line.at.Before(backlogFrom) && line.hasBlock && line.block >= backlogBlock && line.block < closeBlock &&
+				strings.Contains(line.text, " clock_available=true ") && strings.Contains(line.text, closeField) &&
+				strings.Contains(line.text, " join_window_closed=false ") &&
+				strings.Contains(line.text, " pending_execution_inputs=1 ") && !backlogError.MatchString(line.text)
+		}), nil
 	}), "the foreclosed application still reports its backlog, with no FAILED protection stop")
+	s.T().Logf("%s covered overdue block %d before join close %d: backlog WARN observed, no repeated FAILED ERROR",
+		policy, backlogBlock, closeBlock)
 }
 
 func advanceAppField(name string) string {

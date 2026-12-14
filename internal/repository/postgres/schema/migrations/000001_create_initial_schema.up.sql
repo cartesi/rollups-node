@@ -35,9 +35,11 @@ CREATE TYPE "EpochStatus" AS ENUM (
     'INPUTS_PROCESSED',
     'CLAIM_COMPUTED',
     'CLAIM_SUBMITTED',
+    'CLAIM_WON',
     'CLAIM_STAGED',
     'CLAIM_ACCEPTED',
-    'CLAIM_LOST');
+    'CLAIM_LOST',
+    'CLAIM_NO_WINNER');
 
 
 CREATE TYPE "Consensus" AS ENUM ('AUTHORITY', 'QUORUM', 'PRT');
@@ -412,7 +414,7 @@ CREATE TABLE "epoch"
     ),
     CONSTRAINT "epoch_foreclosed_accept_check" CHECK (NOT "foreclosed" OR "accepted_at_block" IS NULL),
     CONSTRAINT "epoch_matching_submission_check" CHECK (
-        "status" NOT IN ('CLAIM_SUBMITTED', 'CLAIM_STAGED') OR "submitted_at_block" IS NOT NULL
+        "status" <> 'CLAIM_SUBMITTED' OR "submitted_at_block" IS NOT NULL
     ),
     CONSTRAINT "epoch_staged_requires_block" CHECK ("status" <> 'CLAIM_STAGED' OR "staged_at_block" IS NOT NULL),
     CONSTRAINT "epoch_accepted_requires_block" CHECK ("status" <> 'CLAIM_ACCEPTED' OR "accepted_at_block" IS NOT NULL),
@@ -421,6 +423,15 @@ CREATE TABLE "epoch"
         OR ("chain_machine_hash" IS NOT NULL AND "machine_hash" IS NOT NULL AND "chain_machine_hash" = "machine_hash"
             AND "chain_outputs_root" IS NOT NULL AND "tx_buffer_data_block" IS NOT NULL
             AND "chain_outputs_root" = "tx_buffer_data_block")
+    ),
+    CONSTRAINT "epoch_won_result_check" CHECK (
+        "status" <> 'CLAIM_WON'
+        OR ("chain_machine_hash" IS NOT NULL AND "machine_hash" IS NOT NULL AND "chain_machine_hash" = "machine_hash")
+    ),
+    CONSTRAINT "epoch_no_winner_evidence_check" CHECK (
+        "status" <> 'CLAIM_NO_WINNER'
+        OR ("calculated_outputs_root" IS NOT NULL AND "chain_machine_hash" IS NULL AND "chain_outputs_root" IS NULL
+            AND "staged_at_block" IS NULL AND "accepted_at_block" IS NULL)
     ),
     CONSTRAINT "epoch_lost_result_check" CHECK (
         "status" <> 'CLAIM_LOST'
@@ -484,11 +495,16 @@ BEGIN
     IF OLD.staged_at_block IS NOT NULL
        AND ROW(NEW.staged_at_block, NEW.staged_transaction_hash)
            IS DISTINCT FROM ROW(OLD.staged_at_block, OLD.staged_transaction_hash) THEN
-        SELECT value->>'DefaultBlock' INTO observation_policy FROM node_config WHERE key = 'claimer';
+        SELECT value->>'DefaultBlock' INTO observation_policy FROM node_config
+        WHERE key = CASE
+            WHEN EXISTS (SELECT FROM application WHERE id = NEW.application_id AND consensus_type = 'PRT') THEN 'evm-reader'
+            ELSE 'claimer'
+        END;
         IF (observation_policy IN ('SAFE', 'LATEST')
             AND NEW.staged_at_block IS NOT NULL
             AND OLD.accepted_at_block IS NULL AND NEW.accepted_at_block IS NULL
-            AND OLD.chain_machine_hash IS NOT NULL AND OLD.chain_outputs_root IS NOT NULL
+            AND (EXISTS (SELECT FROM application WHERE id = NEW.application_id AND consensus_type = 'PRT')
+                OR (OLD.chain_machine_hash IS NOT NULL AND OLD.chain_outputs_root IS NOT NULL))
             AND NEW.chain_machine_hash IS NOT DISTINCT FROM OLD.chain_machine_hash
             AND NEW.chain_outputs_root IS NOT DISTINCT FROM OLD.chain_outputs_root) IS NOT TRUE THEN
             RAISE EXCEPTION 'cannot replace observed epoch stage'
@@ -502,21 +518,22 @@ BEGIN
         WHEN 'OPEN' THEN NEW.status = 'CLOSED'
         WHEN 'CLOSED' THEN NEW.status = 'INPUTS_PROCESSED'
         WHEN 'INPUTS_PROCESSED' THEN NEW.status = 'CLAIM_COMPUTED'
-        WHEN 'CLAIM_COMPUTED' THEN NEW.status IN ('CLAIM_SUBMITTED', 'CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST')
-        WHEN 'CLAIM_SUBMITTED' THEN NEW.status IN ('CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST')
+        WHEN 'CLAIM_COMPUTED' THEN NEW.status IN (
+            'CLAIM_SUBMITTED', 'CLAIM_WON', 'CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST', 'CLAIM_NO_WINNER')
+        WHEN 'CLAIM_SUBMITTED' THEN NEW.status IN ('CLAIM_WON', 'CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST', 'CLAIM_NO_WINNER')
+        WHEN 'CLAIM_WON' THEN NEW.status IN ('CLAIM_STAGED', 'CLAIM_ACCEPTED', 'CLAIM_LOST')
         WHEN 'CLAIM_STAGED' THEN NEW.status IN ('CLAIM_ACCEPTED', 'CLAIM_LOST')
         ELSE false
     END) THEN
         RAISE EXCEPTION 'invalid epoch status transition: % -> %', OLD.status, NEW.status;
     END IF;
-    IF NEW.status IN ('CLAIM_COMPUTED', 'CLAIM_SUBMITTED', 'CLAIM_STAGED') THEN
+    IF NEW.status IN ('CLAIM_COMPUTED', 'CLAIM_SUBMITTED') THEN
         SELECT a.consensus_type INTO app_consensus FROM application a WHERE a.id = NEW.application_id;
         IF NEW.status = 'CLAIM_COMPUTED' AND app_consensus = 'PRT'
            AND (NEW.commitment IS NULL OR NEW.commitment_proof IS NULL) THEN
             RAISE EXCEPTION 'CLAIM_COMPUTED for PRT requires commitment and commitment proof';
         END IF;
-        IF (NEW.status = 'CLAIM_SUBMITTED' AND app_consensus <> 'QUORUM')
-           OR (NEW.status = 'CLAIM_STAGED' AND app_consensus = 'PRT') THEN
+        IF NEW.status = 'CLAIM_SUBMITTED' AND app_consensus NOT IN ('PRT', 'QUORUM') THEN
             RAISE EXCEPTION 'epoch status % is unavailable for consensus %', NEW.status, app_consensus;
         END IF;
     END IF;
@@ -531,22 +548,30 @@ CREATE TRIGGER "epoch_status_transition_check"
     FOR EACH ROW
     EXECUTE FUNCTION enforce_epoch_status_transition();
 
-CREATE FUNCTION enforce_epoch_accept_submission() RETURNS trigger AS $$
+CREATE FUNCTION enforce_epoch_consensus_requirements() RETURNS trigger AS $$
+DECLARE
+    app_consensus "Consensus";
 BEGIN
-    IF NOT EXISTS (SELECT FROM "application" a
-                   WHERE a."id" = NEW."application_id" AND a."consensus_type" = 'PRT') THEN
-        RAISE EXCEPTION 'CLAIM_ACCEPTED requires the submission for consensus other than PRT'
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'epoch_matching_submission_check';
+    SELECT a."consensus_type" INTO app_consensus FROM "application" a WHERE a."id" = NEW."application_id";
+    IF app_consensus IS DISTINCT FROM 'PRT' THEN
+        IF NEW."status" IN ('CLAIM_WON', 'CLAIM_NO_WINNER') THEN
+            RAISE EXCEPTION 'epoch status % is available only for PRT', NEW."status";
+        END IF;
+        IF NEW."submitted_at_block" IS NULL THEN
+            RAISE EXCEPTION 'epoch status % requires the submission for consensus other than PRT', NEW."status"
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'epoch_matching_submission_check';
+        END IF;
     END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
--- The trigger follows epoch_status_transition_check so evidence errors retain their cause.
+-- This trigger follows epoch_status_transition_check to preserve the error cause.
 CREATE TRIGGER "epoch_submission_requirement_check"
     BEFORE INSERT OR UPDATE OF "status", "submitted_at_block", "submitted_transaction_hash", "application_id" ON "epoch"
-    FOR EACH ROW WHEN (NEW."status" = 'CLAIM_ACCEPTED' AND NEW."submitted_at_block" IS NULL)
-    EXECUTE FUNCTION enforce_epoch_accept_submission();
+    FOR EACH ROW WHEN (NEW."status" IN ('CLAIM_WON', 'CLAIM_NO_WINNER')
+        OR (NEW."status" IN ('CLAIM_STAGED', 'CLAIM_ACCEPTED') AND NEW."submitted_at_block" IS NULL))
+    EXECUTE FUNCTION enforce_epoch_consensus_requirements();
 
 -- The advancer records the absorbing machine state for the stop and its suffix.
 ALTER TABLE "epoch" ADD COLUMN "machine_stopped" BOOLEAN NOT NULL DEFAULT false;
@@ -684,6 +709,28 @@ $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER "input_index_contiguity_check" BEFORE INSERT ON "input"
     FOR EACH ROW WHEN (NEW."index" > 0) EXECUTE FUNCTION enforce_input_index_contiguity();
+
+CREATE FUNCTION enforce_prt_child_computation_immutability()
+RETURNS TRIGGER AS $$
+BEGIN
+    RAISE EXCEPTION '% row is immutable', TG_TABLE_NAME USING ERRCODE = 'restrict_violation';
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TABLE "prt_root_entry_samples"
+(
+    "application_id" int4 NOT NULL,
+    "epoch_index" uint64 NOT NULL,
+    "input_index" uint64 NOT NULL,
+    "bundle_index" uint64 NOT NULL CHECK ("bundle_index" < 16777216),
+    "payload" BYTEA STORAGE MAIN NOT NULL CHECK (octet_length("payload") = 2048),
+    PRIMARY KEY ("application_id", "epoch_index", "input_index", "bundle_index"),
+    FOREIGN KEY ("application_id", "epoch_index", "input_index")
+        REFERENCES "input"("epoch_application_id", "epoch_index", "index") ON DELETE CASCADE
+);
+
+CREATE TRIGGER "prt_root_entry_samples_immutability_check" BEFORE UPDATE ON "prt_root_entry_samples"
+FOR EACH ROW EXECUTE FUNCTION enforce_prt_child_computation_immutability();
 
 CREATE TABLE "output"
 (
@@ -859,6 +906,191 @@ CREATE TYPE "BondEventType" AS ENUM (
 -- Tournament, commitment, and match views describe current state at their
 -- as_of_block. These rows are not a historical snapshot API. Event facts are
 -- immutable and are published atomically with each current-state window.
+CREATE TYPE "PRTChildAttemptMode" AS ENUM ('INCREMENTAL', 'CONTINUOUS');
+CREATE TYPE "PRTChildAttemptCheck" AS ENUM
+    ('NONE', 'INITIAL', 'POSITION', 'SPLICE', 'FINAL',
+     'LAST_PERIOD_ROOT', 'LAST_LEAF', 'CHUNK_CONFLICT', 'INVALID_PREFIX');
+
+CREATE TABLE "prt_child_attempt"
+(
+    "application_id" int4 NOT NULL,
+    "epoch_index" uint64 NOT NULL,
+    "base_cycle" uint256 NOT NULL,
+    "attempt" int4 NOT NULL CHECK ("attempt" >= 1),
+    "initial_hash" hash NOT NULL,
+    "final_state_hash" hash NOT NULL,
+    "mode" "PRTChildAttemptMode" NOT NULL,
+    "failed_check" "PRTChildAttemptCheck" NOT NULL DEFAULT 'NONE',
+    "failed_session" uuid,
+    PRIMARY KEY ("application_id", "epoch_index", "base_cycle", "attempt"),
+    UNIQUE ("application_id", "epoch_index", "base_cycle", "initial_hash", "final_state_hash", "mode"),
+    UNIQUE ("application_id", "epoch_index", "base_cycle", "attempt", "initial_hash", "final_state_hash", "failed_check"),
+    FOREIGN KEY ("application_id", "epoch_index") REFERENCES "epoch"("application_id", "index") ON DELETE CASCADE,
+    CONSTRAINT "prt_child_attempt_only_incremental_fails" CHECK ("mode" = 'INCREMENTAL' OR "failed_check" = 'NONE'),
+    CONSTRAINT "prt_child_attempt_failure_session" CHECK (("failed_check" IN ('NONE', 'INVALID_PREFIX')) = ("failed_session" IS NULL))
+);
+
+CREATE TABLE "prt_child_session"
+(
+    "application_id" int4 NOT NULL,
+    "epoch_index" uint64 NOT NULL,
+    "base_cycle" uint256 NOT NULL,
+    "attempt" int4 NOT NULL,
+    "session" uuid NOT NULL,
+    "server_sha256" hash,
+    "pristine_hash" hash,
+    "library_version" uint64,
+    PRIMARY KEY ("application_id", "epoch_index", "base_cycle", "attempt", "session"),
+    FOREIGN KEY ("application_id", "epoch_index", "base_cycle", "attempt")
+        REFERENCES "prt_child_attempt"("application_id", "epoch_index", "base_cycle", "attempt") ON DELETE CASCADE
+);
+
+ALTER TABLE "prt_child_attempt"
+    ADD CONSTRAINT "prt_child_attempt_failed_session_fkey"
+    FOREIGN KEY ("application_id", "epoch_index", "base_cycle", "attempt", "failed_session")
+    REFERENCES "prt_child_session"("application_id", "epoch_index", "base_cycle", "attempt", "session");
+
+-- Verified local computation for one position in the canonical two-level
+-- PRT table. These rows do not assert that a join happened on chain.
+CREATE TABLE "prt_child_opening"
+(
+    "application_id" int4 NOT NULL,
+    "epoch_index" uint64 NOT NULL,
+    "base_cycle" uint256 NOT NULL,
+    "root" hash NOT NULL,
+    "left_node" hash NOT NULL,
+    "right_node" hash NOT NULL,
+    "initial_hash" hash NOT NULL,
+    "final_state_hash" hash NOT NULL,
+    "server_sha256" hash,
+    "pristine_hash" hash,
+    "library_version" uint64,
+    "attempt" int4 NOT NULL,
+    "proof_session" uuid NOT NULL,
+    "attempt_failed_check" "PRTChildAttemptCheck" NOT NULL DEFAULT 'NONE' CHECK ("attempt_failed_check" = 'NONE'),
+    PRIMARY KEY ("application_id", "epoch_index", "base_cycle"),
+    FOREIGN KEY ("application_id", "epoch_index", "base_cycle", "attempt",
+                 "initial_hash", "final_state_hash", "attempt_failed_check")
+        REFERENCES "prt_child_attempt"("application_id", "epoch_index", "base_cycle", "attempt",
+                                      "initial_hash", "final_state_hash", "failed_check") ON DELETE CASCADE,
+    FOREIGN KEY ("application_id", "epoch_index", "base_cycle", "attempt", "proof_session")
+        REFERENCES "prt_child_session"("application_id", "epoch_index", "base_cycle", "attempt", "session")
+);
+
+-- An ordered block of period roots from one child computation attempt.
+CREATE TABLE "prt_child_period_chunk"
+(
+    "application_id" int4 NOT NULL,
+    "epoch_index" uint64 NOT NULL,
+    "base_cycle" uint256 NOT NULL,
+    "attempt" int4 NOT NULL,
+    "chunk_index" int4 NOT NULL CHECK ("chunk_index" >= 0),
+    "periods" BYTEA NOT NULL CHECK (octet_length("periods") >= 32 AND octet_length("periods") % 32 = 0),
+    "span_root" hash NOT NULL,
+    "end_state_hash" hash NOT NULL,
+    "session" uuid NOT NULL,
+    PRIMARY KEY ("application_id", "epoch_index", "base_cycle", "attempt", "chunk_index"),
+    CONSTRAINT "prt_child_period_chunk_attempt_fkey" FOREIGN KEY ("application_id", "epoch_index", "base_cycle", "attempt")
+        REFERENCES "prt_child_attempt"("application_id", "epoch_index", "base_cycle", "attempt") ON DELETE CASCADE,
+    CONSTRAINT "prt_child_period_chunk_session_fkey" FOREIGN KEY ("application_id", "epoch_index", "base_cycle", "attempt", "session")
+        REFERENCES "prt_child_session"("application_id", "epoch_index", "base_cycle", "attempt", "session")
+);
+
+CREATE FUNCTION enforce_prt_child_attempt_mark()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF OLD."failed_check" <> 'NONE' OR NEW."failed_check" = 'NONE'
+       OR (NEW."application_id", NEW."epoch_index", NEW."base_cycle", NEW."attempt",
+           NEW."initial_hash", NEW."final_state_hash", NEW."mode")
+          IS DISTINCT FROM
+          (OLD."application_id", OLD."epoch_index", OLD."base_cycle", OLD."attempt",
+           OLD."initial_hash", OLD."final_state_hash", OLD."mode") THEN
+        RAISE EXCEPTION 'child attempt permits only its first failed check'
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "prt_child_attempt_mark_only" BEFORE UPDATE ON "prt_child_attempt"
+FOR EACH ROW EXECUTE FUNCTION enforce_prt_child_attempt_mark();
+
+CREATE TRIGGER "prt_child_opening_immutability_check" BEFORE UPDATE ON "prt_child_opening"
+FOR EACH ROW EXECUTE FUNCTION enforce_prt_child_computation_immutability();
+
+CREATE TRIGGER "prt_child_period_chunk_immutability_check" BEFORE UPDATE ON "prt_child_period_chunk"
+FOR EACH ROW EXECUTE FUNCTION enforce_prt_child_computation_immutability();
+
+CREATE TRIGGER "prt_child_session_immutability_check" BEFORE UPDATE ON "prt_child_session"
+FOR EACH ROW EXECUTE FUNCTION enforce_prt_child_computation_immutability();
+
+-- The lower 20 levels of the join proof belong to one publication.
+CREATE TABLE "prt_child_join_proof"
+(
+    "application_id" int4 NOT NULL,
+    "epoch_index" uint64 NOT NULL,
+    "base_cycle" uint256 NOT NULL,
+    "payload" BYTEA NOT NULL CHECK (octet_length("payload") = 640),
+    PRIMARY KEY ("application_id", "epoch_index", "base_cycle"),
+    FOREIGN KEY ("application_id", "epoch_index", "base_cycle")
+        REFERENCES "prt_child_opening"("application_id", "epoch_index", "base_cycle") ON DELETE CASCADE
+);
+
+CREATE TABLE "prt_opened_child_period"
+(
+    "application_id" int4 NOT NULL,
+    "epoch_index" uint64 NOT NULL,
+    "base_cycle" uint256 NOT NULL,
+    "period_index" uint64 NOT NULL,
+    "payload" BYTEA NOT NULL CHECK (octet_length("payload") BETWEEN 16 AND 33554448),
+    PRIMARY KEY ("application_id", "epoch_index", "base_cycle", "period_index"),
+    FOREIGN KEY ("application_id", "epoch_index", "base_cycle")
+        REFERENCES "prt_child_opening"("application_id", "epoch_index", "base_cycle") ON DELETE CASCADE
+);
+
+CREATE TRIGGER "prt_child_join_proof_immutability_check" BEFORE UPDATE ON "prt_child_join_proof"
+FOR EACH ROW EXECUTE FUNCTION enforce_prt_child_computation_immutability();
+
+CREATE TRIGGER "prt_opened_child_period_immutability_check" BEFORE UPDATE ON "prt_opened_child_period"
+FOR EACH ROW EXECUTE FUNCTION enforce_prt_child_computation_immutability();
+
+-- Check the result at commit so joint publication and cascades can finish.
+CREATE FUNCTION require_prt_child_join_proof()
+RETURNS TRIGGER AS $$
+DECLARE
+    publication record;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        publication := NEW;
+    ELSE
+        publication := OLD;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM public.prt_child_opening o
+        JOIN public.epoch e ON (e.application_id, e.index) = (o.application_id, o.epoch_index)
+        WHERE (o.application_id, o.epoch_index, o.base_cycle) =
+              (publication.application_id, publication.epoch_index, publication.base_cycle)
+          AND e.status NOT IN ('CLAIM_ACCEPTED', 'CLAIM_LOST', 'CLAIM_NO_WINNER')
+          AND NOT EXISTS (
+              SELECT 1 FROM public.prt_child_join_proof p
+              WHERE (p.application_id, p.epoch_index, p.base_cycle) = (o.application_id, o.epoch_index, o.base_cycle)
+          )
+    ) THEN
+        RAISE EXCEPTION 'live child opening requires its join proof'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'prt_child_opening_requires_proof';
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE CONSTRAINT TRIGGER "prt_child_opening_requires_proof"
+AFTER INSERT ON "prt_child_opening" DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION require_prt_child_join_proof();
+
+CREATE CONSTRAINT TRIGGER "prt_child_proof_delete_requires_opening_check"
+AFTER DELETE ON "prt_child_join_proof" DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION require_prt_child_join_proof();
+
 CREATE TABLE "tournaments"
 (
     "application_id" INT4 NOT NULL,

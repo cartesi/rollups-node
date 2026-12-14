@@ -4,6 +4,7 @@
 package snapshot
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -66,7 +67,8 @@ func TestLoaderChoosesVerifiedBoundariesWithinRange(t *testing.T) {
 		2: {SnapshotBoundary: repository.SnapshotBoundary{Position: 2, URI: uri}, MachineHash: expected},
 		3: {SnapshotBoundary: repository.SnapshotBoundary{Position: 3, URI: area.URI(3)}, MachineHash: expected},
 	}}
-	loader := NewLoader(repo, testDirectory, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var logs bytes.Buffer
+	loader := NewPrivateLoader(repo, testDirectory, slog.New(slog.NewTextHandler(&logs, nil)), &machine.PrivateReplay{})
 	runtime, position, err := loader.LoadNearest(t.Context(), app, "defense", 1, 4)
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), position)
@@ -91,10 +93,52 @@ func TestLoaderChoosesVerifiedBoundariesWithinRange(t *testing.T) {
 	require.ErrorAs(t, err, &mismatch)
 	require.Equal(t, machine.Hash(ref.MachineHash), mismatch.Expected)
 	require.Equal(t, expected, mismatch.Observed)
+	// The dispute loader tries the same image again; for a different root its
+	// operator moves the image out of the area.
+	require.Contains(t, logs.String(), "Snapshot machine root differs from its registered root")
+	require.Contains(t, logs.String(), disputeMismatchAction)
+	logs.Reset()
+	_, _, err = NewLoader(repo, testDirectory, slog.New(slog.NewTextHandler(&logs, nil))).LoadNearest(t.Context(), app, "advance", 0, 4)
+	require.ErrorAs(t, err, &mismatch)
+	require.Contains(t, logs.String(), "restore a verified image or reconstruct the application from its canonical inputs")
 
 	repo.readError = errors.New("catalog unavailable")
 	_, _, err = loader.LoadNearest(t.Context(), app, "advance", 0, 4)
 	require.ErrorIs(t, err, repo.readError)
+}
+
+// A load failure that is not a root mismatch can come from the host and then
+// fails every image of the mount. The dispute loader asks for the host checks
+// and does not tell the operator to move the image out first.
+func TestPrivateLoaderReportsHostCauseWithoutRemovalFirst(t *testing.T) {
+	testDirectory := t.TempDir()
+	app := &model.Application{ID: 14, Name: "a", ExecutionParameters: machine.DefaultConfig("").ExecutionParameters}
+	area, err := OpenArea(testDirectory, testDatabaseID, app, true)
+	require.NoError(t, err)
+	defer area.Close()
+	source := yieldingSnapshotMachine(t)
+	expected, err := source.GetRootHash()
+	require.NoError(t, err)
+	uri, err := area.Publish(t.Context(), 2, func(_ context.Context, path string) error { return source.Store(path) },
+		func(context.Context, string) error { return nil })
+	require.NoError(t, err)
+	repo := &catalogStub{references: map[uint64]repository.SnapshotReference{
+		2: {SnapshotBoundary: repository.SnapshotBoundary{Position: 2, URI: uri}, MachineHash: expected},
+	}}
+	var logs bytes.Buffer
+	loader := NewPrivateLoader(repo, testDirectory, slog.New(slog.NewTextHandler(&logs, nil)), &machine.PrivateReplay{})
+	hostCause := errors.New("open image: permission denied")
+	loader.load = func(context.Context, *slog.Logger, *machine.MachineConfig) (machine.Machine, error) {
+		return nil, hostCause
+	}
+
+	_, _, err = loader.LoadNearest(t.Context(), app, "defense", 1, 4)
+	require.ErrorIs(t, err, hostCause, "a host cause does not fall back to an earlier image")
+	require.Contains(t, logs.String(), "Could not open registered snapshot")
+	// The operator text is written out, so a change of the action must also change this test.
+	require.Contains(t, logs.String(), `action="check the snapshot mount, its permissions and load_deadline on this host; `+
+		`move this image out of the snapshot area only if other images of the same mount load"`)
+	require.NotContains(t, logs.String(), disputeMismatchAction)
 }
 
 func TestOpenVerifiedChecksPRTIdentityAfterVerifyingRoot(t *testing.T) {

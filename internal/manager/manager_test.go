@@ -144,6 +144,61 @@ func (s *MachineManagerSuite) TestUpdateMachinesUsesCanonicalReplayPolicy() {
 	manager.Close()
 }
 
+func (s *MachineManagerSuite) TestUpdateMachinesUsesConsensusMetadataForReplayContradiction() {
+	const dispatchAdvice = ". The stored input result and the result of its re-execution differ. " +
+		"Dispute moves that use stored rows can continue. A child join requires dispute replay to reproduce " +
+		"the stored hash. Compare the stored result with an independent replay to identify which result is wrong."
+	for _, test := range []struct {
+		consensus model.Consensus
+		advice    string
+	}{
+		{model.Consensus_PRT, dispatchAdvice},
+		{model.Consensus_Authority, ""},
+		{model.Consensus_Quorum, ""},
+	} {
+		s.Run(test.consensus.String(), func() {
+			require := s.Require()
+			app := &model.Application{
+				ID:                  71,
+				Name:                "ReplayMismatch",
+				IApplicationAddress: common.HexToAddress("0x71"),
+				Enabled:             true,
+				Status:              model.ApplicationStatus_OK,
+				ConsensusType:       test.consensus,
+			}
+			repo := &MockMachineRepository{}
+			repo.On("ListApplications", mock.Anything, repository.ExecutableApplicationsFilter(), repository.Pagination{}, false).
+				Return([]*model.Application{app}, uint64(1), nil).Once()
+			repo.On("ListApplications", mock.Anything, foreclosedMachineDrainFilter(), repository.Pagination{}, false).
+				Return([]*model.Application{}, uint64(0), nil).Once()
+			if test.consensus == model.Consensus_PRT {
+				filter := repository.EpochFilter{HasTournament: new(true), Status: model.NonTerminalEpochStatuses()}
+				repo.On("ListEpochs", mock.Anything, app.IApplicationAddress.Hex(), filter, repository.Pagination{}, false).
+					Return([]*model.Epoch{}, uint64(0), nil).Once()
+			}
+			repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).Return(nil).Once()
+			contradiction := &replay.ContradictionError{Application: app.Name, Field: replayMachineHashField}
+			instance := &DummyMachineInstanceMock{application: app, replayErr: contradiction}
+			factory := &MockMachineInstanceFactory{Instance: instance}
+			var logs bytes.Buffer
+			manager := newTestMachineManager(repo, slog.New(slog.NewTextHandler(&logs, nil)), 10, WithInstanceFactory(factory))
+			s.T().Cleanup(manager.Close)
+
+			require.NoError(manager.UpdateMachines(s.T().Context(), nil))
+			require.Equal(model.ApplicationStatus_Failed, app.Status)
+			require.False(manager.HasMachine(app.ID))
+			require.Equal(1, instance.closeCalls)
+			wantReason := contradiction.Error() + test.advice
+			require.NotNil(app.Reason)
+			require.Equal(wantReason, *app.Reason)
+			repo.AssertCalled(s.T(), "UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, new(wantReason))
+			require.Contains(logs.String(), `level=ERROR msg="Machine replay contradicts stored input result; marking application failed`+
+				test.advice+`"`)
+			repo.AssertExpectations(s.T())
+		})
+	}
+}
+
 func (s *MachineManagerSuite) TestIsOnlyApplicationFailurePersistenceErrors() {
 	localFailure := func(applicationID int64) error {
 		return &ApplicationFailurePersistenceError{
@@ -1594,6 +1649,10 @@ func (m *DummyMachineInstanceMock) Application() *model.Application {
 
 func (m *DummyMachineInstanceMock) ProcessedInputs() uint64 {
 	return m.processedInputs
+}
+
+func (m *DummyMachineInstanceMock) LoadedInputs() uint64 {
+	return 0
 }
 
 func (m *DummyMachineInstanceMock) StateProof(_ context.Context) (*model.StateProof, error) {

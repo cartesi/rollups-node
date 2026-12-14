@@ -27,7 +27,7 @@ type protectionTarget struct {
 // observeProtection returns the protected seal and reports clocks independently.
 // Errors in clock discovery have no effect on projection.
 func (s *Service) observeProtection(ctx context.Context, app *model.Application, epochs []*model.Epoch,
-	consensus DaveConsensusAdapter, facts txsender.BlockRef, discoveryErr error,
+	consensus DaveConsensusAdapter, facts txsender.BlockRef, deployment deploymentSnapshot, discoveryErr, deploymentErr error,
 ) ([]prtprotection.Clock, *CurrentSealedEpoch, error) {
 	if ctx.Err() != nil {
 		return nil, nil, ctx.Err()
@@ -76,39 +76,114 @@ func (s *Service) observeProtection(ctx context.Context, app *model.Application,
 	if txsender.ShutdownOnly(ctx, errors.Join(discoveryErr, sealedErr)) {
 		return nil, current, errors.Join(ctx.Err(), sealedErr)
 	}
-	s.reportProtectionDiscovery(app, protectionClockDiscovery, errors.Join(discoveryErr, sealedErr))
+	reportErr := errors.Join(discoveryErr, sealedErr)
+	defer func() {
+		if !txsender.ShutdownOnly(ctx, reportErr) {
+			s.reportProtectionDiscovery(app, protectionClockDiscovery, reportErr)
+		}
+	}()
+	// Track the new seal before either diagnostic checks its response budget.
+	trackSeal := app.Enabled && !app.IsForeclosed() && completionStatusAllowed(app.Status)
+	if !trackSeal {
+		delete(s.rootSeals, app.ID)
+	} else if current != nil && !txsender.PassInvalid(deploymentErr) {
+		if discoveryErr == nil {
+			s.observeRootSeal(ctx, app, current.Tournament, facts)
+		} else {
+			// Attribute latest failures to the root visible at the policy block.
+			s.rememberRootSeal(app.ID, current.Tournament)
+		}
+	}
+	responseBudget, profileErr := sealResponseBudget(deployment, deploymentErr)
 	clocks := make([]prtprotection.Clock, 0, len(targets))
 	for _, target := range targets {
-		clock := s.readProtectionClock(ctx, app, target, facts)
+		clock, start := s.readProtectionClock(ctx, app, target, facts)
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return clocks, current, sealedErr
 		}
+		reportErr = errors.Join(reportErr, clock.LocalJoinErr)
 		clocks = append(clocks, clock)
-		s.reportSealBacklog(app, target, clock, facts)
+		seal := rootSeal{root: target.root}
+		if tracked, seen := s.rootSeals[app.ID]; seen && trackSeal {
+			switch {
+			case current != nil && target.root == current.Tournament && tracked.root == target.root:
+				seal = tracked
+			case current != nil && target.root == current.Tournament:
+				// The new seal is visible, but this pass could not capture its anchor.
+				seal.awaitingAnchor = true
+			case sealedErr != nil && tracked.root == target.root:
+				// The seal read failed. The anchor of this root still measures
+				// its delay, but the root does not become the current seal.
+				seal = tracked
+			}
+		}
+		// The epoch list failed, so the local result of this root is unknown.
+		seal.resultUnknown = target.epoch == nil && discoveryErr != nil
+		s.reportSealBacklog(ctx, app, target, clock, facts, seal, responseBudget, start, profileErr)
 	}
 	return clocks, current, sealedErr
 }
 
+// A compatible deployment supplies the clock budget while the advancer
+// identity or the verification write is pending. A refresh can reuse
+// already verified evidence if the observation block remains valid.
+func sealResponseBudget(deployment deploymentSnapshot, observationErr error) (*uint64, error) {
+	evidence := deployment.Evidence
+	checked := evidence.Candidate == deploymentCompatible && len(evidence.Rows) != 0 &&
+		deployment.State != deploymentGeneration && deployment.Cause != deploymentCauseIdentityInvalid
+	verified := observationErr == nil || deployment.State == deploymentCompatible ||
+		deployment.CompatibleVerificationWritePending
+	if checked && verified && !txsender.PassInvalid(observationErr) {
+		return &evidence.Rows[RootLevel].ResponseBudget, nil
+	}
+	if observationErr != nil {
+		return nil, observationErr
+	}
+	cause := deployment.Cause
+	if cause == "" {
+		cause = evidence.Cause
+	}
+	if cause == deploymentCauseComplete && evidence.Candidate != deploymentCompatible {
+		cause = deploymentCause(evidence.Candidate)
+	}
+	if cause != "" {
+		return nil, fmt.Errorf("root response budget unavailable: %s", cause)
+	}
+	return nil, errors.New("checked root response budget is unavailable")
+}
+
 func (s *Service) readProtectionClock(ctx context.Context, app *model.Application,
 	target protectionTarget, facts txsender.BlockRef,
-) prtprotection.Clock {
+) (prtprotection.Clock, *uint64) {
 	clock := prtprotection.Clock{EpochIndex: target.index, Root: target.root,
 		Source: fmt.Sprintf("pinned root descriptor at block %d (%s)", facts.Number, facts.Hash)}
 	if target.root == (common.Address{}) {
 		clock.Err = errors.New("sealed root tournament identity is unavailable")
-		return clock
+		return clock, nil
 	}
 	if target.epoch != nil && (target.epoch.ApplicationID != app.ID || target.epoch.Index != target.index) {
 		clock.Err = errors.New("sealed epoch identity does not match application")
-		return clock
+		return clock, nil
 	}
 	if target.epoch != nil && target.epoch.SubmittedAtBlock != nil && *target.epoch.SubmittedAtBlock <= facts.Number {
 		clock.Commitment = target.epoch.Commitment
 		clock = prtprotection.ReadStoredCommitmentClock(ctx, s.repository, app, clock, facts.Number)
 		if errors.Is(clock.Err, prtprotection.ErrCommitmentClockUncovered) {
-			return s.readUncoveredCommitmentClock(ctx, target.epoch, clock, facts)
+			return s.readUncoveredCommitmentClock(ctx, target.epoch, clock, facts), nil
 		}
-		return clock
+		return clock, nil
+	}
+	if app.Status == model.ApplicationStatus_Failed && !app.IsForeclosed() && target.epoch != nil &&
+		target.epoch.Commitment != nil && target.epoch.MachineHash != nil {
+		// FAILED observation does not fill submission locators. A third-party
+		// join can protect the root before the local epoch has a locator.
+		standing, err := s.readPinnedLocalStanding(ctx, target.epoch, clock.Root, facts)
+		if err != nil {
+			clock.LocalJoinErr = fmt.Errorf("read local commitment at root %s: %w", clock.Root, err)
+		} else if standing.Joined {
+			clock.Commitment = target.epoch.Commitment
+			return pinnedCommitmentClock(clock, standing, facts), nil
+		}
 	}
 	var descriptor TournamentDescriptor
 	var err error
@@ -128,7 +203,7 @@ func (s *Service) readProtectionClock(ctx context.Context, app *model.Applicatio
 		adapter, createErr := s.adapterFactory.CreateTournamentAdapter(target.root)
 		if createErr != nil {
 			clock.Err = createErr
-			return clock
+			return clock, nil
 		}
 		descriptor, err = adapter.Descriptor(pinnedCallOpts(ctx, facts.Number))
 	}
@@ -144,35 +219,50 @@ func (s *Service) readProtectionClock(ctx context.Context, app *model.Applicatio
 		clock.Err = addErr
 		if addErr == nil {
 			clock.ClosingBlock = new(end)
+			return clock, new(descriptor.StartInstant)
 		}
 	}
-	return clock
+	return clock, nil
 }
 
 func (s *Service) readUncoveredCommitmentClock(ctx context.Context, epoch *model.Epoch, clock prtprotection.Clock,
 	facts txsender.BlockRef,
 ) prtprotection.Clock {
-	if facts.Hash == (common.Hash{}) {
-		clock.Err = errors.New("observation block hash is unavailable")
-		return clock
-	}
-	if epoch.TournamentAddress == nil || *epoch.TournamentAddress != clock.Root || epoch.LastBlock > facts.Number ||
-		epoch.MachineHash == nil || clock.Commitment == nil || *clock.Commitment == (common.Hash{}) {
-		clock.Err = errors.New("sealed epoch cannot authenticate the joined commitment")
-		return clock
-	}
 	clock.Source = fmt.Sprintf("pinned commitment standing at block %d (%s)", facts.Number, facts.Hash)
-	adapter, err := s.adapterFactory.CreateTournamentAdapter(clock.Root)
+	standing, err := s.readPinnedLocalStanding(ctx, epoch, clock.Root, facts)
 	if err != nil {
 		clock.Err = err
 		return clock
 	}
+	return pinnedCommitmentClock(clock, standing, facts)
+}
+
+func (s *Service) readPinnedLocalStanding(
+	ctx context.Context, epoch *model.Epoch, root common.Address, facts txsender.BlockRef,
+) (CommitmentStanding, error) {
+	if facts.Hash == (common.Hash{}) {
+		return CommitmentStanding{}, errors.New("observation block hash is unavailable")
+	}
+	if epoch.TournamentAddress == nil || *epoch.TournamentAddress != root || epoch.LastBlock > facts.Number ||
+		epoch.MachineHash == nil || epoch.Commitment == nil || *epoch.Commitment == (common.Hash{}) {
+		return CommitmentStanding{}, errors.New("sealed epoch cannot authenticate the local commitment")
+	}
+	adapter, err := s.adapterFactory.CreateTournamentAdapter(root)
+	if err != nil {
+		return CommitmentStanding{}, err
+	}
 	ctx = withLiveBlock(ctx, facts.Number, facts.Hash)
-	standing, err := adapter.CommitmentStanding(pinnedCallOpts(ctx, facts.Number), *clock.Commitment)
+	standing, err := adapter.CommitmentStanding(pinnedCallOpts(ctx, facts.Number), *epoch.Commitment)
+	if err == nil && standing.Joined && (standing.FinalState != *epoch.MachineHash || standing.Claimer == (common.Address{})) {
+		err = errors.New("pinned standing does not identify a live joined commitment")
+	}
+	return standing, err
+}
+
+func pinnedCommitmentClock(clock prtprotection.Clock, standing CommitmentStanding, facts txsender.BlockRef) prtprotection.Clock {
+	clock.Source = fmt.Sprintf("pinned commitment standing at block %d (%s)", facts.Number, facts.Hash)
 	switch {
-	case err != nil:
-		clock.Err = err
-	case !standing.Joined || standing.FinalState != *epoch.MachineHash || standing.Claimer == (common.Address{}):
+	case !standing.Joined:
 		clock.Err = errors.New("pinned standing does not identify a live joined commitment")
 	case !standing.ClockRunning || standing.ClockDeadline == 0:
 		clock.Err = errors.New("joined commitment clock is stopped or paused")

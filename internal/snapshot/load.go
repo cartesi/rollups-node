@@ -27,10 +27,37 @@ type Loader struct {
 	reader    repository.SnapshotReader
 	directory string
 	logger    *slog.Logger
+	load      func(context.Context, *slog.Logger, *machine.MachineConfig) (machine.Machine, error)
+	// mismatchAction and damagedAction are the operator actions for an image
+	// that exists and does not load: with a different root, or for another cause.
+	mismatchAction, damagedAction string
 }
 
 func NewLoader(reader repository.SnapshotReader, directory string, logger *slog.Logger) *Loader {
-	return &Loader{reader: reader, directory: directory, logger: logger}
+	return &Loader{reader: reader, directory: directory, logger: logger, load: machine.Load,
+		mismatchAction: "restore a verified image or reconstruct the application from its canonical inputs",
+		damagedAction:  "defer load"}
+}
+
+// The operator actions of the dispute loader. A dispute preparation tries the
+// same image again after a load failure, and it falls back to an earlier image
+// only when the directory is missing. A different root is a fault of this image.
+// Another failure can come from the host (mount, permissions, a slow share, an
+// emulator mismatch), which fails every image, so it gives no removal first.
+const (
+	disputeMismatchAction = "move this image out of the snapshot area for diagnosis and restore a verified image; " +
+		"without it the next dispute preparation loads an earlier snapshot or the template"
+	disputeDamagedAction = "check the snapshot mount, its permissions and load_deadline on this host; " +
+		"move this image out of the snapshot area only if other images of the same mount load"
+)
+
+func NewPrivateLoader(reader repository.SnapshotReader, directory string, logger *slog.Logger, replay *machine.PrivateReplay) *Loader {
+	return &Loader{reader: reader, directory: directory, logger: logger, load: replay.Load,
+		mismatchAction: disputeMismatchAction, damagedAction: disputeDamagedAction}
+}
+
+func (l *Loader) OpenTemplate(ctx context.Context, app *model.Application) (machine.Machine, error) {
+	return l.load(ctx, l.logger, verifiedConfig(app, app.TemplateURI, app.TemplateHash))
 }
 
 // LoadNearest opens the nearest registered boundary in [minimum, target].
@@ -81,13 +108,13 @@ func (l *Loader) loadReference(
 		defer area.Close()
 		image, err = area.Image(reference.Position, reference.URI)
 		if err == nil {
-			runtime, err = OpenVerified(ctx, l.logger, app, image, reference.MachineHash)
+			runtime, err = l.load(ctx, l.logger, verifiedConfig(app, image, reference.MachineHash))
 		}
 	}
 	if err == nil {
 		return runtime, nil
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(err, machine.ErrOrphanServer) {
 		return nil, errors.Join(ctx.Err(), err)
 	}
 
@@ -110,11 +137,11 @@ func (l *Loader) loadReference(
 	switch {
 	case errors.As(err, &mismatch):
 		logger.Error("Snapshot machine root differs from its registered root", "observed_machine_root", common.Hash(mismatch.Observed),
-			"action", "restore a verified image or reconstruct the application from its canonical inputs", "error", err)
+			"action", l.mismatchAction, "error", err)
 	case errors.Is(err, ErrMissingDirectory):
 		logger.Error("Registered snapshot directory is missing", "action", "try an earlier saved boundary", "error", err)
 	default:
-		logger.Error("Could not open registered snapshot", "action", "defer load", "error", err)
+		logger.Error("Could not open registered snapshot", "action", l.damagedAction, "error", err)
 	}
 	return nil, fmt.Errorf("load snapshot for epoch %d position %d from %q: %w", reference.EpochIndex, reference.Position, image, err)
 }
@@ -122,9 +149,13 @@ func (l *Loader) loadReference(
 func OpenVerified(
 	ctx context.Context, logger *slog.Logger, app *model.Application, path string, expected common.Hash,
 ) (machine.Machine, error) {
+	return machine.Load(ctx, logger, verifiedConfig(app, path, expected))
+}
+
+func verifiedConfig(app *model.Application, path string, expected common.Hash) *machine.MachineConfig {
 	config := machine.DefaultConfig(path)
 	config.ExecutionParameters = app.ExecutionParameters
 	config.RequirePrtMachineIdentity = app.IsDaveConsensus()
 	config.ExpectedSnapshotRoot = new([32]byte(expected))
-	return machine.Load(ctx, logger, config)
+	return config
 }

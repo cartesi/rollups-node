@@ -64,7 +64,7 @@ GO_ARTIFACTS := $(addprefix cartesi-rollups-,node cli evm-reader advancer valida
 # These artifacts embed the machine runtime and therefore require libcartesi.
 # Keep this list explicit: every other artifact is built with CGO_ENABLED=0, so
 # the normal build fails if a C dependency leaks into a pure service or tool.
-MACHINE_GO_ARTIFACTS := cartesi-rollups-node cartesi-rollups-advancer cartesi-rollups-machine-tool
+MACHINE_GO_ARTIFACTS := cartesi-rollups-node cartesi-rollups-advancer cartesi-rollups-machine-tool cartesi-rollups-prt
 PURE_GO_ARTIFACTS := $(filter-out $(MACHINE_GO_ARTIFACTS),$(GO_ARTIFACTS))
 
 # fixme(vfusco): path on all oses
@@ -359,6 +359,22 @@ final-bundle-test: ## Run the full-scale final bundle proof test on an isolated 
 	@CARTESI_FINAL_BUNDLE_TEST=1 go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/manager \
 		-run '^TestFinalBundleFullScale$$/^($(FINAL_BUNDLE_ENDINGS))$$' -count=1 -timeout 60m -v
 
+# Runs the full release-table dense child replay test (~80 min on arm64) on an
+# isolated PostgreSQL and Anvil without raising the 55-minute global shard limit.
+# Run explicitly against a prepared database/devnet (make start && eval $$(make env),
+# or isolated endpoints).
+prt-store-active-test: build cartesi-rollups-machine-tool ## Run the release-table dense child replay test (NODE_TOPOLOGY=standalone|multiprocess)
+	@test -n "$$CARTESI_DATABASE_CONNECTION" || \
+		(echo 'Set CARTESI_DATABASE_CONNECTION and CARTESI_BLOCKCHAIN_HTTP_ENDPOINT to an isolated test database and devnet.' >&2; exit 1)
+	@test -n "$$CARTESI_BLOCKCHAIN_HTTP_ENDPOINT" || \
+		(echo 'Set CARTESI_BLOCKCHAIN_HTTP_ENDPOINT to an isolated devnet.' >&2; exit 1)
+	@case "$(NODE_TOPOLOGY)" in standalone|multiprocess) ;; *) \
+		echo "NODE_TOPOLOGY must be standalone or multiprocess (got '$(NODE_TOPOLOGY)')." >&2; exit 1 ;; esac
+	@PATH="$(CURDIR):$$PATH" cartesi-rollups-cli db init
+	@PATH="$(CURDIR):$$PATH" NODE_TOPOLOGY='$(NODE_TOPOLOGY)' \
+		go test -count=1 -timeout 210m $(GO_BUILD_PARAMS) $(GO_TEST_FLAGS) -tags=endtoendtests \
+		-run '$(INTEGRATION_SHARD_prt-store-active)' ./test/integration/... -v
+
 GOTESTSUM_FORMAT ?= testdox
 ifeq ($(VERBOSE),true)
 	GOTESTSUM_FORMAT = standard-verbose
@@ -381,14 +397,25 @@ integration-test: ## Execute e2e tests
 delivery-test: ## Run delivery fixtures with private PostgreSQL and Anvil --slots-in-an-epoch 1
 	@test -n "$$CARTESI_CLAIMER_CAPACITY_ADMIN_CONNECTION" || \
 		(echo 'Set CARTESI_CLAIMER_CAPACITY_ADMIN_CONNECTION to the isolated test database admin URL.' >&2; exit 1)
+	@test -n "$$CARTESI_PRT_ANVIL_ENDPOINT" || \
+		(echo 'Set CARTESI_PRT_ANVIL_ENDPOINT to a separate automining devnet with --prune-history 4096.' >&2; exit 1)
+	@test -x "$${CARTESI_PRT_RESTART_BINARY:-$(CURDIR)/cartesi-rollups-prt}" || \
+		(echo 'Build cartesi-rollups-prt or set CARTESI_PRT_RESTART_BINARY to its executable.' >&2; exit 1)
 	@CARTESI_TXSENDER_ANVIL_TEST=1 go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/txsender \
 		-run '^TestProviderAnvilProtectedPublicationAndLatestConsumption$$' -count=1 -v
 	@CARTESI_CLAIMER_ANVIL_TEST=1 go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/claimer \
 		-run '^TestAnvil(QuorumDecidingVoteGas|AuthorityAcceptanceRecoversFromOperationalFaults)$$' -count=1 -v
-	@CARTESI_PRT_ANVIL_TEST=1 go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/prt \
-		-run '^TestAnvil(JoinGasAfterPeerJoin|IncludedJoinReplansFromChain)$$' -count=1 -v
+	@CARTESI_PRT_ANVIL_TEST=1 CARTESI_BLOCKCHAIN_HTTP_ENDPOINT="$$CARTESI_PRT_ANVIL_ENDPOINT" \
+		CARTESI_PRT_RESTART_BINARY="$${CARTESI_PRT_RESTART_BINARY:-$(CURDIR)/cartesi-rollups-prt}" \
+		CARTESI_PRT_CAPACITY_ADMIN_CONNECTION="$${CARTESI_PRT_CAPACITY_ADMIN_CONNECTION:-$$CARTESI_CLAIMER_CAPACITY_ADMIN_CONNECTION}" \
+		go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/prt \
+		-run '^Test(ChildCollectionRetriesAfterRPCTimeout|ChildIncrementalCollection.*|Anvil(JoinGasAfterPeerJoin|IncludedJoinReplansFromChain|PRT(Defends.*|TimeoutSurvivesColdReplayRestart|UrgentJoinResumesPendingStage)))$$' -count=1 -v
+	@go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./pkg/machine \
+		-run '^TestDisputeProxyMatchesRealEmulator$$' -count=1 -v
 
 echo-dapp: applications/echo-dapp ## Echo dapp
+
+report-echo-dapp: applications/report-echo-dapp ## Echo dapp with reports only
 
 reject-dapp: applications/reject-dapp ## Reject dapp
 
@@ -398,6 +425,11 @@ applications/echo-dapp: ## Create echo-dapp test application
 	@echo "Creating echo-dapp test application"
 	@mkdir -p applications
 	@cartesi-machine --ram-length=128Mi --store=applications/echo-dapp --final-hash --assert-rolling-template -- ioctl-echo-loop --vouchers=1 --delegate-call-vouchers=1 --notices=1 --reports=1 --verbose=1 || { rm -rf "$@"; exit 1; }
+
+applications/report-echo-dapp: ## Create the echo test application with reports only
+	@echo "Creating report-echo-dapp test application"
+	@mkdir -p applications
+	@cartesi-machine --ram-length=128Mi --store=applications/report-echo-dapp --final-hash --assert-rolling-template -- ioctl-echo-loop --vouchers=0 --delegate-call-vouchers=0 --notices=0 --reports=1 --verbose=1 || { rm -rf "$@"; exit 1; }
 
 applications/reject-dapp: ## Create reject-dapp test application
 	@echo "Creating reject-dapp test application"
@@ -561,18 +593,18 @@ withdraw-wallet: cartesi-rollups-cli ## Send a test withdrawal request from the 
 
 # Temporary test dependencies target while we are not using distribution packages
 DOWNLOADS_DIR = test/downloads
-CARTESI_TEST_MACHINE_IMAGES = $(DOWNLOADS_DIR)/linux.bin $(DOWNLOADS_DIR)/rootfs.ext2
+CARTESI_TEST_MACHINE_IMAGES = $(DOWNLOADS_DIR)/linux.bin $(DOWNLOADS_DIR)/rootfs.ext2 $(DOWNLOADS_DIR)/computation-hash-corpus.tar.gz
 $(CARTESI_TEST_MACHINE_IMAGES):
 	@mkdir -p $(DOWNLOADS_DIR)
 	@wget -nc -i test/dependencies -P $(DOWNLOADS_DIR)
 	@shasum -ca 256 test/dependencies.sha256
-	@cd $(DOWNLOADS_DIR) && ln -s rootfs-tools.ext2 rootfs.ext2
-	@cd $(DOWNLOADS_DIR) && ln -s linux-6.18.56-ctsi-1.bin linux.bin
+	@cd $(DOWNLOADS_DIR) && ln -sf rootfs-tools.ext2 rootfs.ext2
+	@cd $(DOWNLOADS_DIR) && ln -sf linux-6.18.56-ctsi-1.bin linux.bin
 
 download-test-dependencies: | $(CARTESI_TEST_MACHINE_IMAGES)
 
 dependencies.sha256:
-	@shasum -a 256 $(DOWNLOADS_DIR)/rootfs-tools* $(DOWNLOADS_DIR)/linux-*.bin > $@
+	@shasum -a 256 $(DOWNLOADS_DIR)/rootfs-tools* $(DOWNLOADS_DIR)/linux-*.bin $(DOWNLOADS_DIR)/computation-hash-corpus.tar.gz > $@
 
 # =============================================================================
 # Static Analysis
@@ -719,16 +751,30 @@ check-license: ## Verify license headers on Go source files
 # gets its own CI runner and the full per-job `go test -timeout 55m`
 # (run-integration-tests.sh) budget; `restart` (multi-suite, ~25-min setup
 # contexts) is the first to watch if a shard ever approaches that ceiling.
+# `prt-active-disputes` holds only TestPrtActiveDisputes. If this test and the
+# `prt` tests run in one cell, their Anvil and run files use most of the free
+# disk of a CI runner.
 # Discovery (integration-test-shard-check) parses Go-selected test files with
 # a plain Go toolchain; native fixture dependencies are not built on the
 # CI setup runner.
-INTEGRATION_SHARDS := basic quorum prt replay restart withdrawal awskms
+INTEGRATION_SHARDS := basic quorum prt prt-active-disputes prt-store-first-join prt-store-write prt-store-defend prt-store-reuse prt-collection prt-collection-faults prt-collection-restart replay restart withdrawal awskms
+# Manual shards stay outside the default CI matrix and run via their dedicated targets.
+INTEGRATION_MANUAL_SHARDS := prt-store-active
 
 INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMachineStates|MultiApp|EchoAuthorityStaging|IntegrationCLI|IntegrationLogScanner|TransactionFeeReplacement|NodeTelemetryAddresses|MultiNodePreflightConfiguredAddress|ApplicationNameAddressPrefix)$$
-INTEGRATION_SHARD_quorum     := ^Test(EchoQuorum|SameBlockInputs|StaleInputScanAfterReregistration|InputScanStartsAtApplicationDeployment|InputsBeforeReportedDeployment)$$
-INTEGRATION_SHARD_prt        := ^Test(EchoPrt|RejectExceptionPrt|ForeclosePrt|PrtPassiveDisputeObserver|PrtExactSubmission|PrtRecoveryFixtureConfig|ReaderConfigClearsSignerAndCanRestoreExactSubmittingRecord|RecoveryFixturePreservesFinalizedProfileAndParentLimits|SparseDisputeCommitment(MatchesDenseTrees|CanonicalGeometry|RejectsOutOfRangeRequests)|PassiveObserver(CleanupPreservesRestoreOrder|Config(PreservesOriginalAndUnrelatedFields|RejectsMissingFieldsAndInvalidJSON))|PrtCommitmentMatchesMachineCLI)$$
+INTEGRATION_SHARD_quorum     := ^Test(EchoQuorum|SameBlockInputs|StaleInputScanAfterReregistration|EvmReaderReportsOldLatestBlock|EvmReaderReportsOldSafeBlock|InputScanStartsAtApplicationDeployment|InputsBeforeReportedDeployment)$$
+INTEGRATION_SHARD_prt        := ^Test(EchoPrt|RejectExceptionPrt|ForeclosePrt|PrtDisputeReplayIgnoresReducedAdvanceLimits|PrtDisputeWaitsForHeldBundleReply|PrtPassiveDisputeObserver|PrtExactSubmission|PrtRecoveryFixtureConfig|ReaderConfigClearsSignerAndCanRestoreExactSubmittingRecord|RecoveryFixturePreservesFinalizedProfileAndParentLimits|SparseDisputeCommitment(MatchesDenseTrees|CanonicalGeometry|RejectsOutOfRangeRequests)|PassiveObserver(CleanupPreservesRestoreOrder|Config(PreservesOriginalAndUnrelatedFields|RejectsMissingFieldsAndInvalidJSON))|PrtCommitmentMatchesMachineCLI)$$
+INTEGRATION_SHARD_prt-active-disputes := ^TestPrtActiveDisputes$$
+INTEGRATION_SHARD_prt-store-first-join := ^Test(PrtChildCollectionFirstJoin(FillsMissingChunksAfterRestart|ReportsWrongChunkAfterRestart)|PrtDisputeStoreWrongJoinSiblingsBeforeJoin)$$
+INTEGRATION_SHARD_prt-store-write := ^Test(PrtDisputeStoreIgnoresWrongJoinSiblingsAfterJoin|PrtChildCollectionSweepsTerminalEpoch|PrtSweepFailureDoesNotStopDefense)$$
+INTEGRATION_SHARD_prt-store-defend := ^Test(PrtChildCollection(RereadsLiveTree|RecoversFromCorruptChunk)|PrtLeafWitness(RetriesAfterFundingWithoutReplay|DiscardedOnMatchEvent)|PrtDisputeStoreWithholdsUnreproducedArtifact)$$
+INTEGRATION_SHARD_prt-store-reuse := ^TestPrtDisputeStore(OperatorRemovesWrongEntry|ReadsColdPredecessors)$$
+INTEGRATION_SHARD_prt-store-active := ^TestPrtDisputeStoreCountsColdReplay$$
+INTEGRATION_SHARD_prt-collection := ^TestPrtChildCollectionRestartsFromStoredTree$$
+INTEGRATION_SHARD_prt-collection-faults := ^TestPrtChildCollection(WithholdsOnlyTreeMovesOnMismatch|RetriesUnreproducibleFinalState)$$
+INTEGRATION_SHARD_prt-collection-restart := ^TestPrtChildCollection(ResumesPartialReplay|RestartsAfterFailedSplice)$$
 INTEGRATION_SHARD_replay     := ^Test(Foreclose|ForecloseReplay|DivergentClaim|IndependentClaimWatch|IndependentClaimObserverCorrectClaims|MachineToolReplayRejectedInput)$$
-INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotCadence|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit)$$
+INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotCadence|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit|PrtJoinsRootAfterFailedClear|PrtLongInputWindowWarning|PrtDefenseAfterConsensusAddressMismatch)$$
 INTEGRATION_SHARD_withdrawal := ^Test(WithdrawalLifecycle|RefundLifecycle|AccountsDriveStartIndex_MemoryRanges_ReturnsStartIndex)$$
 INTEGRATION_SHARD_awskms     := ^TestLocalStackAWSIntegration$$
 
@@ -782,6 +828,7 @@ space := $(empty) $(empty)
 TOPOLOGIES_SELECTED = $(if $(filter all,$(NODE_TOPOLOGY)),$(INTEGRATION_TOPOLOGIES),$(NODE_TOPOLOGY))
 # The delivery profile is an explicit selection alias. Ordinary defaults and
 # exact-one shard coverage exclude it because it overlaps three ordinary shards.
+# Manual shards run only through their own target.
 shards_for = $(filter $(if $(strip $(SHARD)),$(SHARD),$(INTEGRATION_SHARDS_$(1))),$(INTEGRATION_SHARDS_$(1)) delivery-finalized)
 # run_pattern(topology): the selected shards' -run regexes as one alternation.
 run_pattern = $(subst $(space),|,$(strip $(foreach s,$(call shards_for,$(1)),$(INTEGRATION_SHARD_$(s)))))
@@ -798,6 +845,7 @@ SUITE_LABEL = $(if $(strip $(SHARD)),$(subst $(space),-,$(strip $(SHARD))),all)
 ifneq ($(filter integration-test-with-compose integration-test-local,$(MAKECMDGOALS)),)
 $(if $(strip $(TOPOLOGIES_SELECTED)),,$(error NODE_TOPOLOGY must select at least one topology. Known topologies: $(INTEGRATION_TOPOLOGIES)))
 $(foreach t,$(TOPOLOGIES_SELECTED),$(if $(filter $(t),$(INTEGRATION_TOPOLOGIES)),,$(error unknown topology '$(t)'. Known topologies: $(INTEGRATION_TOPOLOGIES))))
+$(foreach s,$(SHARD),$(if $(filter $(s),$(INTEGRATION_MANUAL_SHARDS)),$(error shard '$(s)' runs longer than the 55-minute integration limit; use 'make $(s)-test')))
 $(foreach s,$(SHARD),$(if $(filter $(s),$(INTEGRATION_SHARDS) delivery-finalized),,$(error unknown shard '$(s)'. Known shards: $(INTEGRATION_SHARDS) delivery-finalized)))
 endif
 
@@ -855,6 +903,7 @@ _compose-cell-%:
 integration-test-shard-check: ## Verify every integration test belongs to exactly one shard
 	@scripts/check-integration-shards.sh \
 		$(foreach s,$(INTEGRATION_SHARDS),'$(s)=$(INTEGRATION_SHARD_$(s))') \
+		$(foreach s,$(INTEGRATION_MANUAL_SHARDS),'--manual=$(s)=$(INTEGRATION_SHARD_$(s))') \
 		'--profile=delivery-finalized=$(INTEGRATION_SHARD_delivery-finalized)' \
 		$(foreach t,$(INTEGRATION_DELIVERY_FINALIZED_TESTS),'--profile-test=delivery-finalized=Test$(t)')
 
@@ -877,7 +926,7 @@ test-with-compose: ## Run all tests using docker compose with auto-shutdown
 	@$(MAKE) unit-test-with-compose
 	@$(MAKE) integration-test-with-compose
 
-integration-test-local: build cartesi-rollups-machine-tool echo-dapp reject-loop-dapp exception-loop-dapp halt-loop-dapp mcycle-overflow-dapp unexpected-yield-dapp advance-loop-dapp invalid-outputs-root-dapps oversized-automatic-yields-dapps erc20-withdrawal-dapp erc20-withdrawal-nvram-dapp rejected-template-dapps ## Run integration tests on the host (NODE_TOPOLOGY=, SHARD=, DEFAULT_BLOCK=; requires: make start && eval $$(make env); CLEAN_STALE_LOCAL_NODE=true to stop test-port listeners)
+integration-test-local: build cartesi-rollups-machine-tool echo-dapp report-echo-dapp reject-loop-dapp exception-loop-dapp halt-loop-dapp mcycle-overflow-dapp unexpected-yield-dapp advance-loop-dapp invalid-outputs-root-dapps oversized-automatic-yields-dapps erc20-withdrawal-dapp erc20-withdrawal-nvram-dapp rejected-template-dapps ## Run integration tests on the host (NODE_TOPOLOGY=, SHARD=, DEFAULT_BLOCK=; requires: make start && eval $$(make env); CLEAN_STALE_LOCAL_NODE=true to stop test-port listeners)
 	@set -e; first=1; for t in $(TOPOLOGIES_SELECTED); do \
 		if [ "$$first" = 1 ]; then first=0; else echo "=== resetting dev DB + devnet between topologies ==="; $(MAKE) restart; fi; \
 		$(MAKE) _local-topology-$$t; \
@@ -911,6 +960,7 @@ _local-topology-%:
 			fi; \
 		fi; \
 		export CARTESI_TEST_DAPP_PATH=$(CURDIR)/applications/echo-dapp; \
+		export CARTESI_TEST_REPORT_ECHO_DAPP_PATH=$(CURDIR)/applications/report-echo-dapp; \
 		export CARTESI_TEST_REJECT_DAPP_PATH=$(CURDIR)/applications/reject-loop-dapp; \
 		export CARTESI_TEST_EXCEPTION_DAPP_PATH=$(CURDIR)/applications/exception-loop-dapp; \
 		export CARTESI_TEST_HALT_DAPP_PATH=$(CURDIR)/applications/halt-loop-dapp; \
@@ -1000,7 +1050,7 @@ build-debian-package: install
 	build build-go $(GO_ARTIFACTS) cartesi-rollups-machine-tool \
 	clean clean-go clean-contracts clean-docs clean-devnet-files clean-dapps clean-test-dependencies clean-test-logs clean-integration-compose clean-debian-packages \
 	test unit-test unit-test-with-compose integration-test integration-test-with-compose integration-test-local test-with-compose ci-test coverage-report \
-	final-bundle-test \
+	final-bundle-test prt-store-active-test \
 	integration-test-shard-check list-integration-shards list-integration-cells \
 	generate generate-contracts generate-config generate-inspect check-generate generate-db THIRD_PARTY_LICENSES.md \
 	docs generate-cli-docs generate-config-docs \

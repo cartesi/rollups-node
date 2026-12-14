@@ -34,6 +34,13 @@ export TEST_PATTERN="${TEST_PATTERN:-}"
 export SHARD_NAME="${SHARD_NAME:-full}"
 export NODE_TOPOLOGY="${NODE_TOPOLOGY:-standalone}"
 
+# The PRT deadlines require transaction-driven mining and recent historical states.
+# Add its provider only to the cell that runs the delivery fixtures.
+if [ "$NODE_TOPOLOGY" = standalone ] && [[ TestEchoAuthority =~ ${TEST_PATTERN:-.*} ]] &&
+    [ "${CARTESI_BLOCKCHAIN_DEFAULT_BLOCK:-latest}" = latest ]; then
+    COMPOSE_FILES+=(-f test/compose/compose.delivery-prt.yaml)
+fi
+
 compose() {
     docker compose -p "$COMPOSE_PROJECT" "${COMPOSE_FILES[@]}" "$@"
 }

@@ -77,7 +77,7 @@ func (f *acceptanceReceiptFixture) expectAcceptance() {
 		expectPRTVerdict(f.repo, f.app, f.epoch, 100, repository.EpochClaimResult{}, nil)
 		expectPRTVerdict(f.repo, f.app, f.epoch, 100, repository.EpochClaimResult{
 			Changed: true, Status: model.EpochStatus_ClaimAccepted,
-		}, nil)
+		}, nil, repository.EpochEvent{Block: f.log.BlockNumber, TransactionHash: f.log.TxHash})
 	}
 }
 
@@ -87,12 +87,19 @@ func (f *acceptanceReceiptFixture) expectChosenResult(machine, outputs common.Ha
 }
 
 func expectPRTVerdict(repo *prtRepositoryMock, app *model.Application, epoch *model.Epoch, head uint64,
-	result repository.EpochClaimResult, err error,
+	result repository.EpochClaimResult, err error, acceptance ...repository.EpochEvent,
 ) *mock.Call {
+	var expected *repository.EpochEvent
+	if len(acceptance) > 0 {
+		expected = &acceptance[0]
+	}
 	return repo.On("ReconcileEpochClaim", mock.Anything, mock.MatchedBy(func(req repository.EpochClaimRequest) bool {
 		return req.ApplicationID == app.ID && req.Index == epoch.Index && req.ObservedBlock == head &&
 			req.Deployment != nil && req.Deployment.Identity == deploymentIdentity(app) &&
-			string(req.Deployment.MachineIdentity) == string(testedMachineIdentityJSON)
+			string(req.Deployment.MachineIdentity) == string(testedMachineIdentityJSON) &&
+			req.PRTStage == nil &&
+			(req.PRTAcceptance == nil && expected == nil ||
+				req.PRTAcceptance != nil && expected != nil && *req.PRTAcceptance == *expected)
 	})).Return(result, err).Once()
 }
 
@@ -202,7 +209,7 @@ func TestCanonicalAcceptanceReceiptStillDetectsDivergence(t *testing.T) {
 			expectPRTVerdict(f.repo, f.app, f.epoch, 100, repository.EpochClaimResult{}, nil)
 			expectPRTVerdict(f.repo, f.app, f.epoch, 100, repository.EpochClaimResult{
 				Changed: true, Status: model.EpochStatus_ClaimLost, ApplicationDiverged: true,
-			}, nil)
+			}, nil, repository.EpochEvent{Block: f.log.BlockNumber, TransactionHash: f.log.TxHash})
 			expectStoredProtection(t, f.repo, f.app, f.epoch)
 			err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, false)
 			require.NoError(t, err)
@@ -399,7 +406,8 @@ func TestDaveAcceptedJoinRecoveryStopsWhenDeploymentAdmissionChanges(t *testing.
 func TestDaveComparisonRejectsMissingPublishedCommitment(t *testing.T) {
 	f := newAcceptanceReceiptFixture(t)
 	f.epoch.Commitment = nil
-	err := f.service.compareObservedEpoch(t.Context(), f.app, f.epoch, f.consensus, fixtureAdmission(f.app), 100, false)
+	deployment := deploymentSnapshot{Admission: fixtureAdmission(f.app)}
+	err := f.service.compareObservedEpoch(t.Context(), f.app, f.epoch, f.consensus, deployment, 100, false)
 	require.ErrorIs(t, err, repository.ErrEpochEvidenceConflict)
 	f.client.AssertNumberOfCalls(t, "TransactionReceipt", 0)
 }

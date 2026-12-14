@@ -6,10 +6,13 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"math/big"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +20,11 @@ import (
 	"github.com/cartesi/rollups-node/internal/cli"
 	"github.com/cartesi/rollups-node/internal/config"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/pkg/contracts/itournament"
 	"github.com/cartesi/rollups-node/pkg/ethutil"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/stretchr/testify/require"
@@ -260,6 +266,200 @@ func (s *ForeclosePrtSuite) TestForeclosePrtBeforeTournamentSettlementStopsParti
 	r.NoError(err, "read app status")
 	r.Equal("OK", firstStatusLine(status),
 		"ordinary mid-tournament PRT foreclosure keeps health OK; foreclosure is recorded in foreclose_block")
+}
+
+func (s *ForeclosePrtSuite) TestForeclosePrtLiveMatchReportsItsEndingWindow() {
+	t, r := s.T(), s.Require()
+	const guardianIndex = 1
+	const epochIndex = 0
+	guardian, _ := withdrawalConfigForGuardian(t, guardianIndex)
+	s.appName = uniqueAppName("foreclose-prt-live-match")
+	address, consensus, err := deployApplicationWithConsensus(s.ctx, s.appName,
+		envOrDefault("CARTESI_TEST_DAPP_PATH", "applications/echo-dapp"),
+		"--salt", uniqueSalt(), "--prt", "--withdrawal-config", guardian)
+	r.NoError(err)
+	tournament := waitForTournamentAndCommitment(s.ctx, t, r, s.appName, epochIndex)
+	// The rival must join after the node's exact join, which the PRT observer
+	// records as the join locator.
+	epoch, err := waitForEpoch(s.ctx, t, s.appName, epochIndex, func(e *model.Epoch) bool { return e.SubmittedAtBlock != nil })
+	r.NoError(err)
+	r.Equal(&tournament.Address, epoch.TournamentAddress)
+	rival := transactorForMnemonicIndex(s.ctx, t, s.ethClient, passiveActorOneIndex)
+	r.NoError(anvilSetBalance(s.ctx, rival.From.Hex(), "0x3635c9adc5dea00000"), "fund the rival bond")
+	root, _ := joinForeclosureEvidence(s.ctx, t, s.ethClient, rival, epoch, false)
+	created, err := root.GetMatchCreatedCount(&bind.CallOpts{Context: s.ctx})
+	r.NoError(err)
+	r.Equal(int64(1), created.Int64(), "the root must hold a real match at foreclosure")
+	r.NoError(guardianForeclose(s.ctx, s.appName, guardianIndex))
+
+	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
+	defer cancel()
+	r.NoError(waitForApplicationForeclosed(ctx, t, s.appName))
+	requirePrtProtectionLogs(ctx, t, &s.LogChecker, ExpectedLog{
+		Pattern: regexp.MustCompile(`(?i)Any address can send the call.*partial gas refund from its bond balance.*` +
+			`condition=prt_foreclosed_live_match application=` + regexp.QuoteMeta(common.HexToAddress(address).Hex()) +
+			` .*tournament=` + regexp.QuoteMeta(tournament.Address.Hex()) + ` .*ending_call=wait `),
+		Level: LevelWarn, Required: true,
+		Reason: "the live bisection has no ending call before its responder deadline",
+	})
+	s.requireTimeoutClaimAfterForeclosure(root, epoch, common.HexToAddress(address), common.HexToAddress(consensus))
+}
+
+// Values of the ITournament enums MatchDeletionReason, WinnerCommitment and
+// TournamentStanding.
+const (
+	matchDeletedByTimeout   = 1 // TIMEOUT
+	matchWonByCommitmentOne = 1 // ONE
+	tournamentRootWinner    = 2 // ROOT_WINNER
+)
+
+// requireTimeoutClaimAfterForeclosure continues the live root match of a
+// foreclosed application. No result can be accepted after a foreclosure, but
+// the node still defends its joined commitment for its bond. The rival never
+// answers, so when the rival's clock runs out the node must claim the match by
+// timeout from its PRT signer. Its commitment then wins the root, and the node
+// recovers its bond. The contracts refuse a stage and an accept after a
+// foreclosure, so the node must not send or try them.
+func (s *ForeclosePrtSuite) requireTimeoutClaimAfterForeclosure(
+	root *itournament.ITournament, epoch *model.Epoch, application, consensus common.Address,
+) {
+	t, r := s.T(), s.Require()
+	ctx, cancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
+	defer cancel()
+	opts := &bind.CallOpts{Context: ctx}
+	rootAddress, local := *epoch.TournamentAddress, *epoch.Commitment
+	signerIndex, err := strconv.ParseUint(envOrDefault("CARTESI_PRT_AUTH_MNEMONIC_ACCOUNT_INDEX", "6"), 10, 32)
+	r.NoError(err)
+	signer := transactorForMnemonicIndex(ctx, t, s.ethClient, uint32(signerIndex)).From
+	own, err := root.CommitmentStanding(opts, local)
+	r.NoError(err)
+	r.Equal(signer, own.Claimer, "the PRT signer of the node joined its commitment")
+
+	// The node joined first, so its commitment is side one of the match.
+	descriptor, err := root.TournamentDescriptor(opts)
+	r.NoError(err)
+	created, err := root.FilterMatchCreated(&bind.FilterOpts{Context: ctx, Start: descriptor.StartInstant},
+		nil, [][32]byte{local}, nil)
+	r.NoError(err)
+	defer created.Close()
+	r.True(created.Next(), "the match must have the node's commitment as side one")
+	match := created.Event
+
+	// The node answers the new match first. Its move starts the rival's clock.
+	var rival itournament.ITournamentCommitmentStandingView
+	r.NoError(pollUntil(ctx, passiveObserverPoll, func() (bool, error) {
+		var readErr error
+		rival, readErr = root.CommitmentStanding(opts, match.Two)
+		return readErr == nil && rival.ClockRunning, readErr
+	}), "the node must answer the match")
+	own, err = root.CommitmentStanding(opts, local)
+	r.NoError(err)
+	r.False(own.ClockRunning, "only the clock of the rival runs")
+
+	// The deadline is the first block at which the rival's clock is out. From
+	// the expiry block on, the paused clock of the node is also out, and the
+	// match can no longer be won.
+	expiry := rival.ClockDeadline + own.ClockAllowance
+	r.NoError(mineToBlock(ctx, s.ethClient, rival.ClockDeadline))
+	var deleted *itournament.ITournamentMatchDeleted
+	r.NoError(pollUntil(ctx, passiveObserverPoll, func() (bool, error) {
+		head, err := s.ethClient.BlockNumber(ctx)
+		if err != nil {
+			return false, err
+		}
+		events, err := root.FilterMatchDeleted(&bind.FilterOpts{Context: ctx, Start: match.Raw.BlockNumber, End: &head},
+			[][32]byte{match.MatchIdHash}, nil, nil)
+		if err != nil {
+			return false, err
+		}
+		defer events.Close()
+		if events.Next() {
+			deleted = events.Event
+			return true, nil
+		}
+		if head >= expiry {
+			return false, fmt.Errorf("no timeout claim through block %d; the match expired at block %d", head, expiry)
+		}
+		return false, events.Error()
+	}), "the node must claim the match after the rival's deadline %d", rival.ClockDeadline)
+	r.Equal(local, common.Hash(deleted.One))
+	r.Equal(match.Two, deleted.Two)
+	r.Equal(uint8(matchDeletedByTimeout), deleted.Reason)
+	r.Equal(uint8(matchWonByCommitmentOne), deleted.WinnerCommitment, "the node's commitment wins the match")
+	rootABI, err := itournament.ITournamentMetaData.GetAbi()
+	r.NoError(err)
+	claim := s.requireSentBy(ctx, deleted.Raw.TxHash, signer, rootAddress)
+	r.True(bytes.HasPrefix(claim.Data(), rootABI.Methods["winMatchByTimeout"].ID), "the node claims the match by timeout")
+
+	// A root finishes when it is closed and has no match.
+	_, err = mineForTournamentTimeout(ctx, s.ethClient, rootAddress)
+	r.NoError(err)
+	standing, err := root.TournamentStanding(opts)
+	r.NoError(err)
+	r.Equal(uint8(tournamentRootWinner), standing.Standing, "the root is finished")
+	r.True(standing.HasCandidate)
+	r.Equal(local, common.Hash(standing.Candidate), "the node's commitment wins the root")
+	r.Equal(*epoch.MachineHash, common.Hash(standing.FinalState))
+	waitForRootBondRecovered(ctx, t, r, s.ethClient, rootAddress)
+	head, err := s.ethClient.BlockNumber(ctx)
+	r.NoError(err)
+	recovered, err := root.FilterBondRecovered(&bind.FilterOpts{Context: ctx, Start: deleted.Raw.BlockNumber, End: &head},
+		[][32]byte{local}, []common.Address{signer})
+	r.NoError(err)
+	defer recovered.Close()
+	r.True(recovered.Next(), "the bond of the node's commitment goes to its PRT signer")
+	s.requireSentBy(ctx, recovered.Event.Raw.TxHash, signer, rootAddress)
+
+	// A stage needs a finished root, and the root finished no earlier than the
+	// block that deleted its match. In one pass the node plans a stage before a
+	// bond recovery, and a bond recovery also waits until the node stores the
+	// winner. Thus a stage try comes before the bond recovery, where these
+	// scans end. The contracts refuse a stage and an accept after a
+	// foreclosure, so a try shows only in the node log: as a publication, a
+	// refused publication or a refused consensus action.
+	for height := deleted.Raw.BlockNumber; height <= head; height++ {
+		block, err := s.ethClient.BlockByNumber(ctx, new(big.Int).SetUint64(height))
+		r.NoError(err)
+		for _, tx := range block.Transactions() {
+			if tx.To() != nil && *tx.To() == consensus {
+				sender, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
+				r.NoError(err)
+				r.NotEqual(signer, sender, "the node sent %s to the consensus at block %d", tx.Hash(), height)
+			}
+		}
+	}
+	attempt := regexp.MustCompile(`(?i)(Transaction publication|could not publish|cannot publish consensus action)\b.* address=` +
+		regexp.QuoteMeta(application.Hex()) + ` .*action="(cancel obsolete )?(stage|accept) tournament result"`)
+	_, attempts, err := readNodeLogMatches(s.logStart, time.Now(),
+		[]ExpectedLog{{Pattern: attempt, Level: LevelInfo}, {Pattern: attempt, Level: LevelWarn}})
+	r.NoError(err, "read the node log")
+	r.Equal([]int{0, 0}, attempts, "the node must not try a stage or an accept after the foreclosure")
+}
+
+// requireSentBy returns the mined transaction with this hash and requires that
+// sender sent it to target.
+func (s *ForeclosePrtSuite) requireSentBy(ctx context.Context, hash common.Hash, sender, target common.Address) *types.Transaction {
+	r := s.Require()
+	tx, pending, err := s.ethClient.TransactionByHash(ctx, hash)
+	r.NoError(err)
+	r.False(pending)
+	r.Equal(&target, tx.To())
+	from, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
+	r.NoError(err)
+	r.Equal(sender, from, "transaction %s", hash)
+	return tx
+}
+
+// mineToBlock mines blocks until the head is at least target.
+func mineToBlock(ctx context.Context, client *ethclient.Client, target uint64) error {
+	head, err := client.BlockNumber(ctx)
+	if err != nil || head >= target {
+		return err
+	}
+	if target-head > maxBlocksToMine {
+		return fmt.Errorf("block %d needs %d blocks, more than the cap %d", target, target-head, maxBlocksToMine)
+	}
+	return anvilMine(ctx, int(target-head)) //nolint:gosec // Bounded by maxBlocksToMine above.
 }
 
 func (s *ForeclosePrtSuite) TestForeclosePrtOutputExecutionAfterForeclosureIsRecorded() {

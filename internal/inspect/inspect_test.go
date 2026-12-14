@@ -532,6 +532,10 @@ func (mock *MockMachine) ProcessedInputs() uint64 {
 	return 0
 }
 
+func (mock *MockMachine) LoadedInputs() uint64 {
+	return 0
+}
+
 func (mock *MockMachine) StateProof(_ context.Context) (*StateProof, error) {
 	return nil, nil
 }

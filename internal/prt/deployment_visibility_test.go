@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/big"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -75,9 +76,18 @@ func TestObservationWaitsForInitialDeploymentAtSelectedHead(t *testing.T) {
 				(*reads)++
 				return compatibleDeploymentEvidence(head), nil
 			}
+			const latest = uint64(110)
+			if policy != model.DefaultBlock_Latest {
+				f.client.On("HeaderByNumber", mock.Anything, (*big.Int)(nil)).Return(lateJoinHeader(latest), nil).Once()
+			}
 			require.NoError(t, f.s.observeApplication(t.Context(), f.app, facts))
 			require.Equal(t, 1, *reads, "visibility must resume deployment assessment")
 			require.Equal(t, model.VerificationVerified, f.repo.verificationRows[f.app.ID].Result)
+			firstLatest := facts.Number
+			if policy != model.DefaultBlock_Latest {
+				firstLatest = latest
+			}
+			require.Equal(t, &firstLatest, f.s.rootSeals[f.app.ID].firstLatest)
 			require.Equal(t, deploymentCompatible, f.s.deployments.capture(deploymentIdentity(f.app)).snapshot.State)
 			require.NotContains(t, logs.String(), "level=ERROR")
 			require.Zero(t, f.app.LastTournamentCheckBlock)
@@ -144,4 +154,37 @@ func TestObservationMissingCodeKeepsKnownRootDiagnostics(t *testing.T) {
 	require.Contains(t, logs.String(), bind.ErrNoCode.Error())
 	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 	adapter.AssertExpectations(t)
+}
+
+// A running service that observed the application before its deployment was
+// visible sees epoch 0 sealed for the first time in a later pass. That pass is
+// the first pass that shows the seal, so the service keeps its latest head.
+func TestLateRootJoinAnchorsTheFirstSealAfterTheDeploymentWait(t *testing.T) {
+	f, _, reads := newInitialVisibilityFixture(t)
+	f.s.defaultBlock = model.DefaultBlock_Latest
+	f.s.submissionEnabled = true
+	f.epochs()
+	f.consensus.On("GetCurrentSealedEpoch", mock.Anything).Return(CurrentSealedEpoch{}, bind.ErrNoCode).Once()
+	require.NoError(t, f.s.observeApplication(t.Context(), f.app, observerFacts(100)))
+
+	facts := observerFacts(109)
+	root := common.HexToAddress("0x777")
+	f.epochs()
+	f.consensus.On("GetCurrentSealedEpoch", protectionOpts(facts)).
+		Return(CurrentSealedEpoch{Tournament: root}, nil).Twice()
+	adapter := &tournamentAdapterMock{}
+	f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), root.Hex()).
+		Return((*model.Tournament)(nil), nil).Once()
+	f.factory.On("CreateTournamentAdapter", root).Return(adapter, nil).Once()
+	adapter.On("Descriptor", protectionOpts(facts)).Return(TournamentDescriptor{StartInstant: 109, Allowance: 300}, nil).Once()
+	f.consensus.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
+		(*reads)++
+		return compatibleDeploymentEvidence(head), nil
+	}
+	require.NoError(t, f.s.observeApplication(t.Context(), f.app, facts))
+	seal, ok := f.s.rootSeals[f.app.ID]
+	require.True(t, ok, "the visible seal is recorded")
+	require.Equal(t, root, seal.root)
+	require.NotNil(t, seal.firstLatest, "the seal shows for the first time in this pass")
+	require.Equal(t, uint64(109), *seal.firstLatest)
 }

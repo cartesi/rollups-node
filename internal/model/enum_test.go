@@ -26,8 +26,8 @@ func TestEnumScanners(t *testing.T) {
 		"invalid value", "ConsensusType", []string{"AUTHORITY", "QUORUM", "PRT"})
 	checkEnumScanner(t, "EpochStatus", EpochStatusAllValues, (*EpochStatus).Scan,
 		"invalid value", "EpochStatus", []string{
-			"OPEN", "CLOSED", "INPUTS_PROCESSED", "CLAIM_COMPUTED", "CLAIM_SUBMITTED", "CLAIM_STAGED",
-			"CLAIM_ACCEPTED", "CLAIM_LOST",
+			"OPEN", "CLOSED", "INPUTS_PROCESSED", "CLAIM_COMPUTED", "CLAIM_SUBMITTED", "CLAIM_WON", "CLAIM_STAGED",
+			"CLAIM_ACCEPTED", "CLAIM_LOST", "CLAIM_NO_WINNER",
 		})
 	checkEnumScanner(t, "InputCompletionStatus", InputCompletionStatusAllValues, (*InputCompletionStatus).Scan,
 		"invalid value", "InputCompletionStatus",

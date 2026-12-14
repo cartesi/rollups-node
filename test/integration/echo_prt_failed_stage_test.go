@@ -73,16 +73,18 @@ func (s *EchoPrtSuite) TestEchoPrtReportsExternalStageAfterFailure() {
 
 	s.allowFailedStageProtectionStop(app, epoch.Index, root.Address)
 	r.NoError(repo.UpdateApplicationStatus(s.ctx, app.ID, model.ApplicationStatus_Failed, new(failedStageFixtureReason)))
+	// The node can promote the joined epoch to CLAIM_SUBMITTED before the
+	// FAILED write. After it, the projection stops for this application.
+	epoch, err = repo.GetEpoch(s.ctx, s.appName, epoch.Index)
+	r.NoError(err)
 
 	external := transactorForMnemonicIndex(s.ctx, s.T(), s.ethClient, 3)
 	r.NotEqual(join.SubmitterAddress, external.From)
 	consensus, err := idaveconsensus.NewIDaveConsensus(app.IConsensusAddress, s.ethClient)
 	r.NoError(err)
 	stage := s.stageFailedFixtureResult(external, consensus, epoch, policy, LevelWarn, "equal")
-	observed, err := repo.GetEpoch(s.ctx, s.appName, epoch.Index)
-	r.NoError(err)
+	observed := s.requireStageLocator(repo, epoch.Index, stage)
 	r.Equal(epoch.Status, observed.Status)
-	r.Nil(observed.StagedAtBlock, "the notice does not record local settlement progress")
 
 	before := &bind.CallOpts{Context: s.ctx, BlockNumber: stage.BlockNumber}
 	ready, err := consensus.CanAcceptStagedTournamentResult(before)
@@ -147,12 +149,9 @@ func (s *EchoPrtSuite) requireFailedStageAtForeclosure(repo repository.Repositor
 	r.Equal(*reference.MachineHash, common.Hash(descriptor.InitialHash), "both applications start with the same empty-epoch state")
 	r.Equal(*reference.MachineHash, winner)
 	stage := s.stageFailedFixtureResult(external, consensus, &externalEpoch, policy, LevelError, "no_local_result")
-	observed, err := repo.GetEpoch(s.ctx, s.appName, externalEpoch.Index)
-	r.NoError(err)
-	r.NotNil(observed)
+	observed := s.requireStageLocator(repo, externalEpoch.Index, stage)
 	r.Nil(observed.MachineHash)
 	r.Nil(observed.CalculatedOutputsRoot)
-	r.Nil(observed.StagedAtBlock)
 
 	contract, err := iapplication.NewIApplication(app.IApplicationAddress, s.ethClient)
 	r.NoError(err)
@@ -217,6 +216,22 @@ func (s *EchoPrtSuite) stageFailedFixtureResult(external *bind.TransactOpts, con
 		Reason: "a staged result in FAILED must report the guardian's deadline at the level for the local evidence",
 	})
 	return receipt
+}
+
+// requireStageLocator waits for the stage locator of the EVM Reader. The
+// reader owns it, and the alert can come before that independent observation
+// reaches the staged block.
+func (s *EchoPrtSuite) requireStageLocator(repo repository.Repository, epoch uint64, stage *types.Receipt) *model.Epoch {
+	s.T().Helper()
+	var observed *model.Epoch
+	s.Require().NoError(pollUntil(s.ctx, time.Second, func() (bool, error) {
+		var err error
+		observed, err = repo.GetEpoch(s.ctx, s.appName, epoch)
+		return err == nil && observed != nil && observed.StagedAtBlock != nil && observed.StagedTransactionHash != nil, err
+	}), "the EVM Reader must record the stage locator")
+	s.Require().Equal(stage.BlockNumber.Uint64(), *observed.StagedAtBlock)
+	s.Require().Equal(stage.TxHash, *observed.StagedTransactionHash)
+	return observed
 }
 
 func (s *EchoPrtSuite) allowFailedStageProtectionStop(app *model.Application, epoch uint64, root common.Address) {

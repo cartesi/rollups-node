@@ -64,7 +64,8 @@ func TestPassiveObservationIncludesLocalFailuresAndTerminalEpochs(t *testing.T) 
 					epochStatus == model.EpochStatus_ClaimComputed {
 					f.expectResultBoundarySnapshot(epoch, snapshot, 100)
 				}
-				expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), epoch)
+				expectProtectionReadsWithStanding(t, &f.repo.Mock, f.factory, f.consensus,
+					observerFacts(100), status == model.ApplicationStatus_Failed, epoch)
 				observeFailedStage := status == model.ApplicationStatus_Failed &&
 					(epochStatus == model.EpochStatus_ClaimComputed || epochStatus == model.EpochStatus_Closed ||
 						epochStatus == model.EpochStatus_InputsProcessed)
@@ -74,8 +75,7 @@ func TestPassiveObservationIncludesLocalFailuresAndTerminalEpochs(t *testing.T) 
 					f.consensus.On("CanStageTournamentResult", opts).Return(snapshot.stage, nil).Once()
 					f.consensus.On("CanAcceptStagedTournamentResult", opts).Return(snapshot.accept, nil).Once()
 				}
-				err := f.s.delivery.observeApplication(t.Context(), f.app, observerFacts(100))
-				require.NoError(t, err)
+				require.NoError(t, f.s.delivery.observeApplication(t.Context(), f.app, observerFacts(100)))
 				require.Equal(t, uint64(100), f.app.LastTournamentCheckBlock)
 				require.Equal(t, status, f.app.Status)
 				require.Equal(t, epochStatus, epoch.Status)

@@ -205,17 +205,49 @@ func TestTournamentIntervalRejectsBoundaryViolations(t *testing.T) {
 		require.ErrorContains(t, r.StoreTournamentInterval(t.Context(), app.ID, nil,
 			[]*repository.TournamentEventBatch{batch}), "epoch seal")
 	})
-	t.Run("event before primary cursor", func(t *testing.T) {
-		r, app, batches := newTournamentInterval(t)
-		require.NoError(t, r.StoreTournamentInterval(t.Context(), app.ID, nil, batches))
-		child := *batches[1].Tournament
-		child.Snapshot.AsOfBlock = 120
-		advance := *batches[1].MatchAdvances[0]
-		advance.TxHash, advance.BlockNumber = repotest.UniqueHash(), 90
-		err := r.StoreTournamentInterval(t.Context(), app.ID, new(observerCheckpoint),
-			[]*repository.TournamentEventBatch{{Tournament: &child, MatchAdvances: []*model.MatchAdvanced{&advance}}})
-		require.ErrorContains(t, err, "precedes tournament interval")
-	})
+	for _, test := range []struct {
+		name     string
+		source   int
+		addEvent func(batch, prior *repository.TournamentEventBatch)
+	}{
+		{"match advance", 1, func(batch, prior *repository.TournamentEventBatch) {
+			advance := *prior.MatchAdvances[0]
+			// Heights one and two exist in the fixture. Use a new height
+			// so the unique key cannot reject this row in place of the guard.
+			advance.CurrentHeight = 3
+			advance.TxHash, advance.BlockNumber = repotest.UniqueHash(), observerCheckpoint
+			batch.MatchAdvances = []*model.MatchAdvanced{&advance}
+		}},
+		{"standing change", 0, func(batch, prior *repository.TournamentEventBatch) {
+			root, winner := batch.Tournament, prior.Commitments[0]
+			batch.StandingChanges = []*model.StandingChanged{{
+				ApplicationID: root.ApplicationID, EpochIndex: root.EpochIndex, TournamentAddress: root.Address,
+				Dangling: &winner.Commitment, ResultAt: root.Snapshot.FinishedAtBlock,
+				BlockNumber: observerCheckpoint, TxHash: repotest.UniqueHash(),
+			}}
+		}},
+		{"bond event", 0, func(batch, prior *repository.TournamentEventBatch) {
+			root, winner := batch.Tournament, prior.Commitments[0]
+			batch.BondEvents = []*model.BondEvent{{
+				ApplicationID: root.ApplicationID, EpochIndex: root.EpochIndex, TournamentAddress: root.Address,
+				Type: model.BondEventRecovered, BlockNumber: observerCheckpoint, TxHash: repotest.UniqueHash(),
+				Recovery: &model.BondRecovered{Commitment: winner.Commitment, Claimer: winner.SubmitterAddress},
+			}}
+		}},
+	} {
+		t.Run(test.name+" at primary cursor", func(t *testing.T) {
+			r, app, batches := newTournamentInterval(t)
+			require.NoError(t, r.StoreTournamentInterval(t.Context(), app.ID, nil, batches))
+			prior := batches[test.source]
+			tournament := *prior.Tournament
+			tournament.Snapshot.AsOfBlock = observerCheckpoint + 1
+			batch := &repository.TournamentEventBatch{Tournament: &tournament}
+			test.addEvent(batch, prior)
+			err := r.StoreTournamentInterval(t.Context(), app.ID, new(observerCheckpoint),
+				[]*repository.TournamentEventBatch{batch})
+			require.ErrorContains(t, err, test.name+" precedes tournament interval")
+		})
+	}
 	t.Run("descendant skips level", func(t *testing.T) {
 		r, app, batches := newTournamentInterval(t)
 		// Both projections are individually valid; only their parent relation is wrong.

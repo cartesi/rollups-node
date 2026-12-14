@@ -29,6 +29,8 @@ type EvmReaderRepository interface {
 	repository.DaveInputRepository
 	RecordRegistrationMismatch(context.Context, repository.DaveInputSource, uint64, string) error
 	DeleteRegistrationMismatch(context.Context, repository.DaveInputSource) error
+	ListAcceptedPRTStageWindows(ctx context.Context, appID int64, head, fromIndex uint64) ([]repository.PRTStageWindow, error)
+	StorePRTEpochStage(ctx context.Context, appID int64, stage repository.PRTEpochStage) error
 	GetApplication(ctx context.Context, nameOrAddress string) (*Application, error)
 	UpdateApplicationForeclosure(
 		ctx context.Context,
@@ -116,18 +118,22 @@ func (r *Service) setApplicationCorrupted(ctx context.Context, app *Application,
 }
 
 func (r *Service) Tick(ctx context.Context) (bool, error) {
-	blockNumber, err := r.fetchMostRecentHeader(ctx, r.defaultBlock)
+	header, err := r.fetchMostRecentHeader(ctx, r.defaultBlock)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return false, nil
 		}
 		return false, err
 	}
+	blockNumber := header.Number.Uint64()
 
 	if blockNumber != r.lastBlockNumber.Load() {
 		r.lastBlockNumber.Store(blockNumber)
 		r.Logger.Info("Got new block header", "block", blockNumber, "policy", r.defaultBlock)
 	}
+
+	// Before the scan: a long scan must not delay or stretch the report.
+	r.reportOldHead(ctx, header, time.Now())
 
 	// Scans run under the service context: cancellable on shutdown, free to take
 	// as long as catch-up needs. Per-request bounds live on the HTTP transport.
@@ -245,7 +251,7 @@ func (r *Service) runBlockScanners(
 func (r *Service) fetchMostRecentHeader(
 	ctx context.Context,
 	defaultBlock DefaultBlock,
-) (uint64, error) {
+) (*types.Header, error) {
 
 	var defaultBlockNumber int64
 	switch defaultBlock {
@@ -258,7 +264,7 @@ func (r *Service) fetchMostRecentHeader(
 	case DefaultBlock_Safe:
 		defaultBlockNumber = rpc.SafeBlockNumber.Int64()
 	default:
-		return 0, fmt.Errorf("default block '%v' not supported", defaultBlock)
+		return nil, fmt.Errorf("default block '%v' not supported", defaultBlock)
 	}
 
 	header, err :=
@@ -266,16 +272,16 @@ func (r *Service) fetchMostRecentHeader(
 			ctx,
 			new(big.Int).SetInt64(defaultBlockNumber))
 	if err != nil {
-		return 0, fmt.Errorf("failed to retrieve header: %w", err)
+		return nil, fmt.Errorf("failed to retrieve header: %w", err)
 	}
 
 	if header == nil {
-		return 0, fmt.Errorf("returned header is nil")
+		return nil, fmt.Errorf("returned header is nil")
 	}
 	if header.Number == nil {
-		return 0, fmt.Errorf("returned header number is nil")
+		return nil, fmt.Errorf("returned header number is nil")
 	}
-	return header.Number.Uint64(), nil
+	return header, nil
 }
 
 type AdapterFactory interface {

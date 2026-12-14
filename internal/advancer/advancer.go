@@ -251,6 +251,11 @@ func (s *Service) finalizeEpoch(ctx context.Context, app *Application, epoch *Ep
 		)
 	}
 
+	if boundary.URI != "" {
+		if machine, exists := s.machineManager.GetMachine(app.ID); exists {
+			s.inputWindows.reset(app, machine)
+		}
+	}
 	s.Logger.Info("Epoch updated to Inputs Processed",
 		"application", app.Name, "epoch_index", epoch.Index)
 	return nil
@@ -348,7 +353,9 @@ func (s *Service) processInputs(
 			"index", input.Index)
 
 		// Advance the machine with this input
+		endWatch := s.inputWindows.watch(s.Logger, app, machine, input.EpochIndex, input.Index, cadence.Gap)
 		result, err := machine.Advance(ctx, input.RawData, input.EpochIndex, input.Index, app.IsDaveConsensus())
+		endWatch()
 		input.RawData = nil // allow GC to collect payload while batch continues
 		if err != nil {
 			// Cancellation of this service context is the normal shutdown path,
@@ -494,6 +501,9 @@ func (s *Service) processInputs(
 			}
 			return processed, false, errors.Join(err, closeErr)
 		}
+		if result.SnapshotURI != nil {
+			s.inputWindows.reset(app, machine)
+		}
 		if result.Status == InputCompletionStatus_Accepted {
 			length := result.DeclaredOutputsRootLength()
 			if length != common.HashLength {
@@ -526,7 +536,7 @@ func (s *Service) markApplicationFailed(ctx context.Context, app *Application, r
 			"db_error", err,
 		)
 	}
-	prtprotection.ReportStop(ctx, s.Logger, s.repository, app, 0, errors.New(reason))
+	prtprotection.ReportFailedStop(ctx, s.Logger, s.repository, app, errors.New(reason))
 }
 
 // prepareEpochPublication acquires a fresh proof from the resident accepted

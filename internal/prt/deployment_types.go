@@ -77,6 +77,9 @@ type DeploymentEvidence struct {
 }
 
 type deploymentSnapshot struct {
+	// The profile is compatible and its block was validated before the write failed.
+	CompatibleVerificationWritePending bool
+
 	State      deploymentState
 	Cause      deploymentCause
 	Evidence   DeploymentEvidence

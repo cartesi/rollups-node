@@ -73,7 +73,7 @@ func (r *PostgresRepository) StoreDaveSealedEpochs(
 			}
 		}
 		if e.Index == 0 {
-			if seal.Acceptance != nil {
+			if seal.Acceptance != nil || seal.AcceptedResult != nil {
 				return fmt.Errorf("%w: initial seal cannot accept an epoch", repository.ErrEpochEvidenceConflict)
 			}
 		} else {
@@ -81,7 +81,7 @@ func (r *PostgresRepository) StoreDaveSealedEpochs(
 			if event == nil || event.Block != e.LastBlock || event.TransactionHash == (common.Hash{}) {
 				return fmt.Errorf("%w: invalid acceptance for successor epoch %d", repository.ErrEpochEvidenceConflict, e.Index)
 			}
-			if err := storeEpochAccept(ctx, tx, appID, e.Index-1, *event); err != nil {
+			if err := storePRTSealAcceptance(ctx, tx, appID, e.Index-1, *event, seal.AcceptedResult); err != nil {
 				if errors.Is(err, repository.ErrEpochEvidenceConflict) {
 					return &repository.SealAcceptanceConflict{EpochIndex: e.Index - 1, Acceptance: *event, Cause: err}
 				}
@@ -104,6 +104,26 @@ func (r *PostgresRepository) StoreDaveSealedEpochs(
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// Compare the successor seal with any chosen evidence already stored. The
+// reader owns only the locator, so the PRT comparator still supplies missing hashes.
+func storePRTSealAcceptance(ctx context.Context, tx pgx.Tx, appID int64, index uint64, event repository.EpochEvent,
+	result *repository.PRTAcceptedResult,
+) error {
+	if result != nil {
+		var machine, outputs *common.Hash
+		err := tx.QueryRow(ctx, `SELECT chain_machine_hash,chain_outputs_root FROM epoch
+			WHERE application_id=$1 AND index=$2::text::uint64 FOR NO KEY UPDATE`, appID, unsignedText(index)).
+			Scan(&machine, &outputs)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if machine != nil && *machine != result.Machine || outputs != nil && *outputs != result.Outputs {
+			return fmt.Errorf("%w: Dave successor seal disagrees with the chosen result", repository.ErrEpochEvidenceConflict)
+		}
+	}
+	return storeEpochAccept(ctx, tx, appID, index, event)
 }
 
 func verifySealedEpoch(ctx context.Context, tx pgx.Tx, appID int64, epoch *model.Epoch) (bool, error) {

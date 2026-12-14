@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -34,6 +35,7 @@ func TestPRTObserverShutdownKeepsJoinedRealFailuresVisible(t *testing.T) {
 	failure := errors.New("database unavailable")
 	for _, mixed := range []bool{false, true} {
 		s, repo := newPRTServiceMock()
+		s.pollInterval = time.Second
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		causes := []error{repository.ErrTournamentIntervalStale, txsender.ErrInconclusive, context.Canceled}
@@ -58,6 +60,7 @@ func TestPRTObserverTickRetriesLockTimeoutsWithoutHidingOtherFailures(t *testing
 	rpcFailure := errors.New("RPC connection failed")
 	for _, mixed := range []bool{false, true} {
 		s, repo := newPRTServiceMock()
+		s.pollInterval = time.Second
 		var output bytes.Buffer
 		s.Logger = slog.New(slog.NewTextHandler(&output, nil))
 		causes := []error{lockWait, txsender.ErrInconclusive}
@@ -149,7 +152,7 @@ func runObservationWithIOError(
 		if operation == "acceptance header" {
 			header := &types.Header{Number: big.NewInt(50)}
 			f.client.On("HeaderByNumber", mock.Anything, header.Number).Return((*types.Header)(nil), cause).Run(onFailure).Once()
-			return f.s.validateAcceptanceReceipt(ctx, &types.Receipt{BlockHash: header.Hash(), BlockNumber: header.Number})
+			return f.s.validateCanonicalReceipt(ctx, &types.Receipt{BlockHash: header.Hash(), BlockNumber: header.Number})
 		}
 		epoch.AcceptedAtBlock = new(uint64(100))
 		epoch.AcceptedTransactionHash = new(common.HexToHash("0x900"))
@@ -263,7 +266,7 @@ func TestTournamentJoinReadsPreserveDependencyErrors(t *testing.T) {
 				if readErr == nil {
 					adapter.On("BondValue", mock.Anything).Return((*big.Int)(nil), cause)
 				}
-				call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, observerFacts(100))
+				call, err := f.d.planAction(t.Context(), f.app, joinTournament, f.block, f.chainRef(100))
 				require.ErrorIs(t, err, cause)
 				require.Nil(t, call)
 				require.Empty(t, f.backend.published)

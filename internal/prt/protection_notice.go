@@ -13,8 +13,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/txsender"
 )
 
-// The observer owns these notices. This pass prunes only the stopped-root
-// and backlog notices. Stage notices follow acceptance and foreclosure.
+// Prune only stop and backlog notices. Other observers own their notice lifetimes.
 func (s *Service) reportProtectionStops(ctx context.Context, app *model.Application, clocks []prtprotection.Clock,
 	facts txsender.BlockRef, state deploymentState, deploymentErr error,
 ) {
@@ -44,10 +43,13 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 	}
 	for _, clock := range clocks {
 		current[protectionNoticeKey{root: clock.Root, kind: protectionBacklog}] = struct{}{}
+		current[protectionNoticeKey{root: clock.Root, kind: protectionBacklogInfo}] = struct{}{}
 		var cause error
 		if first != nil && clock.EpochIndex >= *first {
-			// Foreclosure ends the FAILED alert. Other causes can still block bond recovery.
-			if app.Status != model.ApplicationStatus_OK && (app.Status != model.ApplicationStatus_Failed || !app.IsForeclosed()) {
+			// FAILED withholds new root joins. An already checked and joined
+			// commitment can still be defended, regardless of who joined it.
+			failedUnjoined := !app.IsForeclosed() && clock.Commitment == nil && clock.LocalJoinErr == nil
+			if app.Status != model.ApplicationStatus_OK && (app.Status != model.ApplicationStatus_Failed || failedUnjoined) {
 				cause = fmt.Errorf("application status %s", app.Status)
 				if app.Reason != nil {
 					cause = fmt.Errorf("application status %s: %s", app.Status, *app.Reason)
@@ -91,7 +93,7 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 		current[key] = struct{}{}
 	}
 	for key := range s.protectionNotices[app.ID] {
-		if key.kind != protectionRootStop && key.kind != protectionBacklog {
+		if key.kind != protectionRootStop && key.kind != protectionBacklog && key.kind != protectionBacklogInfo {
 			continue
 		}
 		if _, present := current[key]; !present {

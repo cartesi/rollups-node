@@ -23,7 +23,8 @@ func TestAdvanceLimitFailureReasonUsesTheRunningLimit(t *testing.T) {
 	require.Contains(t, reason, "advance_max_deadline=2s")
 	require.Contains(t, reason, "Keep the application enabled.")
 	require.NotContains(t, reason, "restart the Advancer")
-	require.Contains(t, reason, "the node does not join, stage or accept any epoch")
+	require.Contains(t, reason,
+		"While the application is FAILED, this version of the node sends no new root join, stage or accept for any epoch.")
 	require.Contains(t, reason, "do not clear FAILED")
 	require.Contains(t, reason, "Ask the guardian to foreclose before a false result is accepted.")
 

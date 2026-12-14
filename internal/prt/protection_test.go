@@ -38,6 +38,13 @@ func expectProtectionReads(t *testing.T, repo *mock.Mock, factory *adapterFactor
 	facts txsender.BlockRef, epochs ...*model.Epoch,
 ) *mock.Call {
 	t.Helper()
+	return expectProtectionReadsWithStanding(t, repo, factory, consensus, facts, false, epochs...)
+}
+
+func expectProtectionReadsWithStanding(t *testing.T, repo *mock.Mock, factory *adapterFactoryMock, consensus *daveConsensusAdapterMock,
+	facts txsender.BlockRef, readStanding bool, epochs ...*model.Epoch,
+) *mock.Call {
+	t.Helper()
 	var sealed CurrentSealedEpoch
 	if len(epochs) == 0 {
 		// A current root can predate its local ingestion.
@@ -68,6 +75,13 @@ func expectProtectionReads(t *testing.T, repo *mock.Mock, factory *adapterFactor
 			Return((*model.Tournament)(nil), nil).Once()
 		repo.ExpectedCalls = append([]*mock.Call{lookup}, repo.ExpectedCalls[:len(repo.ExpectedCalls)-1]...)
 		adapter := &tournamentAdapterMock{}
+		if readStanding && epoch.LastBlock <= facts.Number && epoch.SubmittedAtBlock == nil &&
+			epoch.Commitment != nil && epoch.MachineHash != nil {
+			standing := factory.On("CreateTournamentAdapter", *epoch.TournamentAddress).Return(adapter, nil).Once()
+			factory.ExpectedCalls = append([]*mock.Call{standing}, factory.ExpectedCalls[:len(factory.ExpectedCalls)-1]...)
+			adapter.On("CommitmentStanding", protectionOpts(facts), [32]byte(*epoch.Commitment)).
+				Return(CommitmentStanding{}, nil).Once()
+		}
 		call := factory.On("CreateTournamentAdapter", *epoch.TournamentAddress).Return(adapter, nil).Once()
 		factory.ExpectedCalls = append([]*mock.Call{call}, factory.ExpectedCalls[:len(factory.ExpectedCalls)-1]...)
 		adapter.On("Descriptor", protectionOpts(facts)).Return(TournamentDescriptor{
@@ -112,7 +126,9 @@ func TestProtectionIndependentPinnedClocksKeepSiblingAfterFailure(t *testing.T) 
 		f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
 			Return((*model.Tournament)(nil), nil).Once()
 		adapter := &tournamentAdapterMock{}
-		f.factory.On("CreateTournamentAdapter", *epoch.TournamentAddress).Return(adapter, nil).Once()
+		f.factory.On("CreateTournamentAdapter", *epoch.TournamentAddress).Return(adapter, nil).Twice()
+		adapter.On("CommitmentStanding", protectionOpts(facts), [32]byte(*epoch.Commitment)).
+			Return(CommitmentStanding{}, nil).Once()
 		if epoch == first {
 			adapter.On("Descriptor", protectionOpts(facts)).Return(TournamentDescriptor{}, errors.New("descriptor unavailable")).Once()
 		} else {
@@ -120,7 +136,8 @@ func TestProtectionIndependentPinnedClocksKeepSiblingAfterFailure(t *testing.T) 
 		}
 		t.Cleanup(func() { adapter.AssertExpectations(t) })
 	}
-	clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{first, second}, f.consensus, facts, nil)
+	clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{first, second},
+		f.consensus, facts, deploymentSnapshot{}, nil, nil)
 	f.s.reportProtectionStops(t.Context(), f.app, clocks, facts, deploymentCompatible, nil)
 	require.Equal(t, 2, strings.Count(output.String(), "PRT protection stopped"))
 	require.Contains(t, output.String(), "epoch_index=0 root_tournament="+first.TournamentAddress.Hex())
@@ -183,7 +200,7 @@ func TestProtectionUnavailableClockRetainsExactIdentity(t *testing.T) {
 			adapter.On("Descriptor", protectionOpts(facts)).Return(test.descriptor, nil).Once()
 			f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
 				Return((*model.Tournament)(nil), nil).Once()
-			clock := f.s.readProtectionClock(withLiveBlock(t.Context(), facts.Number, facts.Hash), f.app,
+			clock, _ := f.s.readProtectionClock(withLiveBlock(t.Context(), facts.Number, facts.Hash), f.app,
 				protectionTarget{epoch: epoch, index: epoch.Index, root: *epoch.TournamentAddress}, facts)
 			require.Equal(t, epoch.Index, clock.EpochIndex)
 			require.Equal(t, *epoch.TournamentAddress, clock.Root)
@@ -207,7 +224,8 @@ func TestProtectionExecutionStopKeepsValidPrefix(t *testing.T) {
 				Return(&repository.EpochCompletionState{Application: f.app, Epoch: first, Problem: prtTestProblem(status, 1)}, nil).Once()
 			var output bytes.Buffer
 			f.s.Logger = slog.New(slog.NewTextHandler(&output, nil))
-			clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{first, second}, f.consensus, facts, nil)
+			clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{first, second},
+				f.consensus, facts, deploymentSnapshot{}, nil, nil)
 			f.s.reportProtectionStops(t.Context(), f.app, clocks, facts, deploymentCompatible, nil)
 			require.Len(t, clocks, 2, "execution terminality preserves both root clocks")
 			require.NotContains(t, output.String(), "PRT protection stopped")
@@ -240,7 +258,8 @@ func TestProtectionBacklogExactStoredExecutionBudgets(t *testing.T) {
 			f.s.Logger = slog.New(slog.NewTextHandler(&output, nil))
 			clock := prtprotection.Clock{EpochIndex: 2, Root: *epoch.TournamentAddress, ClosingBlock: new(uint64(100)), Source: "test"}
 			target := protectionTarget{epoch, epoch.Index, *epoch.TournamentAddress, test.lower, test.upper}
-			f.s.reportSealBacklog(f.app, target, clock, observerFacts(100))
+			f.s.reportSealBacklog(t.Context(), f.app, target, clock, observerFacts(100), rootSeal{root: clock.Root},
+				new(lateJoinBudget), &target.epoch.LastBlock, nil)
 			require.Contains(t, output.String(), "pending_execution_inputs="+new(big.Int).SetUint64(test.pending).String())
 			require.Contains(t, output.String(), "execution_budget_ns="+test.budget)
 			require.Contains(t, output.String(), "validation_pending=true")
@@ -290,7 +309,7 @@ func TestProtectionQuietShutdownDoesNotRead(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	clocks, seal, err := f.s.observeProtection(ctx, f.app, []*model.Epoch{checkpointEpoch(0, "0x100")},
-		f.consensus, observerFacts(100), nil)
+		f.consensus, observerFacts(100), deploymentSnapshot{}, nil, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, clocks)
 	require.Nil(t, seal)
@@ -312,7 +331,7 @@ func TestProtectionCurrentSealedIdentitySurvivesWrongLocalBoundary(t *testing.T)
 	adapter.On("Descriptor", protectionOpts(facts)).Return(TournamentDescriptor{StartInstant: 90, Allowance: 300}, nil).Once()
 	f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
 		Return((*model.Tournament)(nil), nil).Once()
-	clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{epoch}, f.consensus, facts, nil)
+	clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{epoch}, f.consensus, facts, deploymentSnapshot{}, nil, nil)
 	require.Len(t, clocks, 1)
 	require.Equal(t, epoch.Index, clocks[0].EpochIndex)
 	require.Equal(t, *epoch.TournamentAddress, clocks[0].Root)
@@ -331,7 +350,7 @@ func TestProtectionObservedAcceptanceRetiresClockWithoutReceiptRead(t *testing.T
 	f.consensus.On("GetCurrentSealedEpoch", protectionOpts(facts)).Return(CurrentSealedEpoch{
 		EpochNumber: epoch.Index, Tournament: *epoch.TournamentAddress,
 	}, nil).Once()
-	clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{epoch}, f.consensus, facts, nil)
+	clocks, _, _ := f.s.observeProtection(t.Context(), f.app, []*model.Epoch{epoch}, f.consensus, facts, deploymentSnapshot{}, nil, nil)
 	require.Empty(t, clocks)
 	f.factory.AssertNotCalled(t, "CreateTournamentAdapter", mock.Anything)
 	f.client.AssertNotCalled(t, "TransactionReceipt", mock.Anything, mock.Anything)
@@ -349,7 +368,7 @@ func TestCompletedRootProtectionUsesDurableClock(t *testing.T) {
 			setCompletedRootTestMode(f.s, root, mode)
 			before := *root
 			f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), root.Address.Hex()).Return(root, nil).Once()
-			clock := f.s.readProtectionClock(withLiveBlock(t.Context(), 100, observerFacts(100).Hash), f.app,
+			clock, _ := f.s.readProtectionClock(withLiveBlock(t.Context(), 100, observerFacts(100).Hash), f.app,
 				protectionTarget{epoch: epoch, index: epoch.Index, root: root.Address}, observerFacts(100))
 			require.NoError(t, clock.Err)
 			require.Equal(t, new(uint64(60)), clock.ClosingBlock)
@@ -402,7 +421,7 @@ func TestProtectionFallsBackWhenSavedClockIsUnavailable(t *testing.T) {
 			f.factory.On("CreateTournamentAdapter", address).Return(adapter, nil).Once()
 			facts := observerFacts(100)
 			adapter.On("Descriptor", protectionOpts(facts)).Return(TournamentDescriptor{StartInstant: 10, Allowance: 70}, nil).Once()
-			clock := f.s.readProtectionClock(withLiveBlock(t.Context(), facts.Number, facts.Hash), f.app,
+			clock, _ := f.s.readProtectionClock(withLiveBlock(t.Context(), facts.Number, facts.Hash), f.app,
 				protectionTarget{epoch: epoch, index: epoch.Index, root: address}, facts)
 			require.NoError(t, clock.Err)
 			require.Equal(t, new(uint64(80)), clock.ClosingBlock, "use the live clock, rather than saved start plus allowance")
