@@ -41,6 +41,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const outputExecutionBlock uint64 = 9
+
 type jsonrpcSchema struct {
 	Methods []struct {
 		Name string
@@ -1054,8 +1056,10 @@ func TestMethod(t *testing.T) {
 					ctx,
 					s.testApplication(ctx, t, numberToName(app)),
 					[]*model.Output{
-						{InputEpochApplicationID: appID, Index: 0, ExecutionTransactionHash: &txHash},
-						{InputEpochApplicationID: appID, Index: 1, ExecutionTransactionHash: &txHash},
+						{InputEpochApplicationID: appID, Index: 0,
+							ExecutionBlock: new(outputExecutionBlock), ExecutionTransactionHash: &txHash},
+						{InputEpochApplicationID: appID, Index: 1,
+							ExecutionBlock: new(outputExecutionBlock), ExecutionTransactionHash: &txHash},
 					},
 					10,
 				)
@@ -2041,7 +2045,7 @@ func TestMethod(t *testing.T) {
 
 			txHash := common.HexToHash("0x1")
 			err := s.repository.UpdateOutputsExecution(ctx, s.testApplication(ctx, t, numberToName(app)), []*model.Output{{
-				InputEpochApplicationID: appID, Index: 3, ExecutionTransactionHash: &txHash,
+				InputEpochApplicationID: appID, Index: 3, ExecutionBlock: new(outputExecutionBlock), ExecutionTransactionHash: &txHash,
 			}}, 10)
 			require.NoError(t, err)
 

@@ -5,16 +5,13 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	. "github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
-	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/table"
 	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/test/tooling/db"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,70 +45,32 @@ func seedEpochPublication(t *testing.T, repo repository.Repository, outputs ...[
 	return app, epoch
 }
 
-func TestEpochPublicationLosesToForeclosureWithoutWrites(t *testing.T) {
-	for _, claimPublication := range []bool{false, true} {
-		name := "closed state proof"
-		if claimPublication {
-			name = "inputs processed claim"
-		}
-		t.Run(name, func(t *testing.T) {
-			repo := newEpochPublicationRepository(t)
-			app, epoch := seedEpochPublication(t, repo)
-			boundary := repotest.SnapshotBoundary(epoch.InputIndexUpperBound)
-			if claimPublication {
-				proof := repotest.SnapshotStateProof(t.Context(), t, repo, app.Name, boundary.Position)
-				require.NoError(t, repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof, boundary))
-			}
-			// The publisher holds this snapshot before PRT wins the terminal transition.
-			stale, err := repo.GetEpoch(t.Context(), app.Name, epoch.Index)
-			require.NoError(t, err)
-			require.NoError(t, repo.UpdateApplicationForeclosure(t.Context(), app.ID, epoch.LastBlock, repotest.UniqueHash(), 100))
-			require.NoError(t, repo.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, epoch.Index))
-			before, err := repo.GetEpoch(t.Context(), app.Name, epoch.Index)
-			require.NoError(t, err)
-			outputsBefore, _, err := repo.ListOutputs(t.Context(), app.Name, repository.OutputFilter{}, repository.Pagination{}, false)
-			require.NoError(t, err)
-			require.Len(t, outputsBefore, 1)
-
-			if claimPublication {
-				stale.CalculatedOutputsRoot = stale.TxBufferDataBlock
-				stale.Commitment = new(repotest.UniqueHash())
-				stale.CommitmentProof = make([]common.Hash, Log2EpochComputationHashLeafCount)
-				output := *outputsBefore[0]
-				output.Hash = new(repotest.UniqueHash())
-				output.OutputHashesSiblings = []common.Hash{repotest.UniqueHash()}
-				called := false
-				err = repo.StoreClaimAndProofs(t.Context(), stale, func(ctx context.Context, writer repository.ClaimProofWriter) error {
-					called = true
-					return repotest.WriteProofs(&output)(ctx, writer)
-				})
-				require.False(t, called, "a rejected epoch must not invoke its proof writer")
-			} else {
-				proof := repotest.DummyStateProof()
-				proof.MachineHash = repotest.UniqueHash()
-				proof.TxBufferDataBlock = repotest.UniqueHash()
-				err = repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof, boundary)
-			}
-			require.ErrorIs(t, err, repository.ErrEpochForeclosed)
-			after, err := repo.GetEpoch(t.Context(), app.Name, epoch.Index)
-			require.NoError(t, err)
-			require.Equal(t, before, after, "a rejected publication must preserve status, proof fields, and timestamps")
-			outputsAfter, _, err := repo.ListOutputs(t.Context(), app.Name, repository.OutputFilter{}, repository.Pagination{}, false)
-			require.NoError(t, err)
-			require.Equal(t, outputsBefore, outputsAfter, "claim rejection must occur before any output-proof write")
-			require.ErrorIs(t, repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, &StateProof{}, boundary),
-				repository.ErrInvalidStateProof, "foreclosure must not bypass proof completeness checks")
-		})
-	}
+func TestEpochPublicationPreservesForeclosureAndMachineDuty(t *testing.T) {
+	r := newEpochPublicationRepository(t).(*PostgresRepository)
+	app, epoch := seedEpochPublication(t, r)
+	result, err := r.MarkForeclosedEpochs(t.Context(), prepareForeclosureFixture(t, r, app, 100))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, result.Changed)
+	boundary := repotest.SnapshotBoundary(epoch.InputIndexUpperBound)
+	proof := repotest.SnapshotStateProof(t.Context(), t, r, app.Name, boundary.Position)
+	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof, boundary))
+	published, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
+	require.NoError(t, err)
+	require.True(t, published.Foreclosed)
+	require.Equal(t, EpochStatus_InputsProcessed, published.Status)
+	repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, published, EpochStatus_ClaimComputed)
+	require.True(t, published.Foreclosed)
+	require.NotNil(t, published.CalculatedOutputsRoot)
 }
 
 func TestEpochPublicationDoesNotMisclassifyOtherFailures(t *testing.T) {
 	repo := newEpochPublicationRepository(t)
 	app, epoch := seedEpochPublication(t, repo)
-	foreclosedApp, foreclosedEpoch := seedEpochPublication(t, repo)
-	require.NoError(t, repo.UpdateApplicationForeclosure(t.Context(), foreclosedApp.ID,
-		foreclosedEpoch.LastBlock, repotest.UniqueHash(), 100))
-	require.NoError(t, repo.UpdateEpochWithForeclosedClaim(t.Context(), foreclosedApp.ID, foreclosedEpoch.Index))
+	foreclosedApp, _ := seedEpochPublication(t, repo)
+	r := repo.(*PostgresRepository)
+	result, err := r.MarkForeclosedEpochs(t.Context(), prepareForeclosureFixture(t, r, foreclosedApp, 100))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, result.Changed)
 	for _, test := range []struct {
 		name      string
 		appID     int64
@@ -140,7 +99,6 @@ func TestEpochPublicationDoesNotMisclassifyOtherFailures(t *testing.T) {
 				want = repository.ErrNoUpdate
 			}
 			require.ErrorIs(t, err, want)
-			require.NotErrorIs(t, err, repository.ErrEpochForeclosed)
 		})
 	}
 
@@ -148,8 +106,8 @@ func TestEpochPublicationDoesNotMisclassifyOtherFailures(t *testing.T) {
 	boundary := repotest.SnapshotBoundary(epoch.InputIndexUpperBound)
 	proof := repotest.SnapshotStateProof(t.Context(), t, repo, app.Name, boundary.Position)
 	require.NoError(t, repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof, boundary))
-	err := repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof, boundary)
-	require.ErrorIs(t, err, repository.ErrNoUpdate, "an already published proof is not foreclosure")
+	err = repo.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof, boundary)
+	require.ErrorIs(t, err, repository.ErrNoUpdate, "a second publication changes no row")
 	computed, err := repo.GetEpoch(t.Context(), app.Name, epoch.Index)
 	require.NoError(t, err)
 	computed.CalculatedOutputsRoot = computed.TxBufferDataBlock
@@ -168,7 +126,6 @@ func TestEpochPublicationDoesNotMisclassifyOtherFailures(t *testing.T) {
 		repo.StoreClaimAndProofs(canceled, computed, nil),
 	} {
 		require.ErrorIs(t, err, context.Canceled)
-		require.NotErrorIs(t, err, repository.ErrEpochForeclosed)
 	}
 }
 
@@ -196,20 +153,4 @@ func TestEpochPublicationSchemaRejectsInvalidStatusOrMissingProof(t *testing.T) 
 			require.Equal(t, fixture.status, stored.Status)
 		})
 	}
-}
-
-type failedPublicationStatusRow struct{ err error }
-
-func (r failedPublicationStatusRow) Scan(...any) error { return r.err }
-
-func (r failedPublicationStatusRow) QueryRow(context.Context, string, ...any) pgx.Row { return r }
-
-func TestEpochPublicationStatusReadFailure(t *testing.T) {
-	failure := errors.New("status read failed")
-	query := table.Epoch.SELECT(table.Epoch.Status)
-	err := classifyEpochPublicationMiss(t.Context(), failedPublicationStatusRow{err: failure}, query)
-	require.ErrorIs(t, err, failure)
-	require.NotErrorIs(t, err, repository.ErrEpochForeclosed)
-	require.ErrorIs(t,
-		classifyEpochPublicationMiss(t.Context(), failedPublicationStatusRow{err: pgx.ErrNoRows}, query), repository.ErrNoUpdate)
 }

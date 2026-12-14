@@ -81,6 +81,9 @@ toplevel_skips_verbose() {
     | sort -u || true
 }
 
+# Integration assertions must observe the database that the node uses.
+export CARTESI_TEST_DATABASE_CONNECTION="$CARTESI_DATABASE_CONNECTION"
+
 # Shard selection: a non-empty TEST_PATTERN narrows the run to the matching
 # top-level tests. Built as a bash array so the pattern is never re-expanded
 # by the shell.

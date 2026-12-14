@@ -182,6 +182,13 @@ func (s *Service) createTestEpoch(ctx context.Context, t *testing.T, appName str
 	targetStatus := epoch.Status
 	if requiresPublishedProof(targetStatus) {
 		epoch.Status = model.EpochStatus_Closed
+		app, err := s.repository.GetApplication(ctx, appName)
+		require.NoError(t, err)
+		require.NotNil(t, app)
+		if !app.IsDaveConsensus() {
+			epoch.FirstBlock = epoch.Index * app.EpochLength
+			epoch.LastBlock = epoch.FirstBlock + app.EpochLength - 1
+		}
 	}
 	err := s.repository.CreateEpochsAndInputs(ctx, s.testApplication(ctx, t, appName),
 		map[*model.Epoch][]*model.Input{epoch: {}}, 10)
@@ -229,11 +236,10 @@ func requiresPublishedProof(status model.EpochStatus) bool {
 		model.EpochStatus_ClaimSubmitted,
 		model.EpochStatus_ClaimStaged,
 		model.EpochStatus_ClaimAccepted,
-		model.EpochStatus_ClaimRejected:
+		model.EpochStatus_ClaimLost:
 		return true
 	case model.EpochStatus_Open,
-		model.EpochStatus_Closed,
-		model.EpochStatus_ClaimForeclosed:
+		model.EpochStatus_Closed:
 		return false
 	default:
 		return false

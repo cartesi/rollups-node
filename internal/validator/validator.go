@@ -354,8 +354,8 @@ func (s *Service) validateApplication(ctx context.Context, app *Application) (er
 		transactionStart := time.Now()
 		err = s.repository.StoreClaimAndProofs(ctx, epoch, write)
 		if err != nil {
-			if errors.Is(err, repository.ErrEpochForeclosed) {
-				s.Logger.Info("Epoch was foreclosed before claim publication; discarding obsolete claim and proofs",
+			if errors.Is(err, repository.ErrApplicationNotRunnable) {
+				s.Logger.Info("Claim publication admission ended before proofs were stored",
 					"application", appAddress, "epoch_index", epoch.Index)
 				continue
 			}

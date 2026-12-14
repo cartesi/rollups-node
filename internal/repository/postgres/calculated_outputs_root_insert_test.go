@@ -20,11 +20,11 @@ func TestCalculatedOutputsRootInsertRequiresComputedLifecycle(t *testing.T) {
 		repotest.SnapshotBoundary(source.InputIndexUpperBound)))
 	calculated := common.Hash{}
 	tests := []struct {
-		name      string
-		status    model.EpochStatus
-		validated bool
-		root      *common.Hash
-		reject    bool
+		name       string
+		status     model.EpochStatus
+		foreclosed bool
+		root       *common.Hash
+		reject     bool
 	}{
 		{"open before computation", model.EpochStatus_Open, false, nil, false},
 		{"closed before computation", model.EpochStatus_Closed, false, nil, false},
@@ -32,8 +32,8 @@ func TestCalculatedOutputsRootInsertRequiresComputedLifecycle(t *testing.T) {
 		{"open with premature result", model.EpochStatus_Open, true, &calculated, true},
 		{"closed with premature result", model.EpochStatus_Closed, true, &calculated, true},
 		{"processed with premature result", model.EpochStatus_InputsProcessed, true, &calculated, true},
-		{"foreclosed before computation", model.EpochStatus_ClaimForeclosed, false, nil, false},
-		{"foreclosed after computation", model.EpochStatus_ClaimForeclosed, true, &calculated, false},
+		{"foreclosed before computation", model.EpochStatus_Closed, true, nil, false},
+		{"foreclosed after computation", model.EpochStatus_ClaimComputed, true, &calculated, false},
 	}
 	nextIndex := source.Index + 1
 	for _, test := range tests {
@@ -47,12 +47,12 @@ func TestCalculatedOutputsRootInsertRequiresComputedLifecycle(t *testing.T) {
 			// Supply complete source proofs so another CHECK cannot hide a premature result.
 			_, err := r.db.Exec(t.Context(), `INSERT INTO epoch (
  application_id,index,virtual_index,first_block,last_block,input_index_lower_bound,input_index_upper_bound,
- status,claim_validated,calculated_outputs_root,machine_hash,tx_buffer_data_block,tx_buffer_proof,
+ status,foreclosed,calculated_outputs_root,machine_hash,tx_buffer_data_block,tx_buffer_proof,
  iflags_y_data_block,iflags_y_proof,htif_tohost_data_block,htif_tohost_proof)
  SELECT application_id,$1,$1,first_block,last_block,input_index_lower_bound,input_index_upper_bound,
  $2::"EpochStatus",$3,$4::hash,machine_hash,tx_buffer_data_block,tx_buffer_proof,
  iflags_y_data_block,iflags_y_proof,htif_tohost_data_block,htif_tohost_proof
- FROM epoch WHERE application_id=$5 AND index=$6`, index, test.status.String(), test.validated, root, app.ID, source.Index)
+ FROM epoch WHERE application_id=$5 AND index=$6`, index, test.status.String(), test.foreclosed, root, app.ID, source.Index)
 			if test.reject {
 				var failure *pgconn.PgError
 				require.ErrorAs(t, err, &failure)
@@ -69,7 +69,8 @@ func TestCalculatedOutputsRootInsertRequiresComputedLifecycle(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, test.status, stored.Status)
 			require.Equal(t, test.root, stored.CalculatedOutputsRoot)
-			require.Equal(t, test.validated, claimValidated(t, r, app.ID, index))
+			require.Equal(t, test.root != nil, claimValidated(t, r, app.ID, index))
+			require.Equal(t, test.foreclosed, stored.Foreclosed)
 		})
 	}
 }

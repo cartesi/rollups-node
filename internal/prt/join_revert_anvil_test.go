@@ -202,7 +202,7 @@ func TestAnvilIncludedJoinReplansFromChain(t *testing.T) {
 	require.NotContains(t, logs.String(), "level=ERROR")
 	require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 	require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
-	require.Nil(t, f.epoch.ClaimTransactionHash)
+	require.Nil(t, f.epoch.AcceptedTransactionHash)
 	require.False(t, f.d.publicationStopped())
 	f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	t.Logf("peer=%s status=%d block=%s; node=%s status=%d block=%s nonce=%d",

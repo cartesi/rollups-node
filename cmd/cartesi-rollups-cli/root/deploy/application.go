@@ -56,8 +56,10 @@ var applicationCmd = &cobra.Command{
 	Long: `
 With --register, the command refuses to register an application whose InputBox
 holds inputs of it before the scan start block: the later of the application
-and InputBox deployment blocks. The node does not support such an application.
-The deployed contracts stay on chain.
+and InputBox deployment blocks. For PRT, the earlier of the application and
+consensus deployment blocks takes the place of the application deployment
+block. The node does not support such an application. The deployed contracts
+stay on chain.
 
 Supported Environment Variables:
   CARTESI_DATABASE_CONNECTION                                Database connection string

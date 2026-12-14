@@ -13,18 +13,19 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
 )
 
 type claimDivergenceExpectation struct {
-	reason, activeDiagnostic, legacyTick, watchTransition *regexp.Regexp
+	reason     *regexp.Regexp
+	verdict    string
+	earlyAlert *regexp.Regexp
 }
 
-// The roots come from the fixture's real executions, independently of whichever
-// observer writes the first diagnosis. The source proof is replayed for local's
-// covered block; it does not describe the local execution of that interval.
-func expectClaimDivergence(t testing.TB, name string, app, consensus common.Address,
-	kind model.Consensus, claimed, local *model.Epoch,
+// The fixture supplies the transaction and both results. The staged proof
+// comes from an earlier execution and differs from the result at this epoch.
+func expectClaimDivergence(t testing.TB, name string, app common.Address, claimed, local *model.Epoch, stageReceipt *types.Receipt,
 ) claimDivergenceExpectation {
 	t.Helper()
 	for _, epoch := range []*model.Epoch{claimed, local} {
@@ -35,38 +36,21 @@ func expectClaimDivergence(t testing.TB, name string, app, consensus common.Addr
 	require.NotEqual(t, *claimed.MachineHash, *local.MachineHash, "the stale proof must differ from actual target execution")
 	observedMachine, observedOutputs := claimed.MachineHash.Hex(), claimed.TxBufferDataBlock.Hex()
 	localMachine, localOutputs := local.MachineHash.Hex(), local.TxBufferDataBlock.Hex()
-	watchReason := fmt.Sprintf(
-		"independent_claim_mismatch: covered block %d, on-chain machine=%s outputs=%s, validated local machine=%s outputs=%s",
-		local.LastBlock, observedMachine, observedOutputs, localMachine, localOutputs)
-
-	// Exclude escaped/multiline additions: a joined database failure must not
-	// become an allowed Tick merely because it also contains a known mismatch.
-	const reasonText = `[^"\\\r\n]*`
-	legacyReason := `authority_divergence_at_(?:submission|acceptance):` + reasonText + regexp.QuoteMeta(fmt.Sprintf(
-		"on-chain outputsMerkleRoot=%s machineMerkleRoot=%s, our outputsMerkleRoot=%s machineMerkleRoot=%s, epoch %d (lastBlock %d).",
-		observedOutputs, observedMachine, localOutputs, localMachine, local.Index, local.LastBlock)) + reasonText
-	legacyLabel := `marking application as diverged \(terminal\)`
-	if kind == model.Consensus_Quorum {
-		legacyReason = `quorum_divergence_at_staging:` + reasonText + regexp.QuoteMeta(fmt.Sprintf(
-			"on-chain machineMerkleRoot=%s, our machineMerkleRoot=%s, epoch %d (lastBlock %d).",
-			observedMachine, localMachine, local.Index, local.LastBlock)) + reasonText
-		legacyLabel = `claim divergence detected`
-	} else {
-		require.Equal(t, model.Consensus_Authority, kind)
-	}
-	identity := `.*service=claimer.*application=` + regexp.QuoteMeta(name) + `(?: |$).*address=(?i:` + regexp.QuoteMeta(app.Hex()) + `)`
-	watch := `Divergent on-chain claim observed` + identity + `.*consensus=(?i:` + regexp.QuoteMeta(consensus.Hex()) + `)` +
-		fmt.Sprintf(`.*covered_block=%d\b.*machine_merkle_root=%s\b.*outputs_merkle_root=%s\b`,
-			local.LastBlock, observedMachine, observedOutputs) +
-		`.*comparison=mismatch\b.*reason=` + regexp.QuoteMeta(strconv.Quote(watchReason)) + `.*phase=staged\b`
-	watchTransition := `marking application as diverged \(terminal\)` + identity +
-		`.*reason=` + regexp.QuoteMeta(strconv.Quote(watchReason))
-	legacy := legacyLabel + identity + `.*reason="` + legacyReason + `"`
+	reason := fmt.Sprintf("epoch %d has a different on-chain result: local machine=%s outputs=%s, chain machine=%s outputs=%s",
+		local.Index, localMachine, localOutputs, observedMachine, observedOutputs)
+	identity := ` application=` + regexp.QuoteMeta(name) + ` address=(?i:` + regexp.QuoteMeta(app.Hex()) + `)` +
+		fmt.Sprintf(` epoch_index=%d\b`, local.Index)
+	stage := fmt.Sprintf(` staged_at_block=%d stage_transaction=%s\b`, stageReceipt.BlockNumber.Uint64(), stageReceipt.TxHash.Hex())
+	verdict := ` service=claimer condition=epoch_claim_lost phase=staged` + identity +
+		` reason=` + regexp.QuoteMeta(strconv.Quote(reason)) + stage
+	alert := `A stage needs review while the input reader catches up\..*service=claimer condition=claim_stage_ahead_of_input_coverage` +
+		identity + fmt.Sprintf(` covered_block=%d`, local.LastBlock) + stage +
+		fmt.Sprintf(` chain_machine_hash=%s chain_outputs_root=%s local_machine_hash=%s local_declared_outputs_root=%s\b`,
+			observedMachine, observedOutputs, localMachine, localOutputs)
 	return claimDivergenceExpectation{
-		reason:           regexp.MustCompile(`(?m)^Reason: (` + regexp.QuoteMeta(watchReason) + `|` + legacyReason + `)$`),
-		activeDiagnostic: regexp.MustCompile(`(?:` + watch + `|` + legacy + `)`),
-		watchTransition:  regexp.MustCompile(watchTransition),
-		legacyTick:       regexp.MustCompile(`Tick service=claimer .*error="` + legacyReason + `"$`),
+		reason:     regexp.MustCompile(`(?m)^Reason: (` + regexp.QuoteMeta(reason) + `)$`),
+		verdict:    verdict,
+		earlyAlert: regexp.MustCompile(alert),
 	}
 }
 
@@ -78,14 +62,17 @@ func (e claimDivergenceExpectation) requireReason(t testing.TB, status string) s
 }
 
 func (e claimDivergenceExpectation) expectedLogs(active bool) []ExpectedLog {
-	return []ExpectedLog{{
-		Pattern: e.activeDiagnostic, Level: LevelError, Required: active,
-		Reason: "proven mismatch of this application's attacked claim; either observer may diagnose first",
-	}, {
-		Pattern: e.watchTransition, Level: LevelError,
-		Reason: "the observer reports the exact committed status transition",
-	}, {
-		Pattern: e.legacyTick, Level: LevelError,
-		Reason: "legacy observer may also return the exact same claim mismatch to its Tick",
+	message := "Divergent on-chain claim observed"
+	if active {
+		message += ". If the stage is still open, the guardian must foreclose before acceptance."
+	}
+	logs := []ExpectedLog{{
+		Pattern: regexp.MustCompile(regexp.QuoteMeta(message) + e.verdict), Level: LevelError, Required: active,
+		Reason: "the observer records the staged result that differs from this epoch's local result",
 	}}
+	if active {
+		logs = append(logs, ExpectedLog{Pattern: e.earlyAlert, Level: LevelError,
+			Reason: "the staged result can be visible before the input reader covers the stage block"})
+	}
+	return logs
 }

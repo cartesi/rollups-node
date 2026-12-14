@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -21,6 +20,7 @@ import (
 	. "github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/prtprotection"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/txsender"
 )
 
 type prtRepository interface {
@@ -30,18 +30,20 @@ type prtRepository interface {
 	ListApplications(ctx context.Context, f repository.ApplicationFilter,
 		p repository.Pagination, descending bool) ([]*Application, uint64, error)
 	UpdateApplicationStatus(ctx context.Context, appID int64, status ApplicationStatus, reason *string) error
-	HasUndrainedEpochsBeforeBlock(ctx context.Context, appID int64, blockBound uint64) (bool, error)
-	HasUnreconciledClaimsBeforeBlock(ctx context.Context, appID int64, blockBound uint64) (bool, error)
-	ForeclosePRTEpoch(ctx context.Context, applicationID int64, index, observedHead uint64) error
+	MarkForeclosedEpochs(context.Context, repository.ForeclosureRequest) (repository.ForeclosureResult, error)
+	StoreEpochSubmission(context.Context, int64, uint64, repository.EpochEvent, *repository.DeploymentAssessment) error
+	StorePRTChosenResult(context.Context, repository.DeploymentIdentity, int64, uint64,
+		repository.EpochEvent, common.Hash, common.Hash) error
+	FindRootJoinByCommitment(context.Context, int64, uint64, common.Address,
+		common.Hash, common.Hash, uint64) (*repository.EpochEvent, error)
+	ListAcceptedPRTSubmissions(context.Context, int64, uint64) ([]repository.EpochSubmission, error)
+	ReconcileEpochClaim(context.Context, repository.EpochClaimRequest) (repository.EpochClaimResult, error)
 
 	ListEpochs(ctx context.Context, nameOrAddress string, f repository.EpochFilter,
 		p repository.Pagination, descending bool) ([]*Epoch, uint64, error)
 	GetEpoch(ctx context.Context, nameOrAddress string, index uint64) (*Epoch, error)
 	GetEpochCompletionState(ctx context.Context, nameOrAddress string, index uint64) (*repository.EpochCompletionState, error)
 	GetLastNonOpenEpochIndex(ctx context.Context, nameOrAddress string) (*uint64, error)
-	UpdateEpochReconciledStaged(ctx context.Context, applicationID int64, index uint64, stagedAtBlock uint64) error
-	UpdateEpochStagingBlock(ctx context.Context, applicationID int64, index, expectedOldBlock, newBlock uint64) error
-	UpdateEpochWithAcceptedClaim(ctx context.Context, applicationID int64, index uint64, txHash *common.Hash) error
 
 	GetTournament(ctx context.Context, nameOrAddress string, address string) (*Tournament, error)
 	GetMatch(ctx context.Context, nameOrAddress string, epochIndex uint64, tournamentAddress, idHash string) (*Match, error)
@@ -134,13 +136,6 @@ func getAllSubTournaments(
 ) ([]*Tournament, uint64, error) {
 	f := repository.TournamentFilter{EpochIndex: &epochIndex, ParentTournamentAddress: tournamentAddress, Level: (*uint64)(&level)}
 	return r.ListTournaments(ctx, nameOrAddress, f, repository.Pagination{}, false)
-}
-
-func (s *Service) setApplicationDiverged(ctx context.Context, app *Application, reasonFmt string, args ...any) error {
-	reason := fmt.Sprintf(reasonFmt, args...)
-	err := appstatus.SetDiverged(ctx, s.Logger, s.repository, app, reason)
-	prtprotection.ReportStop(ctx, s.Logger, s.repository, app, 0, errors.New(reason))
-	return err
 }
 
 func (s *Service) setApplicationCorrupted(ctx context.Context, app *Application, reasonFmt string, args ...any) error {
@@ -402,123 +397,245 @@ func (s *Service) updateTournamentStanding(
 	return nil
 }
 
-// Compare pending results in epoch order. After foreclosure, incomplete evidence
-// stops these comparisons while independent foreclosure exits can still run.
-// A true result stops further result processing in this pass.
-func (s *Service) reconcileAcceptedEpochs(
-	ctx context.Context, app *Application, epochs []*Epoch, consensus DaveConsensusAdapter, mostRecentBlock uint64,
-	current *currentDaveObservation,
-) (bool, error) {
-	for _, epoch := range epochs {
-		if epoch.Status != EpochStatus_ClaimComputed && epoch.Status != EpochStatus_ClaimStaged {
-			continue
-		}
-		var err error
-		epoch, err = s.observerCompletionEpoch(ctx, app, epoch)
-		if err != nil {
-			return true, err
-		}
-		if epoch == nil {
-			continue
-		}
-		state, _, gateErr := s.deploymentVerdictState(ctx, app)
-		if gateErr != nil {
-			return true, gateErr
-		}
-		if !deploymentAllowsVerdict(state) {
-			return true, nil
-		}
-		if epoch.TournamentAddress == nil || epoch.Commitment == nil ||
-			epoch.MachineHash == nil || epoch.TxBufferDataBlock == nil {
-			return true, s.setApplicationCorrupted(ctx, app,
-				"epoch %d has missing required fields for pending claim processing", epoch.Index)
-		}
-
-		tournament, err := s.repository.GetTournament(ctx, app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex())
-		if err != nil {
-			return true, fmt.Errorf("loading epoch %d observed tournament: %w", epoch.Index, err)
-		}
-		if app.IsForeclosed() {
-			if !foreclosedRootResultCovers(app, epoch, tournament, mostRecentBlock) {
-				s.reportForeclosureRootWait(app, epoch, tournament, mostRecentBlock)
-				return false, nil
-			}
-			delete(s.protectionNotices[app.ID], protectionNoticeKey{root: *epoch.TournamentAddress, kind: protectionForeclosureWait})
-		} else if tournament == nil || tournament.Snapshot.FinishedAtBlock == 0 ||
-			tournament.Snapshot.FinishedAtBlock > tournament.Snapshot.AsOfBlock ||
-			tournament.Snapshot.AsOfBlock > mostRecentBlock {
-			return false, nil
-		}
-		if tournament.Snapshot.FinalStateHash != nil && *tournament.Snapshot.FinalStateHash != *epoch.MachineHash {
-			s.reportDifferentStoppedWinner(ctx, app, epoch, tournament, consensus, mostRecentBlock, current)
-			return true, s.setApplicationDiverged(ctx, app,
-				"Epoch %d has inconsistent machine hash between off-chain (%s) and on-chain (%s)",
-				epoch.Index, epoch.MachineHash, tournament.Snapshot.FinalStateHash)
-		}
-		if epoch.ClaimTransactionHash == nil {
-			break
-		}
-
-		observedBlock := min(mostRecentBlock, tournament.Snapshot.AsOfBlock)
-		if app.IsForeclosed() || s.tournamentObservationComplete(tournament, tournament.Snapshot.AsOfBlock, mostRecentBlock) {
-			observedBlock = mostRecentBlock
-		}
-		event, err := s.readEpochAcceptance(ctx, app, epoch, consensus, observedBlock)
-		if err != nil {
-			return true, err
-		}
-		if event == nil {
-			return !app.IsForeclosed(), nil
-		}
-
-		state, _, gateErr = s.deploymentVerdictState(ctx, app)
-		if gateErr != nil {
-			return true, gateErr
-		}
-		if !deploymentAllowsVerdict(state) {
-			return true, nil
-		}
-		if *epoch.MachineHash != event.InitialMachineStateHash {
-			s.reportDivergentAcceptanceIOR(app, epoch, &event.Raw)
-			s.reportAcceptedDifferentStoppedResult(app, epoch, event)
-			return true, s.setApplicationDiverged(ctx, app,
-				"Epoch %d has inconsistent machine hash between off-chain (%s) and on-chain (%s)",
-				epoch.Index, epoch.MachineHash.String(), hexutil.Encode(event.InitialMachineStateHash[:]))
-		}
-		if *epoch.TxBufferDataBlock != event.OutputsMerkleRoot {
-			s.reportDivergentAcceptanceIOR(app, epoch, &event.Raw)
-			s.reportAcceptedDifferentStoppedResult(app, epoch, event)
-			return true, s.setApplicationDiverged(ctx, app,
-				"Epoch %d has inconsistent claim hash between off-chain (%s) and on-chain (%s)",
-				epoch.Index, epoch.TxBufferDataBlock.String(), hexutil.Encode(event.OutputsMerkleRoot[:]))
-		}
-
-		s.Logger.Info("Observed accepted epoch at selected block policy; outputs root matched",
-			"application", app.Name, "epoch", epoch.Index, "event_block_number", event.Raw.BlockNumber,
-			"outputs_merkle_root", fmt.Sprintf("%x", event.OutputsMerkleRoot), "tx", epoch.ClaimTransactionHash)
-		if err := s.repository.UpdateEpochWithAcceptedClaim(ctx, app.ID, epoch.Index, epoch.ClaimTransactionHash); err != nil {
-			s.logErrorUnlessShutdown(ctx, "failed to update epoch status to claim accepted", err,
-				"application", app.Name, "epoch", epoch.Index)
-			return true, err
-		}
-		s.reportAcceptedIOR(app, epoch, &event.Raw)
-		s.clearForeclosureEpochNotices(app.ID, epoch.Index)
+func nameNoUpdateWriter(writer string, err error) error {
+	if errors.Is(err, repository.ErrNoUpdate) {
+		return fmt.Errorf("%s: %w", writer, err)
 	}
-	return false, nil
+	return err
 }
 
-// A terminal root result is independent of the remaining bond-recovery duty.
-func foreclosedRootResultCovers(app *Application, epoch *Epoch, root *Tournament, head uint64) bool {
-	if root == nil || epoch.TournamentAddress == nil || root.ApplicationID != app.ID ||
-		epoch.ApplicationID != app.ID || root.EpochIndex != epoch.Index || root.Address != *epoch.TournamentAddress || root.Level != 0 {
-		return false
+const (
+	storeEpochSubmissionWriter = "StoreEpochSubmission"
+	storePRTChosenResultWriter = "StorePRTChosenResult"
+)
+
+// epochAdmissionWait is a derived epoch write that the database refused: the
+// application was disabled, became FAILED or CORRUPTED, or lost its deployment
+// admission after this pass read it. The next pass reads the application again.
+type epochAdmissionWait struct {
+	writer string
+	epoch  uint64
+}
+
+func (err *epochAdmissionWait) Error() string {
+	return fmt.Sprintf("%s: deployment admission refused for epoch %d", err.writer, err.epoch)
+}
+
+func (err *epochAdmissionWait) Unwrap() error { return txsender.ErrInconclusive }
+
+func observerWriteRefused(err error) bool {
+	return errors.Is(err, repository.ErrNoUpdate) && !invalidObservation(err) && txsender.WaitOnly(err, repository.ErrNoUpdate)
+}
+
+func epochWriteError(writer string, index uint64, err error) error {
+	if observerWriteRefused(err) {
+		return &epochAdmissionWait{writer: writer, epoch: index}
 	}
-	snapshot := root.Snapshot
-	if snapshot.FinishedAtBlock == 0 || snapshot.FinishedAtBlock > snapshot.AsOfBlock || snapshot.AsOfBlock > head {
-		return false
+	return nameNoUpdateWriter(writer, err)
+}
+
+// reconcileAcceptedEpochs compares observed results in epoch order.
+func (s *Service) reconcileAcceptedEpochs(
+	ctx context.Context, app *Application, epochs []*Epoch, consensus DaveConsensusAdapter, mostRecentBlock uint64, backfillRoot bool,
+) error {
+	state, generation, err := s.deploymentVerdictState(ctx, app)
+	if err != nil || !deploymentAllowsVerdict(state) {
+		return err
 	}
-	return snapshot.Standing == TournamentStandingRootFailed ||
-		snapshot.Standing == TournamentStandingRootWinner && snapshot.FinalStateHash != nil
+	var errs error
+	var missingAcceptedSubmission bool
+	for _, epoch := range epochs {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(errs, err)
+		}
+		err := s.compareObservedEpoch(ctx, app, epoch, consensus, generation, mostRecentBlock, backfillRoot)
+		if errors.Is(err, repository.ErrEpochEvidenceConflict) {
+			return errors.Join(errs, err,
+				s.setApplicationCorrupted(ctx, app, "epoch %d result evidence conflicts: %v", epoch.Index, err))
+		}
+		errs = errors.Join(errs, err)
+		if _, wait := errors.AsType[*epochAdmissionWait](err); wait || invalidObservation(err) {
+			return errs
+		}
+		if epoch != nil && epoch.Status == EpochStatus_ClaimAccepted &&
+			epoch.SubmittedAtBlock == nil && epoch.LastBlock <= mostRecentBlock {
+			missingAcceptedSubmission = true
+		}
+	}
+	if !missingAcceptedSubmission {
+		return errs
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(errs, err)
+	}
+	return errors.Join(errs, s.recoverAcceptedSubmissions(ctx, app, generation, mostRecentBlock))
+}
+
+// recoverAcceptedSubmissions fills locators without reopening accepted verdicts.
+func (s *Service) recoverAcceptedSubmissions(ctx context.Context, app *Application, generation int64, head uint64) error {
+	submissions, err := s.repository.ListAcceptedPRTSubmissions(ctx, app.ID, head)
+	if errors.Is(err, repository.ErrEpochEvidenceConflict) {
+		return errors.Join(err, s.setApplicationCorrupted(ctx, app, "Dave submission evidence conflicts: %v", err))
+	}
+	if err != nil {
+		return err
+	}
+	var errs error
+	admission := &repository.DeploymentAssessment{Identity: deploymentIdentity(app), ResetGeneration: generation}
+	for _, submission := range submissions {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(errs, err)
+		}
+		err := s.repository.StoreEpochSubmission(ctx, app.ID, submission.Index, submission.Event, admission)
+		errs = errors.Join(errs, epochWriteError(storeEpochSubmissionWriter, submission.Index, err))
+		if errors.Is(err, repository.ErrEpochEvidenceConflict) {
+			return errors.Join(errs,
+				s.setApplicationCorrupted(ctx, app, "epoch %d submission evidence conflicts: %v", submission.Index, err))
+		}
+		if errors.Is(err, repository.ErrNoUpdate) || invalidObservation(err) {
+			break
+		}
+	}
+	return errs
+}
+
+func (s *Service) compareObservedEpoch(
+	ctx context.Context, app *Application, epoch *Epoch, consensus DaveConsensusAdapter, generation int64, head uint64, backfillRoot bool,
+) error {
+	if epoch == nil || epoch.TournamentAddress == nil || epoch.LastBlock > head {
+		return nil
+	}
+	if epoch.CalculatedOutputsRoot != nil {
+		s.reportAcceptedDifferentStoppedResult(app, epoch, head, nil)
+	}
+	if epoch.Status == EpochStatus_ClaimAccepted || epoch.Status == EpochStatus_ClaimLost && epoch.SubmittedAtBlock != nil &&
+		(epoch.AcceptedAtBlock == nil || epoch.ChainOutputsRoot != nil) ||
+		epoch.CalculatedOutputsRoot == nil && (epoch.AcceptedAtBlock == nil || epoch.ChainOutputsRoot != nil) {
+		return nil
+	}
+	if epoch.CalculatedOutputsRoot != nil &&
+		(epoch.MachineHash == nil || epoch.TxBufferDataBlock == nil || epoch.Commitment == nil) {
+		return fmt.Errorf("%w: epoch %d has an incomplete local result", repository.ErrEpochEvidenceConflict, epoch.Index)
+	}
+	resultErr := s.observeEpochAcceptance(ctx, app, epoch, consensus, generation, head, backfillRoot)
+	_, waiting := errors.AsType[*epochAdmissionWait](resultErr)
+	if epoch.CalculatedOutputsRoot == nil || epoch.Status == EpochStatus_ClaimAccepted || epoch.SubmittedAtBlock != nil ||
+		waiting || invalidObservation(resultErr) || errors.Is(resultErr, repository.ErrEpochEvidenceConflict) ||
+		errors.Is(resultErr, repository.ErrNoUpdate) || ctx.Err() != nil {
+		return errors.Join(resultErr, ctx.Err())
+	}
+	// A transient acceptance read failure does not invalidate a covered root join.
+	// The exact join can be observed before the root has a winner.
+	submission, err := s.repository.FindRootJoinByCommitment(ctx, app.ID, epoch.Index,
+		*epoch.TournamentAddress, *epoch.Commitment, *epoch.MachineHash, head)
+	if err != nil || submission == nil {
+		return errors.Join(resultErr, err)
+	}
+	err = s.repository.StoreEpochSubmission(ctx, app.ID, epoch.Index, *submission,
+		&repository.DeploymentAssessment{Identity: deploymentIdentity(app), ResetGeneration: generation})
+	return errors.Join(resultErr, epochWriteError(storeEpochSubmissionWriter, epoch.Index, err))
+}
+
+func (s *Service) observeEpochAcceptance(
+	ctx context.Context, app *Application, epoch *Epoch, consensus DaveConsensusAdapter, generation int64, head uint64, backfillRoot bool,
+) error {
+	if epoch.CalculatedOutputsRoot != nil {
+		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, generation, head, nil, backfillRoot); err != nil {
+			return err
+		}
+	}
+	var acceptanceLog *types.Log
+	if epoch.AcceptedAtBlock != nil && epoch.ChainOutputsRoot == nil {
+		event, err := s.readEpochAcceptance(ctx, app, epoch, consensus, head)
+		if err != nil {
+			return err
+		}
+		if event != nil {
+			acceptance := repository.EpochEvent{Block: event.Raw.BlockNumber, TransactionHash: event.Raw.TxHash}
+			machine, outputs := common.Hash(event.InitialMachineStateHash), common.Hash(event.OutputsMerkleRoot)
+			if err := s.repository.StorePRTChosenResult(ctx, deploymentIdentity(app), generation, epoch.Index,
+				acceptance, machine, outputs); err != nil {
+				return epochWriteError(storePRTChosenResultWriter, epoch.Index, err)
+			}
+			epoch.ChainMachineHash, epoch.ChainOutputsRoot = &machine, &outputs
+			acceptanceLog = &event.Raw
+		}
+	}
+	if epoch.CalculatedOutputsRoot == nil {
+		return nil
+	}
+	if acceptanceLog != nil {
+		s.reportAcceptedDifferentStoppedResult(app, epoch, head, acceptanceLog)
+		if epoch.Status == EpochStatus_ClaimLost {
+			s.reportDivergentAcceptanceIOR(app, epoch, acceptanceLog)
+		}
+		if err := s.commitObservedPRTVerdict(ctx, app, epoch, consensus, generation, head, acceptanceLog, backfillRoot); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) commitObservedPRTVerdict(ctx context.Context, app *Application, epoch *Epoch,
+	consensus DaveConsensusAdapter, generation int64, head uint64, acceptanceLog *types.Log, backfillRoot bool,
+) error {
+	result, err := s.repository.ReconcileEpochClaim(ctx, repository.EpochClaimRequest{
+		ApplicationID: app.ID, Index: epoch.Index, ObservedBlock: head, BackfillRoot: backfillRoot,
+		Deployment: &repository.DeploymentAssessment{Identity: deploymentIdentity(app), ResetGeneration: generation},
+	})
+	if err != nil || !result.Changed {
+		return err
+	}
+	epoch.Status = result.Status
+	var viewErr error
+	if result.Status == EpochStatus_ClaimLost {
+		reason := result.Reason
+		var acceptedAt any
+		if epoch.AcceptedAtBlock != nil {
+			acceptedAt = *epoch.AcceptedAtBlock
+		}
+		attrs := []any{"condition", "epoch_claim_lost", stageApplicationField, app.Name,
+			"epoch_index", epoch.Index, "root", epoch.TournamentAddress, "reason", reason, "observation_block", head,
+			"accepted_at_block", acceptedAt, "accepted_transaction", epoch.AcceptedTransactionHash}
+		at := s.observerFacts
+		if at.Number == head && at.Hash != (common.Hash{}) {
+			snapshot, err := readDaveConsensusSnapshot(withLiveBlock(ctx, at.Number, at.Hash), consensus, at.Number)
+			if err == nil {
+				err = s.validateObservationBlock(ctx, at)
+				if invalidObservation(err) {
+					viewErr = err
+				}
+			}
+			if err == nil && matchesCurrentSeal(epoch, snapshot.sealed) && snapshot.sealed.IsTournamentResultStaged {
+				stage := snapshot.sealed.StagingBlockNumber
+				eligible := new(big.Int).Add(new(big.Int).SetUint64(stage), new(big.Int).SetUint64(app.ClaimStagingPeriod))
+				attrs = append(attrs, "staged_at_block", stage, "acceptance_from_contract_block", eligible.String(),
+					"sentries_agree", snapshot.accept.DoAllSentriesAgreeWithStagedTournamentResult)
+			} else {
+				attrs = append(attrs, "acceptance_clock_available", false, "acceptance_clock_error", err)
+			}
+		}
+		s.Logger.Error("Observed a different Dave result", attrs...)
+		if result.ApplicationDiverged {
+			app.Status = ApplicationStatus_Diverged
+			prtprotection.ReportStop(ctx, s.Logger, s.repository, app, 0, errors.New(reason))
+		}
+	}
+	if acceptanceLog == nil && epoch.AcceptedAtBlock != nil && epoch.AcceptedTransactionHash != nil && *epoch.AcceptedAtBlock <= head {
+		acceptanceLog = &types.Log{BlockNumber: *epoch.AcceptedAtBlock, TxHash: *epoch.AcceptedTransactionHash}
+	}
+	if acceptanceLog == nil {
+		return viewErr
+	}
+	switch result.Status {
+	case EpochStatus_ClaimAccepted:
+		s.reportAcceptedIOR(app, epoch, acceptanceLog)
+	case EpochStatus_ClaimLost:
+		s.reportDivergentAcceptanceIOR(app, epoch, acceptanceLog)
+	case EpochStatus_Open, EpochStatus_Closed, EpochStatus_InputsProcessed,
+		EpochStatus_ClaimComputed, EpochStatus_ClaimSubmitted, EpochStatus_ClaimStaged:
+	}
+	return viewErr
 }
 
 // gatherTournamentData reads one tournament and only newly discovered

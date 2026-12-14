@@ -457,7 +457,7 @@ func TestPassiveObserverEpochFilterIncludesTerminalEpochs(t *testing.T) {
 	r := newEpochPublicationRepository(t).(*PostgresRepository)
 	app := repotest.NewApplicationBuilder().WithConsensus(Consensus_PRT).Create(t.Context(), t, r)
 	accepted := repotest.NewEpochBuilder(app.ID).WithIndex(0).WithStatus(EpochStatus_Closed).Build()
-	closed := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithStatus(EpochStatus_Closed).Build()
+	closed := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithStatus(EpochStatus_Closed).WithBlocks(9, 10).Build()
 	open := repotest.NewEpochBuilder(app.ID).WithIndex(2).WithStatus(EpochStatus_Open).Build()
 	closed.TournamentAddress, accepted.TournamentAddress = new(repotest.UniqueAddress()), new(repotest.UniqueAddress())
 	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,

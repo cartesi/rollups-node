@@ -28,7 +28,7 @@ func (s *Service) reportWithheldSettlement(app *model.Application, epoch *model.
 	case model.Consensus_PRT:
 		message += " The next PRT tournament requires acceptance of this epoch by another party."
 	}
-	if !app.IsForeclosed() && epoch.Status != model.EpochStatus_ClaimAccepted && epoch.Status != model.EpochStatus_ClaimForeclosed {
+	if !app.IsForeclosed() && epoch.Status != model.EpochStatus_ClaimAccepted && !epoch.Foreclosed {
 		message += " Ask the guardian to review foreclosure."
 	}
 
@@ -64,7 +64,7 @@ func (s *Service) recoverWithheldSettlements(ctx context.Context, app *model.App
 		}
 		observation := []any{"observation_source", "stored", "join_state", "not_checked",
 			"commitment", epoch.Commitment, "root_tournament", epoch.TournamentAddress}
-		if epoch.Status == model.EpochStatus_ClaimStaged && epoch.StagedAtBlock != nil {
+		if epoch.StagedAtBlock != nil {
 			observation = append(observation, "staged_at_block", *epoch.StagedAtBlock, "staging_period", app.ClaimStagingPeriod)
 		}
 		s.reportWithheldSettlement(app, epoch, observation...)

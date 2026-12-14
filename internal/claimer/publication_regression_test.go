@@ -17,7 +17,6 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/txsender"
-	"github.com/cartesi/rollups-node/pkg/contracts/iconsensus"
 	"github.com/cartesi/rollups-node/pkg/ethutil"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -94,6 +93,8 @@ func TestHeldClaimIgnoresProvisionalAcceptedStatusWhenChainStillNeedsIt(t *testi
 	app, epoch := queueDelivery(t, backend, lookup, 1)
 	require.NoError(t, s.publisher.tick(t.Context()))
 	epoch.Status = model.EpochStatus_ClaimAccepted
+	epoch.AcceptedAtBlock = new(epoch.LastBlock + 2)
+	epoch.AcceptedTransactionHash = new(common.HexToHash("0xacce"))
 	_, state, err := s.publisher.decide(t.Context(), txsender.BlockRef{Number: backend.last},
 		repository.ClaimWork{Application: app, Epoch: epoch}, false)
 	require.NoError(t, err)
@@ -256,7 +257,7 @@ func TestClaimRunRoutesPlanningAndPublicationWarningsSeparately(t *testing.T) {
 				return n, err
 			})
 			s.publisher.Logger = slog.New(slog.NewTextHandler(writer, nil))
-			s.publisher.interval = time.Hour // Both warning channels must fire in the first pass.
+			s.publisher.interval = 5 * time.Millisecond // The application cursor visits each independent source.
 			require.ErrorIs(t, s.publisher.run(ctx), context.Canceled, "both warnings must arrive before the test deadline")
 			require.Equal(t, 2, strings.Count(output.String(), "level=WARN msg=\"Claim publication deferred\""))
 			require.Contains(t, output.String(), "persisted claim is missing its machine hash")
@@ -389,7 +390,8 @@ func TestOrphanedProvisionalClaimAndRepeatedSelectionAreVisible(t *testing.T) {
 	for range 3 {
 		require.NoError(t, s.publisher.tick(t.Context()))
 	}
-	require.Equal(t, 1, strings.Count(logs.String(), "Re-publishing recorded claim absent from the current chain view"))
+	require.Equal(t, 1, strings.Count(logs.String(),
+		"Submitting an Authority claim after its recorded stage disappeared from the current view"))
 	backend.finalize(t) // The nonce advances, but this fake chain leaves the action useful.
 	require.NoError(t, s.publisher.tick(t.Context()))
 	require.Contains(t, logs.String(), "Claim action selected again after signer nonce advanced")
@@ -450,35 +452,44 @@ func TestClaimSigningDeadlineReleasesBlockedSigner(t *testing.T) {
 }
 
 type cursorObservationChain struct {
-	*eventChain
+	*observationTestChain
 	visited map[uint64]bool
 }
 
-func (*cursorObservationChain) getDefaultBlockNumber(context.Context) (*big.Int, error) {
-	return big.NewInt(10000), nil
-}
-
-func (c *cursorObservationChain) findClaimStagedEventAndSucc(
-	_ context.Context, _ *model.Application, epoch *model.Epoch, _, _ uint64,
-) (*iconsensus.IConsensus, *iconsensus.IConsensusClaimStaged, *iconsensus.IConsensusClaimStaged, error) {
+func (c *cursorObservationChain) firstEqualVote(
+	_ context.Context, _ *model.Application, epoch *model.Epoch, _ uint64, _ txsender.BlockRef,
+) (*repository.EpochEvent, error) {
 	c.visited[epoch.Index] = true
-	return nil, nil, nil, nil
+	return nil, nil
 }
 
 func TestClaimObserverAdvancesPastUnchangedSubmittedWindow(t *testing.T) {
-	s, _, lookup := newDeliveryFixture(t)
-	app, _ := deliveryApplication(1, model.Consensus_Authority)
+	observer, repo, stub, app := observerFixture(t)
+	app.ConsensusType = model.Consensus_Quorum
+	repo.epochs = map[uint64]*model.Epoch{}
 	for index := range uint64(32) {
-		epoch := makeComputedEpoch(app, index)
-		epoch.Status = model.EpochStatus_ClaimSubmitted
-		lookup.add(app, epoch)
+		repo.epochs[index] = makeComputedEpoch(app, index)
 	}
-	s.repository = &eventRepository{deliveryCandidateRepository: &deliveryCandidateRepository{lookup: lookup}}
-	chain := &cursorObservationChain{eventChain: &eventChain{}, visited: map[uint64]bool{}}
-	s.blockchain = chain
+	repo.verdict = func(repository.EpochClaimRequest) (repository.EpochClaimResult, error) {
+		return repository.EpochClaimResult{Status: model.EpochStatus_ClaimComputed}, nil
+	}
+	repo.quorumHook = func(cursor repository.ClaimCursor) (repository.ClaimPage, error) {
+		page := repository.ClaimPage{ApplicationID: app.ID,
+			Work: []repository.ClaimWork{{Application: app, Epoch: repo.epochs[0]}}}
+		after := cursor.Epochs[app.ID]
+		for i := after + 1; i < 32 && uint64(len(page.Work)) < claimPageSize; i++ {
+			page.Work = append(page.Work, repository.ClaimWork{Application: app, Epoch: repo.epochs[i]})
+		}
+		last := page.Work[len(page.Work)-1].Epoch.Index
+		if last < 31 {
+			page.NextEpoch = &last
+		}
+		return page, nil
+	}
+	chain := &cursorObservationChain{observationTestChain: stub, visited: map[uint64]bool{}}
+	observer.blockchain = chain
 	for range 3 {
-		_, err := s.Tick(t.Context())
-		require.NoError(t, err)
+		require.NoError(t, observer.observeQuorumSubmissions(t.Context(), 10000))
 	}
-	require.Len(t, chain.visited, 32, "unchanged first-window rows cannot hide later submitted claims")
+	require.Len(t, chain.visited, 32, "unchanged first-window rows cannot hide later epochs")
 }

@@ -38,23 +38,26 @@ func TestClaimerForeclosureDrainPreservesConcurrentPublication(t *testing.T) {
 				StateProof: *repotest.DummyStateProof(), Outputs: [][]byte{[]byte("output")},
 			}))
 			require.Equal(t, model.EpochStatus_Closed, selected.Status)
-			require.NoError(t, r.UpdateApplicationForeclosure(ctx, app.ID, 20, repotest.UniqueHash(), 20))
+			request := prepareForeclosureFixture(t, r, app, 20)
 			proof := repotest.SnapshotStateProof(ctx, t, r, app.Name, selected.InputIndexUpperBound)
 			if wait {
-				publishWhileDrainWaits(ctx, t, r, app, selected, proof)
+				publishWhileDrainWaits(ctx, t, r, app, selected, proof, request)
 			} else {
 				require.NoError(t, r.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, selected.Index, proof,
 					repotest.SnapshotBoundary(selected.InputIndexUpperBound)))
-				require.ErrorIs(t, r.UpdateEpochWithForeclosedClaim(ctx, app.ID, selected.Index), repository.ErrNoUpdate)
+				result, err := r.MarkForeclosedEpochs(ctx, request)
+				require.NoError(t, err)
+				require.EqualValues(t, 1, result.Changed)
 			}
 			stored, err := r.GetEpoch(ctx, app.Name, selected.Index)
 			require.NoError(t, err)
 			require.Equal(t, model.EpochStatus_InputsProcessed, stored.Status)
+			require.True(t, stored.Foreclosed)
 			require.NotNil(t, stored.MachineHash)
 			require.Equal(t, proof.MachineHash, *stored.MachineHash)
 			current, err := r.GetApplication(ctx, app.Name)
 			require.NoError(t, err)
-			require.True(t, current.Enabled, "this refusal requires neither removal nor disable")
+			require.True(t, current.Enabled, "flagging preserves the operator enable state")
 			require.Equal(t, model.ApplicationStatus_OK, current.Status)
 
 		})
@@ -63,6 +66,7 @@ func TestClaimerForeclosureDrainPreservesConcurrentPublication(t *testing.T) {
 
 func publishWhileDrainWaits(
 	ctx context.Context, t *testing.T, r *PostgresRepository, app *model.Application, epoch *model.Epoch, proof *model.StateProof,
+	request repository.ForeclosureRequest,
 ) {
 	t.Helper()
 	endpoint, err := db.GetTestDatabaseEndpoint()
@@ -79,7 +83,7 @@ func publishWhileDrainWaits(
 	require.NoError(t, tx.QueryRow(ctx, "SELECT index FROM epoch WHERE application_id=$1 AND index=$2 FOR UPDATE",
 		app.ID, epoch.Index).Scan(&locked))
 	result := make(chan error, 1)
-	go func() { result <- r.UpdateEpochWithForeclosedClaim(ctx, app.ID, epoch.Index) }()
+	go func() { _, err := r.MarkForeclosedEpochs(ctx, request); result <- err }()
 	require.Eventually(t, func() bool {
 		var waiting bool
 		queryErr := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
@@ -87,7 +91,7 @@ func publishWhileDrainWaits(
 		return queryErr == nil && waiting
 	}, 5*time.Second, 10*time.Millisecond)
 	// Execute the production publication's atomic status/proof write inside the
-	// held transaction. The drain began on CLOSED and must recheck it after IP commits.
+	// held transaction. The drain began on CLOSED and must preserve the published evidence after IP commits.
 	_, err = tx.Exec(ctx, `UPDATE epoch SET status='INPUTS_PROCESSED',machine_hash=$3,
  tx_buffer_data_block=$4,tx_buffer_proof=$5,iflags_y_data_block=$6,iflags_y_proof=$7,
  htif_tohost_data_block=$8,htif_tohost_proof=$9 WHERE application_id=$1 AND index=$2`, app.ID, epoch.Index,
@@ -99,7 +103,7 @@ func publishWhileDrainWaits(
 	require.NoError(t, tx.Commit(ctx))
 	select {
 	case err = <-result:
-		require.ErrorIs(t, err, repository.ErrNoUpdate)
+		require.NoError(t, err)
 	case <-ctx.Done():
 		t.Fatal("drain did not return after publication committed:", ctx.Err())
 	}

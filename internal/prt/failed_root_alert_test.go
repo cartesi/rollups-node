@@ -64,8 +64,9 @@ func TestFailedRootAlertRepeatsAcrossTicksRestartAndForeclosure(t *testing.T) {
 				}
 				if turn == 3 {
 					f.app.ForecloseBlock, f.app.LastInputCheckBlock, f.app.LastEpochCheckBlock = 100, 100, 100
-					f.repo.On("HasUndrainedEpochsBeforeBlock", mock.Anything, f.app.ID, uint64(100)).Return(false, nil).Once()
-					f.repo.On("HasUnreconciledClaimsBeforeBlock", mock.Anything, f.app.ID, uint64(100)).Return(false, nil).Once()
+					expectMarkForeclosed(f.repo.prtRepositoryMock, f.app, head, 1, repository.ForeclosureResult{
+						Ready: true, Block: 100, InputCoverage: 100, ConsensusCoverage: 100,
+					}, nil)
 				}
 				output.Reset()
 				f.block = observerFacts(head)
@@ -228,18 +229,13 @@ func TestFailedRootAlertSurvivesConsensusReadFailures(t *testing.T) {
 				f.consensus.deploymentRead = func(context.Context, txsender.BlockRef) (DeploymentEvidence, error) {
 					return DeploymentEvidence{}, test.cause
 				}
-				f.consensus.On("CanStageTournamentResult", mock.Anything).Return(view.stage, nil).Once()
 			} else {
 				f.consensus.On("CanStageTournamentResult", mock.Anything).Return(CanStageTournamentResult{}, test.cause).Once()
 			}
 			output.Reset()
 			tickHead(client, 100)
 			_, err = f.d.Tick(t.Context())
-			if errors.Is(test.cause, bind.ErrNoCode) {
-				require.NoError(t, err)
-			} else {
-				require.ErrorIs(t, err, test.cause)
-			}
+			require.ErrorIs(t, err, test.cause)
 			require.Equal(t, 1, strings.Count(output.String(), failedRootAlert))
 			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 			f.factory.AssertNotCalled(t, "CreateTournamentAdapter", mock.Anything)
@@ -254,6 +250,7 @@ func TestFailedRootAlertSurvivesConsensusReadFailures(t *testing.T) {
 func TestFailedRootAlertInventoryFailurePreservesErrorAndSkipsObservation(t *testing.T) {
 	f, client := tickFixture(t)
 	f.epoch.Status = model.EpochStatus_Closed
+	f.epoch.CalculatedOutputsRoot = nil
 	root := &model.Tournament{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
 		Address: *f.epoch.TournamentAddress, StartInstant: f.epoch.LastBlock, Allowance: 90,
 		Snapshot: model.TournamentSnapshot{AsOfBlock: 100, FinishedAtBlock: 90,

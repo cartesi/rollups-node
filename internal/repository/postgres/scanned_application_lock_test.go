@@ -94,6 +94,7 @@ func seedReaderOutput(t *testing.T, repo *PostgresRepository, app *model.Applica
 	require.NoError(t, err)
 	require.NotNil(t, output)
 	output.ExecutionTransactionHash = new(repotest.UniqueHash())
+	output.ExecutionBlock = new(uint64(outputPassBlock))
 	return output
 }
 

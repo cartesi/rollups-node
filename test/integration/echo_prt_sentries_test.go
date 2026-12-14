@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/cartesi/rollups-node/internal/config"
-	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 )
@@ -106,12 +105,12 @@ func (s *EchoPrtSuite) finalizeEpochWithSentries(
 	waitForTournamentWinner(s.ctx, s.T(), r, s.ethClient, s.appName, epochIndex)
 
 	stagedCtx, cancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	staged, err := waitForEpochStatus(stagedCtx, s.T(), s.appName, epochIndex, model.EpochStatus_ClaimStaged)
+	staged, stageBlock, err := waitForPRTStage(stagedCtx, s.appName, epochIndex, consensus)
 	cancel()
 	r.NoError(err, "wait for epoch %d staging", epochIndex)
-	r.NotNil(staged.StagedAtBlock)
+	r.Nil(staged.StagedAtBlock, "PRT stage is observed on chain in phase 1")
 	r.NotNil(staged.MachineHash, "sentries need the state computed by the validator")
-	acceptanceBlock := *staged.StagedAtBlock + claimStagingPeriod
+	acceptanceBlock := stageBlock + claimStagingPeriod
 	commitments, err := readCommitments(s.ctx, s.appName)
 	r.NoError(err, "read the node commitment")
 	commitment := findCommitmentForEpoch(commitments.Data, epochIndex)
@@ -151,8 +150,8 @@ func (s *EchoPrtSuite) finalizeEpochWithSentries(
 	// The test sends no acceptance transaction. The live Go node must accept.
 	accepted := waitForPrtEpochAcceptedAndBondRecovered(
 		s.ctx, s.T(), r, s.ethClient, s.appName, epochIndex, tournament.Address)
-	r.Equal(staged.StagedAtBlock, accepted.StagedAtBlock)
-	receipt, err := s.ethClient.TransactionReceipt(s.ctx, *accepted.ClaimTransactionHash)
+	r.Nil(accepted.StagedAtBlock)
+	receipt, err := s.ethClient.TransactionReceipt(s.ctx, *accepted.AcceptedTransactionHash)
 	r.NoError(err, "read the node acceptance receipt")
 	r.Equal(types.ReceiptStatusSuccessful, receipt.Status)
 	r.Less(receipt.BlockNumber.Uint64(), acceptanceBlock, "all sentries must permit acceptance before the deadline")

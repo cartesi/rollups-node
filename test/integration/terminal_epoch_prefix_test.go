@@ -143,7 +143,7 @@ func (f *terminalPrefixFixture) validateEarlier(name string, earlier, terminal *
 	require.Equal(f.t, model.EpochStatus_ClaimComputed, epoch.Status, "NODE-3: ET(P) must not hide valid E from the validator")
 	stopped, err := f.repo.GetEpoch(f.ctx, name, terminal.EpochIndex)
 	require.NoError(f.t, err)
-	require.Nil(f.t, stopped.ClaimTransactionHash)
+	require.Nil(f.t, stopped.AcceptedTransactionHash)
 	require.True(f.t, stopped.MachineStopped)
 	require.False(f.t, stopped.Settles())
 	return epoch
@@ -212,12 +212,20 @@ func (f *terminalPrefixFixture) minePast(block uint64) {
 
 func (f *terminalPrefixFixture) acceptClaim(name string, index uint64) *model.Epoch {
 	f.t.Helper()
-	staged := f.waitEpoch(name, index, func(epoch *model.Epoch) bool {
-		return epoch.StagedAtBlock != nil || epoch.Status == model.EpochStatus_ClaimAccepted
-	})
 	app, err := f.repo.GetApplication(f.ctx, name)
 	require.NoError(f.t, err)
 	require.Greater(f.t, app.ClaimStagingPeriod, uint64(0))
+	if app.IsDaveConsensus() {
+		consensus, bindErr := idaveconsensus.NewIDaveConsensus(app.IConsensusAddress, f.client)
+		require.NoError(f.t, bindErr)
+		_, stageBlock, waitErr := waitForPRTStage(f.ctx, name, index, consensus)
+		require.NoError(f.t, waitErr)
+		f.minePast(stageBlock + app.ClaimStagingPeriod)
+		return f.waitEpoch(name, index, func(epoch *model.Epoch) bool { return epoch.Status == model.EpochStatus_ClaimAccepted })
+	}
+	staged := f.waitEpoch(name, index, func(epoch *model.Epoch) bool {
+		return epoch.StagedAtBlock != nil || epoch.Status == model.EpochStatus_ClaimAccepted
+	})
 	if staged.Status == model.EpochStatus_ClaimAccepted {
 		return staged
 	}
@@ -273,8 +281,8 @@ func (s *TerminalMachineStatesSuite) TestEarlierEpochCompletesAfterLaterMachineH
 		if err != nil || app == nil || !app.IsForeclosed() || !app.ForeclosureScanCaughtUp() {
 			return false, err
 		}
-		pending, err := f.repo.HasUnreconciledClaimsBeforeBlock(s.ctx, app.ID, app.ForecloseBlock)
-		return !pending, err
+		through, err := f.repo.GetEventLastCheckBlock(s.ctx, app.ID, model.MonitoredEvent_ClaimFacts)
+		return through >= app.ForecloseBlock, err
 	})
 	s.Require().NoError(err)
 	s.Require().NoError(disableApplication(s.ctx, s.appName))
@@ -353,10 +361,8 @@ func (s *EchoQuorumSuite) requireStoppedQuorumAcceptance(
 	// Give the observer both events in one read by completing the external
 	// stage and accept while the node is stopped.
 	stopSharedNode(t)
-	first, err := s.client.TransactionReceipt(s.ctx, s.submitQuorumClaim(deployment, target, quorumValidatorIndexA, earlier))
-	r.NoError(err)
-	stage, err := s.client.TransactionReceipt(s.ctx, s.submitQuorumClaim(deployment, target, quorumValidatorIndexB, earlier))
-	r.NoError(err)
+	first := s.submitQuorumClaim(deployment, target, quorumValidatorIndexA, earlier)
+	stage := s.submitQuorumClaim(deployment, target, quorumValidatorIndexB, earlier)
 	r.Less(first.BlockNumber.Uint64(), stage.BlockNumber.Uint64())
 	f.minePast(stage.BlockNumber.Uint64() + quorumClaimStagingPeriod)
 	actor := transactorForMnemonicIndex(s.ctx, t, s.client, quorumValidatorIndexA)
@@ -386,33 +392,27 @@ func (s *EchoQuorumSuite) requireStoppedQuorumAcceptance(
 			name, target.LastBlock, accepted.BlockNumber.Uint64(), accepted.TxHash.Hex())),
 		Level: LevelError, Required: true, Reason: "the acceptance diagnostic gives the stop input index as a number",
 	}
-	r.NotNil(earlier.TxBufferDataBlock)
-	r.NotNil(target.TxBufferDataBlock)
-	legacyReason := fmt.Sprintf(
-		`quorum_divergence_at_acceptance: divergent ClaimAccepted observed at reconcileUnstagedClaimAcceptance\. `+
-			`on-chain outputsMerkleRoot=%s machineMerkleRoot=%s, our outputsMerkleRoot=%s machineMerkleRoot=%s, `+
-			`epoch %d \(lastBlock %d\)\..*Acceptance in block %d finalized the covered inputs\.`,
-		earlier.TxBufferDataBlock.Hex(), earlier.MachineHash.Hex(), target.TxBufferDataBlock.Hex(),
-		target.MachineHash.Hex(), target.Index, target.LastBlock, accepted.BlockNumber.Uint64())
-	legacyDivergence := ExpectedLog{
-		Pattern: regexp.MustCompile(fmt.Sprintf(
-			`(?i)\bclaim divergence detected service=claimer application=%s address=%s epoch_index=%d reason="`,
-			name, deployment.appAddress.Hex(), target.Index) + legacyReason),
-		Level: LevelError, Required: true, ExactlyOnce: true,
-		Reason: "the Claimer reports this application's divergent acceptance",
-	}
-	// The Tick line has no application field. Require the same reason with
-	// both roots, the epoch boundary and the acceptance block.
-	legacyTick := ExpectedLog{
-		Pattern: regexp.MustCompile(`(?i)\bTick service=claimer\b.*\berror="` + legacyReason),
-		Level:   LevelError, Required: true, ExactlyOnce: true,
-		Reason: "the Claimer tick reports the same acceptance",
-	}
-	s.SetExpectedLogs(t, append(s.expectedLogs, acceptanceLog, legacyDivergence, legacyTick, ExpectedLog{
-		Pattern: regexp.MustCompile(`marking application as diverged \(terminal\) service=claimer application=` + name +
-			fmt.Sprintf(` .*\breason="independent_claim_mismatch: covered block %d,`, target.LastBlock)),
+	expected := make([]ExpectedLog, 0, len(s.expectedLogs)+4)
+	expected = append(expected, s.expectedLogs...)
+	expected = append(expected, acceptanceLog, ExpectedLog{
+		Pattern: regexp.MustCompile(fmt.Sprintf(`(?i)\bcondition=epoch_claim_lost phase=accepted application=%s .*`+
+			`\bepoch_index=%d .*\baccepted_at_block=%d accept_transaction=%s\b`,
+			name, target.Index, accepted.BlockNumber.Uint64(), accepted.TxHash.Hex())),
 		Level: LevelError, Reason: "the stopped window took a different result on chain",
-	})...)
+	})
+	for _, vote := range []struct {
+		account uint32
+		receipt *types.Receipt
+	}{{quorumValidatorIndexA, first}, {quorumValidatorIndexB, stage}} {
+		validator := mnemonicAddress(t, vote.account)
+		expected = append(expected, ExpectedLog{
+			Pattern: regexp.MustCompile(fmt.Sprintf(`(?i)\bcondition=quorum_different_claim_voted application=%s .*`+
+				`\bvalidator=%s epoch_index=%d covered_block=%d vote_block=%d vote_tx=%s\b`,
+				name, validator.Hex(), target.Index, target.LastBlock, vote.receipt.BlockNumber.Uint64(), vote.receipt.TxHash.Hex())),
+			Level: LevelError, Reason: "a peer voted in favor of the earlier proof for the stopped window",
+		})
+	}
+	s.SetExpectedLogs(t, expected...)
 	startSharedNode(t)
 	ctx, cancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
 	defer cancel()
@@ -497,7 +497,7 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterLaterMachineHalt() {
 	s.Require().Equal(root.Address, *stopped.TournamentAddress)
 	s.Require().True(stopped.MachineStopped)
 	s.Require().False(stopped.Settles())
-	s.Require().Nil(stopped.ClaimTransactionHash)
+	s.Require().Nil(stopped.AcceptedTransactionHash)
 	s.Require().Equal(uint64(3), stopped.InputIndexUpperBound-stopped.InputIndexLowerBound)
 	address, closeBlock := prtProtectionEnd(s.ctx, s.T(), s.ethClient, app.IConsensusAddress, terminal.EpochIndex)
 	s.Require().Equal(root.Address, address)
@@ -551,7 +551,7 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterInvalidOutputsRoot() {
 	s.Require().NoError(err)
 	accepted := f.acceptClaim(s.appName, 0)
 	s.Require().True(accepted.HasMatchingOutputsRoot())
-	s.Require().NotNil(accepted.ClaimTransactionHash)
+	s.Require().NotNil(accepted.AcceptedTransactionHash)
 
 	s.waitForRecoveryFixtureCommitment(f.repo, f.cfg.BlockchainDefaultBlock, later.EpochIndex)
 	state, err = f.repo.GetEpochCompletionState(s.ctx, s.appName, later.EpochIndex)
@@ -565,5 +565,5 @@ func (s *EchoPrtSuite) TestEarlierEpochCompletesAfterInvalidOutputsRoot() {
 	s.Require().Equal("length", state.Epoch.InvalidOutputsRootCause())
 	s.Require().Equal(state.Epoch.CalculatedOutputsRoot, state.Epoch.TxBufferDataBlock)
 	s.Require().NotNil(state.Epoch.Commitment)
-	s.Require().Nil(state.Epoch.ClaimTransactionHash)
+	s.Require().Nil(state.Epoch.AcceptedTransactionHash)
 }

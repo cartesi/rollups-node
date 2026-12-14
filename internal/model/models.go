@@ -735,30 +735,37 @@ func ParseHexDuration(s string) (time.Duration, error) {
 }
 
 type Epoch struct {
-	ApplicationID         int64           `sql:"primary_key" json:"-"`
-	Index                 uint64          `sql:"primary_key" json:"index"`
-	FirstBlock            uint64          `json:"first_block"`
-	LastBlock             uint64          `json:"last_block"`
-	InputIndexLowerBound  uint64          `json:"input_index_lower_bound"`
-	InputIndexUpperBound  uint64          `json:"input_index_upper_bound"`
-	MachineHash           *common.Hash    `json:"machine_hash"`
-	TxBufferDataBlock     *common.Hash    `json:"tx_buffer_data_block"`
-	CalculatedOutputsRoot *common.Hash    `json:"calculated_outputs_root"`
-	TxBufferProof         []common.Hash   `json:"tx_buffer_proof,omitempty"`
-	IflagsYDataBlock      *common.Hash    `json:"iflags_y_data_block"`
-	IflagsYProof          []common.Hash   `json:"iflags_y_proof,omitempty"`
-	HtifTohostDataBlock   *common.Hash    `json:"htif_tohost_data_block"`
-	HtifTohostProof       []common.Hash   `json:"htif_tohost_proof,omitempty"`
-	ClaimTransactionHash  *common.Hash    `json:"claim_transaction_hash"`
-	Commitment            *common.Hash    `json:"commitment"`
-	CommitmentProof       []common.Hash   `json:"commitment_proof,omitempty"`
-	TournamentAddress     *common.Address `json:"tournament_address"`
-	MachineStopped        bool            `json:"machine_stopped"`
-	Status                EpochStatus     `json:"status"`
-	StagedAtBlock         *uint64         `json:"staged_at_block"`
-	VirtualIndex          uint64          `json:"virtual_index"`
-	CreatedAt             time.Time       `json:"created_at"`
-	UpdatedAt             time.Time       `json:"updated_at"`
+	ApplicationID            int64           `sql:"primary_key" json:"-"`
+	Index                    uint64          `sql:"primary_key" json:"index"`
+	FirstBlock               uint64          `json:"first_block"`
+	LastBlock                uint64          `json:"last_block"`
+	InputIndexLowerBound     uint64          `json:"input_index_lower_bound"`
+	InputIndexUpperBound     uint64          `json:"input_index_upper_bound"`
+	MachineHash              *common.Hash    `json:"machine_hash"`
+	TxBufferDataBlock        *common.Hash    `json:"tx_buffer_data_block"`
+	CalculatedOutputsRoot    *common.Hash    `json:"calculated_outputs_root"`
+	TxBufferProof            []common.Hash   `json:"tx_buffer_proof,omitempty"`
+	IflagsYDataBlock         *common.Hash    `json:"iflags_y_data_block"`
+	IflagsYProof             []common.Hash   `json:"iflags_y_proof,omitempty"`
+	HtifTohostDataBlock      *common.Hash    `json:"htif_tohost_data_block"`
+	HtifTohostProof          []common.Hash   `json:"htif_tohost_proof,omitempty"`
+	Commitment               *common.Hash    `json:"commitment"`
+	CommitmentProof          []common.Hash   `json:"commitment_proof,omitempty"`
+	TournamentAddress        *common.Address `json:"tournament_address"`
+	MachineStopped           bool            `json:"machine_stopped"`
+	Status                   EpochStatus     `json:"status"`
+	Foreclosed               bool            `json:"foreclosed"`
+	SubmittedAtBlock         *uint64         `json:"submitted_at_block"`
+	SubmittedTransactionHash *common.Hash    `json:"submitted_transaction_hash"`
+	ChainMachineHash         *common.Hash    `json:"chain_machine_hash"`
+	ChainOutputsRoot         *common.Hash    `json:"chain_outputs_root"`
+	StagedAtBlock            *uint64         `json:"staged_at_block"`
+	StagedTransactionHash    *common.Hash    `json:"staged_transaction_hash"`
+	AcceptedAtBlock          *uint64         `json:"accepted_at_block"`
+	AcceptedTransactionHash  *common.Hash    `json:"accepted_transaction_hash"`
+	VirtualIndex             uint64          `json:"virtual_index"`
+	CreatedAt                time.Time       `json:"created_at"`
+	UpdatedAt                time.Time       `json:"updated_at"`
 }
 
 const (
@@ -824,19 +831,29 @@ func (e *Epoch) outputsRootVerdict() (cause string, computedAndSettling bool) {
 	return "", true
 }
 
+// OutputsExecutable reports whether the node's proofs use the accepted outputs root.
+func (e *Epoch) OutputsExecutable() bool {
+	return e.Status == EpochStatus_ClaimAccepted &&
+		e.ChainOutputsRoot != nil && e.CalculatedOutputsRoot != nil &&
+		*e.ChainOutputsRoot == *e.CalculatedOutputsRoot
+}
+
 func (e *Epoch) MarshalJSON() ([]byte, error) {
 	// Create an alias to avoid infinite recursion in MarshalJSON.
 	type Alias Epoch
 	// Define a new structure that embeds the alias but overrides the hex fields.
 	aux := &struct {
-		Index                string  `json:"index"`
-		FirstBlock           string  `json:"first_block"`
-		LastBlock            string  `json:"last_block"`
-		InputIndexLowerBound string  `json:"input_index_lower_bound"`
-		InputIndexUpperBound string  `json:"input_index_upper_bound"`
-		StagedAtBlock        *string `json:"staged_at_block"`
-		VirtualIndex         string  `json:"virtual_index"`
-		InvalidOutputsRoot   *string `json:"invalid_outputs_root"`
+		Index                string          `json:"index"`
+		FirstBlock           string          `json:"first_block"`
+		LastBlock            string          `json:"last_block"`
+		InputIndexLowerBound string          `json:"input_index_lower_bound"`
+		InputIndexUpperBound string          `json:"input_index_upper_bound"`
+		SubmittedAtBlock     *hexutil.Uint64 `json:"submitted_at_block"`
+		StagedAtBlock        *hexutil.Uint64 `json:"staged_at_block"`
+		AcceptedAtBlock      *hexutil.Uint64 `json:"accepted_at_block"`
+		VirtualIndex         string          `json:"virtual_index"`
+		OutputsExecutable    bool            `json:"outputs_executable"`
+		InvalidOutputsRoot   *string         `json:"invalid_outputs_root"`
 		*Alias
 	}{
 		Index:                fmt.Sprintf("0x%x", e.Index),
@@ -845,11 +862,11 @@ func (e *Epoch) MarshalJSON() ([]byte, error) {
 		InputIndexLowerBound: fmt.Sprintf("0x%x", e.InputIndexLowerBound),
 		InputIndexUpperBound: fmt.Sprintf("0x%x", e.InputIndexUpperBound),
 		VirtualIndex:         fmt.Sprintf("0x%x", e.VirtualIndex),
+		OutputsExecutable:    e.OutputsExecutable(),
+		SubmittedAtBlock:     (*hexutil.Uint64)(e.SubmittedAtBlock),
+		StagedAtBlock:        (*hexutil.Uint64)(e.StagedAtBlock),
+		AcceptedAtBlock:      (*hexutil.Uint64)(e.AcceptedAtBlock),
 		Alias:                (*Alias)(e),
-	}
-	if e.StagedAtBlock != nil {
-		s := fmt.Sprintf("0x%x", *e.StagedAtBlock)
-		aux.StagedAtBlock = &s
 	}
 	if cause := e.InvalidOutputsRootCause(); cause != "" {
 		aux.InvalidOutputsRoot = &cause
@@ -859,17 +876,20 @@ func (e *Epoch) MarshalJSON() ([]byte, error) {
 
 func (e *Epoch) UnmarshalJSON(in []byte) error {
 	type Alias Epoch
+	var decoded Epoch
 	aux := &struct {
 		*Alias
 
-		Index                string  `json:"index"`
-		FirstBlock           string  `json:"first_block"`
-		LastBlock            string  `json:"last_block"`
-		InputIndexLowerBound string  `json:"input_index_lower_bound"`
-		InputIndexUpperBound string  `json:"input_index_upper_bound"`
-		StagedAtBlock        *string `json:"staged_at_block"`
-		VirtualIndex         string  `json:"virtual_index"`
-	}{}
+		Index                string          `json:"index"`
+		FirstBlock           string          `json:"first_block"`
+		LastBlock            string          `json:"last_block"`
+		InputIndexLowerBound string          `json:"input_index_lower_bound"`
+		InputIndexUpperBound string          `json:"input_index_upper_bound"`
+		SubmittedAtBlock     *hexutil.Uint64 `json:"submitted_at_block"`
+		StagedAtBlock        *hexutil.Uint64 `json:"staged_at_block"`
+		AcceptedAtBlock      *hexutil.Uint64 `json:"accepted_at_block"`
+		VirtualIndex         string          `json:"virtual_index"`
+	}{Alias: (*Alias)(&decoded)}
 
 	var err error
 
@@ -877,47 +897,42 @@ func (e *Epoch) UnmarshalJSON(in []byte) error {
 		return err
 	}
 
-	*e = Epoch(*aux.Alias)
-
 	// manually decode the following values as hex instead of the default (base64)
-	e.Index, err = ParseHexUint64(aux.Index)
+	decoded.Index, err = ParseHexUint64(aux.Index)
 	if err != nil {
 		return err
 	}
 
-	e.FirstBlock, err = ParseHexUint64(aux.FirstBlock)
+	decoded.FirstBlock, err = ParseHexUint64(aux.FirstBlock)
 	if err != nil {
 		return err
 	}
 
-	e.LastBlock, err = ParseHexUint64(aux.LastBlock)
+	decoded.LastBlock, err = ParseHexUint64(aux.LastBlock)
 	if err != nil {
 		return err
 	}
 
-	e.InputIndexLowerBound, err = ParseHexUint64(aux.InputIndexLowerBound)
+	decoded.InputIndexLowerBound, err = ParseHexUint64(aux.InputIndexLowerBound)
 	if err != nil {
 		return err
 	}
 
-	e.InputIndexUpperBound, err = ParseHexUint64(aux.InputIndexUpperBound)
+	decoded.InputIndexUpperBound, err = ParseHexUint64(aux.InputIndexUpperBound)
 	if err != nil {
 		return err
 	}
 
-	if aux.StagedAtBlock != nil {
-		v, err := ParseHexUint64(*aux.StagedAtBlock)
-		if err != nil {
-			return err
-		}
-		e.StagedAtBlock = &v
-	}
+	decoded.SubmittedAtBlock = (*uint64)(aux.SubmittedAtBlock)
+	decoded.StagedAtBlock = (*uint64)(aux.StagedAtBlock)
+	decoded.AcceptedAtBlock = (*uint64)(aux.AcceptedAtBlock)
 
-	e.VirtualIndex, err = ParseHexUint64(aux.VirtualIndex)
+	decoded.VirtualIndex, err = ParseHexUint64(aux.VirtualIndex)
 	if err != nil {
 		return err
 	}
 
+	*e = decoded
 	return nil
 }
 
@@ -931,8 +946,7 @@ const (
 	EpochStatus_ClaimSubmitted  EpochStatus = "CLAIM_SUBMITTED"
 	EpochStatus_ClaimStaged     EpochStatus = "CLAIM_STAGED"
 	EpochStatus_ClaimAccepted   EpochStatus = "CLAIM_ACCEPTED"
-	EpochStatus_ClaimRejected   EpochStatus = "CLAIM_REJECTED"
-	EpochStatus_ClaimForeclosed EpochStatus = "CLAIM_FORECLOSED"
+	EpochStatus_ClaimLost       EpochStatus = "CLAIM_LOST"
 )
 
 var EpochStatusAllValues = []EpochStatus{
@@ -943,14 +957,11 @@ var EpochStatusAllValues = []EpochStatus{
 	EpochStatus_ClaimSubmitted,
 	EpochStatus_ClaimStaged,
 	EpochStatus_ClaimAccepted,
-	EpochStatus_ClaimRejected,
-	EpochStatus_ClaimForeclosed,
+	EpochStatus_ClaimLost,
 }
 
 // NonTerminalEpochStatuses returns the states that still require epoch or claim
 // work. Each caller owns the returned slice.
-// Keep this set equal to the epoch_unreconciled_idx predicate in the initial
-// PostgreSQL migration (000001_create_initial_schema.up.sql).
 func NonTerminalEpochStatuses() []EpochStatus {
 	return []EpochStatus{
 		EpochStatus_Open,
@@ -1161,6 +1172,7 @@ type Output struct {
 	RawData                  []byte        `json:"raw_data"`
 	Hash                     *common.Hash  `json:"hash"`
 	OutputHashesSiblings     []common.Hash `json:"output_hashes_siblings"`
+	ExecutionBlock           *uint64       `json:"execution_block"`
 	ExecutionTransactionHash *common.Hash  `json:"execution_transaction_hash"`
 	CreatedAt                time.Time     `json:"created_at"`
 	UpdatedAt                time.Time     `json:"updated_at"`
@@ -1171,17 +1183,19 @@ func (o *Output) MarshalJSON() ([]byte, error) {
 	type Alias Output
 	// Define a new structure that embeds the alias but overrides the hex fields.
 	aux := &struct {
-		EpochIndex string `json:"epoch_index"`
-		InputIndex string `json:"input_index"`
-		Index      string `json:"index"`
-		RawData    string `json:"raw_data"`
+		EpochIndex     string          `json:"epoch_index"`
+		InputIndex     string          `json:"input_index"`
+		Index          string          `json:"index"`
+		RawData        string          `json:"raw_data"`
+		ExecutionBlock *hexutil.Uint64 `json:"execution_block"`
 		*Alias
 	}{
-		EpochIndex: fmt.Sprintf("0x%x", o.EpochIndex),
-		InputIndex: fmt.Sprintf("0x%x", o.InputIndex),
-		Index:      fmt.Sprintf("0x%x", o.Index),
-		RawData:    "0x" + hex.EncodeToString(o.RawData),
-		Alias:      (*Alias)(o),
+		EpochIndex:     fmt.Sprintf("0x%x", o.EpochIndex),
+		InputIndex:     fmt.Sprintf("0x%x", o.InputIndex),
+		Index:          fmt.Sprintf("0x%x", o.Index),
+		RawData:        "0x" + hex.EncodeToString(o.RawData),
+		ExecutionBlock: (*hexutil.Uint64)(o.ExecutionBlock),
+		Alias:          (*Alias)(o),
 	}
 	return json.Marshal(aux)
 }
@@ -1189,10 +1203,11 @@ func (o *Output) MarshalJSON() ([]byte, error) {
 func (o *Output) UnmarshalJSON(data []byte) error {
 	type Alias Output
 	aux := &struct {
-		EpochIndex string `json:"epoch_index"`
-		InputIndex string `json:"input_index"`
-		Index      string `json:"index"`
-		RawData    string `json:"raw_data"`
+		EpochIndex     string          `json:"epoch_index"`
+		InputIndex     string          `json:"input_index"`
+		Index          string          `json:"index"`
+		RawData        string          `json:"raw_data"`
+		ExecutionBlock *hexutil.Uint64 `json:"execution_block"`
 		*Alias
 	}{Alias: (*Alias)(o)}
 
@@ -1200,6 +1215,7 @@ func (o *Output) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*o = Output(*aux.Alias)
+	o.ExecutionBlock = (*uint64)(aux.ExecutionBlock)
 
 	var err error
 	o.EpochIndex, err = ParseHexUint64(aux.EpochIndex)
@@ -1558,6 +1574,7 @@ const (
 	MonitoredEvent_Withdrawal                    MonitoredEvent = "Withdrawal"
 	MonitoredEvent_AccountsDriveMerkleRootProved MonitoredEvent = "AccountsDriveMerkleRootProved"
 	MonitoredEvent_ClaimSubmitted                MonitoredEvent = "ClaimSubmitted"
+	MonitoredEvent_ClaimFacts                    MonitoredEvent = "ClaimFacts"
 	MonitoredEvent_ClaimAccepted                 MonitoredEvent = "ClaimAccepted"
 	MonitoredEvent_EpochSealed                   MonitoredEvent = "EpochSealed"
 	MonitoredEvent_CommitmentJoined              MonitoredEvent = "CommitmentJoined"

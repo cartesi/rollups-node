@@ -7,7 +7,7 @@ services:
   ethereum_provider:
     command: ["anvil", "--block-time", "1", "--mixed-mining", "--silent",
               "--host", "0.0.0.0", "--chain-id", "31337", "--slots-in-an-epoch", "32",
-              "--preserve-historical-states", "--max-persisted-states", "10000",
+              "--preserve-historical-states", "--max-persisted-states", "3600",
               "--load-state", "/usr/share/devnet/anvil_state.json"]
   integration-test:
     environment:

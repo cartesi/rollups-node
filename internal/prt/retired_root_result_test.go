@@ -50,11 +50,12 @@ func TestRetiredRootDoesNotHideLaterStaging(t *testing.T) {
 				snapshot := resultTestSnapshot(epoch, true)
 				snapshot.sealed.StagingBlockNumber = 100
 				f.expectResultBoundarySnapshot(epoch, snapshot, 100)
-				f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, epoch.Index, uint64(100)).Return(nil).Once()
 				f.consensus.On("GetCurrentSealedEpoch", protectionOpts(observerFacts(100))).Return(snapshot.sealed, nil).Once()
+
 				require.NoError(t, f.s.observeApplication(t.Context(), f.app, observerFacts(100)))
 				f.factory.AssertNotCalled(t, "CreateTournamentAdapter", root.Address)
-				require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
+				require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
+				require.Nil(t, epoch.StagedAtBlock)
 				require.Equal(t, uint64(90), root.Snapshot.AsOfBlock, "an immutable root needs no new tournament scan")
 				records := prtIORRecords(t, &logs, stagedIORCondition)
 				if invalid {
@@ -75,9 +76,10 @@ func TestRetiredRootDoesNotHideLaterAcceptance(t *testing.T) {
 	for _, mode := range []string{testRecoveredRootMode, testReaderRootMode, testForeignRootMode} {
 		t.Run(mode, func(t *testing.T) {
 			f := newAcceptanceReceiptFixture(t)
-			root := f.repo.ExpectedCalls[0].ReturnArguments.Get(0).(*model.Tournament)
-			root.Snapshot.AsOfBlock = 90
-			root.Snapshot.Standing = model.TournamentStandingRootWinner
+			root := &model.Tournament{ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, Address: *f.epoch.TournamentAddress,
+				StartInstant: f.epoch.LastBlock, Allowance: 70,
+				Snapshot: model.TournamentSnapshot{AsOfBlock: 90, FinishedAtBlock: 80,
+					Standing: model.TournamentStandingRootWinner, WinnerCommitment: f.epoch.Commitment}}
 			root.CreationEvent = &model.TournamentCreationEvent{BlockNumber: 10}
 			root.Snapshot.BondRecovery.Disposition = model.BondDispositionRecovered
 			setCompletedRootTestMode(f.service, root, mode)
@@ -85,9 +87,11 @@ func TestRetiredRootDoesNotHideLaterAcceptance(t *testing.T) {
 			f.expectReceipt()
 			f.expectAcceptance()
 
-			deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, nil)
+			err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, false)
 			require.NoError(t, err)
-			require.False(t, deferred, "a canonical consensus acceptance at finalized100 can follow retirement at90")
+
+			require.Equal(t, model.EpochStatus_ClaimAccepted, f.epoch.Status)
+			require.Equal(t, uint64(90), root.Snapshot.AsOfBlock)
 
 		})
 	}

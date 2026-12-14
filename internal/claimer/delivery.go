@@ -50,6 +50,12 @@ type claimLookup interface {
 	GetEpochCompletionState(context.Context, string, uint64) (*repository.EpochCompletionState, error)
 }
 
+const (
+	claimStatusUnstaged uint8 = 0
+	claimStatusStaged   uint8 = 1
+	claimStatusAccepted uint8 = 2
+)
+
 type claimSignerMismatch struct{ reason string }
 
 func (e *claimSignerMismatch) Error() string { return e.reason }
@@ -141,8 +147,8 @@ func (s *claimPublisher) decide(
 	if !epoch.HasMatchingOutputsRoot() {
 		return claimCandidate{}, txsender.Obsolete, nil
 	}
-	if !held && epoch.Status != model.EpochStatus_ClaimComputed && epoch.Status != model.EpochStatus_ClaimSubmitted &&
-		epoch.Status != model.EpochStatus_ClaimStaged {
+	if epoch.Foreclosed || epoch.Status == model.EpochStatus_ClaimLost ||
+		epoch.AcceptedAtBlock != nil && (!held || !s.observationPolicy.Provisional()) {
 		return claimCandidate{}, txsender.Obsolete, nil
 	}
 	if err := requireObservedBlock(block.Number, epoch.LastBlock); err != nil {
@@ -226,7 +232,11 @@ func (s *claimPublisher) decide(
 		// observation policy cannot be repaired by resubmission: leave the
 		// contradiction visible for the independently running observer.
 		// requireObservedStaging above already excludes a head below the fact.
-		if epoch.Status == model.EpochStatus_ClaimStaged && !s.observationPolicy.Provisional() {
+		if epoch.StagedAtBlock != nil && !s.observationPolicy.Provisional() {
+			if epoch.ChainMachineHash != nil && *epoch.ChainMachineHash != *epoch.MachineHash ||
+				epoch.ChainOutputsRoot != nil && *epoch.ChainOutputsRoot != *epoch.TxBufferDataBlock {
+				return claimCandidate{}, txsender.Obsolete, nil
+			}
 			s.warnStagingContradiction(app, epoch, block.Number)
 			return claimCandidate{}, 0, fmt.Errorf("%w: epoch %d recorded as CLAIM_STAGED is UNSTAGED at block %d",
 				txsender.ErrInconclusive, epoch.Index, block.Number)
@@ -306,6 +316,9 @@ func (s *claimPublisher) authorizeSubmission(
 			return txsender.ErrInconclusive
 		}
 		if voted {
+			if err := s.observePublicationVote(ctx, block, app, epoch, contractABI, validator); err != nil {
+				return err
+			}
 			return errClaimCompleted
 		}
 	case model.Consensus_PRT:
@@ -313,6 +326,54 @@ func (s *claimPublisher) authorizeSubmission(
 	default:
 		return txsender.ErrIneligible
 	}
+	return nil
+}
+
+type quorumVoteWarning struct {
+	applicationID int64
+	epoch         uint64
+	uncertain     bool
+}
+
+// The epoch vote bit already vetoes submission. The point read checks the
+// local machine hash at the same block. The observer logs vote evidence from
+// ClaimSubmitted events.
+func (s *claimPublisher) observePublicationVote(
+	ctx context.Context, block txsender.BlockRef, app *model.Application, epoch *model.Epoch, contractABI *abi.ABI,
+	validator *big.Int,
+) error {
+	values, err := s.readProtected(ctx, app.IConsensusAddress, block, contractABI,
+		"isValidatorInFavorOf", app.IApplicationAddress, new(big.Int).SetUint64(epoch.LastBlock), *epoch.MachineHash, validator)
+	if txsender.PassInvalid(err) || ctx.Err() != nil {
+		return errors.Join(err, ctx.Err())
+	}
+	equal, ok := firstValue[bool](values)
+	if err == nil && equal && ok {
+		return nil
+	}
+	if err == nil && !ok {
+		err = txsender.ErrInconclusive
+	}
+	key := quorumVoteWarning{applicationID: app.ID, epoch: epoch.Index, uncertain: err != nil}
+	now := time.Now()
+	if now.Before(s.quorumVoteWarnings[key]) {
+		return nil
+	}
+	if s.quorumVoteWarnings == nil {
+		s.quorumVoteWarnings = make(map[quorumVoteWarning]time.Time)
+	}
+	s.quorumVoteWarnings[key] = now.Add(claimWarningInterval)
+	fields := []any{claimSourceField, "publication", claimApplicationField, app.Name, claimAddressField, app.IApplicationAddress,
+		"signer", s.signer, "validator_id", validator, "epoch_index", epoch.Index, "covered_block", epoch.LastBlock,
+		"observation_block", block.Number, "observation_hash", block.Hash}
+	if err != nil {
+		s.Logger.Warn("Could not identify the result of the configured Quorum signer's vote", append(fields, "error", err)...)
+		return nil
+	}
+	s.Logger.Error("The configured Quorum signer voted for a claim that differs from the local result. Check the signer and local state.",
+		append(fields, "condition", ownSignerDifferentVoteCondition,
+			"consensus_address", app.IConsensusAddress,
+			"local_machine_hash", epoch.MachineHash, "local_declared_outputs_root", epoch.TxBufferDataBlock)...)
 	return nil
 }
 

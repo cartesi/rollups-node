@@ -129,7 +129,7 @@ func TestObservationMissingCodeKeepsKnownRootDiagnostics(t *testing.T) {
 	facts := observerFacts(100)
 	epoch := checkpointEpoch(0, "0x777")
 	f.epochs(epoch)
-	f.consensus.On("GetCurrentSealedEpoch", protectionOpts(facts)).Return(CurrentSealedEpoch{}, bind.ErrNoCode).Twice()
+	f.consensus.On("GetCurrentSealedEpoch", protectionOpts(facts)).Return(CurrentSealedEpoch{}, bind.ErrNoCode).Once()
 	adapter := &tournamentAdapterMock{}
 	f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
 		Return((*model.Tournament)(nil), nil).Once()

@@ -89,89 +89,78 @@ func pendingTournamentResult(epoch *model.Epoch) bool {
 	return epoch != nil && (epoch.Status == model.EpochStatus_ClaimComputed || epoch.Status == model.EpochStatus_ClaimStaged)
 }
 
-// recordTournamentResult consumes a snapshot at a published tournament block
-// that is no newer than the configured head.
-func (s *Service) recordTournamentResult(
-	ctx context.Context,
-	app *model.Application,
-	epoch *model.Epoch,
-	snapshot daveConsensusSnapshot,
-	observed txsender.BlockRef,
+func (s *Service) observeCurrentStage(
+	ctx context.Context, app *model.Application, epochs []*model.Epoch, consensus DaveConsensusAdapter,
+	at txsender.BlockRef,
 ) error {
-	if epoch.InputIndexLowerBound != snapshot.sealed.InputIndexLowerBound ||
-		epoch.InputIndexUpperBound != snapshot.sealed.InputIndexUpperBound {
-		return s.setApplicationCorrupted(ctx, app,
-			"epoch %d has input bounds inconsistent with DaveConsensus: local=[%d,%d] on-chain=[%d,%d]",
-			epoch.Index, epoch.InputIndexLowerBound, epoch.InputIndexUpperBound,
-			snapshot.sealed.InputIndexLowerBound, snapshot.sealed.InputIndexUpperBound)
-	}
-	state, _, gateErr := s.deploymentVerdictState(ctx, app)
-	if gateErr != nil {
-		return gateErr
-	}
-	if !deploymentAllowsVerdict(state) {
-		return nil
-	}
-	if err := s.validateResultEpoch(ctx, app, epoch, snapshot.sealed.EpochNumber); err != nil {
-		return err
-	}
-	if err := matchConsensusSnapshotToEpoch(epoch, snapshot); err != nil {
-		s.reportDifferentStoppedResult(app, epoch, snapshot, observed)
-		return s.setApplicationDiverged(ctx, app, "%v", err)
-	}
-	s.reportStopWinner(app, epoch, snapshot, observed)
-	if snapshot.stage.IsTournamentFailed {
-		return nil
-	}
-	if !snapshot.sealed.IsTournamentResultStaged {
-		s.reportUnstagedIORWinner(app, epoch, snapshot, observed)
-		return nil
-	}
-	delete(s.iorWinners, app.ID)
-	if epoch.Status == model.EpochStatus_ClaimStaged {
-		if epoch.StagedAtBlock == nil {
-			return s.setApplicationCorrupted(ctx, app, "staged epoch %d has no staging block", epoch.Index)
-		}
-		if *epoch.StagedAtBlock != snapshot.sealed.StagingBlockNumber {
-			if !s.defaultBlock.Provisional() {
-				return s.setApplicationCorrupted(ctx, app,
-					"epoch %d has staging block inconsistent with DaveConsensus", epoch.Index)
+	for _, epoch := range epochs {
+		if epoch.CalculatedOutputsRoot != nil && epoch.AcceptedAtBlock == nil && epoch.LastBlock <= at.Number {
+			view, err := readDaveConsensusSnapshot(withLiveBlock(ctx, at.Number, at.Hash), consensus, at.Number)
+			if err != nil {
+				return err
 			}
-			if err := s.repository.UpdateEpochStagingBlock(ctx, app.ID, epoch.Index,
-				*epoch.StagedAtBlock, snapshot.sealed.StagingBlockNumber); err != nil {
-				return fmt.Errorf("refreshing epoch %d staging block: %w", epoch.Index, err)
+			if err := s.validateObservationBlock(ctx, at); err != nil {
+				return err
 			}
-			epoch.StagedAtBlock = new(snapshot.sealed.StagingBlockNumber)
+			current, err := s.repository.GetEpoch(ctx, app.IApplicationAddress.Hex(), view.sealed.EpochNumber)
+			if err != nil || current == nil || current.CalculatedOutputsRoot == nil {
+				return err
+			}
+			if current.HasInvalidOutputsRoot() && app.IsForeclosed() && view.sealed.IsTournamentResultStaged {
+				foreclosed, err := consensus.IsApplicationForeclosed(ctx, app.IApplicationAddress, at)
+				if err != nil {
+					return err
+				}
+				if !foreclosed {
+					return nil
+				}
+			}
+			return s.recordTournamentResult(ctx, app, current, view, at)
 		}
-		s.reportStagedIOR(app, epoch, snapshot, observed)
-		return nil
 	}
-	if err := s.repository.UpdateEpochReconciledStaged(ctx, app.ID, epoch.Index, snapshot.sealed.StagingBlockNumber); err != nil {
-		return fmt.Errorf("recording staged tournament result for epoch %d: %w", epoch.Index, err)
-	}
-	epoch.Status = model.EpochStatus_ClaimStaged
-	epoch.StagedAtBlock = new(snapshot.sealed.StagingBlockNumber)
-	s.reportStagedIOR(app, epoch, snapshot, observed)
-	s.Logger.Info("Recorded staged tournament result",
-		"application", app.Name, "epoch_index", epoch.Index, "staging_block", snapshot.sealed.StagingBlockNumber)
 	return nil
 }
 
-func (s *Service) validateResultEpoch(ctx context.Context, app *model.Application, epoch *model.Epoch, index uint64) error {
-	if epoch.TournamentAddress == nil || epoch.Commitment == nil || epoch.MachineHash == nil || epoch.TxBufferDataBlock == nil {
-		return s.setApplicationCorrupted(ctx, app,
-			"epoch %d has missing required fields for tournament result processing", epoch.Index)
+func matchesCurrentSeal(epoch *model.Epoch, sealed CurrentSealedEpoch) bool {
+	return epoch.TournamentAddress != nil && *epoch.TournamentAddress == sealed.Tournament &&
+		epoch.Index == sealed.EpochNumber && epoch.InputIndexLowerBound == sealed.InputIndexLowerBound &&
+		epoch.InputIndexUpperBound == sealed.InputIndexUpperBound
+}
+
+// Use the protected Dave seal to report the stage and acceptance clock.
+func (s *Service) recordTournamentResult(
+	ctx context.Context, app *model.Application, epoch *model.Epoch, snapshot daveConsensusSnapshot, at txsender.BlockRef,
+) error {
+	sealed := snapshot.sealed
+	if !matchesCurrentSeal(epoch, sealed) {
+		return s.setApplicationCorrupted(ctx, app, "epoch %d has inconsistent Dave root identity or input bounds", epoch.Index)
 	}
-	if epoch.Status == model.EpochStatus_ClaimComputed {
-		if _, err := epoch.StateProof(); err != nil {
-			return s.setApplicationCorrupted(ctx, app,
-				"epoch %d persisted machine state proof is incomplete: %v", epoch.Index, err)
+	if snapshot.stage.IsTournamentFailed {
+		return nil
+	}
+	if err := matchConsensusSnapshotToEpoch(epoch, snapshot); err != nil {
+		s.reportDifferentStoppedResult(app, epoch, snapshot, at)
+		return nil
+	}
+	s.reportStopWinner(app, epoch, snapshot, at)
+	if !sealed.IsTournamentResultStaged {
+		s.reportUnstagedIORWinner(app, epoch, snapshot, at)
+		return nil
+	}
+	delete(s.iorWinners, app.ID)
+	staged := *epoch
+	staged.StagedAtBlock = &sealed.StagingBlockNumber
+	if app.IsForeclosed() {
+		key := stagedResultKey{app.ID, epoch.Index}
+		notice := s.stagedResults[key]
+		if staged.HasInvalidOutputsRoot() && notice.closedAt == (txsender.BlockRef{}) && !notice.finalized {
+			s.logIORForeclosure(app, &staged, at.Number, "staged_at_block", sealed.StagingBlockNumber,
+				"foreclose_block", app.ForecloseBlock, "foreclose_transaction", app.ForecloseTransaction)
+			s.rememberStageClosure(key, at)
 		}
+		return nil
 	}
-	if epoch.Index != index {
-		return s.setApplicationCorrupted(ctx, app,
-			"loaded epoch %d for current sealed epoch %d", epoch.Index, index)
-	}
+	s.reportStagedIOR(app, &staged, snapshot, at)
 	return nil
 }
 

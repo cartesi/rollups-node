@@ -4,487 +4,277 @@
 package claimer
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"math/big"
-	"strings"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
-	"github.com/cartesi/rollups-node/pkg/contracts/iconsensus"
+	"github.com/cartesi/rollups-node/internal/txsender"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
+const otherEpochCase = "other epoch"
+
 func TestAcceptClaimUsesCurrentEpochIdentity(t *testing.T) {
 	const (
-		accepted      = "accepted"
-		differentRoot = "different root"
-		notVisible    = "not visible"
-		otherEpoch    = "other epoch"
-		readError     = "read error"
-		writeError    = "write error"
+		notVisibleCase = "not visible"
+		readErrorCase  = "read error"
+		writeErrorCase = "write error"
 	)
 	for _, consensus := range []model.Consensus{model.Consensus_Authority, model.Consensus_Quorum} {
-		for _, mode := range []string{accepted, notVisible, otherEpoch, differentRoot, readError, writeError} {
+		for _, mode := range []string{claimPhaseAccepted, notVisibleCase, otherEpochCase, readErrorCase, writeErrorCase} {
 			t.Run(consensus.String()+"/"+mode, func(t *testing.T) {
-				s, repo, chain := newServiceMock(t)
-				app := makeApplication()
+				observer, repo, chain, app := observerFixture(t)
 				app.ConsensusType = consensus
-				previous := makeStagedEpoch(app, 1, 25)
-				current := makeStagedEpoch(app, 3, 45)
-				event := makeAcceptedEvent(app, current)
-				event.Raw.TxHash = common.HexToHash("0xabc")
+				epoch := makeStagedEpoch(app, 3, 43)
+				target := epoch.LastBlock
+				if mode == otherEpochCase {
+					target -= app.EpochLength
+				}
+				fact := observerFact(target, 43, *epoch.MachineHash, *epoch.TxBufferDataBlock)
+				fact.Acceptance = &types.Log{BlockNumber: 45, TxHash: common.HexToHash("0xabc")}
+				batch := observerBatch(50, fact)
 				var readErr, writeErr error
 				switch mode {
-				case notVisible:
-					event = nil
-				case otherEpoch:
-					event = makeAcceptedEvent(app, makeComputedEpoch(app, 2))
-				case differentRoot:
-					event.OutputsMerkleRoot = common.HexToHash("0xbad")
-				case readError:
+				case notVisibleCase:
+					batch = observerBatch(50)
+				case readErrorCase:
 					readErr = errors.New("event provider unavailable")
-				case writeError:
+				case writeErrorCase:
 					writeErr = errors.New("database unavailable")
 				}
-				chain.On("getConsensusAddress", mock.Anything, app, mock.Anything).Return(app.IConsensusAddress, nil).Once()
-				chain.On("findClaimAcceptedEventAndSucc", mock.Anything, app, current, current.LastBlock+1, uint64(100)).
-					Return(&iconsensus.IConsensus{}, event, makeAcceptedEvent(app, previous), readErr).Once()
-				if mode == accepted || mode == writeError {
-					repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, current.Index, &event.Raw.TxHash).
-						Return(writeErr).Once()
+				chain.scan = func(context.Context, *model.Application, uint64, *claimRead) (*claimScan, error) {
+					return batch, readErr
 				}
-				if mode == differentRoot {
-					repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Diverged, mock.Anything).
-						Return(nil).Once()
+				writes := &acceptFactWriter{observationTestRepo: repo, err: writeErr}
+				observer.repository = writes
+				repo.epochs = map[uint64]*model.Epoch{epoch.Index: epoch}
+				result := repository.EpochClaimResult{Status: model.EpochStatus_ClaimAccepted}
+				var reconciles []repository.EpochClaimRequest
+				repo.verdict = func(req repository.EpochClaimRequest) (repository.EpochClaimResult, error) {
+					reconciles = append(reconciles, req)
+					return result, nil
 				}
-				count, err := s.acceptClaimsAndUpdateDatabase(t.Context(), makeEpochMap(current),
-					makeApplicationMap(app), big.NewInt(100))
+				state := &claimObservation{pending: map[observedClaimKey]*pendingObservedClaim{}}
+
+				_, err := observer.visit(t.Context(), app, state)
 
 				switch mode {
-				case accepted:
+				case readErrorCase, writeErrorCase:
+					require.ErrorIs(t, err, cmp.Or(readErr, writeErr))
+					require.Zero(t, repo.factCoverage[app.ID])
+					require.Empty(t, reconciles)
+				case claimPhaseAccepted:
 					require.NoError(t, err)
-					require.Equal(t, 1, count)
-				case notVisible, otherEpoch:
+					require.Len(t, reconciles, 1)
+					require.Equal(t, epoch.Index, reconciles[0].Index)
+					require.Equal(t, app.ID, reconciles[0].ApplicationID)
+					require.Equal(t, &repository.EpochEvent{Block: 45, TransactionHash: fact.Acceptance.TxHash},
+						repo.facts[app.ID][0].Acceptance)
+				case notVisibleCase, otherEpochCase:
 					require.NoError(t, err)
-					require.Zero(t, count)
-				default:
-					require.Error(t, err)
-					require.Zero(t, count)
+					require.Empty(t, reconciles)
 				}
-				if mode != differentRoot {
-					require.Equal(t, model.ApplicationStatus_OK, app.Status)
-				}
-				repo.AssertExpectations(t)
-				chain.AssertExpectations(t)
+				require.Equal(t, model.ApplicationStatus_OK, app.Status)
 			})
 		}
 	}
 }
 
+type acceptFactWriter struct {
+	*observationTestRepo
+	err error
+}
+
+func (r *acceptFactWriter) StoreClaimFacts(
+	ctx context.Context, appID int64, from, through uint64, facts []repository.ClaimFact,
+) error {
+	if r.err != nil {
+		return r.err
+	}
+	return r.observationTestRepo.StoreClaimFacts(ctx, appID, from, through, facts)
+}
+
 func TestConsensusAddressChangedOnAcceptedClaims(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
+	chain, api, app := newClaimScanHistory(t)
+	api.consensus = common.HexToAddress("0xbad")
 
-	endBlock := big.NewInt(100)
-	app := makeApplication()
-	currEpoch := makeComputedEpoch(app, 3)
-	wrongConsensusAddress := app.IConsensusAddress
-	wrongConsensusAddress[0]++
+	batch, err := chain.scanClaims(t.Context(), app, 0, nil, 0)
 
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(wrongConsensusAddress, nil).
-		Once()
-	r.On("UpdateApplicationStatus", mock.Anything, int64(0), model.ApplicationStatus_Corrupted, mock.Anything).
-		Return(nil).
-		Once()
-
-	_, err := m.acceptClaimsAndUpdateDatabase(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.Error(t, err)
+	require.ErrorIs(t, err, txsender.ErrInconclusive)
+	require.ErrorContains(t, err, "differs from observed")
+	require.Nil(t, batch)
+	require.Empty(t, api.filters)
 }
 
 func TestAcceptStagedFrontRunner(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
+	s, backend, _, app, epoch := acceptDeliveryFixture(t)
+	backend.claims[app.ID] = makeClaimStatus(claimStatusAccepted, epoch, 43)
 
-	endBlock := big.NewInt(100)
-	app := makeApplication()
-	app.ClaimStagingPeriod = 5
-	stagedAt := uint64(50)
-	currEpoch := makeStagedEpoch(app, 3, stagedAt)
-
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-	b.On("getClaimStatus", mock.Anything, app, currEpoch, endBlock).
-		Return(makeClaimStatus(claimStatusAccepted, currEpoch, stagedAt), nil).Once()
-	r.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, currEpoch.Index, mock.Anything).
-		Return(nil).Once()
-
-	transitions, err := m.observeStagedClaims(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.NoError(t, err)
-	assert.Equal(t, 1, transitions)
+	require.NoError(t, s.publisher.tick(t.Context()))
+	require.Empty(t, backend.published, "the front-run acceptance makes our call obsolete")
+	require.Nil(t, epoch.AcceptedAtBlock, "the publisher leaves acceptance facts to the observer")
 }
 
 func TestAcceptStagedBroadcastsWhenClaimStillStaged(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
+	s, backend, _, _, epoch := acceptDeliveryFixture(t)
 
-	endBlock := big.NewInt(100)
-	app := makeApplication()
+	require.NoError(t, s.publisher.tick(t.Context()))
+
+	require.Len(t, backend.published, 1)
+	require.Equal(t, "acceptClaim", publishedClaimMethod(t, backend.published[0].Data()))
+	require.Nil(t, epoch.AcceptedAtBlock, "publication does not create the acceptance fact")
+}
+
+func acceptDeliveryFixture(t *testing.T) (*Service, *deliveryBackend, *deliveryLookup, *model.Application, *model.Epoch) {
+	t.Helper()
+	s, backend, lookup := newDeliveryFixture(t)
+	app, _ := queueDelivery(t, backend, lookup, 1)
 	app.ClaimStagingPeriod = 5
-	stagedAt := uint64(50)
-	currEpoch := makeStagedEpoch(app, 3, stagedAt)
-
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-	b.On("getClaimStatus", mock.Anything, app, currEpoch, endBlock).
-		Return(makeClaimStatus(claimStatusStaged, currEpoch, stagedAt), nil).Once()
-
-	transitions, err := m.observeStagedClaims(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.NoError(t, err)
-	assert.Zero(t, transitions, "planning is not durable progress")
-	require.Nil(t, m.publisher, "observation does not construct publication state")
+	epoch := makeStagedEpoch(app, 3, 43)
+	lookup.add(app, epoch)
+	backend.claims[app.ID] = makeClaimStatus(claimStatusStaged, epoch, 43)
+	return s, backend, lookup, app, epoch
 }
 
 func TestAcceptStagedFrontRunnerOutputsMismatchSetsDiverged(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
-
-	endBlock := big.NewInt(100)
-	app := makeApplication()
-	app.ClaimStagingPeriod = 5
-	stagedAt := uint64(50)
-	currEpoch := makeStagedEpoch(app, 3, stagedAt)
-	claim := makeClaimStatus(claimStatusAccepted, currEpoch, stagedAt)
-	claim.StagedOutputsMerkleRoot = common.HexToHash("0xdeadbeef")
-
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-	b.On("getClaimStatus", mock.Anything, app, currEpoch, endBlock).
-		Return(claim, nil).Once()
-	r.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Diverged, mock.Anything).
-		Return(nil).Once()
-
-	transitions, err := m.observeStagedClaims(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.Error(t, err)
-	assert.Equal(t, 0, transitions)
+	observer, repo, chain, app := observerFixture(t)
+	app.ConsensusType = model.Consensus_Authority
+	epoch := makeStagedEpoch(app, 3, 43)
+	projectAcceptedEpoch(t, observer, repo, chain, app, epoch, true)
 }
 
-// TestAcceptStagedUnmodeledClaimStatusFailsClosed verifies the open-enum guard
-// on the getClaim path: a ClaimStatus this node does not model (here 3 — the
-// enum is 0/1/2) must escalate the app to FAILED rather than skip silently
-// every tick. No acceptClaim is broadcast.
 func TestAcceptStagedUnmodeledClaimStatusFailsClosed(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
+	s, backend, _, app, epoch := acceptDeliveryFixture(t)
+	backend.claims[app.ID] = makeClaimStatus(3, epoch, 43)
 
-	endBlock := big.NewInt(100)
-	app := makeApplication()
-	app.ClaimStagingPeriod = 5
-	stagedAt := uint64(50)
-	currEpoch := makeStagedEpoch(app, 3, stagedAt)
+	err := s.publisher.tick(t.Context())
 
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-	b.On("getClaimStatus", mock.Anything, app, currEpoch, endBlock).
-		Return(makeClaimStatus(3, currEpoch, stagedAt), nil).Once()
-	r.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).
-		Return(nil).Once()
-
-	transitions, err := m.observeStagedClaims(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.Equal(t, 0, transitions)
-	// SetFailedf returns nil on success; the FAILED write is asserted by the mock.
-	assert.NoError(t, err)
+	require.ErrorIs(t, err, txsender.ErrUnsupported)
+	require.Empty(t, backend.published)
+	require.Equal(t, model.ApplicationStatus_OK, app.Status)
 }
 
 func TestAcceptStagedForeclosesForeclosedApp(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
-
-	m.submissionEnabled = false
-	endBlock := big.NewInt(52)
-	app := withForeclosed(makeApplication(), 51)
-	app.ClaimStagingPeriod = 100
-	stagedAt := uint64(50)
-	currEpoch := makeStagedEpoch(app, 3, stagedAt)
-
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-	// Chain reports STAGED (status 1) — non-foreclosed apps would
-	// produce an accept candidate. Foreclosed apps must not.
-	b.On("getClaimStatus", mock.Anything, app, currEpoch, endBlock).
-		Return(makeClaimStatus(claimStatusStaged, currEpoch, stagedAt), nil).Once()
-	r.On("UpdateEpochWithForeclosedClaim", mock.Anything, app.ID, currEpoch.Index).
-		Return(nil).Once()
-
-	ctx := context.Background()
-	transitions, err := m.observeStagedClaims(
-		ctx, makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-
-	assert.NoError(t, err)
-	assert.Equal(t, 1, transitions)
-	assert.Equal(t, model.EpochStatus_ClaimForeclosed, currEpoch.Status)
+	assertNoAcceptanceDuringForeclosure(t, claimStatusStaged)
 }
 
-// TestAcceptStagedForeclosesForeclosedAppOnUnstaged verifies that a foreclosed
-// app whose chain claim reads UNSTAGED terminalizes the epoch to
-// CLAIM_FORECLOSED rather than falling into the generic UNSTAGED handling that
-// would mark the app FAILED (and never DIVERGED/CORRUPTED). The foreclosure
-// guard fires before any health-status write, so the drain is not stuck behind
-// a re-enable loop.
 func TestAcceptStagedForeclosesForeclosedAppOnUnstaged(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
+	assertNoAcceptanceDuringForeclosure(t, claimStatusUnstaged)
+}
 
-	endBlock := big.NewInt(52)
-	app := withForeclosed(makeApplication(), 51)
-	app.ClaimStagingPeriod = 100
-	stagedAt := uint64(50)
-	currEpoch := makeStagedEpoch(app, 3, stagedAt)
+func assertNoAcceptanceDuringForeclosure(t *testing.T, claimStatus uint8) {
+	t.Helper()
+	s, backend, _, app, epoch := acceptDeliveryFixture(t)
+	app.ForecloseBlock = backend.last
+	backend.claims[app.ID] = makeClaimStatus(claimStatus, epoch, 43)
 
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-	// Chain reports UNSTAGED (status 0). A non-foreclosed app would be marked
-	// FAILED here; a foreclosed app must terminalize the epoch instead.
-	b.On("getClaimStatus", mock.Anything, app, currEpoch, endBlock).
-		Return(makeClaimStatus(claimStatusUnstaged, currEpoch, stagedAt), nil).Once()
-	r.On("UpdateEpochWithForeclosedClaim", mock.Anything, app.ID, currEpoch.Index).
-		Return(nil).Once()
-	// CRITICAL: no UpdateApplicationStatus expectation — testify reports an
-	// unexpected call if the foreclosure guard fails and any FAILED/DIVERGED/
-	// CORRUPTED write is attempted.
+	_, decision, err := s.publisher.decide(t.Context(), latestDeliveryRef(backend.last),
+		repository.ClaimWork{Application: app, Epoch: epoch}, false)
 
-	ctx := context.Background()
-	transitions, err := m.observeStagedClaims(
-		ctx, makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-
-	assert.NoError(t, err)
-	assert.Equal(t, 1, transitions)
-	assert.Equal(t, model.EpochStatus_ClaimForeclosed, currEpoch.Status)
-	assert.Equal(t, model.ApplicationStatus_OK, app.Status,
-		"foreclosure terminalization must not change application health status")
+	require.NoError(t, err)
+	require.Equal(t, txsender.Obsolete, decision)
+	require.Empty(t, backend.claimReads)
+	require.Empty(t, backend.published)
+	require.Equal(t, model.ApplicationStatus_OK, app.Status)
+	require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
 }
 
 func TestAcceptStagedPeriodNotElapsed(t *testing.T) {
-	m, _, b := newServiceMock(t)
-	defer b.AssertExpectations(t)
+	s, backend, _, app, epoch := acceptDeliveryFixture(t)
+	app.ClaimStagingPeriod = 8 // at block 50, the stage at 43 is one block short
 
-	app := makeApplication()
-	app.ClaimStagingPeriod = 100
-	stagedAt := uint64(50)
-	currEpoch := makeStagedEpoch(app, 3, stagedAt)
+	_, decision, err := s.publisher.decide(t.Context(), latestDeliveryRef(backend.last),
+		repository.ClaimWork{Application: app, Epoch: epoch}, false)
 
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-
-	endBlock := big.NewInt(60) // only 10 blocks elapsed; need 100.
-	transitions, err := m.observeStagedClaims(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.NoError(t, err)
-	assert.Equal(t, 0, transitions)
+	require.NoError(t, err)
+	require.Equal(t, txsender.ProtocolWait, decision)
+	require.Empty(t, backend.published)
 }
 
-// TestAcceptStagedReaderMode — submissionEnabled=false; no acceptClaim tx
-// is ever issued even when the period has elapsed. Caller waits for
-// someone else to call acceptClaim (observed via the ClaimAccepted scan).
 func TestAcceptStagedReaderMode(t *testing.T) {
-	m, _, b := newServiceMock(t)
-	defer b.AssertExpectations(t)
-	m.submissionEnabled = false
-
-	app := makeApplication()
-	app.ClaimStagingPeriod = 5
-	stagedAt := uint64(50)
-	currEpoch := makeStagedEpoch(app, 3, stagedAt)
-	endBlock := big.NewInt(100)
-
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-
-	transitions, err := m.observeStagedClaims(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.NoError(t, err)
-	assert.Equal(t, 0, transitions)
+	observer, repo, chain, app := observerFixture(t)
+	app.ConsensusType = model.Consensus_Authority
+	epoch := makeStagedEpoch(app, 3, 43)
+	projectAcceptedEpoch(t, observer, repo, chain, app, epoch, false)
 }
 
-// TestAcceptanceDivergence_QuorumStagedDoesNotRejectEpoch verifies that a
-// divergent accepted claim observed after our claim is already staged halts the
-// app without rewriting the epoch to CLAIM_REJECTED. Under Quorum this is an
-// invariant violation, not the normal outvoted path.
-func TestAcceptanceDivergence_QuorumStagedDoesNotRejectEpoch(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
-
-	endBlock := big.NewInt(100)
-	app := makeApplication()
+func TestAcceptanceDivergence_QuorumStaged(t *testing.T) {
+	observer, repo, chain, app := observerFixture(t)
 	app.ConsensusType = model.Consensus_Quorum
-	stagedAt := uint64(50)
-	currEpoch := makeStagedEpoch(app, 3, stagedAt)
-
-	divergent := &iconsensus.IConsensusClaimAccepted{
-		LastProcessedBlockNumber: new(big.Int).SetUint64(currEpoch.LastBlock),
-		AppContract:              app.IApplicationAddress,
-		OutputsMerkleRoot:        *currEpoch.TxBufferDataBlock,
-		MachineMerkleRoot:        common.HexToHash("0xbad"),
-	}
-
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-	b.On("findClaimAcceptedEventAndSucc", mock.Anything, app, currEpoch, currEpoch.LastBlock+1, endBlock.Uint64()).
-		Return(&iconsensus.IConsensus{}, divergent, (*iconsensus.IConsensusClaimAccepted)(nil), nil).Once()
-	r.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Diverged, mock.MatchedBy(func(reason *string) bool {
-		return reason != nil && strings.Contains(*reason, "quorum_divergence_at_acceptance")
-	})).
-		Return(nil).Once()
-
-	_, err := m.acceptClaimsAndUpdateDatabase(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.Error(t, err)
-	assert.Equal(t, model.ApplicationStatus_Diverged, app.Status)
-	assert.Equal(t, model.EpochStatus_ClaimStaged, currEpoch.Status)
+	epoch := makeStagedEpoch(app, 3, 43)
+	projectAcceptedEpoch(t, observer, repo, chain, app, epoch, true)
 }
 
-func TestAcceptanceDivergence_QuorumComputedRejectsEpoch(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
-
-	endBlock := big.NewInt(100)
-	app := makeApplication()
+func TestAcceptanceDivergence_QuorumComputed(t *testing.T) {
+	observer, repo, chain, app := observerFixture(t)
 	app.ConsensusType = model.Consensus_Quorum
-	currEpoch := makeComputedEpoch(app, 3)
-
-	divergent := &iconsensus.IConsensusClaimAccepted{
-		LastProcessedBlockNumber: new(big.Int).SetUint64(currEpoch.LastBlock),
-		AppContract:              app.IApplicationAddress,
-		OutputsMerkleRoot:        *currEpoch.TxBufferDataBlock,
-		MachineMerkleRoot:        common.HexToHash("0xbad"),
-	}
-
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-	b.On("findClaimAcceptedEventAndSucc", mock.Anything, app, currEpoch, currEpoch.LastBlock+1, endBlock.Uint64()).
-		Return(&iconsensus.IConsensus{}, divergent, (*iconsensus.IConsensusClaimAccepted)(nil), nil).Once()
-	r.On("RejectEpochAndSetApplicationDiverged", mock.Anything, app.ID, currEpoch.Index, mock.MatchedBy(func(reason string) bool {
-		return strings.Contains(reason, "quorum_divergence_at_acceptance")
-	})).
-		Return(repository.RejectEpochAndDivergeResult{
-			EpochRejected:       true,
-			ApplicationDiverged: true,
-		}, nil).Once()
-
-	_, err := m.submitClaimsAndUpdateDatabase(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.Error(t, err)
-	assert.Equal(t, model.ApplicationStatus_Diverged, app.Status)
-	assert.Equal(t, model.EpochStatus_ClaimRejected, currEpoch.Status)
+	epoch := makeComputedEpoch(app, 3)
+	projectAcceptedEpoch(t, observer, repo, chain, app, epoch, true)
 }
 
-func TestAcceptanceDivergence_AuthorityComputedSetsDivergedWithoutRejectingEpoch(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
-
-	endBlock := big.NewInt(100)
-	app := makeApplication()
-	currEpoch := makeComputedEpoch(app, 3)
-
-	divergent := &iconsensus.IConsensusClaimAccepted{
-		LastProcessedBlockNumber: new(big.Int).SetUint64(currEpoch.LastBlock),
-		AppContract:              app.IApplicationAddress,
-		OutputsMerkleRoot:        *currEpoch.TxBufferDataBlock,
-		MachineMerkleRoot:        common.HexToHash("0xbad"),
-	}
-
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-	b.On("findClaimAcceptedEventAndSucc", mock.Anything, app, currEpoch, currEpoch.LastBlock+1, endBlock.Uint64()).
-		Return(&iconsensus.IConsensus{}, divergent, (*iconsensus.IConsensusClaimAccepted)(nil), nil).Once()
-	r.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Diverged, mock.MatchedBy(func(reason *string) bool {
-		return reason != nil && strings.Contains(*reason, "authority_divergence_at_acceptance")
-	})).
-		Return(nil).Once()
-
-	_, err := m.submitClaimsAndUpdateDatabase(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.Error(t, err)
-	assert.Equal(t, model.ApplicationStatus_Diverged, app.Status)
-	assert.Equal(t, model.EpochStatus_ClaimComputed, currEpoch.Status)
+func TestAcceptanceDivergence_AuthorityComputed(t *testing.T) {
+	observer, repo, chain, app := observerFixture(t)
+	app.ConsensusType = model.Consensus_Authority
+	epoch := makeComputedEpoch(app, 3)
+	projectAcceptedEpoch(t, observer, repo, chain, app, epoch, true)
 }
 
-func TestAcceptanceDivergence_AuthorityDoesNotRejectEpoch(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
-
-	endBlock := big.NewInt(100)
-	app := makeApplication()
-	stagedAt := uint64(50)
-	currEpoch := makeStagedEpoch(app, 3, stagedAt)
-
-	divergent := &iconsensus.IConsensusClaimAccepted{
-		LastProcessedBlockNumber: new(big.Int).SetUint64(currEpoch.LastBlock),
-		AppContract:              app.IApplicationAddress,
-		OutputsMerkleRoot:        *currEpoch.TxBufferDataBlock,
-		MachineMerkleRoot:        common.HexToHash("0xbad"),
-	}
-
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-	b.On("findClaimAcceptedEventAndSucc", mock.Anything, app, currEpoch, currEpoch.LastBlock+1, endBlock.Uint64()).
-		Return(&iconsensus.IConsensus{}, divergent, (*iconsensus.IConsensusClaimAccepted)(nil), nil).Once()
-	r.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Diverged, mock.Anything).
-		Return(nil).Once()
-
-	_, err := m.acceptClaimsAndUpdateDatabase(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.Error(t, err)
-	assert.Equal(t, model.ApplicationStatus_Diverged, app.Status)
-	assert.Equal(t, model.EpochStatus_ClaimStaged, currEpoch.Status)
+func TestAcceptanceDivergence_AuthorityStaged(t *testing.T) {
+	observer, repo, chain, app := observerFixture(t)
+	app.ConsensusType = model.Consensus_Authority
+	epoch := makeStagedEpoch(app, 3, 43)
+	projectAcceptedEpoch(t, observer, repo, chain, app, epoch, true)
 }
-
-// TestStagingDivergenceReaderMode_Quorum — reader-mode parity: with
-// submissionEnabled=false, a divergent ClaimStaged event still fires the
-// same DIVERGED transition as in submit mode. No tx is ever issued (the
-// stage's broadcast path is unconditionally skipped, so we don't even need
 
 func TestAcceptanceDivergenceReaderMode_Quorum(t *testing.T) {
-	m, r, b := newServiceMock(t)
-	defer r.AssertExpectations(t)
-	defer b.AssertExpectations(t)
-	m.submissionEnabled = false
-
-	endBlock := big.NewInt(100)
-	app := makeApplication()
+	observer, repo, chain, app := observerFixture(t)
 	app.ConsensusType = model.Consensus_Quorum
-	stagedAt := uint64(50)
-	currEpoch := makeStagedEpoch(app, 3, stagedAt)
+	epoch := makeStagedEpoch(app, 3, 43)
+	projectAcceptedEpoch(t, observer, repo, chain, app, epoch, true)
+}
 
-	divergent := &iconsensus.IConsensusClaimAccepted{
-		LastProcessedBlockNumber: new(big.Int).SetUint64(currEpoch.LastBlock),
-		AppContract:              app.IApplicationAddress,
-		OutputsMerkleRoot:        *currEpoch.TxBufferDataBlock,
-		MachineMerkleRoot:        common.HexToHash("0xbad"),
+func projectAcceptedEpoch(t *testing.T, observer *independentClaimObserver, repo *observationTestRepo,
+	chain *observationTestChain, app *model.Application, epoch *model.Epoch, mismatch bool,
+) {
+	t.Helper()
+	outputs := *epoch.TxBufferDataBlock
+	expected := model.EpochStatus_ClaimAccepted
+	if mismatch {
+		outputs = common.HexToHash("0xbad")
+		expected = model.EpochStatus_ClaimLost
+	}
+	fact := observerFact(epoch.LastBlock, 43, *epoch.MachineHash, outputs)
+	fact.Acceptance = &types.Log{BlockNumber: 45, TxHash: common.HexToHash("0xabc")}
+	chain.scan = func(context.Context, *model.Application, uint64, *claimRead) (*claimScan, error) {
+		return observerBatch(50, fact), nil
+	}
+	epoch.ChainMachineHash, epoch.ChainOutputsRoot = epoch.MachineHash, &outputs
+	repo.epochs = map[uint64]*model.Epoch{epoch.Index: epoch}
+	var requests []repository.EpochClaimRequest
+	repo.verdict = func(req repository.EpochClaimRequest) (repository.EpochClaimResult, error) {
+		requests = append(requests, req)
+		require.Len(t, repo.facts[app.ID], 1, "acceptance is durable before verdict")
+		recorded := repo.facts[app.ID][0]
+		require.Equal(t, epoch.LastBlock, recorded.WindowEnd)
+		require.Equal(t, outputs, recorded.Outputs)
+		require.Equal(t, &repository.EpochEvent{Block: 45, TransactionHash: fact.Acceptance.TxHash}, recorded.Acceptance)
+		return repository.EpochClaimResult{Status: expected, Changed: true, ApplicationDiverged: mismatch}, nil
 	}
 
-	b.On("getConsensusAddress", mock.Anything, app, mock.Anything).
-		Return(app.IConsensusAddress, nil).Once()
-	b.On("findClaimAcceptedEventAndSucc", mock.Anything, app, currEpoch, currEpoch.LastBlock+1, endBlock.Uint64()).
-		Return(&iconsensus.IConsensus{}, divergent, (*iconsensus.IConsensusClaimAccepted)(nil), nil).Once()
-	r.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Diverged, mock.MatchedBy(func(reason *string) bool {
-		return reason != nil && strings.Contains(*reason, "quorum_divergence_at_acceptance")
-	})).
-		Return(nil).Once()
+	_, err := observer.observe(t.Context(), 50)
 
-	_, err := m.acceptClaimsAndUpdateDatabase(context.Background(), makeEpochMap(currEpoch), makeApplicationMap(app), endBlock)
-	assert.Error(t, err, "acceptance divergence detection must fire in reader mode")
-	assert.Equal(t, model.EpochStatus_ClaimStaged, currEpoch.Status)
+	require.NoError(t, err)
+	require.Len(t, requests, 1)
+	require.Equal(t, app.ID, requests[0].ApplicationID)
+	require.Equal(t, epoch.Index, requests[0].Index)
+	require.EqualValues(t, 50, requests[0].ObservedBlock)
+	require.EqualValues(t, 50, repo.factCoverage[app.ID])
+	require.Zero(t, repo.statusCalls, "epoch loss and application status share the verdict write")
 }

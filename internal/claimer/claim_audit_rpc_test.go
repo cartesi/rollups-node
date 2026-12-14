@@ -32,14 +32,19 @@ func (r *claimAuditRPC) GetBlockByNumber(context.Context, rpc.BlockNumber, bool)
 	return r.header, nil
 }
 
-func TestClaimAuditReceiptRequiresCanonicalSuccessfulInclusionAtSelectedView(t *testing.T) {
+func TestStageLocatorRequiresCanonicalSuccessfulInclusionAtSelectedView(t *testing.T) {
 	for _, scenario := range []string{"canonical", "missing", "orphaned", "newer than selected", "failed", "wrong hash"} {
 		t.Run(scenario, func(t *testing.T) {
 			header := deliveryHeader(44)
 			hash := common.HexToHash("0xcafe")
+			app, epoch := deliveryApplication(1, "Authority")
+			epoch.StagedAtBlock, epoch.StagedTransactionHash = new(uint64(44)), &hash
+			epoch.ChainMachineHash, epoch.ChainOutputsRoot = epoch.MachineHash, epoch.TxBufferDataBlock
+			stage := claimEventLog(app, epoch, "ClaimStaged")
+			stage.BlockNumber, stage.BlockHash, stage.TxHash = 44, header.Hash(), hash
 			api := &claimAuditRPC{header: header, receipt: &types.Receipt{
 				Status: types.ReceiptStatusSuccessful, TxHash: hash, BlockNumber: big.NewInt(44), BlockHash: header.Hash(),
-				Logs: []*types.Log{},
+				Logs: []*types.Log{stage},
 			}}
 			selected := uint64(60)
 			var expectedError error
@@ -63,7 +68,7 @@ func TestClaimAuditReceiptRequiresCanonicalSuccessfulInclusionAtSelectedView(t *
 			client := ethclient.NewClient(rpc.DialInProc(server))
 			t.Cleanup(client.Close)
 			chain := &claimerBlockchain{client: client, backend: txsender.ProtectedClient{Client: client}}
-			canonical, err := chain.claimTransactionCanonical(t.Context(), hash, selected)
+			canonical, err := chain.claimStageLocatorCanonical(t.Context(), app, epoch, selected)
 			if expectedError != nil {
 				require.ErrorIs(t, err, expectedError)
 			} else {

@@ -4,131 +4,28 @@
 package prt
 
 import (
-	"context"
-	"errors"
-	"fmt"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/model"
-	"github.com/cartesi/rollups-node/internal/repository"
-	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
-func TestDeploymentDrainWaitsForFreshConfirmationAndNormalProofProducer(t *testing.T) {
-	s := newDeploymentObserverService()
-	repo := s.repository.(*prtRepositoryMock)
-	app := prtRevertTestApp()
-	app.ForecloseBlock, app.LastEpochCheckBlock, app.LastInputCheckBlock = 100, 100, 100
-	repo.deploymentRows = map[int64]model.DeploymentAdmissionState{app.ID: {ApplicationID: app.ID,
-		ResetGeneration: 7, ConfirmedTier: new(model.DeploymentTierGeneration), DeploymentReason: new("saved")}}
-	client := &ethClientMock{}
-	expectNumericWindowHeaders(client)
-	s.client = client
-	reader := &daveConsensusAdapterMock{deploymentRead: func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
-		return DeploymentEvidence{Head: head, Consensus: app.IConsensusAddress, Candidate: deploymentNone}, nil
-	}}
-	var writes []uint64
-	repo.deploymentDrain = func(_ context.Context, request repository.DeploymentDrainRequest) error {
-		require.Equal(t, int64(8), request.ResetGeneration)
-		writes = append(writes, request.EpochIndex)
-		return nil
-	}
-	_, err := s.observeDeployment(t.Context(), app, reader, observerFacts(100))
-	require.NoError(t, err)
-	require.NoError(t, s.drainForeclosedClaims(t.Context(), app, nil, reader, 102))
-	require.Empty(t, writes, "a saved generation restriction cannot authorize drain from fresh none")
-	reader.deploymentRead = func(_ context.Context, head txsender.BlockRef) (DeploymentEvidence, error) {
-		return DeploymentEvidence{Head: head, Consensus: app.IConsensusAddress,
-			Candidate: deploymentGeneration, Cause: deploymentCauseStaticShape}, nil
-	}
-	pending, err := s.observeDeployment(t.Context(), app, reader, observerFacts(101))
-	require.NoError(t, err)
-	require.Equal(t, deploymentPending, pending.Assessment.State)
-	require.NoError(t, s.drainForeclosedClaims(t.Context(), app, nil, reader, 102))
-	require.Empty(t, writes, "the first fresh mismatch is still pending")
-	confirmed, err := s.observeDeployment(t.Context(), app, reader, observerFacts(102))
-	require.NoError(t, err)
-	require.Equal(t, deploymentGeneration, confirmed.Assessment.State)
-	prefix := checkpointEpoch(0, "0x100")
-	prefix.Status, prefix.FirstBlock, prefix.LastBlock = model.EpochStatus_InputsProcessed, 0, 9
-	straddler := checkpointEpoch(1, "0x101")
-	straddler.Status, straddler.FirstBlock, straddler.LastBlock = model.EpochStatus_Open, 90, 110
-	straddler.TournamentAddress = nil
-	future := checkpointEpoch(2, "0x102")
-	future.Status, future.FirstBlock, future.LastBlock = model.EpochStatus_InputsProcessed, 101, 120
-	repo.On("HasUndrainedEpochsBeforeBlock", mock.Anything, app.ID, uint64(100)).Return(false, nil).Twice()
-	repo.On("HasUnreconciledClaimsBeforeBlock", mock.Anything, app.ID, uint64(100)).Return(true, nil).Twice()
-	repo.On("ListEpochs", mock.Anything, app.Name, repository.EpochFilter{Status: model.NonTerminalEpochStatuses()},
-		repository.Pagination{}, false).Return([]*model.Epoch{prefix, straddler, future}, uint64(3), nil).Twice()
-	require.NoError(t, s.drainForeclosedClaims(t.Context(), app, nil, reader, 102))
-	require.Equal(t, []uint64{1}, writes, "protected IP must not stall a later eligible straddler")
-	// The existing normal validator owns this atomic claim/proof publication.
-	// This unit fixture supplies that provider result, rather than inventing a producer.
-	prefix.Status = model.EpochStatus_ClaimComputed
-	straddler.Status = model.EpochStatus_ClaimForeclosed
-	require.NoError(t, s.drainForeclosedClaims(t.Context(), app, nil, reader, 102))
-	require.Equal(t, []uint64{1, 0}, writes)
-	require.Equal(t, model.ApplicationStatus_OK, app.Status)
-	require.Equal(t, model.DeploymentTierGeneration, *repo.deploymentRows[app.ID].ConfirmedTier)
-	repo.AssertExpectations(t)
-}
-
-func TestDeploymentDrainSkipsOnlyConditionalRefusal(t *testing.T) {
-	dependency := errors.New("independent drain dependency")
-	for _, tc := range []struct {
-		name   string
-		fault  error
-		writes int
-	}{
-		{"refusal", repository.ErrNoUpdate, 2},
-		{"busy", errors.Join(repository.ErrLockTimeout, dependency), 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, repo := newPRTServiceMock()
-			app := prtRevertTestApp()
-			app.ForecloseBlock = 100
-			setTestDeployment(s, repo, app, 1, deploymentGeneration, new(model.DeploymentTierGeneration))
-			first, second := checkpointEpoch(0, "0x100"), checkpointEpoch(1, "0x101")
-			repo.On("ListEpochs", mock.Anything, app.Name, mock.Anything, repository.Pagination{}, false).
-				Return([]*model.Epoch{first, second}, uint64(2), nil).Once()
-			var requests []repository.DeploymentDrainRequest
-			repo.deploymentDrain = func(_ context.Context, request repository.DeploymentDrainRequest) error {
-				requests = append(requests, request)
-				if len(requests) == 1 {
-					return tc.fault
-				}
-				return nil
-			}
-			err := s.forecloseGenerationClaims(t.Context(), app, 1, app.ForecloseBlock)
-			if tc.name == "refusal" {
-				require.NoError(t, err)
-			} else {
-				require.ErrorIs(t, err, tc.fault)
-			}
-			require.Len(t, requests, tc.writes)
-			require.Equal(t, model.ApplicationStatus_OK, app.Status)
-			require.False(t, s.publicationStopped())
-		})
-	}
-}
-
-func TestDeploymentDrainProtectsPositiveSealsAtForeclosure(t *testing.T) {
-	for _, last := range []uint64{99, 100, 101} {
-		t.Run(fmt.Sprint(last), func(t *testing.T) {
-			s, repo := newPRTServiceMock()
-			app := prtRevertTestApp()
-			app.ForecloseBlock = 100
-			setTestDeployment(s, repo, app, 1, deploymentGeneration, new(model.DeploymentTierGeneration))
-			epoch := checkpointEpoch(0, "0x100")
-			epoch.Status, epoch.FirstBlock, epoch.LastBlock = model.EpochStatus_InputsProcessed, 0, last
-			repo.On("ListEpochs", mock.Anything, app.Name, mock.Anything, repository.Pagination{}, false).
-				Return([]*model.Epoch{epoch}, uint64(1), nil).Once()
-			writes := 0
-			repo.deploymentDrain = func(context.Context, repository.DeploymentDrainRequest) error { writes++; return nil }
-			require.NoError(t, s.forecloseGenerationClaims(t.Context(), app, 1, app.ForecloseBlock))
-			require.Zero(t, writes, "a positive PRT seal keeps its validator duty, including the same block")
+func TestForeclosureRequiresCompatibleDeployment(t *testing.T) {
+	for _, state := range []deploymentState{deploymentNone, deploymentPending, deploymentGeneration} {
+		t.Run(string(state), func(t *testing.T) {
+			f := newDeliveryFixture(t)
+			f.d.defaultBlock = model.DefaultBlock_Finalized
+			f.app.ForecloseBlock = 100
+			f.repo.publishedRoots = nil
+			f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, mock.Anything, false).
+				Return([]*model.Epoch{}, uint64(0), nil).Once()
+			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100))
+			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, 7, state, new(model.DeploymentTierGeneration))
+			require.NoError(t, f.d.observeApplication(t.Context(), f.app, observerFacts(100)))
+			f.repo.AssertNotCalled(t, "MarkForeclosedEpochs", mock.Anything, mock.Anything)
+			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
+			f.repo.AssertExpectations(t)
 		})
 	}
 }

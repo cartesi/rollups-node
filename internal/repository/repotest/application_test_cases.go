@@ -921,16 +921,27 @@ func (s *ApplicationSuite) TestEventLastCheckBlock() {
 	})
 
 	s.Run("AllMonitoredEventTypes", func() {
+		const (
+			sealBlock       uint64 = 10
+			claimFactsBlock uint64 = 11
+		)
 		app := NewApplicationBuilder().Create(s.Ctx, s.T(), s.Repo)
 
-		// Events that map to the epoch check block column
-		err := s.Repo.UpdateEventLastCheckBlock(
-			s.Ctx, []int64{app.ID}, MonitoredEvent_EpochSealed, 10)
+		prt := NewApplicationBuilder().WithConsensus(Consensus_PRT).Create(s.Ctx, s.T(), s.Repo)
+		err := s.Repo.UpdateEventLastCheckBlock(s.Ctx, []int64{prt.ID}, MonitoredEvent_EpochSealed, sealBlock)
+		s.Require().ErrorContains(err, "requires atomic epoch projection")
+		s.Require().NoError(s.Repo.StoreSealedEpochs(s.Ctx, prt.ID, 0, sealBlock, nil))
+		block, err := s.Repo.GetEventLastCheckBlock(s.Ctx, prt.ID, MonitoredEvent_EpochSealed)
 		s.Require().NoError(err)
-		block, err := s.Repo.GetEventLastCheckBlock(
-			s.Ctx, app.ID, MonitoredEvent_EpochSealed)
+		s.Equal(sealBlock, block)
+
+		err = s.Repo.UpdateEventLastCheckBlock(s.Ctx, []int64{app.ID}, MonitoredEvent_ClaimFacts, claimFactsBlock)
+		s.Require().ErrorContains(err, "requires atomic epoch projection")
+		s.Require().NoError(s.Repo.CreateEpochsAndInputs(s.Ctx, app, nil, claimFactsBlock))
+		s.Require().NoError(s.Repo.StoreClaimFacts(s.Ctx, app.ID, 0, claimFactsBlock, nil))
+		block, err = s.Repo.GetEventLastCheckBlock(s.Ctx, app.ID, MonitoredEvent_ClaimFacts)
 		s.Require().NoError(err)
-		s.Equal(uint64(10), block)
+		s.Equal(claimFactsBlock, block)
 
 		// Events that map to the output check block column
 		err = s.Repo.UpdateEventLastCheckBlock(

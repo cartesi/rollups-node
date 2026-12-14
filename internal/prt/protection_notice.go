@@ -21,9 +21,6 @@ func (s *Service) reportProtectionStops(ctx context.Context, app *model.Applicat
 	if txsender.ShutdownOnly(ctx, deploymentErr) {
 		return
 	}
-	if !app.Enabled || !completionStatusAllowed(app.Status) {
-		s.clearForeclosureNotices(app.ID)
-	}
 	first, stopErr := s.protectionStopBoundary(ctx, app, clocks)
 	if len(clocks) > 0 && !txsender.ShutdownOnly(ctx, stopErr) {
 		s.reportProtectionDiscovery(app, protectionBoundaryDiscovery, stopErr)

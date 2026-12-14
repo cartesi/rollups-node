@@ -4,14 +4,14 @@
 package prt
 
 import (
+	"bytes"
 	"errors"
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
-	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"log/slog"
 	"math/big"
 	"testing"
 )
@@ -26,6 +26,9 @@ func TestResultWritesWaitForTournamentObservation(t *testing.T) {
 			f := newObserverCheckpointFixture(t)
 			f.app.LastEpochCheckBlock = 99
 			epoch := checkpointEpoch(0, "0x100")
+			epoch.HtifTohostDataBlock[16] = 31
+			var logs bytes.Buffer
+			f.s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 			winner := *epoch.Commitment
 			if !staged {
 				winner = common.HexToHash("0xbad")
@@ -44,12 +47,17 @@ func TestResultWritesWaitForTournamentObservation(t *testing.T) {
 				snapshot.sealed.StagingBlockNumber = 100
 			}
 			var writeCoverage []uint64
-			if staged {
-				f.repo.On("UpdateEpochReconciledStaged", mock.Anything, f.app.ID, epoch.Index, uint64(100)).
-					Run(func(mock.Arguments) { writeCoverage = append(writeCoverage, f.app.LastTournamentCheckBlock) }).Return(nil).Once()
-			} else {
-				f.repo.On("UpdateApplicationStatus", mock.Anything, f.app.ID, model.ApplicationStatus_Diverged, mock.Anything).
-					Run(func(mock.Arguments) { writeCoverage = append(writeCoverage, f.app.LastTournamentCheckBlock) }).Return(nil).Once()
+			for _, head := range []uint64{99, 99, 100} {
+				verdict := repository.EpochClaimResult{}
+				if head == 100 && !staged {
+					verdict = repository.EpochClaimResult{Changed: true, Status: model.EpochStatus_ClaimLost, ApplicationDiverged: true}
+				}
+				expectPRTVerdict(f.repo, f.app, epoch, head, verdict, nil).Run(func(mock.Arguments) {
+					if verdict.Changed {
+						require.Equal(t, snapshot.stage.WinnerPostEpochMachineStateHash, *tournament.Snapshot.FinalStateHash)
+						writeCoverage = append(writeCoverage, f.app.LastTournamentCheckBlock)
+					}
+				})
 			}
 			f.expectResultBoundaryWindow(epoch, tournament, 99)
 			f.expectResultBoundarySnapshot(epoch, observed, 99)
@@ -60,6 +68,7 @@ func TestResultWritesWaitForTournamentObservation(t *testing.T) {
 			require.Equal(t, uint64(99), tournament.Snapshot.AsOfBlock)
 			require.Equal(t, model.TournamentStandingAwaitingClosure, tournament.Snapshot.Standing)
 			require.Empty(t, writeCoverage, "a newer configured result must not change persistent local state")
+			require.Empty(t, prtIORRecords(t, &logs, stagedIORCondition))
 			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
 			require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
 			require.Nil(t, epoch.StagedAtBlock)
@@ -78,29 +87,23 @@ func TestResultWritesWaitForTournamentObservation(t *testing.T) {
 
 			f.app.LastEpochCheckBlock = 100
 			f.expectResultBoundaryWindowForState(epoch, tournament, 100, snapshot.stage.WinnerPostEpochMachineStateHash)
-			if staged {
-				f.expectResultBoundarySnapshot(epoch, snapshot, 100)
-			} else {
-				opts := mock.MatchedBy(resultCallOptsAtBlock(100))
-				f.consensus.On("GetCurrentSealedEpoch", opts).Return(snapshot.sealed, nil).Once()
-				f.consensus.On("CanStageTournamentResult", opts).Return(snapshot.stage, nil).Once()
-				f.consensus.On("CanAcceptStagedTournamentResult", opts).Return(snapshot.accept, nil).Once()
-			}
+			f.expectResultBoundarySnapshot(epoch, snapshot, 100)
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), epoch)
 			if !staged {
 				expectStoredProtection(t, f.repo, f.app, epoch)
 			}
-			err := f.s.delivery.observeApplication(t.Context(), f.app, observerFacts(100))
+			require.NoError(t, f.s.delivery.observeApplication(t.Context(), f.app, observerFacts(100)))
+			require.Nil(t, epoch.StagedAtBlock)
 			if staged {
-				require.NoError(t, err)
 				require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
-				require.Equal(t, model.EpochStatus_ClaimStaged, epoch.Status)
-				require.Equal(t, new(uint64(100)), epoch.StagedAtBlock)
+				require.Equal(t, model.EpochStatus_ClaimComputed, epoch.Status)
+				require.Empty(t, writeCoverage)
+				require.Len(t, prtIORRecords(t, &logs, stagedIORCondition), 1)
 			} else {
-				require.ErrorContains(t, err, "Epoch 0 has inconsistent machine hash")
 				require.Equal(t, model.ApplicationStatus_Diverged, f.app.Status)
+				require.Equal(t, model.EpochStatus_ClaimLost, epoch.Status)
+				require.Equal(t, []uint64{100}, writeCoverage)
 			}
-			require.Equal(t, []uint64{100}, writeCoverage, "the complete result window must precede the local write")
 			require.Equal(t, uint64(100), tournament.Snapshot.AsOfBlock)
 			require.Equal(t, &winner, tournament.Snapshot.WinnerCommitment)
 			require.Nil(t, f.s.delivery.sender, "observation never needs a publication owner")
@@ -141,7 +144,7 @@ func (f *observerCheckpointFixture) expectResultBoundaryWindowForState(
 	opts := mock.MatchedBy(resultCallOptsAtBlock(head))
 	f.consensus.On("TournamentLevelCount", opts).Return(uint64(1), nil).Once()
 	f.repo.On("GetTournament", mock.Anything, f.app.IApplicationAddress.Hex(), tournament.Address.Hex()).
-		Return(tournament, nil).Twice() // observation load, then local reconciliation
+		Return(tournament, nil).Once()
 	adapter := &tournamentAdapterMock{}
 	f.factory.On("CreateTournamentAdapter", tournament.Address).Return(adapter, nil).Once()
 	adapter.On("Descriptor", opts).Return(TournamentDescriptor{BaseCycle: new(big.Int), Height: tournament.Height,
@@ -192,49 +195,18 @@ func (f *observerCheckpointFixture) expectResultBoundaryWindowForState(
 	f.t.Cleanup(func() { adapter.AssertExpectations(f.t) })
 }
 
-func TestAcceptanceWaitsForTournamentObservation(t *testing.T) {
-	s, repo := newPRTServiceMock()
-	app := prtRevertTestApp()
-	app.LastTournamentCheckBlock = 99
-	epoch := checkpointEpoch(0, "0x100")
-	epoch.ClaimTransactionHash = new(common.HexToHash("0x900"))
-	tournament := &model.Tournament{Snapshot: model.TournamentSnapshot{
-		AsOfBlock: 99, FinishedAtBlock: 90, WinnerCommitment: epoch.Commitment,
-	}}
-	repo.On("GetTournament", mock.Anything, app.IApplicationAddress.Hex(), epoch.TournamentAddress.Hex()).
-		Return(tournament, nil).Twice()
-	header := &types.Header{Number: big.NewInt(100)}
-	raw := types.Log{Address: app.IConsensusAddress, TxHash: *epoch.ClaimTransactionHash, BlockNumber: 100, BlockHash: header.Hash()}
-	receipt := &types.Receipt{TxHash: raw.TxHash, BlockNumber: big.NewInt(100),
-		BlockHash: raw.BlockHash, Status: types.ReceiptStatusSuccessful, Logs: []*types.Log{&raw}}
-	client := &ethClientMock{}
-	client.On("TransactionReceipt", mock.Anything, raw.TxHash).Return(receipt, nil).Twice()
-	client.On("HeaderByNumber", mock.Anything, receipt.BlockNumber).Return(header, nil).Once()
-	s.client = client
-	consensus := newCompatibleDaveConsensusAdapterMock()
-	consensus.On("ParseEpochSealed", raw).Return(&idaveconsensus.IDaveConsensusEpochSealed{
-		EpochNumber: big.NewInt(1), InitialMachineStateHash: *epoch.MachineHash,
-		OutputsMerkleRoot: *epoch.TxBufferDataBlock, Raw: raw,
-	}, nil).Once()
-	var writeCoverage []uint64
-	repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, app.ID, epoch.Index, epoch.ClaimTransactionHash).
-		Run(func(mock.Arguments) { writeCoverage = append(writeCoverage, app.LastTournamentCheckBlock) }).Return(nil).Once()
+func TestVerifiedAcceptanceWithSubmittedEvidenceContinuesBeforeTournamentCoverage(t *testing.T) {
+	f := newAcceptanceReceiptFixture(t)
+	f.app.LastTournamentCheckBlock = 99
+	f.expectReceipt()
+	f.expectAcceptance()
 
-	deferActions, err := s.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{epoch}, consensus, 100, nil)
+	err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, false)
 	require.NoError(t, err)
-	require.True(t, deferActions, "the acceptance receipt is newer than the published tournament window")
-	require.Empty(t, writeCoverage)
-	consensus.AssertNotCalled(t, "ParseEpochSealed", mock.Anything)
-
-	app.LastTournamentCheckBlock = 100
-	tournament.Snapshot.AsOfBlock = 100
-	deferActions, err = s.reconcileAcceptedEpochs(t.Context(), app, []*model.Epoch{epoch}, consensus, 100, nil)
-	require.NoError(t, err)
-	require.False(t, deferActions)
-	require.Equal(t, []uint64{100}, writeCoverage)
-	repo.AssertExpectations(t)
-	client.AssertExpectations(t)
-	consensus.AssertExpectations(t)
+	require.Equal(t, model.EpochStatus_ClaimAccepted, f.epoch.Status)
+	require.Equal(t, uint64(99), f.app.LastTournamentCheckBlock)
+	require.Equal(t, *f.epoch.TxBufferDataBlock, *f.epoch.ChainOutputsRoot)
+	f.repo.AssertNotCalled(t, "GetTournament", mock.Anything, mock.Anything, mock.Anything)
 }
 
 func TestResultWindowPublicationFailureCannotWriteProtocolResult(t *testing.T) {
@@ -254,7 +226,7 @@ func TestResultWindowPublicationFailureCannotWriteProtocolResult(t *testing.T) {
 	require.Equal(t, uint64(50), f.app.LastTournamentCheckBlock)
 	require.Equal(t, model.EpochStatus_ClaimComputed, f.epoch.Status)
 	require.Nil(t, f.epoch.StagedAtBlock)
-	f.repo.AssertNotCalled(t, "UpdateEpochReconciledStaged", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+
 	f.repo.AssertNotCalled(t, "UpdateApplicationStatus", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	f.consensus.AssertNumberOfCalls(t, "GetCurrentSealedEpoch", 2)
 }

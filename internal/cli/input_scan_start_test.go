@@ -12,6 +12,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
+	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/contracts/iinputbox"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -21,6 +22,7 @@ import (
 var (
 	scanStartTestApplication = common.HexToAddress("0x0000000000000000000000000000000000000022")
 	scanStartTestInputBox    = common.HexToAddress("0x0000000000000000000000000000000000000011")
+	scanStartTestConsensus   = common.HexToAddress("0x0000000000000000000000000000000000000033")
 )
 
 // The reads that the backend records: the last two hex digits of the
@@ -30,12 +32,13 @@ const (
 	countRead            = "11:getNumberOfInputs@119"
 )
 
-// scanStartBackend answers the two contract reads of the check with the ABI
+// scanStartBackend answers the contract reads of the check with the ABI
 // encoding of the real contracts, and records the block of each read.
 type scanStartBackend struct {
 	latest     uint64
 	latestErr  error
 	deployment *big.Int
+	consensus  *big.Int
 	inputs     *big.Int
 	inputsErr  error
 	reads      []string
@@ -50,9 +53,12 @@ func (b *scanStartBackend) CodeAt(context.Context, common.Address, *big.Int) ([]
 }
 
 func (b *scanStartBackend) CallContract(_ context.Context, call ethereum.CallMsg, block *big.Int) ([]byte, error) {
-	contract := iinputbox.IInputBoxMetaData
-	if *call.To == scanStartTestApplication {
-		contract = iapplication.IApplicationMetaData
+	contract, deployment := iinputbox.IInputBoxMetaData, (*big.Int)(nil)
+	switch *call.To {
+	case scanStartTestApplication:
+		contract, deployment = iapplication.IApplicationMetaData, b.deployment
+	case scanStartTestConsensus:
+		contract, deployment = idaveconsensus.IDaveConsensusMetaData, b.consensus
 	}
 	parsed, err := contract.GetAbi()
 	if err != nil {
@@ -65,7 +71,7 @@ func (b *scanStartBackend) CallContract(_ context.Context, call ethereum.CallMsg
 	b.reads = append(b.reads, fmt.Sprintf("%s:%s@%d", call.To.Hex()[40:], method.Name, block))
 	switch method.Name {
 	case "getDeploymentBlockNumber":
-		return method.Outputs.Pack(b.deployment)
+		return method.Outputs.Pack(deployment)
 	case "getNumberOfInputs":
 		args, err := method.Inputs.Unpack(call.Data[4:])
 		if err != nil {
@@ -85,6 +91,7 @@ func (b *scanStartBackend) CallContract(_ context.Context, call ethereum.CallMsg
 func scanStartTestApp(consensus model.Consensus) *model.Application {
 	return &model.Application{
 		IApplicationAddress: scanStartTestApplication,
+		IConsensusAddress:   scanStartTestConsensus,
 		IInputBoxAddress:    scanStartTestInputBox,
 		IInputBoxBlock:      10,
 		ConsensusType:       consensus,
@@ -137,9 +144,26 @@ func TestCheckInputsBeforeScanStart(t *testing.T) {
 			message: "read the latest block: missing trie node",
 		},
 		{
-			name:      "PRT application",
-			backend:   &scanStartBackend{latest: 300, deployment: big.NewInt(120), inputs: big.NewInt(2)},
+			name: "PRT application before its consensus",
+			backend: &scanStartBackend{latest: 300, deployment: big.NewInt(60), consensus: big.NewInt(100),
+				inputs: big.NewInt(1)},
 			consensus: model.Consensus_PRT,
+			reads: []string{applicationBlockRead, "33:getDeploymentBlockNumber@300",
+				"11:getNumberOfInputs@59"},
+			unsupported: true,
+			message: "unsupported application, the InputBox holds inputs before the scan start block: " +
+				"InputBox 0x0000000000000000000000000000000000000011 holds 1 inputs of application " +
+				"0x0000000000000000000000000000000000000022 before block 60, the first block of the input scan " +
+				"(InputBox deployment block 10, application deployment block 60, consensus deployment block 100): " +
+				"the node does not support this application",
+		},
+		{
+			name: "PRT application with no inputs before epoch 0",
+			backend: &scanStartBackend{latest: 300, deployment: big.NewInt(150), consensus: big.NewInt(100),
+				inputs: big.NewInt(0)},
+			consensus: model.Consensus_PRT,
+			reads: []string{applicationBlockRead, "33:getDeploymentBlockNumber@300",
+				"11:getNumberOfInputs@99"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

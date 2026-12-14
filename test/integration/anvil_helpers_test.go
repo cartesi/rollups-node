@@ -328,7 +328,7 @@ func waitForPrtEpochAcceptedAndBondRecovered(
 		acceptedCtx, t, appName, epochIndex, model.EpochStatus_ClaimAccepted)
 	acceptedCancel()
 	require.NoError(err, "wait for PRT epoch %d acceptance", epochIndex)
-	require.NotNil(accepted.ClaimTransactionHash,
+	require.NotNil(accepted.AcceptedTransactionHash,
 		"accepted PRT epoch %d must retain its EpochSealed transaction", epochIndex)
 
 	recoveryCtx, recoveryCancel := context.WithTimeout(ctx, claimAcceptedTimeout)

@@ -19,67 +19,39 @@ import (
 func claimValidated(t *testing.T, r *PostgresRepository, appID int64, index uint64) bool {
 	t.Helper()
 	var validated bool
-	require.NoError(t, r.db.QueryRow(t.Context(), `SELECT claim_validated FROM epoch WHERE application_id=$1 AND index=$2`, appID, index).
+	require.NoError(t, r.db.QueryRow(t.Context(),
+		`SELECT calculated_outputs_root IS NOT NULL FROM epoch WHERE application_id=$1 AND index=$2`, appID, index).
 		Scan(&validated))
 	return validated
 }
 
-func TestClaimValidationSurvivesBothForeclosureWriters(t *testing.T) {
-	r := newEpochPublicationRepository(t).(*PostgresRepository)
-	proofApp, proofEpoch, sourceProof := machinePublicationEpoch(t, r, false)
-	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), proofApp.ID, proofApp.Name, proofEpoch.Index, sourceProof,
-		repotest.SnapshotBoundary(proofEpoch.InputIndexUpperBound)))
-	// These are repository writer/trigger tests, not on-chain exploit fixtures.
-	for _, writer := range []string{"single", "bulk"} {
-		for _, state := range []model.EpochStatus{
-			model.EpochStatus_Closed, model.EpochStatus_InputsProcessed, model.EpochStatus_ClaimComputed,
-		} {
-			t.Run(writer+"/"+state.String(), func(t *testing.T) {
-				app, epoch, proof := machinePublicationEpoch(t, r, false)
-				if state == model.EpochStatus_Closed {
-					// Complete bytes in CLOSED still do not establish validation.
-					_, err := r.db.Exec(t.Context(), `UPDATE epoch e SET
- (machine_hash,tx_buffer_data_block,tx_buffer_proof,iflags_y_data_block,iflags_y_proof,htif_tohost_data_block,htif_tohost_proof)=
- (SELECT machine_hash,tx_buffer_data_block,tx_buffer_proof,iflags_y_data_block,iflags_y_proof,htif_tohost_data_block,htif_tohost_proof
- FROM epoch WHERE application_id=$3 AND index=$4) WHERE e.application_id=$1 AND e.index=$2`,
-						app.ID, epoch.Index, proofApp.ID, proofEpoch.Index)
-					require.NoError(t, err)
-				}
-				if state != model.EpochStatus_Closed {
-					require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
-						repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
-				}
-				if state == model.EpochStatus_ClaimComputed {
-					require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
-				}
-				want := state == model.EpochStatus_ClaimComputed
-				require.Equal(t, want, claimValidated(t, r, app.ID, epoch.Index))
-				require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 49, repotest.UniqueHash(), 80))
-				if writer == "single" {
-					require.NoError(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, epoch.Index))
-				} else {
-					count, err := r.ForecloseUnacceptedEpochsAtOrAfterBlock(t.Context(), app.ID, 49)
-					require.NoError(t, err)
-					require.EqualValues(t, 1, count)
-				}
-				require.Equal(t, want, claimValidated(t, r, app.ID, epoch.Index))
-				// An idempotent CF write must neither erase validation nor infer it from
-				// the non-null proof carried by CLOSED/IP. It also ignores a stale value.
-				_, err := r.db.Exec(t.Context(), `UPDATE epoch SET status='CLAIM_FORECLOSED',claim_validated=$3
-     WHERE application_id=$1 AND index=$2`, app.ID, epoch.Index, !want)
-				require.NoError(t, err)
-				require.Equal(t, want, claimValidated(t, r, app.ID, epoch.Index))
-				got, err := r.ReadClaimRoots(t.Context(), app.ID, 59)
-				require.NoError(t, err)
-				require.Equal(t, want, got.Ready)
-				if want {
-					require.Equal(t, proof.MachineHash, got.MachineHash)
-					require.Equal(t, proof.TxBufferDataBlock, got.OutputsRoot)
-				} else {
-					require.Contains(t, got.Reason, "CLAIM_FORECLOSED")
-				}
-			})
-		}
+func TestClaimRootsPreserveTheValidationBoundaryAcrossForeclosure(t *testing.T) {
+	for _, status := range []model.EpochStatus{
+		model.EpochStatus_Closed, model.EpochStatus_InputsProcessed, model.EpochStatus_ClaimComputed,
+	} {
+		t.Run(status.String(), func(t *testing.T) {
+			r := newEpochPublicationRepository(t).(*PostgresRepository)
+			app, epoch, proof := machinePublicationEpoch(t, r, false)
+			if status != model.EpochStatus_Closed {
+				require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
+					repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
+			}
+			if status == model.EpochStatus_ClaimComputed {
+				require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
+			}
+			request := prepareForeclosureFixture(t, r, app, 80)
+			result, err := r.MarkForeclosedEpochs(t.Context(), request)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, result.Changed)
+			stored, err := r.GetEpoch(t.Context(), app.Name, epoch.Index)
+			require.NoError(t, err)
+			require.True(t, stored.Foreclosed)
+			require.Equal(t, status, stored.Status)
+			require.Equal(t, status == model.EpochStatus_ClaimComputed, claimValidated(t, r, app.ID, epoch.Index))
+			roots, err := r.ReadClaimRoots(t.Context(), app.ID, 59)
+			require.NoError(t, err)
+			require.Equal(t, status == model.EpochStatus_ClaimComputed, roots.Ready)
+		})
 	}
 }
 
@@ -95,7 +67,7 @@ func TestClaimValidationRollbackAndPrefix(t *testing.T) {
 	require.NoError(t, err)
 	var validated bool
 	require.NoError(t, tx.QueryRow(t.Context(),
-		`SELECT claim_validated FROM epoch WHERE application_id=$1 AND index=$2`, app.ID, epoch.Index).
+		`SELECT calculated_outputs_root IS NOT NULL FROM epoch WHERE application_id=$1 AND index=$2`, app.ID, epoch.Index).
 		Scan(&validated))
 	require.True(t, validated)
 	require.NoError(t, tx.Rollback(t.Context()))
@@ -229,9 +201,11 @@ func TestClaimValidatedProofSurvivesForeclosure(t *testing.T) {
 	require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, epoch.Index, proof,
 		repotest.SnapshotBoundary(epoch.InputIndexUpperBound)))
 	require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
-	require.NoError(t, r.UpdateApplicationForeclosure(t.Context(), app.ID, 80, repotest.UniqueHash(), 80))
-	require.NoError(t, r.UpdateEpochWithForeclosedClaim(t.Context(), app.ID, epoch.Index))
-	_, err := r.db.Exec(t.Context(), `UPDATE epoch SET machine_hash=NULL,tx_buffer_data_block=NULL,tx_buffer_proof=NULL,
+	request := prepareForeclosureFixture(t, r, app, 80)
+	result, err := r.MarkForeclosedEpochs(t.Context(), request)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, result.Changed)
+	_, err = r.db.Exec(t.Context(), `UPDATE epoch SET machine_hash=NULL,tx_buffer_data_block=NULL,tx_buffer_proof=NULL,
  iflags_y_data_block=NULL,iflags_y_proof=NULL,htif_tohost_data_block=NULL,htif_tohost_proof=NULL
  WHERE application_id=$1 AND index=$2`, app.ID, epoch.Index)
 	require.ErrorContains(t, err, "epoch_published_validity_proof_check")

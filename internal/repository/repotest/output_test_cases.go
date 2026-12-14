@@ -11,6 +11,8 @@ import (
 	"github.com/cartesi/rollups-node/internal/repository"
 )
 
+const testOutputExecutionBlock uint64 = 42
+
 type OutputSuite struct {
 	BaseSuite
 }
@@ -415,6 +417,7 @@ func (s *OutputSuite) TestListOutputs() {
 			[]*Output{{
 				InputEpochApplicationID:  seed.App.ID,
 				Index:                    3,
+				ExecutionBlock:           new(testOutputExecutionBlock),
 				ExecutionTransactionHash: &txHash,
 			}},
 			200,
@@ -561,6 +564,7 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 			out := &Output{
 				InputEpochApplicationID:  seed.App.ID,
 				Index:                    0,
+				ExecutionBlock:           new(testOutputExecutionBlock),
 				ExecutionTransactionHash: &txHash,
 			}
 			err = s.Repo.UpdateOutputsExecution(
@@ -570,6 +574,7 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 			got, err := s.Repo.GetOutput(s.Ctx, seed.App.IApplicationAddress.String(), 0)
 			s.Require().NoError(err)
 			s.Require().NotNil(got)
+			s.Equal(out.ExecutionBlock, got.ExecutionBlock)
 			s.Require().NotNil(got.ExecutionTransactionHash)
 			s.Equal(txHash, *got.ExecutionTransactionHash,
 				"output updates must commit even when the cursor is already ahead")
@@ -593,6 +598,7 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 			outputs[i] = &Output{
 				InputEpochApplicationID:  seed.App.ID,
 				Index:                    i,
+				ExecutionBlock:           new(testOutputExecutionBlock),
 				ExecutionTransactionHash: &txHash,
 			}
 		}
@@ -626,6 +632,7 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 			outputs[i] = &Output{
 				InputEpochApplicationID:  seed.App.ID,
 				Index:                    uint64(outputCount) - 1 - i,
+				ExecutionBlock:           new(testOutputExecutionBlock),
 				ExecutionTransactionHash: &txHash,
 			}
 		}
@@ -680,16 +687,19 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 			{
 				InputEpochApplicationID:  seed.App.ID,
 				Index:                    0,
+				ExecutionBlock:           new(testOutputExecutionBlock),
 				ExecutionTransactionHash: &txHash,
 			},
 			{
 				InputEpochApplicationID:  seed.App.ID,
 				Index:                    1,
+				ExecutionBlock:           new(testOutputExecutionBlock),
 				ExecutionTransactionHash: &txHash,
 			},
 			{
 				InputEpochApplicationID:  seed.App.ID,
 				Index:                    999, // non-existent
+				ExecutionBlock:           new(testOutputExecutionBlock),
 				ExecutionTransactionHash: &txHash,
 			},
 		}
@@ -717,10 +727,8 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 		s.Equal(rollbackCheckpoint, block, "failed output updates must not advance the cursor")
 	})
 
-	// Verify that a nil hash on the second output rolls back the first
-	// output's successful update. This exercises the nil-check rollback
-	// path at the top of the loop.
-	s.Run("NilHashMidLoopRollsBackPrior", func() {
+	// A missing execution block on the second output rolls back the first update.
+	s.Run("NilBlockMidLoopRollsBackPrior", func() {
 		seed := Seed(s.Ctx, s.T(), s.Repo)
 
 		s.storeAdvanceResult(seed.App.ID, 0, 0,
@@ -734,12 +742,13 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 			{
 				InputEpochApplicationID:  seed.App.ID,
 				Index:                    0,
+				ExecutionBlock:           new(testOutputExecutionBlock),
 				ExecutionTransactionHash: &txHash,
 			},
 			{
-				InputEpochApplicationID: seed.App.ID,
-				Index:                   1,
-				// nil ExecutionTransactionHash — triggers error
+				InputEpochApplicationID:  seed.App.ID,
+				Index:                    1,
+				ExecutionTransactionHash: &txHash,
 			},
 		}
 
@@ -751,6 +760,7 @@ func (s *OutputSuite) TestUpdateOutputsExecution() {
 		got, err := s.Repo.GetOutput(
 			s.Ctx, seed.App.IApplicationAddress.String(), 0)
 		s.Require().NoError(err)
+		s.Nil(got.ExecutionBlock, "output 0 should not have execution block after rollback")
 		s.Nil(got.ExecutionTransactionHash,
 			"output 0 should not have execution hash after rollback")
 		block, err := s.Repo.GetEventLastCheckBlock(s.Ctx, seed.App.ID, MonitoredEvent_OutputExecuted)
@@ -778,11 +788,13 @@ func (s *OutputSuite) TestGetNumberOfExecutedOutputs() {
 		out0 := &Output{
 			InputEpochApplicationID:  seed.App.ID,
 			Index:                    0,
+			ExecutionBlock:           new(testOutputExecutionBlock),
 			ExecutionTransactionHash: &txHash,
 		}
 		out1 := &Output{
 			InputEpochApplicationID:  seed.App.ID,
 			Index:                    1,
+			ExecutionBlock:           new(testOutputExecutionBlock),
 			ExecutionTransactionHash: &txHash,
 		}
 		err := s.Repo.UpdateOutputsExecution(
@@ -819,6 +831,7 @@ func (s *OutputSuite) TestGetNumberOfPendingExecutableOutputs() {
 			[]*Output{{
 				InputEpochApplicationID:  seed.App.ID,
 				Index:                    0,
+				ExecutionBlock:           new(testOutputExecutionBlock),
 				ExecutionTransactionHash: &txHash,
 			}},
 			200,

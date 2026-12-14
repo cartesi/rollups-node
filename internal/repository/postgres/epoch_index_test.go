@@ -27,16 +27,13 @@ func TestGetLastNonOpenEpochIndex(t *testing.T) {
 	store := func(app *model.Application, index uint64, status model.EpochStatus) {
 		t.Helper()
 		initialStatus := status
-		if status == model.EpochStatus_ClaimAccepted || status == model.EpochStatus_ClaimStaged {
+		if status == model.EpochStatus_ClaimComputed {
 			initialStatus = model.EpochStatus_Closed
 		}
 		epoch := repotest.NewEpochBuilder(app.ID).WithIndex(index).WithStatus(initialStatus).Build()
 		require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 			map[*model.Epoch][]*model.Input{epoch: {}}, 100))
-		if status == model.EpochStatus_ClaimStaged {
-			repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epoch, model.EpochStatus_ClaimComputed)
-			require.NoError(t, r.UpdateEpochReconciledStaged(t.Context(), app.ID, index, 100))
-		} else if initialStatus != status {
+		if initialStatus != status {
 			repotest.AdvanceEpochStatus(t.Context(), t, r, app.Name, epoch, status)
 		}
 	}
@@ -47,10 +44,13 @@ func TestGetLastNonOpenEpochIndex(t *testing.T) {
 	check(nil) // Neither an open epoch nor another application's epoch is a boundary.
 	store(app, 0, model.EpochStatus_Closed)
 	check(new(uint64(0)))
-	store(app, 3, model.EpochStatus_ClaimAccepted)
+	store(app, 3, model.EpochStatus_ClaimComputed)
 	check(new(uint64(3)))
-	store(app, 2, model.EpochStatus_ClaimStaged)
+	store(app, 2, model.EpochStatus_Closed)
 	check(new(uint64(3))) // Insertion order must not determine the boundary.
-	store(app, 4, model.EpochStatus_ClaimForeclosed)
+	store(app, 4, model.EpochStatus_Closed)
+	result, err := r.MarkForeclosedEpochs(t.Context(), prepareForeclosureFixture(t, r.(*PostgresRepository), app, 20))
+	require.NoError(t, err)
+	require.Positive(t, result.Changed)
 	check(new(uint64(4)))
 }

@@ -41,6 +41,7 @@ type Service struct {
 	lastSuccessfulPoll      atomic.Pointer[time.Time]
 	consecutiveScanFailures atomic.Uint32
 	readyMaxStaleness       time.Duration
+	sealConflicts           map[int64]sealConflictNotice
 }
 
 const EvmReaderConfigKey = "evm-reader"

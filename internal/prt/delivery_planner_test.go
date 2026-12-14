@@ -143,7 +143,7 @@ func TestPRTHeldReadFailureNeverAuthorizesCancellation(t *testing.T) {
 	for _, fault := range []string{"RPC failure", "future foreclosure", "future staging", "future root",
 		"missing tournament", "missing commitment", "missing machine hash", "missing outputs"} {
 		t.Run(fault, func(t *testing.T) {
-			f, call, _ := preparePRTAction(t, stageTournament)
+			f, call, view := preparePRTAction(t, stageTournament)
 			submitPRTAction(t, f, call)
 			switch fault {
 			case "RPC failure":
@@ -151,7 +151,9 @@ func TestPRTHeldReadFailureNeverAuthorizesCancellation(t *testing.T) {
 			case "future foreclosure":
 				f.app.ForecloseBlock = 120
 			case "future staging":
-				f.epoch.StagedAtBlock = new(uint64(120))
+				view = resultTestSnapshot(f.epoch, true)
+				view.sealed.StagingBlockNumber = 120
+				updatePRTView(f, 111, view)
 			case "future root":
 				f.repo.publishRoot(f.app, f.epoch, 120)
 			case "missing tournament":

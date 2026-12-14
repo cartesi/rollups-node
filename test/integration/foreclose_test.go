@@ -279,9 +279,9 @@ func (s *ForecloseSuite) TestAuthorityForecloseBeforeEpochEndMarksEpochForeclose
 	forecloseCancel()
 
 	epochCtx, epochCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	epoch, err = waitForEpochStatus(epochCtx, s.T(), s.appName, input.EpochIndex, model.EpochStatus_ClaimForeclosed)
+	epoch, err = waitForEpochForeclosed(epochCtx, s.T(), s.appName, input.EpochIndex)
 	epochCancel()
-	require.NoError(err, "open epoch should become CLAIM_FORECLOSED")
+	require.NoError(err, "open epoch should record foreclosure")
 	require.NotEqual(model.EpochStatus_ClaimAccepted, epoch.Status,
 		"epoch foreclosed before deterministic end must not be accepted after foreclosure")
 }
@@ -550,14 +550,14 @@ func (s *ForecloseSuite) TestSameBlockInputForecloseAndOutputOrdering() {
 	// The epoch holding the same-block pre-foreclosure input straddles the
 	// foreclosure block (first_block <= foreclose_block <= last_block). Its
 	// claim can never be accepted once the app is foreclosed, so the drain must
-	// terminalize it to CLAIM_FORECLOSED rather than leave it dangling — the H1
+	// set its foreclosure flag — the H1
 	// boundary, end to end: a valid input at exactly the foreclosure block.
 	epochCtx, epochCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	_, err = waitForEpochStatus(
-		epochCtx, s.T(), s.appName, preInput.EpochIndex, model.EpochStatus_ClaimForeclosed)
+	_, err = waitForEpochForeclosed(
+		epochCtx, s.T(), s.appName, preInput.EpochIndex)
 	epochCancel()
 	require.NoError(err,
-		"straddling epoch with the same-block pre-foreclosure input must terminalize to CLAIM_FORECLOSED")
+		"straddling epoch with the same-block pre-foreclosure input must record foreclosure")
 
 	_, err = readInput(s.ctx, s.appName, nextInputIndex+1)
 	require.Error(err, "post-foreclosure same-block input should not be indexed")

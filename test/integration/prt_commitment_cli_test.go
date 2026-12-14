@@ -164,7 +164,8 @@ func TestPrtCommitmentMatchesMachineCLI(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, epoch.MachineStopped)
 				require.False(t, epoch.Settles())
-				require.Nil(t, epoch.ClaimTransactionHash)
+				require.Nil(t, epoch.AcceptedTransactionHash)
+				require.Nil(t, epoch.StagedTransactionHash)
 			})
 		}
 	})

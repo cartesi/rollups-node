@@ -24,7 +24,8 @@ func TestClaimPublicationOutcome(t *testing.T) {
 		obsolete bool
 	}{
 		{name: "published"},
-		{name: "foreclosed during publication", storeErr: fmt.Errorf("state changed: %w", repository.ErrEpochForeclosed), obsolete: true},
+		{name: "admission ended before publication",
+			storeErr: fmt.Errorf("state changed: %w", repository.ErrApplicationNotRunnable), obsolete: true},
 		{name: "unexpected state", storeErr: repository.ErrNoUpdate},
 		{name: "database failure", storeErr: errors.New("database write failed")},
 	} {
@@ -74,7 +75,7 @@ func TestClaimPublicationOutcome(t *testing.T) {
 				require.ErrorIs(t, err, test.storeErr)
 				repo.AssertNumberOfCalls(t, "StoreClaimAndProofs", 1)
 			}
-			const obsoleteMessage = "Epoch was foreclosed before claim publication; discarding obsolete claim and proofs"
+			const obsoleteMessage = "Claim publication admission ended before proofs were stored"
 			if test.obsolete {
 				require.Contains(t, output.String(), "level=INFO msg=\""+obsoleteMessage+"\"")
 			} else {

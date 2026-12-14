@@ -17,7 +17,6 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
-	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/enum"
 	"github.com/cartesi/rollups-node/internal/repository/postgres/db/rollupsdb/public/table"
 )
 
@@ -702,69 +701,40 @@ func validateAdvanceExceptionData(status model.InputCompletionStatus, data []byt
 	}
 }
 
-func updateEpochClaim(
-	ctx context.Context,
-	tx pgx.Tx,
-	e *model.Epoch,
-) error {
-
-	whereCriteria := postgres.AND(
-		table.Epoch.ApplicationID.EQ(postgres.Int64(e.ApplicationID)),
-		table.Epoch.Index.EQ(uint64Expr(e.Index)),
-	)
-
-	updStmt := table.Epoch.
-		UPDATE(
-			table.Epoch.Commitment,
-			table.Epoch.CommitmentProof,
-			table.Epoch.CalculatedOutputsRoot,
-			table.Epoch.Status,
-		).
-		SET(
-			hashToBytes(e.Commitment),
-			encodeSiblings(e.CommitmentProof),
-			hashToBytes(e.CalculatedOutputsRoot),
-			postgres.NewEnumValue(model.EpochStatus_ClaimComputed.String()),
-		).
-		FROM(table.Application).
-		WHERE(
-			whereCriteria.AND(table.Epoch.Status.EQ(enum.EpochStatus.InputsProcessed)).
-				AND(table.Application.ID.EQ(table.Epoch.ApplicationID)).
-				AND(table.Application.Enabled.EQ(postgres.Bool(true))).
-				AND(table.Application.Status.IN(
-					append([]postgres.Expression{enum.ApplicationStatus.Ok}, executionStopStatusExpressions...)...)).
-				AND(table.Application.ProblemEpochIndex.IS_NULL().AND(table.Application.Status.EQ(enum.ApplicationStatus.Ok)).
-					OR(table.Epoch.Index.LT(table.Application.ProblemEpochIndex)).
-					OR(table.Application.Status.IN(executionStopStatusExpressions...).AND(table.Epoch.MachineStopped))),
-		)
-
-	// The application predicates use this statement's snapshot, without holding
-	// its row across the proof batch. A concurrent stop can commit before this
-	// transaction; publication decisions recheck the current status and cut.
-	sqlStr, args := updStmt.Sql()
-	cmd, err := tx.Exec(ctx, sqlStr, args...)
+func updateEpochClaim(ctx context.Context, tx pgx.Tx, e *model.Epoch) error {
+	// The statement snapshot admits computation. The application does not
+	// stay locked while the validator writes the proof batch.
+	const admit = `
+        UPDATE epoch e SET commitment = $3, commitment_proof = $4,
+            calculated_outputs_root = $5, status = 'CLAIM_COMPUTED'
+        FROM application a
+        WHERE e.application_id = $1 AND e.index = $2::text::uint64
+          AND e.status = 'INPUTS_PROCESSED' AND a.id = e.application_id AND a.enabled
+          AND a.status IN ('OK','GUEST_EXCEPTION','MACHINE_HALTED','MCYCLE_OVERFLOW','UNEXPECTED_YIELD')
+          AND (a.problem_epoch_index IS NULL AND a.status = 'OK'
+                OR e.index < a.problem_epoch_index
+                OR a.status IN ('GUEST_EXCEPTION','MACHINE_HALTED','MCYCLE_OVERFLOW','UNEXPECTED_YIELD') AND e.machine_stopped)
+          AND (a.consensus_type = 'PRT' OR a.foreclose_block = 0 OR e.last_block < a.foreclose_block
+               OR NOT EXISTS (SELECT FROM node_config
+                   WHERE key = 'evm-reader' AND value->>'DefaultBlock' = 'FINALIZED'))`
+	updated, err := tx.Exec(ctx, admit, e.ApplicationID, unsignedText(e.Index),
+		hashToBytes(e.Commitment), encodeSiblings(e.CommitmentProof), hashToBytes(e.CalculatedOutputsRoot))
 	if err != nil {
-		return fmt.Errorf("SetEpochClaimAndInsertProofsTransaction failed: %w", err)
+		return fmt.Errorf("admitting epoch claim and proof publication: %w", err)
 	}
-	if cmd.RowsAffected() != 1 {
-		statusQuery := table.Epoch.SELECT(table.Epoch.Status).WHERE(whereCriteria)
-		query, statusArgs := statusQuery.Sql()
-		var status model.EpochStatus
-		if err := tx.QueryRow(ctx, query, statusArgs...).Scan(&status); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return repository.ErrNoUpdate
-			}
-			return fmt.Errorf("reading epoch status after rejected claim: %w", err)
-		}
-		if status == model.EpochStatus_ClaimForeclosed {
-			return repository.ErrEpochForeclosed
-		}
-		if status == model.EpochStatus_InputsProcessed {
-			return repository.ErrApplicationNotRunnable
-		}
-		return repository.ErrNoUpdate
+	if updated.RowsAffected() == 1 {
+		return nil
 	}
-	return nil
+	var status model.EpochStatus
+	err = tx.QueryRow(ctx, `SELECT status FROM epoch WHERE application_id = $1 AND index = $2::text::uint64`,
+		e.ApplicationID, unsignedText(e.Index)).Scan(&status)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("reading epoch status after refused proof publication: %w", err)
+	}
+	if status == model.EpochStatus_InputsProcessed {
+		return repository.ErrApplicationNotRunnable
+	}
+	return repository.ErrNoUpdate
 }
 
 func (r *PostgresRepository) StoreClaimAndProofs(

@@ -20,6 +20,7 @@ import (
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
+	"github.com/cartesi/rollups-node/pkg/contracts/iauthority"
 	"github.com/cartesi/rollups-node/pkg/contracts/iconsensus"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	jsonrpcclient "github.com/cartesi/rollups-node/pkg/jsonrpc/client"
@@ -119,7 +120,7 @@ func (s *TerminalMachineStatesSuite) runInvalidOutputsRootLength(prt bool) {
 	r.Equal(epoch.CalculatedOutputsRoot, epoch.TxBufferDataBlock, "the declaration differs only in length")
 	r.Equal(input.MachineHash, epoch.MachineHash)
 	r.Equal(input.TxBufferDataBlock, epoch.TxBufferDataBlock)
-	r.Nil(epoch.ClaimTransactionHash)
+	r.Nil(epoch.AcceptedTransactionHash)
 	proof, err := epoch.StateProof()
 	r.NoError(err)
 
@@ -273,10 +274,49 @@ func (s *TerminalMachineStatesSuite) TestInvalidOutputsRootValue() {
 	stored, err := readEpoch(ctx, s.appName, invalid.Index)
 	s.Require().NoError(err)
 	s.Require().Equal(model.EpochStatus_ClaimComputed, stored.Status)
-	s.Require().Nil(stored.ClaimTransactionHash)
+	s.Require().Nil(stored.AcceptedTransactionHash)
 	s.Require().True(stored.HasInvalidOutputsRoot())
 	rpc := jsonrpcclient.NewClient(envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"))
 	s.Require().Equal(model.ApplicationStatus_OK, s.getApplication(rpc).Status)
+	exactNoticePattern := `\bcondition=ior_result_accepted .*\bapplication=` + regexp.QuoteMeta(s.appName) +
+		` .*\bepoch_index=` + strconv.FormatUint(invalid.Index, 10) + `(?: |$)`
+	exactNotice := ExpectedLog{Pattern: regexp.MustCompile(exactNoticePattern), Level: LevelError, ExactlyOnce: true,
+		Reason: "a later visit observes the matching acceptance of the withheld epoch itself"}
+	_, matches, err := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{exactNotice})
+	s.Require().NoError(err)
+	s.Require().Zero(matches[0], "coverage by another window cannot report an exact acceptance")
+	s.T().Logf("acceptance of window ending at %d covered epoch %d with no exact acceptance notice", healthy.LastBlock, invalid.Index)
+
+	// The Authority owner submits the actual earlier proof outside the node.
+	// The contract accepts this older window without moving its finalized head back.
+	authority, err := iauthority.NewIAuthority(common.HexToAddress(consensusAddress), client)
+	s.Require().NoError(err)
+	app := common.HexToAddress(appAddress)
+	lastBlock := new(big.Int).SetUint64(invalid.LastBlock)
+	machine, proof := authorityMachineValidityProof(s.T(), invalid)
+	stage, err := authority.SubmitClaim(transactorForMnemonicIndex(ctx, s.T(), client, 0), app, lastBlock, machine, proof)
+	s.Require().NoError(err)
+	s.Require().Equal(uint64(types.ReceiptStatusSuccessful), waitReceipt(ctx, s.T(), client, stage).Status)
+	accept, err := consensus.AcceptClaim(transactorForMnemonicIndex(ctx, s.T(), client, iorExternalSettlementAccount),
+		app, lastBlock, machine)
+	s.Require().NoError(err)
+	receipt := waitReceipt(ctx, s.T(), client, accept)
+	s.Require().Equal(uint64(types.ReceiptStatusSuccessful), receipt.Status)
+	accepted, err := waitForEpochStatus(ctx, s.T(), s.appName, invalid.Index, model.EpochStatus_ClaimAccepted)
+	s.Require().NoError(err)
+	s.Require().Equal(new(accept.Hash()), accepted.AcceptedTransactionHash)
+	s.Require().True(accepted.HasInvalidOutputsRoot())
+	exactNotice.Pattern = regexp.MustCompile(exactNoticePattern + `.*\baccepted_at_block=` + receipt.BlockNumber.String() +
+		` .*\baccepted_transaction=` + regexp.QuoteMeta(accept.Hash().Hex()) + `(?: |$)`)
+	s.SetExpectedLogs(s.T(), append(s.expectedLogs, exactNotice)...)
+	s.T().Logf("epoch %d reached CLAIM_ACCEPTED with exact transaction %s after the earlier coverage notice",
+		invalid.Index, accept.Hash())
+	exactCtx, cancelExact := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelExact()
+	s.Require().NoError(pollUntil(exactCtx, 250*time.Millisecond, func() (bool, error) {
+		_, matches, err := readNodeLogMatches(s.logStart, time.Now(), []ExpectedLog{exactNotice})
+		return err == nil && matches[0] == 1, err
+	}), "report the matching acceptance once after the coverage notice")
 }
 
 func (s *TerminalMachineStatesSuite) TestInvalidTemplateOutputsRootInFirstPrtEpoch() {
@@ -342,11 +382,11 @@ func (s *TerminalMachineStatesSuite) TestInvalidTemplateOutputsRootInFirstPrtEpo
 	receipt, err := bind.WaitMined(ctx, client, tx)
 	s.Require().NoError(err)
 	s.Require().Equal(types.ReceiptStatusSuccessful, receipt.Status)
-	staged, err := waitForEpochStatus(ctx, s.T(), s.appName, epoch.Index, model.EpochStatus_ClaimStaged)
+	staged, stageBlock, err := waitForPRTStage(ctx, s.appName, epoch.Index, consensus)
 	s.Require().NoError(err)
-	s.Require().NotNil(staged.StagedAtBlock)
-	s.Require().Equal(receipt.BlockNumber.Uint64(), *staged.StagedAtBlock)
-	mineIORAcceptanceBoundary(ctx, s.T(), client, *staged.StagedAtBlock)
+	s.Require().Nil(staged.StagedAtBlock)
+	s.Require().Equal(receipt.BlockNumber.Uint64(), stageBlock)
+	mineIORAcceptanceBoundary(ctx, s.T(), client, stageBlock)
 	canAccept, err := consensus.CanAcceptStagedTournamentResult(&bind.CallOpts{Context: ctx})
 	s.Require().NoError(err)
 	s.Require().True(canAccept.IsClaimStagingPeriodOver)
@@ -410,7 +450,7 @@ func (s *TerminalMachineStatesSuite) requireComputedInvalidOutputsRoot(
 	r.Equal(&calculated, epoch.CalculatedOutputsRoot)
 	r.Equal("value", epoch.InvalidOutputsRootCause())
 	requireIOREpochCause(ctx, s.T(), rpc, s.appName, epoch.Index, "value")
-	r.Nil(epoch.ClaimTransactionHash, "local settlement is withheld")
+	r.Nil(epoch.AcceptedTransactionHash, "local settlement is withheld")
 	r.True(epoch.HasCompleteStateProof())
 	if app.IsDaveConsensus() {
 		r.NotNil(epoch.Commitment, "the true execution remains available to join")
