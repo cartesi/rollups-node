@@ -145,6 +145,13 @@ func checkPublicationPair(policy, action txsender.BlockRef) error {
 func (s *deliveryPass) Next(ctx context.Context, block txsender.BlockRef,
 	current *txsender.Current[actionID]) (txsender.Decision[actionID], error) {
 	s.pending = current
+	// A pass lasts one tick. Preserve uncertainty from planning and cooldowns
+	// until the last page, even if this pass returns a candidate early.
+	defer func() {
+		if sweep := s.deliverySweeps[joinTournament]; sweep != nil && (s.timedJoinUnresolved || s.planErr != nil) {
+			sweep.joinUnresolved = true
+		}
+	}()
 	heldPolicy := s.heldPolicyFor(current)
 	var held *plannedAction
 	var heldErr error
@@ -303,7 +310,9 @@ var errProtocolWait = errors.New("PRT action waits for its protocol window")
 
 func (s *delivery) candidates(ctx context.Context, block, facts txsender.BlockRef) ([]plannedAction, bool, error) {
 	var calls []plannedAction
-	var timedJoinUnresolved bool
+	// Reading the final page removes the sweep, so capture its prior result first.
+	sweep := s.deliverySweeps[joinTournament]
+	timedJoinUnresolved := sweep != nil && sweep.joinUnresolved
 	var errs []error
 	for _, kind := range []actionKind{joinTournament, recoverBond, acceptTournament, stageTournament} {
 		apps, err := s.nextDeliveryApplications(ctx, kind)

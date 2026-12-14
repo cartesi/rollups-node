@@ -69,7 +69,10 @@ func usesPublicationPolicy(action actionID) bool {
 	return false
 }
 
-type applicationSweep struct{ after, through int64 }
+type applicationSweep struct {
+	after, through int64
+	joinUnresolved bool
+}
 
 const (
 	deliveryApplicationPageSize uint64 = 8

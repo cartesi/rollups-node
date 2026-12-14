@@ -201,3 +201,27 @@ func TestHeldAcceptDoesNotRegressToStageAtOlderCanonicalHead(t *testing.T) {
 	require.Equal(t, before.Current, report.Current)
 	require.Len(t, f.backend.published, 1, "an older same-nonce view must not replace accept with redundant stage")
 }
+
+func TestDeliveryJoinSweepRetainsUncertainty(t *testing.T) {
+	f, held, _ := preparePRTAction(t, stageTournament)
+	before := submitPRTAction(t, f, held)
+	updatePRTView(f, 110, resultTestSnapshot(f.epoch, true))
+	setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentNone)
+	for i := int64(1); i <= int64(deliveryApplicationPageSize); i++ {
+		app := addDeliveryJoinCandidate(f, f.app.ID+i, 290)
+		setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, app, deploymentGeneration)
+	}
+
+	// The first page has an unresolved deployment. The last page is clear.
+	for tick := 1; tick <= 4; tick++ {
+		if tick == 3 {
+			setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, deploymentGeneration)
+		}
+		pass := &deliveryPass{delivery: f.d, observation: observerFacts(100)}
+		report, err := f.d.sender.PublishNext(t.Context(), pass)
+		require.NoError(t, err)
+		require.Equal(t, tick == 4, report.Attempted, "tick %d", tick)
+		require.Equal(t, tick == 4, report.Current.Neutral, "tick %d", tick)
+		require.Equal(t, before.Nonce, report.Nonce)
+	}
+}
