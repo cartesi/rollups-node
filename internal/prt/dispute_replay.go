@@ -192,7 +192,7 @@ func (r *disputeReplay) replayDisputePrefix(
 				}
 				want = disputeStopCompletion(input.Status)
 			}
-			result, err := runtime.Advance(ctx, input.RawData, machine.Hash(root), false)
+			result, err := runtime.Advance(ctx, input.RawData, machine.Hash(root), nil)
 			if err != nil {
 				return common.Hash{}, fmt.Errorf("replay dispute prefix input %d: %w", index, err)
 			}
@@ -228,6 +228,10 @@ func disputeStopCompletion(status model.InputCompletionStatus) machine.Completio
 func (r *disputeReplay) openSampleEntry(
 	ctx context.Context, app *model.Application, epoch *model.Epoch, index, bundle uint64,
 ) (_ *merkle.Tree, err error) {
+	layout, err := app.PRTLayout()
+	if err != nil {
+		return nil, err
+	}
 	input, err := r.input(ctx, app, index)
 	if err != nil {
 		return nil, err
@@ -246,7 +250,7 @@ func (r *disputeReplay) openSampleEntry(
 		if err := checkDisputeFixedInput(app, input, *prior.MachineHash); err != nil {
 			return nil, err
 		}
-		return merkle.TreeLeaf(*input.MachineHash).Iterated(model.Log2StateHashesPerEntry), nil
+		return merkle.TreeLeaf(*input.MachineHash).Iterated(layout.BundleHeight()), nil
 	}
 	runtime, root, err := r.openDisputeBoundary(ctx, app, epoch, index)
 	if err != nil {
@@ -254,8 +258,8 @@ func (r *disputeReplay) openSampleEntry(
 	}
 	defer func() { err = errors.Join(err, runtime.Close()) }()
 	started := time.Now()
-	hashes, err := machine.ReadDisputeSamples(ctx, runtime, input.RawData, machine.Hash(root), bundle,
-		model.Log2MCycleComputationHashPeriod, int32(model.Log2StateHashesPerEntry))
+	bundleHeight := int32(layout.BundleHeight()) //nolint:gosec // A supported bundle has at most 15 levels.
+	hashes, err := machine.ReadDisputeSamples(ctx, runtime, input.RawData, machine.Hash(root), bundle, layout.PeriodLog2(), bundleHeight)
 	r.logger.Info("Dispute preparation", "phase", "disputed_input", "elapsed", time.Since(started),
 		"application", app.IApplicationAddress, "epoch", epoch.Index, "input", index, "bundle", bundle, "error", err)
 	if err != nil {

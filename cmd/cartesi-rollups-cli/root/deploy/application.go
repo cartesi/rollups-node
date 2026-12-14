@@ -281,6 +281,7 @@ func runDeployApplication(cmd *cobra.Command, args []string) {
 		idaveappfactory.IDaveAppFactoryMetaData,
 	))
 	if receipt == nil {
+		cobra.CheckErr(checkPRTDeploymentTable(ctx, cmd, client, &application, receipt, applicationRegisterParam))
 		cobra.CheckErr(writeDeploymentBroadcast(cmd, tx, applicationAddress))
 		return
 	}
@@ -290,6 +291,7 @@ func runDeployApplication(cmd *cobra.Command, args []string) {
 	}
 
 	cobra.CheckErr(applyDeploymentResult(&application, result))
+	cobra.CheckErr(checkPRTDeploymentTable(ctx, cmd, client, &application, receipt, applicationRegisterParam))
 
 	if applicationRegisterParam {
 		if err := cli.CheckInputsBeforeScanStart(ctx, client, &application); err != nil {
@@ -667,4 +669,41 @@ func customConsensus(
 	}
 
 	return consensusAddress, epochLengthBig.Uint64(), claimStagingPeriodBig.Uint64(), detected.ToModel(), nil
+}
+
+const uncheckedPRTTable = "The tournament table was not checked. app register checks it."
+
+func checkPRTDeploymentTable(ctx context.Context, cmd *cobra.Command, client bind.ContractCaller,
+	app *model.Application, receipt *types.Receipt, register bool,
+) error {
+	if !app.IsDaveConsensus() {
+		return nil
+	}
+	if receipt == nil {
+		cmd.PrintErrln(uncheckedPRTTable)
+		return nil
+	}
+	step, err := ethutil.ReadPRTRootLog2Step(ctx, client, app.IConsensusAddress, receipt.BlockHash)
+	return reportPRTDeploymentTable(cmd, app, receipt.TxHash, register, step, err)
+}
+
+func reportPRTDeploymentTable(cmd *cobra.Command, app *model.Application, hash common.Hash, register bool, step uint64, err error) error {
+	if register {
+		if err != nil {
+			return fmt.Errorf("cannot register application %s with Dave consensus %s deployed by transaction %s: %w",
+				app.IApplicationAddress, app.IConsensusAddress, hash, err)
+		}
+		app.PRTRootLog2Step = &step
+		return nil
+	}
+	switch {
+	case errors.Is(err, ethutil.ErrUnsupportedPRTTournamentTable):
+		cmd.PrintErrf("%v. app register will refuse it.\n", err)
+	case err != nil:
+		cmd.PrintErrln(uncheckedPRTTable)
+		cmd.PrintErrf("Table read failed: %v\n", err)
+	default:
+		cmd.PrintErrf("The tournament table is supported. Root log2step: %d.\n", step)
+	}
+	return nil
 }

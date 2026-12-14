@@ -290,7 +290,7 @@ func (f *passiveDisputeFixture) newLayer(address common.Address) {
 	f.r.NoError(err)
 	level := uint64(len(f.layers))
 	f.r.Less(level, f.levelCount)
-	stride, height, err := TournamentLevelGeometry(level)
+	stride, height, err := canonicalPRTTestLayout.TournamentLevelGeometry(level)
 	f.r.NoError(err)
 	f.r.Equal(level, descriptor.Level)
 	f.r.Equal(height, descriptor.Height)

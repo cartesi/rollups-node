@@ -5,6 +5,7 @@ package prt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/cartesi/rollups-node/internal/model"
@@ -35,7 +36,7 @@ func (s *delivery) planChildRecovery(
 	}
 	for _, candidate := range candidates {
 		s.childRecoveryAfter[app.ID] = new(candidate.Tournament)
-		call, err := s.childRecoveryCall(ctx, app, candidate.EpochIndex, candidate.Tournament, head, facts)
+		call, err := s.childRecoveryCall(ctx, app, candidate.EpochIndex, candidate.Tournament, head, facts, false)
 		if err != nil {
 			if txsender.PassInvalid(err) || ctx.Err() != nil {
 				return nil, err
@@ -60,12 +61,25 @@ func (s *delivery) planChildRecovery(
 	return nil, nil
 }
 
+// Check the certified child and policy before planning a recovery. A
+// conclusive deployment refusal still permits a closure read for a retained
+// recovery so a closed bond can release its nonce without permitting a send.
 func (s *delivery) childRecoveryCall(
 	ctx context.Context, app *model.Application, epoch uint64, target common.Address, head, facts txsender.BlockRef,
+	retained bool,
 ) (*plannedAction, error) {
 	ctx = withLiveBlock(ctx, head.Number, head.Hash)
-	completion, err := s.deploymentCompletion(ctx, app, epoch, recoverBond)
+	completion, err := s.deploymentCompletion(ctx, app, epoch)
 	if err != nil {
+		refusal, conclusive := errors.AsType[*model.DeploymentRefusal](err)
+		if retained && conclusive && refusal.Conclusive {
+			if pairErr := s.verifyPublicationPair(ctx, facts, head); pairErr != nil {
+				return nil, fmt.Errorf("verify retained child bond policy ancestry: %w", pairErr)
+			}
+			if recoverable, closeErr := s.bondRecoverable(ctx, target, head); closeErr != nil || !recoverable {
+				return nil, closeErr
+			}
+		}
 		return nil, err
 	}
 	if !completion.Application.Enabled {
@@ -107,6 +121,9 @@ func (s *delivery) childRecoveryCall(
 	}
 	projection := *child
 	if err := applyTournamentCreationEvent(&projection, creation); err != nil {
+		return nil, err
+	}
+	if recoverable, err := s.bondRecoverable(ctx, target, head); err != nil || !recoverable {
 		return nil, err
 	}
 	call, err := s.recoveryCall(ctx, app, epoch, target, head)

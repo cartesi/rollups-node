@@ -34,6 +34,7 @@ func (s *AdvancerSuite) TestProtectionDeadlineConsumers() {
 			env := s.setupOneApp()
 			app := env.app.Application
 			app.ConsensusType = model.Consensus_PRT
+			app.PRTRootLog2Step = new(uint64(38))
 			app.Status = model.ApplicationStatus_OK
 			app.Enabled = true
 			var output bytes.Buffer
@@ -121,6 +122,7 @@ func TestProtectionAlertDoesNotTurnShutdownIntoFailure(t *testing.T) {
 	mm := newMockMachineManager()
 	machine := newMockMachine(1)
 	machine.Application.ConsensusType = model.Consensus_PRT
+	machine.Application.PRTRootLog2Step = new(uint64(38))
 	mm.Map[1] = newMockInstance(machine)
 	repo := &MockRepository{}
 	svc, err := newMockAdvancerService(mm, repo)
@@ -156,6 +158,9 @@ func (s *AdvancerSuite) TestFatalStopsReportAllPRTProtection() {
 				env := s.setupOneApp()
 				app := env.app.Application
 				app.ConsensusType = consensus
+				if consensus == model.Consensus_PRT {
+					app.PRTRootLog2Step = new(uint64(38))
+				}
 				app.Name = "source application"
 				var output bytes.Buffer
 				env.service.Logger = slog.New(slog.NewTextHandler(&output, nil))

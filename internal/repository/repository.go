@@ -39,6 +39,8 @@ var (
 	// ErrInvalidStateProof means an advance result or epoch publication did not
 	// include the complete three-leaf machine state proof.
 	ErrInvalidStateProof = errors.New("invalid machine state proof")
+	// ErrInvalidFinalBundleProof means the proof contradicts the registered layout.
+	ErrInvalidFinalBundleProof = errors.New("invalid final bundle proof")
 	// ErrTournamentEventConflict means an observation contradicts an already
 	// stored immutable tournament fact or would replace a newer snapshot.
 	ErrTournamentEventConflict = errors.New("tournament observation conflicts with stored data")

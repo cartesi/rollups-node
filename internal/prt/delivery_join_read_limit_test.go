@@ -64,8 +64,8 @@ func newJoinSiblingDefenseFixture(t *testing.T) (*deliveryFixture, common.Addres
 
 	root := &model.Tournament{
 		Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
-		MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: model.Log2EpochComputationHashLeafCount,
-		Log2Step: model.Log2RootTournamentStride, StartInstant: f.epoch.LastBlock,
+		MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: canonicalRootHeight,
+		Log2Step: childDisputeHeight, StartInstant: f.epoch.LastBlock,
 	}
 	local, peer := *f.epoch.Commitment, common.HexToHash("0x42")
 	rootAdapter := &tournamentAdapterMock{}

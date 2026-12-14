@@ -5,6 +5,7 @@ package prt
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/cartesi/rollups-node/internal/merkle/merkletest"
@@ -20,6 +21,7 @@ func TestChildPeriodLayout(t *testing.T) {
 	}{
 		{38, childChunkLayout{1024, 256}},
 		{30, childChunkLayout{1024, 1}},
+		{29, childChunkLayout{512, 1}},
 		{27, childChunkLayout{128, 1}},
 		{20, childChunkLayout{1, 1}},
 	} {
@@ -39,7 +41,7 @@ func TestChildPeriodChunksMatchIndependentRoot(t *testing.T) {
 	want := merkletest.Root([]merkletest.Run{
 		{Hash: a, Count: 1023}, {Hash: b, Count: 2}, {Hash: c, Count: 262144 - 1025},
 	}, 18)
-	chunks, err := encodeChildChunks(t.Context(), runs, want)
+	chunks, err := encodeChildChunks(t.Context(), childDisputeHeight, runs, want)
 	require.NoError(t, err)
 	require.Len(t, chunks, 256)
 	require.Equal(t, bytes.Repeat(a[:], 1023), chunks[0].Periods[:1023*32])
@@ -56,7 +58,7 @@ func TestChildPeriodChunksMatchIndependentRoot(t *testing.T) {
 	}
 	checked, err := classifyPublishedChildChunks(t.Context(), chunks, layout)
 	require.NoError(t, err)
-	decompressed, err := checked.verifiedRuns(t.Context(), opening)
+	decompressed, err := checked.verifiedRuns(t.Context(), opening, childDisputeHeight)
 	require.NoError(t, err)
 	require.Equal(t, runs, decompressed)
 
@@ -87,8 +89,51 @@ func TestChildPeriodChunksMatchIndependentRoot(t *testing.T) {
 			changed := test.change(append([]repository.ChildPeriodChunk{}, chunks...))
 			checked, err := classifyPublishedChildChunks(t.Context(), changed, layout)
 			require.NoError(t, err)
-			_, err = checked.verifiedRuns(t.Context(), opening)
+			_, err = checked.verifiedRuns(t.Context(), opening, childDisputeHeight)
 			require.Error(t, err)
+		})
+	}
+}
+
+func TestChildPeriodChunksPreserveShortAndFullRows(t *testing.T) {
+	a, b := common.HexToHash("0x1a"), common.HexToHash("0x2b")
+	for _, test := range []struct {
+		height, otherHeight, periodCount uint64
+		log2Periods                      uint32
+	}{
+		{29, 30, 512, 9}, {30, 29, 1024, 10},
+	} {
+		t.Run(fmt.Sprint(test.height), func(t *testing.T) {
+			runs := disputeHashRuns{{a, test.periodCount - 1}, {b, test.periodCount}}
+			want := merkletest.Root([]merkletest.Run{
+				{Hash: a, Count: test.periodCount - 1}, {Hash: b, Count: 1},
+			}, test.log2Periods)
+			chunks, err := encodeChildChunks(t.Context(), test.height, runs, want)
+			require.NoError(t, err)
+			require.Len(t, chunks, 1)
+			require.Equal(t, test.periodCount*common.HashLength, uint64(len(chunks[0].Periods)))
+			require.Equal(t, want, chunks[0].SpanRoot)
+			half := test.periodCount / 2
+			opening := repository.ChildOpening{Root: want,
+				Left: merkletest.Root([]merkletest.Run{{Hash: a, Count: half}}, test.log2Periods-1),
+				Right: merkletest.Root([]merkletest.Run{
+					{Hash: a, Count: half - 1}, {Hash: b, Count: 1},
+				}, test.log2Periods-1),
+			}
+			layout, err := childPeriodLayout(test.height)
+			require.NoError(t, err)
+			checked, err := classifyPublishedChildChunks(t.Context(), chunks, layout)
+			require.NoError(t, err)
+			got, err := checked.verifiedRuns(t.Context(), opening, test.height)
+			require.NoError(t, err)
+			require.Equal(t, runs, got)
+
+			otherLayout, err := childPeriodLayout(test.otherHeight)
+			require.NoError(t, err)
+			checked, err = classifyPublishedChildChunks(t.Context(), chunks, otherLayout)
+			require.NoError(t, err)
+			_, err = checked.verifiedRuns(t.Context(), opening, test.otherHeight)
+			require.ErrorContains(t, err, "incomplete child publication")
 		})
 	}
 }

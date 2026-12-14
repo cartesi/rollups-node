@@ -451,7 +451,7 @@ func (s *Service) logTournamentObservationRetirement(app *model.Application, bat
 		if s.submissionEnabled {
 			mode = "submitting"
 		}
-		fields := []any{"application", app.Name, "epoch", t.EpochIndex, "tournament", t.Address,
+		fields := []any{"application", app.Name, childEpochLogField, t.EpochIndex, disputeTournamentField, t.Address,
 			"last_observed_block", t.Snapshot.AsOfBlock, tournamentRetirementReasonField, reason, "mode", mode,
 			"standing", t.Snapshot.Standing}
 		if t.Snapshot.BondRecovery.Claimer != nil {

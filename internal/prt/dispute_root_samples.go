@@ -11,14 +11,15 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-const rootSampleSize = (1 << model.Log2StateHashesPerEntry) * common.HashLength
-
-func decodeRootSample(payload []byte, expected common.Hash) (*merkle.Tree, error) {
-	if len(payload) != rootSampleSize {
-		return nil, fmt.Errorf("root sample has %d bytes, want %d", len(payload), rootSampleSize)
+func decodeRootSample(payload []byte, expected common.Hash, bundleHeight uint64) (*merkle.Tree, error) {
+	if bundleHeight > model.MaxPRTBundleHeight {
+		return nil, fmt.Errorf("root sample bundle height %d is too large", bundleHeight)
 	}
-	// Bisection and seal can open any leaf. Keep both children at each level
-	// of this fixed height-six tree.
+	size := common.HashLength << bundleHeight
+	if len(payload) != size {
+		return nil, fmt.Errorf("root sample has %d bytes, want %d", len(payload), size)
+	}
+	// Bisection and seal can open any leaf. Keep both children at each level.
 	nodes := make([]*merkle.Tree, len(payload)/common.HashLength)
 	for i := range nodes {
 		start := i * common.HashLength
@@ -37,11 +38,11 @@ func decodeRootSample(payload []byte, expected common.Hash) (*merkle.Tree, error
 	return tree, nil
 }
 
-func encodeRootSample(tree *merkle.Tree) ([]byte, error) {
-	if tree == nil || tree.Height != uint32(model.Log2StateHashesPerEntry) {
+func encodeRootSample(tree *merkle.Tree, bundleHeight uint64) ([]byte, error) {
+	if bundleHeight > model.MaxPRTBundleHeight || tree == nil || uint64(tree.Height) != bundleHeight {
 		return nil, fmt.Errorf("replayed root sample has invalid height")
 	}
-	return appendRootSampleHashes(make([]byte, 0, rootSampleSize), tree)
+	return appendRootSampleHashes(make([]byte, 0, common.HashLength<<bundleHeight), tree)
 }
 
 func appendRootSampleHashes(payload []byte, tree *merkle.Tree) ([]byte, error) {

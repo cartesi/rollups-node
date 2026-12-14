@@ -212,8 +212,7 @@ func TestSentryTickKeepsUnresolvedSiblingInLiveInventory(t *testing.T) {
 		posted bool
 	}{
 		{"open gate", deploymentCompatible, false},
-		{"gate allows recovery", deploymentTable, false},
-		{"gate withholds every kind", deploymentGeneration, true},
+		{"gate withholds every kind", deploymentMismatch, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -301,7 +300,7 @@ func TestSentryTickWaitsForOpenJoinWithWrongStart(t *testing.T) {
 			start := *epoch.MachineHash
 			require.NotEqual(t, sibling.TemplateHash, start)
 			tournament.On("Descriptor", mock.Anything).Return(TournamentDescriptor{
-				InitialHash: start, Height: model.Log2EpochComputationHashLeafCount, Log2Stride: model.Log2RootTournamentStride,
+				InitialHash: start, Height: canonicalRootHeight, Log2Stride: childDisputeHeight,
 				StartInstant: epoch.LastBlock, Allowance: 90,
 				Kind: model.TournamentKindNonLeaf, BaseCycle: big.NewInt(0),
 			}, nil)
@@ -471,7 +470,7 @@ func addSentryVotingSibling(t *testing.T, f *deliveryFixture) (*model.Applicatio
 	dave := f.d.adapterFactory.(sentryFixtureFactory).dave[sibling.IConsensusAddress]
 	dave.role, dave.period = big.NewInt(1), big.NewInt(150)
 	root := &tournamentAdapterMock{}
-	root.On("Descriptor", mock.Anything).Return(TournamentDescriptor{InitialHash: sibling.TemplateHash}, nil).Maybe()
+	root.On("Descriptor", mock.Anything).Return(sentryRootDescriptor(sibling.TemplateHash), nil).Maybe()
 	f.factory.On("CreateTournamentAdapter", *epoch.TournamentAddress).Return(root, nil).Maybe()
 	return sibling, epoch
 }
@@ -483,11 +482,12 @@ func addSentryVotingSibling(t *testing.T, f *deliveryFixture) (*model.Applicatio
 // only make the root, child and opening evidence consistent.
 func addSentryChildTimeout(t *testing.T, f *deliveryFixture, app *model.Application, epoch *model.Epoch) common.Address {
 	t.Helper()
+	const canonicalRootLog2Step = childDisputeHeight
 	head := f.block.Number
 	root := &model.Tournament{
 		Address: *epoch.TournamentAddress, ApplicationID: app.ID, EpochIndex: epoch.Index,
-		MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: model.Log2EpochComputationHashLeafCount,
-		Log2Step: model.Log2RootTournamentStride, StartInstant: epoch.LastBlock,
+		MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: canonicalRootHeight,
+		Log2Step: canonicalRootLog2Step, StartInstant: epoch.LastBlock,
 	}
 	local, peer := *epoch.Commitment, common.HexToHash("0x42")
 	rootAdapter := &tournamentAdapterMock{}
@@ -495,7 +495,7 @@ func addSentryChildTimeout(t *testing.T, f *deliveryFixture, app *model.Applicat
 		Return(CommitmentStanding{Joined: true, FinalState: *epoch.MachineHash}, nil)
 	f.factory.On("CreateTournamentAdapter", root.Address).Return(rootAdapter, nil)
 	parent := siblingEvidenceParent(root.Address, head, local, peer)
-	baseCycle := new(big.Int).Lsh(big.NewInt(1), uint(model.Log2RootTournamentStride))
+	baseCycle := new(big.Int).Lsh(big.NewInt(1), uint(root.Log2Step))
 	base, err := model.Uint256FromBig(baseCycle)
 	require.NoError(t, err)
 	parent.Snapshot.Sealed.DivergenceCycle = base

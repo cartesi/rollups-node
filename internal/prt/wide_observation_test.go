@@ -21,8 +21,8 @@ import (
 func TestWideAlternateTableObservationUsesShapeAcrossVerdicts(t *testing.T) {
 	rows := []DeploymentParameters{{Levels: 2, Log2Step: 68, Height: 24, ResponseBudget: 11, CommitmentBudget: 22, MaxAllowance: 33},
 		{Levels: 2, Log2Step: 0, Height: 68, ResponseBudget: 11, CommitmentBudget: 22, MaxAllowance: 33}}
-	require.Equal(t, deploymentTable, classifyDeploymentGeometry(rows, 2))
-	for _, state := range []deploymentState{deploymentNone, deploymentTable, deploymentGeneration} {
+	require.Equal(t, deploymentMismatch, classifyDeploymentGeometry(rows, 2))
+	for _, state := range []deploymentState{deploymentNone, deploymentMismatch} {
 		for _, valid := range []bool{true, false} {
 			suffix := "inside height"
 			if !valid {

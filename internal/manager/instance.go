@@ -211,7 +211,7 @@ func (m *MachineInstanceImpl) Advance(
 	input []byte,
 	epochIndex uint64,
 	index uint64,
-	computeHashes bool,
+	layout *model.PRTLayout,
 ) (*model.AdvanceResult, error) {
 	// Only one advance can be active at a time
 	m.advanceMutex.Lock()
@@ -244,7 +244,7 @@ func (m *MachineInstanceImpl) Advance(
 	advanceResp, err := func() (*machine.AdvanceResponse, error) {
 		stopWatch := m.watchAdvance(ctx, epochIndex, index, advanceProgressInterval)
 		defer stopWatch()
-		return fork.Advance(ctx, input, prevProof.MachineHash, computeHashes)
+		return fork.Advance(ctx, input, prevProof.MachineHash, layout)
 	}()
 	if err != nil {
 		return nil, errors.Join(err, fork.Close())
@@ -284,7 +284,7 @@ func (m *MachineInstanceImpl) Advance(
 		ExceptionData:       advanceResp.ExceptionData,
 		PeriodicStateHashes: advanceResp.PeriodicStateHashes,
 		PaddingRepetitions:  advanceResp.PaddingRepetitions,
-		IsDaveConsensus:     computeHashes,
+		IsDaveConsensus:     layout != nil,
 	}
 
 	// Resolve the canonical result and fork disposition once. Validation below
@@ -343,9 +343,9 @@ func (m *MachineInstanceImpl) Advance(
 		)
 	}
 
-	if computeHashes {
-		err = validateCanonicalInputHashCollection(
-			common.Hash(advanceResp.FinalStateEntry), result.MachineHash,
+	if layout != nil {
+		err = validateInputHashCollection(
+			common.Hash(advanceResp.FinalStateEntry), result.MachineHash, layout.BundleHeight(),
 		)
 		if err != nil {
 			return nil, errors.Join(err, fork.Close())
@@ -355,7 +355,7 @@ func (m *MachineInstanceImpl) Advance(
 		// samples, so the fixed-point proof targets that last retained entry.
 		if result.PaddingRepetitions == 0 {
 			result.FinalBundleSiblingHashes, err = validateFinalBundleProof(
-				advanceResp.FinalBundleSiblingHashes, result.PeriodicStateHashes, result.MachineHash,
+				advanceResp.FinalBundleSiblingHashes, result.PeriodicStateHashes, result.MachineHash, layout.BundleHeight(),
 			)
 			if err != nil {
 				failure := fmt.Errorf(
@@ -415,10 +415,10 @@ func (m *MachineInstanceImpl) Advance(
 	return result, nil
 }
 
-func validateCanonicalInputHashCollection(
-	finalEntry, machineHash common.Hash,
+func validateInputHashCollection(
+	finalEntry, machineHash common.Hash, height uint64,
 ) error {
-	expected := model.FinalStateEntry(machineHash)
+	expected := model.FinalStateEntry(machineHash, height)
 	if finalEntry != expected {
 		return fmt.Errorf("collector final-state entry %s differs from proof entry %s; "+
 			"mismatch is deterministic and points to the emulator; re-enabling repeats the input and failure",
@@ -430,16 +430,16 @@ func validateCanonicalInputHashCollection(
 // validateFinalBundleProof authenticates the last retained entry of a collection
 // without a separate padding entry.
 func validateFinalBundleProof(
-	data json.RawMessage, hashes [][32]byte, leaf common.Hash,
-) (*[model.Log2StateHashesPerEntry]common.Hash, error) {
-	siblings, err := machine.DecodeFinalBundleSiblingHashes(data)
+	data json.RawMessage, hashes [][32]byte, leaf common.Hash, height uint64,
+) ([]common.Hash, error) {
+	siblings, err := machine.DecodeFinalBundleSiblingHashes(data, height)
 	if err != nil {
 		return nil, err
 	}
 	if len(hashes) == 0 {
 		return nil, errors.New("missing final sampled entry")
 	}
-	root := model.FinalBundleRoot(leaf, *siblings)
+	root := model.FinalBundleRoot(leaf, siblings)
 	if expected := common.Hash(hashes[len(hashes)-1]); root != expected {
 		return nil, fmt.Errorf("final bundle siblings reconstruct %s, expected %s", root.Hex(), expected.Hex())
 	}
@@ -784,8 +784,9 @@ func (f *DefaultMachineRuntimeFactory) CreateMachineRuntime(
 
 	// Create machine configuration
 	config := machine.DefaultConfig(app.TemplateURI)
-	config.ExecutionParameters = app.ExecutionParameters
-	config.RequirePrtMachineIdentity = app.IsDaveConsensus()
+	if err := config.ConfigureApplication(app); err != nil {
+		return nil, err
+	}
 	// The loader compares the loaded root with the registered hash before it
 	// reads the yield, so a yield error belongs to the registered template.
 	// This compares the loaded root without verifying stored bytes against the

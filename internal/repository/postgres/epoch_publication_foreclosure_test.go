@@ -41,6 +41,7 @@ func seedEpochPublication(t *testing.T, repo repository.Repository, outputs ...[
 	require.NoError(t, repo.StoreAdvanceResult(t.Context(), app.ID, &AdvanceResult{
 		EpochIndex: epoch.Index, InputIndex: input.Index, Status: InputCompletionStatus_Accepted,
 		StateProof: *repotest.DummyStateProof(), Outputs: outputs,
+		IsDaveConsensus: true, PaddingRepetitions: InputHashCollectionCapacity,
 	}))
 	return app, epoch
 }
@@ -111,7 +112,7 @@ func TestEpochPublicationDoesNotMisclassifyOtherFailures(t *testing.T) {
 	computed, err := repo.GetEpoch(t.Context(), app.Name, epoch.Index)
 	require.NoError(t, err)
 	computed.CalculatedOutputsRoot = computed.TxBufferDataBlock
-	computed.Commitment, computed.CommitmentProof = new(repotest.UniqueHash()), make([]common.Hash, Log2EpochComputationHashLeafCount)
+	computed.Commitment, computed.CommitmentProof = new(repotest.UniqueHash()), make([]common.Hash, repotest.CanonicalPRTRootHeight)
 	require.NoError(t, repo.StoreClaimAndProofs(t.Context(), computed, nil))
 	stored, err := repo.GetEpoch(t.Context(), app.Name, epoch.Index)
 	require.NoError(t, err)

@@ -6,8 +6,10 @@ package prt
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"math/big"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -36,13 +38,13 @@ func TestExistingChildActionsPublishTheirExactCall(t *testing.T) {
 		{"expired child cleanup", eliminateDisputeChild},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			assertExistingChildAction(t, test.move, false, nil)
+			assertExistingChildAction(t, test.move, false, nil, nil, descriptorAgrees)
 		})
 	}
 }
 
 func TestChildJoinRecheckRefusesPriorSignerCommitment(t *testing.T) {
-	assertExistingChildAction(t, joinDisputeChild, true, nil)
+	assertExistingChildAction(t, joinDisputeChild, true, nil, nil, descriptorAgrees)
 }
 
 func TestPendingPublishedChildJoinOffersReadWithoutHandoff(t *testing.T) {
@@ -209,13 +211,25 @@ func TestPendingPublishedChildActionsKeepNonce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				assertExistingChildAction(t, tc.move, false, &tc.check)
+				assertExistingChildAction(t, tc.move, false, &tc.check, nil, descriptorAgrees)
 			})
 		})
 	}
 }
 
-func assertExistingChildAction(t *testing.T, move disputeMove, recheckPriorJoin bool, pending *pendingChildArtifactCheck) {
+type descriptorCase uint8
+
+const (
+	descriptorAgrees descriptorCase = iota
+	descriptorDiffersInChild
+	descriptorDiffersInRoot
+	descriptorDiffersInUnstoredChild
+)
+
+func assertExistingChildAction(
+	t *testing.T, move disputeMove, recheckPriorJoin bool, pending *pendingChildArtifactCheck, failed *deploymentState,
+	conflict descriptorCase,
+) {
 	t.Helper()
 	f := newDeliveryFixture(t)
 	var logs bytes.Buffer
@@ -226,14 +240,14 @@ func assertExistingChildAction(t *testing.T, move disputeMove, recheckPriorJoin 
 	f.d.defensesScannedAt, f.d.observedFacts = f.block, f.block
 	ctx := t.Context()
 
-	rootTree := merkle.TreeLeaf(*f.epoch.MachineHash).Iterated(model.Log2EpochComputationHashLeafCount)
+	rootTree := merkle.TreeLeaf(*f.epoch.MachineHash).Iterated(canonicalRootHeight)
 	proof, err := rootTree.ProveLast()
 	require.NoError(t, err)
 	f.epoch.Commitment, f.epoch.CommitmentProof = &rootTree.RootHash, proof.Siblings
 	root := &model.Tournament{
 		Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
-		MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: model.Log2EpochComputationHashLeafCount,
-		Log2Step: model.Log2RootTournamentStride, StartInstant: f.epoch.LastBlock,
+		MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: canonicalRootHeight,
+		Log2Step: childDisputeHeight, StartInstant: f.epoch.LastBlock,
 	}
 	view := resultTestSnapshot(f.epoch, false)
 	view.stage.IsFinished = false
@@ -256,6 +270,13 @@ func assertExistingChildAction(t *testing.T, move disputeMove, recheckPriorJoin 
 	}
 	if move != joinDisputeChild {
 		event.Descriptor.Allowance = 4
+	}
+	switch conflict {
+	case descriptorAgrees:
+	case descriptorDiffersInChild, descriptorDiffersInUnstoredChild:
+		event.Descriptor.Height--
+	case descriptorDiffersInRoot:
+		root.Height--
 	}
 	rootGeneration := common.HexToHash("0x51")
 	f.d.recentDisputeRoots = map[recentDisputeRootKey]recentTournament{
@@ -280,9 +301,13 @@ func assertExistingChildAction(t *testing.T, move disputeMove, recheckPriorJoin 
 		Snapshot: model.TournamentSnapshot{AsOfBlock: f.block.Number,
 			BondRecovery: model.TournamentBondRecovery{Disposition: model.BondDispositionTournamentRunning}},
 	}
+	storedChildren := []*model.Tournament{child}
+	if conflict == descriptorDiffersInUnstoredChild {
+		storedChildren = nil
+	}
 	f.repo.On("ListTournaments", mock.Anything, f.app.IApplicationAddress.Hex(),
 		repository.TournamentFilter{EpochIndex: &f.epoch.Index, ParentTournamentAddress: &root.Address},
-		repository.Pagination{}, false).Return([]*model.Tournament{child}, uint64(1), nil)
+		repository.Pagination{}, false).Return(storedChildren, uint64(len(storedChildren)), nil)
 	address := child.Address.Hex()
 	opts := mock.MatchedBy(func(opts *bind.CallOpts) bool {
 		return opts.BlockNumber == nil && opts.BlockHash == f.block.Hash && !opts.Pending
@@ -292,7 +317,10 @@ func assertExistingChildAction(t *testing.T, move disputeMove, recheckPriorJoin 
 		descriptorReads++ // The first pass offers the proof read.
 	}
 	readDescriptor := adapter.On("Descriptor", opts).Return(desc, nil)
-	if pending == nil {
+	if conflict == descriptorDiffersInUnstoredChild {
+		adapter.On("BondValue", opts).Return(bond, nil)
+		adapter.On("RetrieveAllEvents", mock.Anything, mock.Anything).Return(&TournamentEvents{}, nil)
+	} else if pending == nil && conflict == descriptorAgrees {
 		readDescriptor.Times(descriptorReads)
 	}
 
@@ -317,7 +345,7 @@ func assertExistingChildAction(t *testing.T, move disputeMove, recheckPriorJoin 
 		opening := repository.ChildOpening{Attempt: 1, Root: childTree.RootHash, Left: childLeft.RootHash, Right: childRight.RootHash,
 			InitialHash: desc.InitialHash, FinalStateHash: end}
 		runs := plannerReplayTree(end, end).periods
-		chunks, encodeErr := encodeChildChunks(ctx, runs, opening.Root)
+		chunks, encodeErr := encodeChildChunks(ctx, childDisputeHeight, runs, opening.Root)
 		require.NoError(t, encodeErr)
 		store = &childPlannerStore{saved: &repository.ChildCollection{Opening: opening, Chunks: chunks}}
 		copy(store.saved.JoinProof[:], childProof.Siblings)
@@ -378,7 +406,54 @@ func assertExistingChildAction(t *testing.T, move disputeMove, recheckPriorJoin 
 	f.d.sender, err = txsender.New[actionID](backend, f.d.txOptsFactory, 31337, f.d.deliveryPolicy, f.d.guardPublication, f.d.Logger)
 	require.NoError(t, err)
 
+	if failed != nil {
+		f.app.Status = model.ApplicationStatus_Failed
+		setTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app, *failed)
+		if move == eliminateDisputeChild {
+			f.epoch.Commitment, f.epoch.CommitmentProof = nil, nil
+		}
+	}
 	actions, err := f.d.disputeCalls(ctx, f.app, f.block, f.block, nil)
+	if failed != nil && *failed == deploymentMismatch {
+		assertIncompatibleAction(t, err)
+		require.Empty(t, actions)
+		require.Empty(t, f.backend.published)
+		return
+	}
+	if conflict != descriptorAgrees {
+		reported := child.Address
+		if conflict == descriptorDiffersInRoot {
+			require.Equal(t, errProtocolWait, err)
+			reported = root.Address
+		} else {
+			require.NoError(t, err, "one child wait must stay outside the scan error set")
+		}
+		require.Empty(t, actions)
+		require.Empty(t, f.backend.published)
+		require.Equal(t, 1, strings.Count(logs.String(), "condition="+descriptorMismatchCondition))
+		require.Contains(t, logs.String(), "tournament="+reported.Hex())
+		require.Contains(t, logs.String(), fmt.Sprintf("deadline_block=%d", deadline))
+		require.Contains(t, logs.String(), "clock_available=true")
+		if conflict != descriptorDiffersInUnstoredChild {
+			return
+		}
+		assertPRTPlanDidNotWrite(t, f)
+		require.Zero(t, store.writes)
+
+		// On a new head the live child descriptor and its creation match.
+		rootKey := recentDisputeRootKey{application: f.app.ID, epoch: f.epoch.Index, root: root.Address, head: f.block}
+		rootView := f.d.recentDisputeRoots[rootKey]
+		f.backend.advance(f.block.Number + 1)
+		f.block = f.chainRef(f.block.Number + 1)
+		f.d.observedFacts, f.d.defensesScannedAt = f.block, f.block
+		parent.Snapshot.AsOfBlock = f.block.Number
+		event.Descriptor.Height++
+		desc.Height++
+		readDescriptor.Return(desc, nil)
+		rootKey.head = f.block
+		f.d.recentDisputeRoots[rootKey] = rootView
+		actions, err = f.d.disputeCalls(ctx, f.app, f.block, f.block, nil)
+	}
 	require.NoError(t, err)
 	if store != nil {
 		require.Empty(t, actions)
@@ -572,14 +647,14 @@ type liveChildFixture struct {
 
 func newLiveChildFixture(t *testing.T, f *deliveryFixture, allowance uint64) *liveChildFixture {
 	t.Helper()
-	rootTree := merkle.TreeLeaf(*f.epoch.MachineHash).Iterated(model.Log2EpochComputationHashLeafCount)
+	rootTree := merkle.TreeLeaf(*f.epoch.MachineHash).Iterated(canonicalRootHeight)
 	proof, err := rootTree.ProveLast()
 	require.NoError(t, err)
 	f.epoch.Commitment, f.epoch.CommitmentProof = &rootTree.RootHash, proof.Siblings
 	root := &model.Tournament{
 		Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
-		MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: model.Log2EpochComputationHashLeafCount,
-		Log2Step: model.Log2RootTournamentStride, StartInstant: f.epoch.LastBlock,
+		MaxLevel: 2, Kind: model.TournamentKindNonLeaf, Height: canonicalRootHeight,
+		Log2Step: childDisputeHeight, StartInstant: f.epoch.LastBlock,
 	}
 	view := resultTestSnapshot(f.epoch, false)
 	view.stage.IsFinished = false
@@ -688,7 +763,7 @@ func TestChildJoinRechecksAtNewerHeadReplacesFeesAndRejectsStaleInputs(t *testin
 			require.NoError(t, err)
 			opening := repository.ChildOpening{Attempt: 1, Root: childTree.RootHash, Left: childLeft.RootHash, Right: childRight.RootHash,
 				InitialHash: desc.InitialHash, FinalStateHash: end}
-			chunks, err := encodeChildChunks(ctx, plannerReplayTree(end, end).periods, opening.Root)
+			chunks, err := encodeChildChunks(ctx, childDisputeHeight, plannerReplayTree(end, end).periods, opening.Root)
 			require.NoError(t, err)
 			store := &childPlannerStore{saved: &repository.ChildCollection{Opening: opening, Chunks: chunks}}
 			copy(store.saved.JoinProof[:], childProof.Siblings)

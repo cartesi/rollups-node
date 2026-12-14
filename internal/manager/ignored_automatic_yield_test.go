@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/machine"
 	"github.com/stretchr/testify/require"
 )
@@ -77,9 +78,13 @@ func (s *MachineInstanceSuite) TestAdvanceLogsIgnoredAutomaticYields() {
 				baseline.logger.Info("Unrelated advance log")
 				instance.logger.Info("Unrelated advance log")
 
-				want, err := baseline.Advance(s.T().Context(), []byte("input"), 12, 5, hashes)
+				var layout *model.PRTLayout
+				if hashes {
+					layout = canonicalTestPRTLayout
+				}
+				want, err := baseline.Advance(s.T().Context(), []byte("input"), 12, 5, layout)
 				check.NoError(err)
-				got, err := instance.Advance(s.T().Context(), []byte("input"), 12, 5, hashes)
+				got, err := instance.Advance(s.T().Context(), []byte("input"), 12, 5, layout)
 				check.NoError(err)
 				check.Equal(want, got)
 				check.Equal(baseline.ProcessedInputs(), instance.ProcessedInputs())
@@ -129,7 +134,7 @@ func (s *MachineInstanceSuite) TestAdvanceLogsIgnoredYieldsBeforeResultValidatio
 			fork.AdvanceFinalStateEntryReturn = &wrongEntry
 			var output bytes.Buffer
 			instance.logger = slog.New(slog.NewJSONHandler(&output, nil))
-			result, err := instance.Advance(s.T().Context(), []byte("input"), 12, 5, true)
+			result, err := instance.Advance(s.T().Context(), []byte("input"), 12, 5, canonicalTestPRTLayout)
 			if test.proofRead {
 				check.ErrorIs(err, proofErr)
 			} else {
@@ -274,10 +279,10 @@ func (s *MachineInstanceSuite) TestIgnoredYieldLogsUseCapturedInspectPrefix() {
 		s.T().Fatal("inspect did not start")
 	}
 
-	resultA, err := appA.Advance(s.T().Context(), []byte("A input"), 4, 0, false)
+	resultA, err := appA.Advance(s.T().Context(), []byte("A input"), 4, 0, nil)
 	check.NoError(err)
 	check.NotNil(resultA)
-	resultB, err := appB.Advance(s.T().Context(), []byte("B input"), 9, 0, false)
+	resultB, err := appB.Advance(s.T().Context(), []byte("B input"), 9, 0, nil)
 	check.NoError(err)
 	check.NotNil(resultB)
 	check.Equal(uint64(1), appA.ProcessedInputs())
@@ -330,7 +335,7 @@ func (s *MachineInstanceSuite) TestIgnoredYieldTextLogNamesReasonCounts() {
 	var output bytes.Buffer
 	instance.logger = slog.New(slog.NewTextHandler(&output, nil))
 
-	_, err := instance.Advance(s.T().Context(), []byte("input"), 12, 5, false)
+	_, err := instance.Advance(s.T().Context(), []byte("input"), 12, 5, nil)
 	check.NoError(err)
 	check.Contains(output.String(), "ignored_automatic_yields.reasons=\"[8 127]\"")
 	check.Contains(output.String(), "ignored_automatic_yields.counts=\"[3 1]\"")

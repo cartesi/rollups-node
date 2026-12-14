@@ -19,6 +19,7 @@ import (
 
 	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
+	"github.com/cartesi/rollups-node/internal/repository/repotest"
 	"github.com/cartesi/rollups-node/internal/txsender"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
 	"github.com/cartesi/rollups-node/pkg/contracts/imultileveltournamentfactory"
@@ -197,13 +198,13 @@ func newPublisherRPCCountFixture(t *testing.T, rootReads, childReads []uint64) *
 	f.latest = txsender.BlockRef{Number: rpcCountLatest, Hash: f.headers[rpcCountLatest].Hash()}
 	f.root = &model.Tournament{
 		Address: *f.epoch.TournamentAddress, ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
-		Kind: model.TournamentKindNonLeaf, MaxLevel: 2, Height: model.Log2EpochComputationHashLeafCount,
-		Log2Step: model.Log2RootTournamentStride, StartInstant: rpcCountSeal, InitialHash: f.app.TemplateHash,
+		Kind: model.TournamentKindNonLeaf, MaxLevel: 2, Height: repotest.CanonicalPRTRootHeight,
+		Log2Step: repotest.CanonicalPRTRootLog2Step, StartInstant: rpcCountSeal, InitialHash: f.app.TemplateHash,
 		Allowance: 50, Snapshot: model.TournamentSnapshot{AsOfBlock: rpcCountCursor},
 	}
 	one, two := common.HexToHash("0x11"), common.HexToHash("0x22")
 	firstFinal, secondFinal, agree := common.HexToHash("0x33"), common.HexToHash("0x44"), common.HexToHash("0x55")
-	base := new(big.Int).Lsh(big.NewInt(1), uint(model.Log2RootTournamentStride))
+	base := new(big.Int).Lsh(big.NewInt(1), uint(repotest.CanonicalPRTRootLog2Step))
 	baseCycle, err := model.Uint256FromBig(base)
 	require.NoError(t, err)
 	f.parent = model.Match{
@@ -219,7 +220,7 @@ func newPublisherRPCCountFixture(t *testing.T, rootReads, childReads []uint64) *
 	f.child = &model.Tournament{
 		Address: common.HexToAddress("0x1234"), ApplicationID: f.app.ID, EpochIndex: f.epoch.Index,
 		ParentTournamentAddress: &f.root.Address, ParentMatchIDHash: &f.parent.IDHash, CreationEvent: &creation,
-		Kind: model.TournamentKindLeaf, Level: 1, MaxLevel: 2, Height: model.Log2RootTournamentStride,
+		Kind: model.TournamentKindLeaf, Level: 1, MaxLevel: 2, Height: repotest.CanonicalPRTRootLog2Step,
 		BaseCycle: baseCycle, StartInstant: rpcCountCreation, InitialHash: agree, Allowance: 50, BondValue: bond,
 		ContestedFinalStateOne: &firstFinal, ContestedFinalStateTwo: &secondFinal,
 		Snapshot: model.TournamentSnapshot{AsOfBlock: rpcCountCursor},

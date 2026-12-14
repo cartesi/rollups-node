@@ -4,11 +4,15 @@ package ethutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 
+	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/pkg/contracts/iapplication"
 	"github.com/cartesi/rollups-node/pkg/contracts/idaveappfactory"
+	"github.com/cartesi/rollups-node/pkg/contracts/idaveconsensus"
+	"github.com/cartesi/rollups-node/pkg/contracts/imultileveltournamentfactory"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -211,4 +215,55 @@ func ValidateSentryAddresses(sentries []common.Address) error {
 		seen[address] = struct{}{}
 	}
 	return nil
+}
+
+// ErrUnsupportedPRTTournamentTable identifies a table which the node cannot play.
+var ErrUnsupportedPRTTournamentTable = errors.New("unsupported PRT tournament table")
+
+// ReadPRTRootLog2Step checks the table of a Dave consensus at one block hash.
+func ReadPRTRootLog2Step(ctx context.Context, caller bind.ContractCaller, consensus common.Address, blockHash common.Hash) (uint64, error) {
+	if blockHash == (common.Hash{}) {
+		return 0, errors.New("PRT table verification requires a block hash")
+	}
+	dave, err := idaveconsensus.NewIDaveConsensusCaller(consensus, caller)
+	if err != nil {
+		return 0, err
+	}
+	opts := &bind.CallOpts{Context: ctx, BlockHash: blockHash}
+	factoryAddress, err := dave.GetTournamentFactory(opts)
+	if err != nil {
+		return 0, fmt.Errorf("read tournament factory for %s: %w", consensus, err)
+	}
+	factory, err := imultileveltournamentfactory.NewIMultiLevelTournamentFactoryCaller(factoryAddress, caller)
+	if err != nil {
+		return 0, err
+	}
+	count, err := factory.TournamentLevelCount(opts)
+	if err != nil {
+		return 0, fmt.Errorf("read level count for tournament factory %s: %w", factoryAddress, err)
+	}
+	if count != model.TournamentLevelCount {
+		return 0, fmt.Errorf("%w: factory %s has %d levels, expected %d",
+			ErrUnsupportedPRTTournamentTable, factoryAddress, count, model.TournamentLevelCount)
+	}
+	var layout model.PRTLayout
+	for level := range count {
+		row, err := factory.TournamentParameters(opts, level)
+		if err != nil {
+			return 0, fmt.Errorf("read row %d for tournament factory %s: %w", level, factoryAddress, err)
+		}
+		if level == 0 {
+			layout, err = model.NewPRTLayout(row.Log2step)
+			if err != nil {
+				return 0, fmt.Errorf("%w: factory %s row %d: %v", ErrUnsupportedPRTTournamentTable, factoryAddress, level, err)
+			}
+		}
+		if row.Levels != count || !layout.MatchesTournamentLevel(level, row.Log2step, row.Height) {
+			expectedStep, expectedHeight, _ := layout.TournamentLevelGeometry(level)
+			return 0, fmt.Errorf("%w: factory %s row %d has (%d, %d) and %d levels, expected (%d, %d) and %d levels",
+				ErrUnsupportedPRTTournamentTable, factoryAddress, level, row.Log2step, row.Height, row.Levels,
+				expectedStep, expectedHeight, count)
+		}
+	}
+	return layout.RootLog2Step(), nil
 }

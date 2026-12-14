@@ -264,7 +264,7 @@ func storeTestIORClaim(t *testing.T, r repository.Repository, app *model.Applica
 	epoch.CalculatedOutputsRoot = &calculated
 	if app.IsDaveConsensus() {
 		epoch.Commitment = new(repotest.UniqueHash())
-		epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+		epoch.CommitmentProof = make([]common.Hash, repotest.CanonicalPRTRootHeight)
 	}
 	require.NoError(t, r.StoreClaimAndProofs(t.Context(), epoch, nil))
 	return epoch
@@ -290,13 +290,15 @@ func TestFinalIORAndOpenSuccessorTerminalKeepSeparateEvidence(t *testing.T) {
 				map[*model.Epoch][]*model.Input{epoch: {input}, successor: {nextInput, pendingInput}}, 19))
 			proof := repotest.DummyStateProof()
 			require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
-				EpochIndex: 0, InputIndex: 0, Status: model.InputCompletionStatus_Accepted, StateProof: *proof}))
+				EpochIndex: 0, InputIndex: 0, Status: model.InputCompletionStatus_Accepted, StateProof: *proof,
+				IsDaveConsensus: true, PaddingRepetitions: model.InputHashCollectionCapacity}))
 			require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, 0, proof,
 				repotest.SnapshotBoundary(1)))
 			terminal := func() {
 				require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 					EpochIndex: 1, InputIndex: 1, Status: model.InputCompletionStatus_MachineHalted,
-					StateProof: *repotest.DummyTerminalStateProof()}))
+					StateProof:      *repotest.DummyTerminalStateProof(),
+					IsDaveConsensus: true, PaddingRepetitions: model.InputHashCollectionCapacity}))
 			}
 			if terminalFirst {
 				terminal()
@@ -359,7 +361,7 @@ func TestFinalIORProofBatchAllowsOpenSuccessorTerminal(t *testing.T) {
 	require.NotEqual(t, stateProof.TxBufferDataBlock, calculated)
 	epoch.CalculatedOutputsRoot = &calculated
 	epoch.Commitment = new(repotest.UniqueHash())
-	epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+	epoch.CommitmentProof = make([]common.Hash, repotest.CanonicalPRTRootHeight)
 
 	endpoint, err := db.GetTestDatabaseEndpoint()
 	require.NoError(t, err)
@@ -416,7 +418,8 @@ func TestFinalIORProofBatchAllowsOpenSuccessorTerminal(t *testing.T) {
 	terminalCtx, stopTerminal := context.WithTimeout(ctx, 3*time.Second)
 	err = advancer.StoreAdvanceResult(terminalCtx, app.ID, &model.AdvanceResult{
 		EpochIndex: 1, InputIndex: 1, Status: model.InputCompletionStatus_MachineHalted,
-		StateProof: *repotest.DummyTerminalStateProof()})
+		StateProof:      *repotest.DummyTerminalStateProof(),
+		IsDaveConsensus: true, PaddingRepetitions: model.InputHashCollectionCapacity})
 	stopTerminal()
 	require.NoError(t, err, "the real input writer must not wait for the earlier proof callback")
 	during, err := advancer.GetEpochCompletionState(ctx, app.Name, 0)

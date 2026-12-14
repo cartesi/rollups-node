@@ -55,18 +55,19 @@ func classifyPublishedChildChunks(
 }
 
 func (c publishedChildChunks) verifiedRuns(
-	ctx context.Context, opening repository.ChildOpening,
+	ctx context.Context, opening repository.ChildOpening, height uint64,
 ) (disputeHashRuns, error) {
 	if len(c.missing) != 0 || len(c.wrong) != 0 || !opening.Valid() {
 		return nil, fmt.Errorf("cannot authenticate an incomplete child publication")
 	}
 	runs := childRunsFromChunks(c.ordered)
-	middle := uint64(disputePeriodsPerChild >> 1)
+	periodCount := childPeriodCount(height)
+	middle := periodCount >> 1
 	left, err := runs.rangeRoot(ctx, 0, middle, uint32(disputePeriodHeight))
 	if err != nil {
 		return nil, err
 	}
-	right, err := runs.rangeRoot(ctx, middle, disputePeriodsPerChild, uint32(disputePeriodHeight))
+	right, err := runs.rangeRoot(ctx, middle, periodCount, uint32(disputePeriodHeight))
 	if err != nil {
 		return nil, err
 	}
@@ -77,24 +78,25 @@ func (c publishedChildChunks) verifiedRuns(
 }
 
 func publishedChildJoinSiblings(
-	ctx context.Context, opening repository.ChildOpening, periods disputeHashRuns, raw []byte,
+	ctx context.Context, opening repository.ChildOpening, periods disputeHashRuns, raw []byte, childHeight uint64,
 ) ([]common.Hash, error) {
 	if len(raw) != len(repository.ChildJoinProof{})*common.HashLength {
 		return nil, fmt.Errorf("child join proof has %d bytes, want %d", len(raw), len(repository.ChildJoinProof{})*common.HashLength)
 	}
-	finalPos := uint64(1<<childDisputeHeight) - 1
+	finalPos := uint64(1)<<childHeight - 1
+	periodCount := childPeriodCount(childHeight)
 	proof := merkle.Leaf(opening.FinalStateHash, new(big.Int).SetUint64(finalPos))
 	for raw := range slices.Chunk(raw, common.HashLength) {
 		proof.PushHash(common.Hash(raw))
 	}
-	period, err := periods.rangeRoot(ctx, disputePeriodsPerChild-1, disputePeriodsPerChild, uint32(disputePeriodHeight))
+	period, err := periods.rangeRoot(ctx, periodCount-1, periodCount, uint32(disputePeriodHeight))
 	if err != nil {
 		return nil, err
 	}
 	if !proof.VerifyRoot(period) {
 		return nil, fmt.Errorf("child join proof does not match the last period %s", period)
 	}
-	for height := uint64(disputePeriodHeight); height < childDisputeHeight; height++ {
+	for height := uint64(disputePeriodHeight); height < childHeight; height++ {
 		start := (finalPos>>height ^ 1) << (height - disputePeriodHeight)
 		width := uint64(1) << (height - disputePeriodHeight)
 		hash, err := periods.rangeRoot(ctx, start, start+width, uint32(disputePeriodHeight))

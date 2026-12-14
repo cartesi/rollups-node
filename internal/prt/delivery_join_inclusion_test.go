@@ -45,7 +45,7 @@ func newJoinInclusionFixture(t *testing.T) *joinInclusionFixture {
 	}, nil)
 	f.d.client = client
 	descriptor := TournamentDescriptor{BaseCycle: new(big.Int), Kind: model.TournamentKindNonLeaf,
-		Height: model.Log2EpochComputationHashLeafCount, Log2Stride: model.Log2RootTournamentStride,
+		Height: canonicalRootHeight, Log2Stride: childDisputeHeight,
 		StartInstant: 100, Allowance: 50}
 	f.repo.publishedRoots[f.app.IApplicationAddress.Hex()+f.epoch.TournamentAddress.Hex()] = &model.Tournament{
 		ApplicationID: f.app.ID, EpochIndex: f.epoch.Index, Address: *f.epoch.TournamentAddress,

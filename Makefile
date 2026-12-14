@@ -757,18 +757,20 @@ check-license: ## Verify license headers on Go source files
 # Discovery (integration-test-shard-check) parses Go-selected test files with
 # a plain Go toolchain; native fixture dependencies are not built on the
 # CI setup runner.
-INTEGRATION_SHARDS := basic quorum prt prt-active-disputes prt-store-first-join prt-store-write prt-store-defend prt-store-reuse prt-collection prt-collection-faults prt-collection-restart replay restart withdrawal awskms sentry sentry-inventory
+INTEGRATION_SHARDS := basic quorum prt prt-dynamic-table prt-active-disputes prt-store-first-join prt-store-write prt-store-defend prt-store-reuse prt-store-active-small prt-collection prt-collection-faults prt-collection-restart replay restart withdrawal awskms sentry sentry-inventory
 # Manual shards stay outside the default CI matrix and run via their dedicated targets.
 INTEGRATION_MANUAL_SHARDS := prt-store-active
 
 INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMachineStates|MultiApp|EchoAuthorityStaging|IntegrationCLI|IntegrationLogScanner|TransactionFeeReplacement|NodeTelemetryAddresses|MultiNodePreflightConfiguredAddress|ApplicationNameAddressPrefix|PollUntilReportsItsDeadline)$$
 INTEGRATION_SHARD_quorum     := ^Test(EchoQuorum|SameBlockInputs|StaleInputScanAfterReregistration|EvmReaderReportsOldLatestBlock|EvmReaderReportsOldSafeBlock|InputScanStartsAtApplicationDeployment|InputsBeforeReportedDeployment)$$
 INTEGRATION_SHARD_prt        := ^Test(EchoPrt|RejectExceptionPrt|ForeclosePrt|PrtDisputeReplayIgnoresReducedAdvanceLimits|PrtDisputeWaitsForHeldBundleReply|PrtPassiveDisputeObserver|PrtExactSubmission|PrtRecoveryFixtureConfig|ReaderConfigClearsSignerAndCanRestoreExactSubmittingRecord|RecoveryFixturePreservesFinalizedProfileAndParentLimits|SparseDisputeCommitment(MatchesDenseTrees|CanonicalGeometry|RejectsOutOfRangeRequests)|PassiveObserver(CleanupPreservesRestoreOrder|Config(PreservesOriginalAndUnrelatedFields|RejectsMissingFieldsAndInvalidJSON))|PrtCommitmentMatchesMachineCLI)$$
+INTEGRATION_SHARD_prt-dynamic-table := ^TestPrtDynamicTable[A-Za-z0-9_]+$$
 INTEGRATION_SHARD_prt-active-disputes := ^TestPrtActiveDisputes$$
 INTEGRATION_SHARD_prt-store-first-join := ^Test(PrtChildCollectionFirstJoin(FillsMissingChunksAfterRestart|ReportsWrongChunkAfterRestart)|PrtDisputeStoreWrongJoinSiblingsBeforeJoin)$$
 INTEGRATION_SHARD_prt-store-write := ^Test(PrtDisputeStoreIgnoresWrongJoinSiblingsAfterJoin|PrtChildCollectionSweepsTerminalEpoch|PrtSweepFailureDoesNotStopDefense)$$
 INTEGRATION_SHARD_prt-store-defend := ^Test(PrtChildCollection(RereadsLiveTree|RecoversFromCorruptChunk)|PrtLeafWitness(RetriesAfterFundingWithoutReplay|DiscardedOnMatchEvent)|PrtDisputeStoreWithholdsUnreproducedArtifact)$$
 INTEGRATION_SHARD_prt-store-reuse := ^TestPrtDisputeStore(OperatorRemovesWrongEntry|ReadsColdPredecessors)$$
+INTEGRATION_SHARD_prt-store-active-small := ^TestPrtDisputeStoreCountsColdReplaySmallTable$$
 INTEGRATION_SHARD_prt-store-active := ^TestPrtDisputeStoreCountsColdReplay$$
 INTEGRATION_SHARD_prt-collection := ^TestPrtChildCollectionRestartsFromStoredTree$$
 INTEGRATION_SHARD_prt-collection-faults := ^TestPrtChildCollection(WithholdsOnlyTreeMovesOnMismatch|RetriesUnreproducibleFinalState)$$

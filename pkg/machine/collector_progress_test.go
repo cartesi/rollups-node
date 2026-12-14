@@ -101,10 +101,10 @@ func TestCollectorCarriesAcrossIncrementsAndAutomaticYield(t *testing.T) {
 	finish := 3*MCycleComputationHashPeriod + 1
 	backend := &progressRunBackend{finish: finish, automatic: MCycleComputationHashPeriod + 1}
 	machine := newProgressRunMachine(backend)
-	result, err := machine.run(t.Context(), AdvanceStateRequest, true, testExecutionBounds(0, finish))
+	result, err := machine.run(t.Context(), AdvanceStateRequest, canonicalTestPRTLayout, testExecutionBounds(0, finish))
 	require.ErrorIs(t, err, ErrMcycleOverflow)
 	require.Greater(t, backend.calls, 3)
-	kept, padding, final, err := model.CanonicalInputHashCollection(backend.state.Hashes, finish)
+	kept, padding, final, err := canonicalTestPRTLayout.InputHashCollection(backend.state.Hashes, finish)
 	require.NoError(t, err)
 	require.Equal(t, kept, result.periodicStateHashes)
 	require.Equal(t, padding, result.paddingRepetitions)
@@ -134,7 +134,7 @@ func TestCollectorIntegrityErrorsStayInternal(t *testing.T) {
 			if test.name == "wrong partial count" {
 				machine.params.AdvanceIncCycles = MCycleComputationHashPeriod + 1
 			}
-			_, err := machine.run(t.Context(), AdvanceStateRequest, true, testExecutionBounds(0, test.finish))
+			_, err := machine.run(t.Context(), AdvanceStateRequest, canonicalTestPRTLayout, testExecutionBounds(0, test.finish))
 			require.ErrorIs(t, err, ErrMachineInternal)
 			require.NotErrorIs(t, err, ErrMcycleOverflow)
 			require.Contains(t, err.Error(), "deterministic")
@@ -150,7 +150,7 @@ func TestCollectorDetectsPartialLossBeforeNextCall(t *testing.T) {
 	finish := 3 * MCycleComputationHashPeriod
 	backend := &progressRunBackend{finish: finish, automatic: MCycleComputationHashPeriod + 1, dropBeforeCall: true}
 	machine := newProgressRunMachine(backend)
-	_, err := machine.run(context.Background(), AdvanceStateRequest, true, testExecutionBounds(0, finish))
+	_, err := machine.run(context.Background(), AdvanceStateRequest, canonicalTestPRTLayout, testExecutionBounds(0, finish))
 	require.ErrorIs(t, err, ErrMachineInternal)
 	require.Contains(t, err.Error(), "present=false")
 }
@@ -165,7 +165,7 @@ func TestFailedCollectorKeepsItsOwnError(t *testing.T) {
 		}).Return(Failed, nil).Once()
 	backend.On("ReadMCycle", mock.Anything).Return(uint64(1), nil).Once()
 	machine := newProgressRunMachine(backend)
-	_, err := machine.run(t.Context(), AdvanceStateRequest, true, testExecutionBounds(0, 1))
+	_, err := machine.run(t.Context(), AdvanceStateRequest, canonicalTestPRTLayout, testExecutionBounds(0, 1))
 	require.ErrorIs(t, err, ErrMachineInternal)
 	require.NotContains(t, err.Error(), "invalid collected state hash span")
 	require.NotErrorIs(t, err, ErrMcycleOverflow)

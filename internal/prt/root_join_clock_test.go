@@ -55,7 +55,8 @@ func newLateRootJoinFixture(t *testing.T) *lateRootJoinFixture {
 		root: &tournamentAdapterMock{}, consensus: &daveConsensusAdapterMock{}, app: prtRevertTestApp(),
 		epoch: resultTestEpoch(model.EpochStatus_ClaimComputed),
 		deployment: deploymentSnapshot{State: deploymentCompatible,
-			Evidence: DeploymentEvidence{Candidate: deploymentCompatible, Rows: []DeploymentParameters{{ResponseBudget: lateJoinBudget}}}},
+			Evidence: DeploymentEvidence{Candidate: deploymentCompatible, TableChecked: true,
+				Rows: []DeploymentParameters{{ResponseBudget: lateJoinBudget}}}},
 	}
 	f.epoch.LastBlock = lateJoinStart
 	f.sealed = CurrentSealedEpoch{EpochNumber: f.epoch.Index, Tournament: *f.epoch.TournamentAddress,

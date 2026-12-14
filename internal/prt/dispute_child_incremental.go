@@ -33,7 +33,7 @@ type preparedChildReplay struct {
 func (s *delivery) prepareChildReplay(
 	ctx context.Context, work childCollectionWork, prepared *preparedChildReplay,
 ) (result disputePreparation, resultErr error) {
-	layout, err := childPeriodLayout(childDisputeHeight)
+	layout, err := childPeriodLayout(work.child.Height)
 	if err != nil {
 		return disputePreparation{}, err
 	}
@@ -248,7 +248,7 @@ func (s *delivery) proveChildPrefix(
 	}
 	pending := preparedChildReplay{attempt: attempt.Number, session: repository.ChildSession{ID: id}, notice: work.writeNotice}
 	runs := childRunsFromChunks(attempt.Chunks)
-	tree := &childDisputeTree{periods: runs}
+	tree := &childDisputeTree{height: work.child.Height, periods: runs}
 	s.reportChildPrefix(work, pending.attempt, layout.count,
 		"PRT is proving the complete stored child prefix", "prt_child_collection_proving_prefix")
 	var checkedRuntime repository.ChildRuntimeEvidence

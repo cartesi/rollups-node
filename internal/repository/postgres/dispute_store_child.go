@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/cartesi/rollups-node/internal/model"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
@@ -173,12 +172,12 @@ func (r *PostgresRepository) GetPublishedChild(
 	snapshot.Chunks, err = getChildChunks(ctx, tx, key, opening.Attempt)
 	if err != nil {
 		var server *pgconn.PgError
-		if !errors.As(err, &server) || !isDisputeRelationReadError(server.Code) {
+		if query.ChunkCount <= 0 || !errors.As(err, &server) || !isDisputeRelationReadError(server.Code) {
 			return nil, err
 		}
 		tx.rollback()
 		cause := identifyDisputeRelation(parent, r.db, err)
-		return nil, r.diagnosePublishedChildChunkRead(parent, key, *opening, cause)
+		return nil, r.diagnosePublishedChildChunkRead(parent, key, *opening, query.ChunkCount, cause)
 	}
 	if query.JoinProof {
 		const proof = `
@@ -535,14 +534,12 @@ func getChildChunkPositions(
 }
 
 func (r *PostgresRepository) diagnosePublishedChildChunkRead(
-	ctx context.Context, key repository.ChildOpeningKey, opening repository.ChildOpening, cause error,
+	ctx context.Context, key repository.ChildOpeningKey, opening repository.ChildOpening, count int32, cause error,
 ) error {
-	const log2PeriodsPerChunk = 10
-	const last = 1 << (model.Log2RootTournamentStride - model.Log2MaxUarchCyclesPerMCycle - log2PeriodsPerChunk)
 	result := &repository.ChildChunkReadError{Cause: cause, Failed: make(map[int32]error)}
 	var index int32
 	defer func() {
-		for ; index < last; index++ {
+		for ; index < count; index++ {
 			result.Unchecked = append(result.Unchecked, index)
 		}
 	}()
@@ -555,7 +552,7 @@ func (r *PostgresRepository) diagnosePublishedChildChunkRead(
 	if err := requireSameChildPublication(ctx, tx, key, opening); err != nil {
 		return result
 	}
-	for ; index < last; index++ {
+	for ; index < count; index++ {
 		if ctx.Err() != nil {
 			return result
 		}

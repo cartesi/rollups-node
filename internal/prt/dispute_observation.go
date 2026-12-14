@@ -392,6 +392,11 @@ func (s *Service) rootDefenseComplete(root *model.Tournament, app *model.Applica
 		root.MaxLevel != model.TournamentLevelCount || root.Allowance == 0 {
 		return false
 	}
+	layout, err := app.PRTLayout()
+	if err != nil || root.Kind != model.TournamentKindNonLeaf ||
+		!layout.MatchesTournamentLevel(root.Level, root.Log2Step, root.Height) {
+		return false
+	}
 	snapshot := root.Snapshot
 	if snapshot.FinishedAtBlock < root.StartInstant || snapshot.FinishedAtBlock-root.StartInstant < root.Allowance ||
 		(snapshot.Standing == model.TournamentStandingRootWinner && (snapshot.WinnerCommitment == nil || snapshot.FinalStateHash == nil)) {
@@ -420,7 +425,7 @@ func (s *Service) checkRecentRoot(
 	ctx context.Context, epoch *model.Epoch, root *model.Tournament, sealHash, initial common.Hash,
 ) error {
 	if root.StartInstant != epoch.LastBlock || root.InitialHash != initial ||
-		!hasCanonicalRootGeometry(root.Level, root.Height, root.Log2Step, root.Kind, root.BaseCycle.ToBig()) {
+		root.BaseCycle != (model.Uint256{}) {
 		return fmt.Errorf("%w: tournament configuration contradicts the epoch seal", txsender.ErrInconclusive)
 	}
 	current, err := s.client.HeaderByNumber(ctx, new(big.Int).SetUint64(epoch.LastBlock))

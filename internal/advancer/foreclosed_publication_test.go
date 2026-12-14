@@ -49,6 +49,7 @@ func (s *AdvancerSuite) TestForeclosedFinalizationFailurePreservesClosedEpoch() 
 			env := s.setupOneApp()
 			app := env.app.Application
 			app.ConsensusType = model.Consensus_PRT
+			app.PRTRootLog2Step = new(uint64(38))
 			app.Name, app.Status = "resident-before-foreclosure", model.ApplicationStatus_OK
 			// The manager keeps the application from runtime creation. A later
 			// repository observation returns a separate foreclosed application.
@@ -103,6 +104,7 @@ func (s *AdvancerSuite) TestForeclosedRejectedOnlyEpochGetsFreshFinalProof() {
 	env := s.setupOneApp()
 	app := env.app.Application
 	app.ConsensusType = model.Consensus_PRT
+	app.PRTRootLog2Step = new(uint64(38))
 	rejected := randomAdvanceResult(0)
 	rejected.Status = model.InputCompletionStatus_Rejected
 	rejected.Outputs = nil

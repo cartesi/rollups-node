@@ -105,7 +105,7 @@ DROP TRIGGER IF EXISTS "application_validate_status_transition" ON "application"
 DROP TRIGGER IF EXISTS "application_set_updated_at" ON "application";
 DROP INDEX IF EXISTS "application_foreclosed_idx";
 DROP TABLE IF EXISTS "application";
-DROP FUNCTION IF EXISTS "enforce_application_consensus_immutability";
+DROP FUNCTION IF EXISTS "enforce_application_registration_immutability";
 
 DROP FUNCTION IF EXISTS "validate_application_status_transition";
 DROP FUNCTION IF EXISTS "update_updated_at_column";

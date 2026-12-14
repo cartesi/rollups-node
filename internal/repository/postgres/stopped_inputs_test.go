@@ -16,12 +16,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStoppedInputsKeepFixedProofAndReplayLimit(t *testing.T) {
-	for _, consensus := range model.ConsensusAllValues {
-		t.Run(consensus.String(), func(t *testing.T) {
+func TestStoppedInputUsesRootLayout(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		consensus    model.Consensus
+		step, height uint64
+	}{
+		{name: "Authority", consensus: model.Consensus_Authority},
+		{name: "Quorum", consensus: model.Consensus_Quorum},
+		{name: "PRT/29", consensus: model.Consensus_PRT, step: 29, height: 15},
+		{name: "PRT/30", consensus: model.Consensus_PRT, step: 30, height: 14},
+		{name: "PRT/38", consensus: model.Consensus_PRT, step: 38, height: 6},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			r := newEpochPublicationRepository(t).(*PostgresRepository)
 			ctx := t.Context()
-			app := repotest.NewApplicationBuilder().WithConsensus(consensus).WithEpochLength(10).Create(ctx, t, r)
+			builder := repotest.NewApplicationBuilder().WithConsensus(test.consensus).WithEpochLength(10)
+			if test.consensus == model.Consensus_PRT {
+				builder.WithPRTRootLog2Step(test.step)
+			}
+			app := builder.Create(ctx, t, r)
 			stop := repotest.NewEpochBuilder(app.ID).WithIndex(0).WithStatus(model.EpochStatus_Closed).
 				WithBlocks(0, 9).WithInputBounds(0, 2).Build()
 			next := repotest.NewEpochBuilder(app.ID).WithIndex(2).WithStatus(model.EpochStatus_Closed).
@@ -95,7 +109,7 @@ func TestStoppedInputsKeepFixedProofAndReplayLimit(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, row.InputIndexUpperBound-row.InputIndexLowerBound, uint64(len(hashes)))
 					expected := proof.MachineHash
-					for range model.Log2StateHashesPerEntry {
+					for range test.height {
 						expected = crypto.Keccak256Hash(expected[:], expected[:])
 					}
 					for i, hash := range hashes {
@@ -186,7 +200,7 @@ func TestStoppedRootForeclosurePreservesConcurrentValidatorEvidence(t *testing.T
 			require.Equal(t, model.EpochStatus_InputsProcessed, calculated.Status)
 			calculated.CalculatedOutputsRoot = calculated.TxBufferDataBlock
 			calculated.Commitment = new(repotest.UniqueHash())
-			calculated.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+			calculated.CommitmentProof = make([]common.Hash, repotest.CanonicalPRTRootHeight)
 			request := prepareForeclosureFixture(t, r, app, prtForeclosureHead)
 			if early {
 				result, err := other.MarkForeclosedEpochs(ctx, request)

@@ -92,11 +92,22 @@ func (f sentryFixtureFactory) CreateDaveConsensusAdapter(addr common.Address) (D
 	return f.AdapterFactory.CreateDaveConsensusAdapter(addr)
 }
 
+func publishSentryRoot(repo *deliveryRepoFake, app *model.Application, epoch *model.Epoch, block uint64) {
+	repo.publishRoot(app, epoch, block)
+	root := repo.publishedRoots[app.IApplicationAddress.Hex()+epoch.TournamentAddress.Hex()]
+	root.MaxLevel, root.Kind, root.Height, root.Log2Step = 2, model.TournamentKindNonLeaf, canonicalRootHeight, childDisputeHeight
+}
+
+func sentryRootDescriptor(start common.Hash) TournamentDescriptor {
+	return TournamentDescriptor{InitialHash: start, Kind: model.TournamentKindNonLeaf,
+		Height: canonicalRootHeight, Log2Stride: childDisputeHeight, BaseCycle: new(big.Int)}
+}
+
 func newSentryFixture(t *testing.T) (*deliveryFixture, *sentryTestDave) {
 	t.Helper()
 	f := newDeliveryFixture(t)
 	f.epoch.LastBlock = 90
-	f.repo.publishRoot(f.app, f.epoch, 100)
+	publishSentryRoot(f.repo, f.app, f.epoch, 100)
 	admitTestDeployment(f.d.Service, f.repo.prtRepositoryMock, f.app)
 	key := deploymentIdentity(f.app)
 	snapshot := f.d.deployments.capture(key).snapshot
@@ -112,7 +123,7 @@ func newSentryFixture(t *testing.T) (*deliveryFixture, *sentryTestDave) {
 	root := &tournamentAdapterMock{}
 	root.On("Descriptor", mock.MatchedBy(func(opts *bind.CallOpts) bool {
 		return opts.BlockHash == f.chainRef(100).Hash
-	})).Return(TournamentDescriptor{InitialHash: f.app.TemplateHash}, nil).Maybe()
+	})).Return(sentryRootDescriptor(f.app.TemplateHash), nil).Maybe()
 	f.factory.On("CreateTournamentAdapter", *f.epoch.TournamentAddress).Return(root, nil).Maybe()
 	f.repo.On("GetLastNonOpenEpochIndex", mock.Anything, f.app.IApplicationAddress.Hex()).Return((*uint64)(nil), nil).Maybe()
 	return f, dave
@@ -256,7 +267,7 @@ func TestSentryPlanUsesOneDeploymentAssessment(t *testing.T) {
 		root.ExpectedCalls = nil
 		republish := republishOnce(f)
 		root.On("Descriptor", mock.Anything).Run(func(mock.Arguments) { republish() }).
-			Return(TournamentDescriptor{InitialHash: f.app.TemplateHash}, nil)
+			Return(sentryRootDescriptor(f.app.TemplateHash), nil)
 		plan, err := f.d.planSentryDeclaration(t.Context(), f.app, f.block, f.chainRef(100), nil)
 		require.ErrorIs(t, err, txsender.ErrInconclusive)
 		require.Equal(t, sentryDeploymentUnverified, plan.reason)
@@ -687,7 +698,7 @@ func TestSentryRefusesUnverifiedSealsAndWrongStart(t *testing.T) {
 			setSentryRootStart(t, f, start)
 			// The rival root starts from the same state, so only a seal check can refuse it.
 			rival := &tournamentAdapterMock{}
-			rival.On("Descriptor", mock.Anything).Return(TournamentDescriptor{InitialHash: start}, nil).Maybe()
+			rival.On("Descriptor", mock.Anything).Return(sentryRootDescriptor(start), nil).Maybe()
 			f.factory.On("CreateTournamentAdapter", rivalRoot).Return(rival, nil).Maybe()
 			if tc.update != nil {
 				tc.update(t, f, seals)
@@ -737,7 +748,7 @@ func setSentryRootStart(t *testing.T, f *deliveryFixture, start common.Hash) {
 	root.ExpectedCalls = nil
 	root.On("Descriptor", mock.MatchedBy(func(opts *bind.CallOpts) bool {
 		return opts.BlockHash == f.chainRef(100).Hash
-	})).Return(TournamentDescriptor{InitialHash: start}, nil)
+	})).Return(sentryRootDescriptor(start), nil)
 }
 
 // A running root has no winner, so the node waits. After a root winner the node declares its own computed hash. This

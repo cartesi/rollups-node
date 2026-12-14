@@ -36,12 +36,15 @@ func terminalDrainFixture(t *testing.T, consensus model.Consensus) (*PostgresRep
 		proof := repotest.DummyStateProof()
 		require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
 			EpochIndex: i, InputIndex: i, Status: model.InputCompletionStatus_Accepted, StateProof: *proof,
+			IsDaveConsensus: app.IsDaveConsensus(), PaddingRepetitions: model.InputHashCollectionCapacity,
 		}))
 		require.NoError(t, r.UpdateEpochInputsProcessed(t.Context(), app.ID, app.Name, i, proof,
 			repotest.SnapshotBoundary(i+1)))
 	}
 	require.NoError(t, r.StoreAdvanceResult(t.Context(), app.ID, &model.AdvanceResult{
-		EpochIndex: 2, InputIndex: 2, Status: model.InputCompletionStatus_MachineHalted, StateProof: *repotest.DummyTerminalStateProof(),
+		EpochIndex: 2, InputIndex: 2, Status: model.InputCompletionStatus_MachineHalted,
+		StateProof:      *repotest.DummyTerminalStateProof(),
+		IsDaveConsensus: app.IsDaveConsensus(), PaddingRepetitions: model.InputHashCollectionCapacity,
 	}))
 	return r, app
 }

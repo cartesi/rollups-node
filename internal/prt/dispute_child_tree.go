@@ -26,6 +26,9 @@ type disputeHashRun struct {
 
 type disputeHashRuns []disputeHashRun
 
+// The ruler covers all inputs in an epoch, with cycles measured in uarch steps.
+const disputeRulerBits = model.Log2MaxAdvanceStatesPerEpoch + model.Log2MaxExecutionCycles + model.Log2MaxUarchCyclesPerMCycle
+
 func newDisputeHashRuns(runs []machine.DisputePeriodRun, want uint64) (disputeHashRuns, error) {
 	result := make(disputeHashRuns, 0, len(runs))
 	var pos uint64
@@ -67,12 +70,16 @@ func (runs disputeHashRuns) rangeRoot(ctx context.Context, start, end uint64, ba
 	return tree.RootHash, nil
 }
 
-const childDisputeHeight = model.Log2RootTournamentStride
+// A child period is one mcycle, 2^20 uarch steps. The root sampling period uses PRTLayout.PeriodLog2.
 const disputePeriodHeight = model.Log2MaxUarchCyclesPerMCycle
-const disputePeriodsPerChild = 1 << (childDisputeHeight - disputePeriodHeight)
+
+func childPeriodCount(height uint64) uint64 {
+	return uint64(1) << (height - disputePeriodHeight)
+}
 
 // A childDisputeTree belongs to one proof or move. Its opened period is local to that assembly.
 type childDisputeTree struct {
+	height      uint64
 	runtime     repository.ChildRuntimeEvidence
 	periods     disputeHashRuns
 	open        func(context.Context, uint64) (disputeHashRuns, error)
@@ -107,19 +114,19 @@ func (t *childDisputeTree) openPeriod(ctx context.Context, period uint64) (dispu
 }
 
 func (t *childDisputeTree) subtree(ctx context.Context, start, height uint64) (common.Hash, error) {
-	if height > childDisputeHeight || start >= 1<<childDisputeHeight || start&((1<<height)-1) != 0 {
+	if height > t.height || start >= uint64(1)<<t.height || start&((uint64(1)<<height)-1) != 0 {
 		return common.Hash{}, fmt.Errorf("invalid child subtree position %d at height %d", start, height)
 	}
 	if height >= disputePeriodHeight {
 		return t.periods.rangeRoot(
-			ctx, start>>disputePeriodHeight, (start+(1<<height))>>disputePeriodHeight, uint32(disputePeriodHeight))
+			ctx, start>>disputePeriodHeight, (start+(uint64(1)<<height))>>disputePeriodHeight, uint32(disputePeriodHeight))
 	}
 	period, err := t.openPeriod(ctx, start>>disputePeriodHeight)
 	if err != nil {
 		return common.Hash{}, err
 	}
 	offset := start & ((1 << disputePeriodHeight) - 1)
-	return period.rangeRoot(ctx, offset, offset+(1<<height), 0)
+	return period.rangeRoot(ctx, offset, offset+(uint64(1)<<height), 0)
 }
 
 func (t *childDisputeTree) proof(ctx context.Context, position uint64) (*merkle.Proof, error) {
@@ -128,7 +135,7 @@ func (t *childDisputeTree) proof(ctx context.Context, position uint64) (*merkle.
 		return nil, err
 	}
 	proof := merkle.Leaf(node, new(big.Int).SetUint64(position))
-	for height := uint64(0); height < childDisputeHeight; height++ {
+	for height := uint64(0); height < t.height; height++ {
 		hash, err := t.subtree(ctx, (position>>height^1)<<height, height)
 		if err != nil {
 			return nil, err
@@ -141,7 +148,11 @@ func (t *childDisputeTree) proof(ctx context.Context, position uint64) (*merkle.
 func (r *disputeReplay) buildChildTree(
 	ctx context.Context, app *model.Application, epoch *model.Epoch, child *model.Tournament, expectedEnd common.Hash,
 ) (*childDisputeTree, error) {
-	position, err := childDisputePosition(child)
+	layout, err := app.PRTLayout()
+	if err != nil {
+		return nil, err
+	}
+	position, err := childDisputePosition(child, layout)
 	if err != nil {
 		return nil, err
 	}
@@ -149,14 +160,15 @@ func (r *disputeReplay) buildChildTree(
 	if err != nil {
 		return nil, err
 	}
-	return &childDisputeTree{periods: runs, runtime: evidence}, nil
+	return &childDisputeTree{height: child.Height, periods: runs, runtime: evidence}, nil
 }
 
-func childDisputePosition(child *model.Tournament) (disputePosition, error) {
+func childDisputePosition(child *model.Tournament, layout model.PRTLayout) (disputePosition, error) {
 	baseCycle := child.BaseCycle.ToBig()
-	misaligned := baseCycle.Sign() != 0 && baseCycle.TrailingZeroBits() < uint(childDisputeHeight)
-	if child.Level != 1 || child.Kind != model.TournamentKindLeaf || child.Height != childDisputeHeight || child.Log2Step != 0 ||
-		baseCycle.BitLen() > int(deploymentRulerBits) || misaligned {
+	misaligned := baseCycle.Sign() != 0 && baseCycle.TrailingZeroBits() < uint(layout.RootLog2Step())
+	if child.Level != 1 || child.Kind != model.TournamentKindLeaf ||
+		!layout.MatchesTournamentLevel(child.Level, child.Log2Step, child.Height) ||
+		baseCycle.BitLen() > int(disputeRulerBits) || misaligned {
 		return disputePosition{}, fmt.Errorf("unsupported child tournament coordinates")
 	}
 	return decodeDisputeCycle(baseCycle)
@@ -250,8 +262,9 @@ func (r *disputeReplay) collectChildSpan(
 			phase: childCheckPhaseInitial, expected: child.InitialHash, actual: initial, runtime: evidence,
 		}
 	}
+	periods := childPeriodCount(child.Height)
 	started := time.Now()
-	raw, end, err := machine.CollectDisputePeriodRoots(ctx, runtime, disputePeriodsPerChild, int32(disputePeriodHeight),
+	raw, end, err := machine.CollectDisputePeriodRoots(ctx, runtime, periods, int32(disputePeriodHeight),
 		machine.Hash(before), tail)
 	r.logger.Info("Dispute preparation", "phase", "disputed_input", "elapsed", time.Since(started),
 		"application", app.IApplicationAddress, "epoch", epoch.Index, "tournament", child.Address, "error", err)
@@ -266,7 +279,7 @@ func (r *disputeReplay) collectChildSpan(
 			phase: childCheckPhaseFinal, expected: expectedEnd, actual: common.Hash(end), runtime: evidence,
 		}
 	}
-	runs, err := newDisputeHashRuns(raw, disputePeriodsPerChild)
+	runs, err := newDisputeHashRuns(raw, periods)
 	return runs, evidence, err
 }
 

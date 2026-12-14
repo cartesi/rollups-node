@@ -76,6 +76,7 @@ func prtRevertTestApp() *model.Application {
 		IApplicationAddress: common.BigToAddress(common.Big1),
 		IConsensusAddress:   common.HexToAddress("0x100"),
 		ConsensusType:       model.Consensus_PRT,
+		PRTRootLog2Step:     new(uint64(38)),
 		Status:              model.ApplicationStatus_OK,
 		Enabled:             true,
 		Verification: model.ApplicationVerifications{

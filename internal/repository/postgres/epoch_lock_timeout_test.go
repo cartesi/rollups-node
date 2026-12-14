@@ -25,9 +25,7 @@ func TestEpochSettlementWritesClassifyLockTimeouts(t *testing.T) {
 	require.NoError(t, repo.StoreDaveSealedEpochs(t.Context(), progressSource(t, repo), sealForeclosureBlock-1, sealForeclosureBlock, nil))
 	require.NoError(t, repo.UpdateEventLastCheckBlock(
 		t.Context(), []int64{foreclosure.ApplicationID}, model.MonitoredEvent_InputAdded, sealForeclosureBlock))
-	batches[0].RootResultAdmission = &repository.DeploymentAssessment{Identity: repository.DeploymentIdentity{
-		ApplicationID: prt.ID, ApplicationAddress: prt.IApplicationAddress, ConsensusAddress: prt.IConsensusAddress,
-	}}
+	batches[0].RootResultAdmission = &repository.DeploymentAssessment{Identity: repository.NewDeploymentIdentity(prt)}
 	replace := repository.ClaimFact{
 		WindowEnd:     aq.Epoch.LastBlock,
 		Stage:         &repository.EpochEvent{Block: aq.Epoch.LastBlock + 2, TransactionHash: repotest.UniqueHash()},

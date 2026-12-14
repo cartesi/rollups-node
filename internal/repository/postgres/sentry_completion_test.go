@@ -43,7 +43,7 @@ func TestSentryCompletionProvesOnlyExactStop(t *testing.T) {
 		require.True(t, epoch.MachineStopped)
 		epoch.CalculatedOutputsRoot = epoch.TxBufferDataBlock
 		epoch.Commitment = new(repotest.UniqueHash())
-		epoch.CommitmentProof = make([]common.Hash, model.Log2EpochComputationHashLeafCount)
+		epoch.CommitmentProof = make([]common.Hash, repotest.CanonicalPRTRootHeight)
 		require.NoError(t, r.StoreClaimAndProofs(ctx, epoch, nil))
 		view, err := r.GetSentryCompletionState(ctx, key, index)
 		require.NoError(t, err)

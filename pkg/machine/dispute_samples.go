@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
+	"github.com/cartesi/rollups-node/internal/model"
 )
 
 type disputeSampleBackend interface {
@@ -31,7 +33,7 @@ func ReadDisputeSamples(
 	if !ok {
 		return nil, fmt.Errorf("machine server does not support dispute samples")
 	}
-	if log2Count < 0 || log2Count >= 64 || log2Period >= 64 || uint64(log2Count)+log2Period >= 64 {
+	if log2Count < 0 || uint64(log2Count) > model.MaxPRTBundleHeight || log2Period >= 64 || uint64(log2Count)+log2Period >= 64 {
 		return nil, fmt.Errorf("invalid dispute sample dimensions: period %d, count %d", log2Period, log2Count)
 	}
 	if err := sendDisputeInput(ctx, m, source, input, before); err != nil {

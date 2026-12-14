@@ -18,7 +18,7 @@ const writeDisputeVerification = `
 	INSERT INTO application_verification (application_id, kind, result, cause, block_number, node_version)
 	SELECT a.id, 'DISPUTE_DEPLOYMENT', $5::"VerificationResult", $6, $7::text::uint64, $8 FROM application a
 	WHERE a.id=$1 AND a.iapplication_address=$2 AND a.iconsensus_address=$3 AND a.consensus_type='PRT' AND a.enabled
-	  AND ($4::jsonb IS NULL OR EXISTS (
+	  AND a.prt_root_log2_step=$9 AND ($4::jsonb IS NULL OR EXISTS (
 	    SELECT FROM node_config WHERE key='advancer-machine-identity' AND value=$4::jsonb))
 	ON CONFLICT (application_id, kind) DO UPDATE SET result=excluded.result, cause=excluded.cause,
 	    block_number=excluded.block_number, node_version=excluded.node_version, checked_at=now()`
@@ -45,7 +45,8 @@ func (r *PostgresRepository) StoreDisputeDeploymentVerification(
 	}
 	return r.writeApplicationVerification(ctx, writeDisputeVerification,
 		request.Identity.ApplicationID, request.Identity.ApplicationAddress.Bytes(), request.Identity.ConsensusAddress.Bytes(),
-		request.MachineIdentity, request.Result, request.Cause, unsignedText(request.Block), version.BuildVersion)
+		request.MachineIdentity, request.Result, request.Cause, unsignedText(request.Block), version.BuildVersion,
+		request.Identity.PRTRootLog2Step)
 }
 
 func (r *PostgresRepository) RecordRegistrationMismatch(
@@ -148,10 +149,12 @@ func (r *PostgresRepository) MarkAssessedPRTCorrupted(
 	result, err := r.db.Exec(ctx, `
 		UPDATE application a SET status='CORRUPTED', reason=$5
 		WHERE a.id=$1 AND a.iapplication_address=$2 AND a.iconsensus_address=$3 AND a.consensus_type='PRT' AND a.enabled
+		  AND a.prt_root_log2_step=$6
 		  AND EXISTS (SELECT FROM application_verification d, node_config machine
 		    WHERE d.application_id=a.id AND d.kind='DISPUTE_DEPLOYMENT' AND d.result='VERIFIED'
 		      AND machine.key='advancer-machine-identity' AND machine.value=$4::jsonb)`,
-		identity.ApplicationID, identity.ApplicationAddress.Bytes(), identity.ConsensusAddress.Bytes(), assessment.MachineIdentity, reason)
+		identity.ApplicationID, identity.ApplicationAddress.Bytes(), identity.ConsensusAddress.Bytes(), assessment.MachineIdentity,
+		reason, identity.PRTRootLog2Step)
 	if err != nil {
 		return err
 	}

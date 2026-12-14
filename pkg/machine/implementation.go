@@ -126,10 +126,11 @@ type machineImpl struct {
 	backend  Backend
 	identity model.AdvancerMachineIdentity
 
-	address string // address of the JSON RPC remote cartesi machine server
-	pid     uint32 // process ID of the machine server
-	params  model.ExecutionParameters
-	logger  *slog.Logger
+	address       string // address of the JSON RPC remote cartesi machine server
+	pid           uint32 // process ID of the machine server
+	params        model.ExecutionParameters
+	logger        *slog.Logger
+	advanceLayout *model.PRTLayout
 
 	// dispute marks a private dispute machine (PrivateReplay). hashDebt is
 	// true when guest work or an input delivery changed pages after the last
@@ -163,12 +164,13 @@ func (m *machineImpl) Fork(ctx context.Context) (Machine, error) {
 
 	// Create a new machine with the forked server
 	newMachine := &machineImpl{
-		backend:  newServer,
-		identity: m.identity,
-		address:  address,
-		pid:      pid,
-		params:   m.params,
-		logger:   m.logger,
+		backend:       newServer,
+		identity:      m.identity,
+		address:       address,
+		pid:           pid,
+		params:        m.params,
+		advanceLayout: m.advanceLayout,
+		logger:        m.logger,
 	}
 
 	return newMachine, nil
@@ -357,13 +359,13 @@ func isAcceptedManualYield(tohost uint64) bool {
 }
 
 // Advance sends an input to the machine and processes it
-func (m *machineImpl) Advance(ctx context.Context, input []byte, checkpointHash Hash, computeHashes bool) (*AdvanceResponse, error) {
+func (m *machineImpl) Advance(ctx context.Context, input []byte, checkpointHash Hash, layout *model.PRTLayout) (*AdvanceResponse, error) {
 	m.hashDebt = true
 	// The limit covers the whole call, including the result read.
 	ctx, cancel := withAdvanceDeadline(ctx, m.params.AdvanceMaxDeadline)
 	defer cancel()
 
-	result, err := m.process(ctx, input, AdvanceStateRequest, &checkpointHash, computeHashes)
+	result, err := m.process(ctx, input, AdvanceStateRequest, &checkpointHash, layout)
 	if err != nil {
 		return nil, err
 	}
@@ -401,7 +403,7 @@ func (m *machineImpl) Advance(ctx context.Context, input []byte, checkpointHash 
 // Inspect sends a query to the machine and returns the results.
 func (m *machineImpl) Inspect(ctx context.Context, query []byte) (*InspectResponse, error) {
 	// For inspect-state requests, revert_root_hash is not checked and can be NULL/empty
-	result, err := m.process(ctx, query, InspectStateRequest, nil, false)
+	result, err := m.process(ctx, query, InspectStateRequest, nil, nil)
 	response := &InspectResponse{
 		Reports:                  result.reports,
 		IgnoredAutomaticYields:   result.ignoredAutomaticYields,
@@ -662,7 +664,7 @@ func (m *machineImpl) process(
 	request []byte,
 	reqType requestType,
 	checkpointHash *Hash,
-	computeHashes bool,
+	layout *model.PRTLayout,
 ) (processResult, error) {
 	if err := checkContext(ctx); err != nil {
 		return processResult{}, err
@@ -702,7 +704,7 @@ func (m *machineImpl) process(
 		return processResult{}, err
 	}
 
-	execution, err := m.run(ctx, reqType, computeHashes, bounds)
+	execution, err := m.run(ctx, reqType, layout, bounds)
 	result := processResult{runResult: execution}
 	switch {
 	case err == nil:
@@ -723,11 +725,11 @@ func (m *machineImpl) process(
 
 // run executes a request whose increment and cycle bounds were validated before
 // SendCmioResponse mutated the machine. It returns collected responses and the
-// canonical compressed input hash collection.
+// compressed input hash collection for the selected PRT layout.
 func (m *machineImpl) run(
 	ctx context.Context,
 	reqType requestType,
-	computeHashes bool,
+	layout *model.PRTLayout,
 	bounds executionBounds,
 ) (runResult, error) {
 	startTime := time.Now()
@@ -737,11 +739,15 @@ func (m *machineImpl) run(
 	increment := m.executionCycleIncrement(reqType)
 	if reqType == InspectStateRequest {
 		stepTimeout = m.params.InspectIncDeadline
+	} else {
+		advanceLayout := layout
+		if advanceLayout == nil {
+			advanceLayout = m.advanceLayout
+		}
+		if advanceLayout != nil {
+			increment = prtAdvanceCycleIncrement(increment, uint64(1)<<advanceLayout.PeriodLog2())
+		}
 	}
-	if computeHashes {
-		increment = min(increment, mcycleComputationHashChunkSize)
-	}
-
 	m.logger.Debug("run",
 		"startingCycle", currentCycle,
 		"limitCycle", bounds.limit,
@@ -754,16 +760,17 @@ func (m *machineImpl) run(
 
 	var ignoredYieldIndex map[uint16]int
 	var hashCollectorState *HashCollectorState
-	if computeHashes {
+	if layout != nil {
+		period := uint64(1) << layout.PeriodLog2()
 		hashCollectorState = &HashCollectorState{
-			MCycleSamplingPeriod:  MCycleComputationHashPeriod,
+			MCycleSamplingPeriod:  period,
 			MCyclePhase:           0,
-			Log2BundleMCycleCount: int32(Log2StateHashesPerEntry),
+			Log2BundleMCycleCount: int32(layout.BundleHeight()), //nolint:gosec // A validated PRT layout has a bundle height from 6 to 15.
 			Hashes:                []Hash{},
 		}
 	}
 	finish := func(runErr error) (runResult, error) {
-		return finalizeRunResult(result, hashCollectorState, currentCycle-bounds.start, runErr)
+		return finalizeRunResult(result, hashCollectorState, layout, currentCycle-bounds.start, runErr)
 	}
 	// Incomplete executions may expose partial outputs and reports, but their PRT
 	// collections are discarded rather than normalized into persistable evidence.
@@ -803,7 +810,7 @@ func (m *machineImpl) run(
 			return fail(err)
 		}
 
-		terminalHashAppended := computeHashes && isFixedPointBreakReason(incrementResult.breakReason)
+		terminalHashAppended := hashCollectorState != nil && isFixedPointBreakReason(incrementResult.breakReason)
 		if terminalHashAppended && len(hashCollectorState.Hashes) <= hashCountBeforeRun {
 			return fail(fmt.Errorf(
 				"machine stopped at fixed point %d without appending its state hash: %w",
@@ -897,6 +904,7 @@ func (m *machineImpl) run(
 func finalizeRunResult(
 	result runResult,
 	collector *HashCollectorState,
+	layout *model.PRTLayout,
 	deltaMCycles uint64,
 	runErr error,
 ) (runResult, error) {
@@ -904,7 +912,7 @@ func finalizeRunResult(
 		return result, runErr
 	}
 
-	kept, padding, final, spanErr := model.CanonicalInputHashCollection(collector.Hashes, deltaMCycles)
+	kept, padding, final, spanErr := layout.InputHashCollection(collector.Hashes, deltaMCycles)
 	if spanErr != nil {
 		return result, invalidInputHashCollectionSpanError(runErr, spanErr)
 	}

@@ -50,10 +50,11 @@ func seedProgressApplication(t *testing.T, r *PostgresRepository, consensus mode
 	var id int64
 	err := r.db.QueryRow(t.Context(), `
 		INSERT INTO application(name,iapplication_address,iconsensus_address,iinputbox_address,iinputbox_block,
-			template_hash,template_uri,epoch_length,consensus_type,last_input_check_block,
+			template_hash,template_uri,epoch_length,consensus_type,prt_root_log2_step,last_input_check_block,
             last_epoch_check_block,last_output_check_block,last_tournament_check_block,processed_inputs)
 		VALUES ('progress',decode(repeat('01',20),'hex'),decode(repeat('02',20),'hex'),
-			decode(repeat('03',20),'hex'),1,decode(repeat('04',32),'hex'),'fixtures/template',10,$1,80,0,0,0,0)
+			decode(repeat('03',20),'hex'),1,decode(repeat('04',32),'hex'),'fixtures/template',10,$1,
+			CASE WHEN $1::"Consensus"='PRT' THEN 38 END,80,0,0,0,0)
 		RETURNING id`, consensus).Scan(&id)
 	require.NoError(t, err)
 	_, err = r.db.Exec(t.Context(), "INSERT INTO execution_parameters(application_id,snapshot_gap_inputs) VALUES($1,1)", id)

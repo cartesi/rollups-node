@@ -66,7 +66,7 @@ func (s *MachineInstanceSuite) TestTruncatedExceptionWarning() {
 		var output bytes.Buffer
 		instance.logger = logger(&output)
 
-		result, err := instance.Advance(s.T().Context(), []byte("input"), 12, 5, false)
+		result, err := instance.Advance(s.T().Context(), []byte("input"), 12, 5, nil)
 		s.Require().NoError(err)
 		s.Require().Equal(model.InputCompletionStatus_Exception, result.Status)
 		s.Require().Equal(wantPayload, result.ExceptionData)

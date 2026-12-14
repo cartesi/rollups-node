@@ -51,7 +51,7 @@ func prepareFirstStoredChildJoin(t *testing.T) *firstStoredChildJoin {
 	require.NotEmpty(t, endpoint)
 	rpc := newPublisherRPCProxy(t, endpoint)
 	path := envOrDefault("CARTESI_TEST_REPORT_ECHO_DAPP_PATH", "applications/report-echo-dapp")
-	f := newCollectionFixtureWithTemplate(t, 0, collectionProxyOptions{}, path, false, "CARTESI_BLOCKCHAIN_HTTP_ENDPOINT="+rpc.URL)
+	f := newCollectionFixtureWithTemplate(t, 0, collectionProxyOptions{}, path, "CARTESI_BLOCKCHAIN_HTTP_ENDPOINT="+rpc.URL)
 	joinRPC := f.childJoinRPC()
 	gate := rpc.hold(func(request publisherRPCRequest) bool {
 		return request.Method == rpcEstimateGas && joinRPC(request)
@@ -368,7 +368,7 @@ func TestPrtDisputeStoreIgnoresWrongJoinSiblingsAfterJoin(t *testing.T) {
 	require.NotEmpty(t, endpoint)
 	rpc := newPublisherRPCProxy(t, endpoint)
 	path := envOrDefault("CARTESI_TEST_REPORT_ECHO_DAPP_PATH", "applications/report-echo-dapp")
-	f := newCollectionFixtureWithTemplate(t, 0, collectionProxyOptions{}, path, false, "CARTESI_BLOCKCHAIN_HTTP_ENDPOINT="+rpc.URL)
+	f := newCollectionFixtureWithTemplate(t, 0, collectionProxyOptions{}, path, "CARTESI_BLOCKCHAIN_HTTP_ENDPOINT="+rpc.URL)
 	f.joinLocal()
 	conn, err := pgx.Connect(f.ctx, f.dsn)
 	f.r.NoError(err)

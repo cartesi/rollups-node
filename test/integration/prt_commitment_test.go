@@ -15,6 +15,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const canonicalPRTRootLog2Step uint64 = 38
+
+var canonicalPRTTestLayout = func() model.PRTLayout {
+	layout, err := model.NewPRTLayout(canonicalPRTRootLog2Step)
+	if err != nil {
+		panic(err)
+	}
+	return layout
+}()
+
 func TestSparseDisputeCommitmentMatchesDenseTrees(t *testing.T) {
 	repeated := common.HexToHash("0x1234")
 	for height := uint64(1); height <= 8; height++ {
@@ -55,7 +65,7 @@ func TestSparseDisputeCommitmentMatchesDenseTrees(t *testing.T) {
 func TestSparseDisputeCommitmentCanonicalGeometry(t *testing.T) {
 	repeated, changed := common.HexToHash("0x1234"), common.HexToHash("0xabcd")
 	for level := uint64(0); level < model.TournamentLevelCount; level++ {
-		_, height, err := model.TournamentLevelGeometry(level)
+		_, height, err := canonicalPRTTestLayout.TournamentLevelGeometry(level)
 		require.NoError(t, err)
 		t.Run(strconv.FormatUint(height, 10), func(t *testing.T) {
 			one, err := newSparseDisputeCommitment(height, repeated, repeated)

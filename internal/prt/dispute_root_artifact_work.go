@@ -51,15 +51,16 @@ type rootSampleResult struct {
 }
 
 type rootSampleRead struct {
-	repo        repository.RootSampleRepository
-	inputs      disputeInputReader
-	replay      sampleEntryOpener
-	application *model.Application
-	epoch       *model.Epoch
-	expiresAt   uint64
-	pending     map[repository.RootSampleKey]rootSampleWrite
-	used        map[repository.RootSampleKey]rootSampleWrite
-	results     []rootSampleResult
+	repo         repository.RootSampleRepository
+	inputs       disputeInputReader
+	replay       sampleEntryOpener
+	application  *model.Application
+	epoch        *model.Epoch
+	bundleHeight uint64
+	expiresAt    uint64
+	pending      map[repository.RootSampleKey]rootSampleWrite
+	used         map[repository.RootSampleKey]rootSampleWrite
+	results      []rootSampleResult
 }
 
 func (r *rootSampleRead) load(
@@ -78,7 +79,7 @@ func (r *rootSampleRead) load(
 		return nil, err
 	}
 	if payload != nil {
-		tree, checkErr := decodeRootSample(payload, expected)
+		tree, checkErr := decodeRootSample(payload, expected, r.bundleHeight)
 		if checkErr != nil {
 			observed := sha256.Sum256(payload)
 			result := rootSampleResult{key: key, condition: artifactInvalid, digest: &observed, err: checkErr,
@@ -102,7 +103,7 @@ func (r *rootSampleRead) load(
 		return nil, err
 	}
 	if pending.payload != nil {
-		tree, err := decodeRootSample(pending.payload, expected)
+		tree, err := decodeRootSample(pending.payload, expected, r.bundleHeight)
 		if err != nil {
 			return nil, err
 		}
@@ -137,8 +138,8 @@ func (r *rootSampleRead) load(
 	// stored row is then FinalStateEntry of that state, and a tree of copies
 	// of that state is the only tree with this root, so no machine or stored
 	// sample is needed.
-	if model.FinalStateEntry(*data.MachineHash) == expected {
-		return merkle.TreeLeaf(*data.MachineHash).Iterated(model.Log2StateHashesPerEntry), nil
+	if model.FinalStateEntry(*data.MachineHash, r.bundleHeight) == expected {
+		return merkle.TreeLeaf(*data.MachineHash).Iterated(r.bundleHeight), nil
 	}
 	if data.Status == model.InputCompletionStatus_NotExecuted {
 		return nil, fmt.Errorf("unexecuted input %d has a different root sample", input)
@@ -150,11 +151,11 @@ func (r *rootSampleRead) load(
 	if err != nil {
 		return nil, err
 	}
-	payload, err = encodeRootSample(tree)
+	payload, err = encodeRootSample(tree, r.bundleHeight)
 	if err != nil {
 		return nil, err
 	}
-	tree, err = decodeRootSample(payload, expected)
+	tree, err = decodeRootSample(payload, expected, r.bundleHeight)
 	if err != nil {
 		r.results = append(r.results, rootSampleResult{key: key, condition: "prt_dispute_artifact_check_failed",
 			action: "restore a runtime that reproduces the verified anchor", err: err})
@@ -270,11 +271,12 @@ func (s *delivery) prepareStoredRootMove(
 			readCtx = bounded
 		}
 		samples := rootSampleRead{repo: s.rootSamples, inputs: s.repository, application: path.app,
-			epoch: tree.epoch, expiresAt: request.expiresAt, pending: pending, used: make(map[repository.RootSampleKey]rootSampleWrite)}
+			epoch: tree.epoch, bundleHeight: tree.layout.BundleHeight(), expiresAt: request.expiresAt,
+			pending: pending, used: make(map[repository.RootSampleKey]rootSampleWrite)}
 		if replay {
 			samples.replay = tree.open
 		}
-		checked := &rootDisputeTree{epoch: tree.epoch, rows: tree.rows, load: samples.load}
+		checked := &rootDisputeTree{layout: tree.layout, epoch: tree.epoch, rows: tree.rows, load: samples.load}
 		// Only the assembly without a machine uses the read budget as its
 		// total preparation budget.
 		data, err := prepareDisputeBisection(readCtx, checked, tournament, match, local, move)

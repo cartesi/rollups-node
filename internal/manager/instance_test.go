@@ -278,7 +278,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 			require := s.Require()
 			_, fork, machine := s.setupAdvance()
 
-			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, false)
+			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, nil)
 			require.Nil(err)
 			require.NotNil(res)
 
@@ -299,7 +299,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 			fork.CompletionStatusReturn = machine.CompletionStatusRejected
 			fork.CloseError = nil
 
-			res, err := instance.Advance(context.Background(), []byte{}, 0, 5, false)
+			res, err := instance.Advance(context.Background(), []byte{}, 0, 5, nil)
 			require.Nil(err)
 			require.NotNil(res)
 
@@ -342,7 +342,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 					return postProof, nil
 				}
 
-				res, err := instance.Advance(context.Background(), []byte{}, 0, 5, false)
+				res, err := instance.Advance(context.Background(), []byte{}, 0, 5, nil)
 				require.Nil(err)
 				require.NotNil(res)
 
@@ -406,7 +406,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 				fork.AdvanceError = interruption.err
 				fork.CloseError = nil
 
-				res, err := instance.Advance(context.Background(), []byte{}, 0, 5, false)
+				res, err := instance.Advance(context.Background(), []byte{}, 0, 5, nil)
 				require.ErrorIs(err, interruption.err)
 				require.Nil(res)
 				require.Same(inner, instance.runtime)
@@ -420,7 +420,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 			fork.CompletionStatusReturn = machine.CompletionStatusUnknown
 			fork.CloseError = nil
 
-			res, err := instance.Advance(context.Background(), []byte{}, 0, 5, false)
+			res, err := instance.Advance(context.Background(), []byte{}, 0, 5, nil)
 			require.ErrorIs(err, ErrIncompleteAdvance)
 			require.Nil(res)
 			require.Same(inner, instance.runtime)
@@ -442,7 +442,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 				fork.ExceptionDataReturn = test.exceptionData
 				fork.CloseError = nil
 
-				res, err := instance.Advance(context.Background(), []byte{}, 0, 5, false)
+				res, err := instance.Advance(context.Background(), []byte{}, 0, 5, nil)
 				require.ErrorIs(err, ErrIncompleteAdvance)
 				require.ErrorIs(err, machine.ErrMachineInternal)
 				require.Nil(res)
@@ -457,7 +457,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 			errFork := errors.New("Fork error")
 			inner.ForkError = errFork
 
-			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, false)
+			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, nil)
 			require.Error(err)
 			require.Nil(res)
 			require.Equal(errFork, err)
@@ -471,7 +471,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 			fork.AdvanceError = errAdvance
 			fork.CloseError, inner.CloseError = inner.CloseError, fork.CloseError
 
-			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, false)
+			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, nil)
 			require.Error(err)
 			require.Nil(res)
 			require.ErrorIs(err, errAdvance)
@@ -488,7 +488,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 			fork.CloseError = errClose
 			inner.CloseError = nil
 
-			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, false)
+			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, nil)
 			require.Error(err)
 			require.Nil(res)
 			require.ErrorIs(err, errAdvance)
@@ -504,7 +504,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 			fork.StateProofError = errProof
 			fork.CloseError, inner.CloseError = inner.CloseError, fork.CloseError
 
-			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, false)
+			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, nil)
 			require.Error(err)
 			require.Nil(res)
 			require.ErrorIs(err, errProof)
@@ -521,7 +521,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 			fork.CloseError = errClose
 			inner.CloseError = nil
 
-			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, false)
+			res, err := machine.Advance(context.Background(), []byte{}, 0, 5, nil)
 			require.Error(err)
 			require.Nil(res)
 			require.ErrorIs(err, errProof)
@@ -545,7 +545,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 			}
 			fork.CloseError = nil
 
-			res, err := instance.Advance(context.Background(), nil, 0, 5, false)
+			res, err := instance.Advance(context.Background(), nil, 0, 5, nil)
 			require.Nil(res)
 			require.ErrorIs(err, errProof)
 			require.Same(inner, instance.runtime)
@@ -563,7 +563,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 
 				// Close error on old runtime is logged, not propagated.
 				// Advance succeeds and processedInputs is incremented.
-				res, err := machine.Advance(context.Background(), []byte{}, 0, 5, false)
+				res, err := machine.Advance(context.Background(), []byte{}, 0, 5, nil)
 				require.NoError(err)
 				require.NotNil(res)
 				require.Equal(uint64(6), machine.processedInputs.Load())
@@ -579,7 +579,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 
 				// Close error on fork is logged, not propagated.
 				// Advance succeeds and processedInputs is incremented.
-				res, err := machineInst.Advance(context.Background(), []byte{}, 0, 5, false)
+				res, err := machineInst.Advance(context.Background(), []byte{}, 0, 5, nil)
 				require.NoError(err)
 				require.NotNil(res)
 				require.Equal(uint64(6), machineInst.processedInputs.Load())
@@ -591,7 +591,7 @@ func (s *MachineInstanceSuite) TestAdvance() {
 		require := s.Require()
 		inner, fork, instance := s.setupAdvance()
 
-		res, err := instance.Advance(context.Background(), []byte{}, 0, 5, true)
+		res, err := instance.Advance(context.Background(), []byte{}, 0, 5, canonicalTestPRTLayout)
 		require.Nil(err)
 		require.NotNil(res)
 
@@ -629,13 +629,13 @@ func (s *MachineInstanceSuite) TestAdvance() {
 		fork.CloseError = nil // close of fork (now old runtime) in second advance
 
 		// First advance at index 5
-		res1, err := instance.Advance(context.Background(), []byte{}, 0, 5, false)
+		res1, err := instance.Advance(context.Background(), []byte{}, 0, 5, nil)
 		require.Nil(err)
 		require.NotNil(res1)
 		require.Equal(uint64(6), instance.processedInputs.Load())
 
 		// Second advance at index 6
-		res2, err := instance.Advance(context.Background(), []byte{}, 0, 6, false)
+		res2, err := instance.Advance(context.Background(), []byte{}, 0, 6, nil)
 		require.Nil(err)
 		require.NotNil(res2)
 		require.Equal(uint64(7), instance.processedInputs.Load())
@@ -1077,7 +1077,7 @@ func (s *MachineInstanceSuite) TestClose() {
 			time.Sleep(centisecond / 2)
 
 			// This should block until Close is done
-			_, err := machine.Advance(context.Background(), []byte{}, 0, 5, false)
+			_, err := machine.Advance(context.Background(), []byte{}, 0, 5, nil)
 			require.Error(err)
 			require.Equal(ErrMachineClosed, err)
 		}()
@@ -1156,7 +1156,7 @@ func (s *MachineInstanceSuite) TestAdvanceRejectsSettlingTerminalProof() {
 	closeErr := errors.New("fork close failed")
 	fork.CloseError = closeErr
 
-	result, err := instance.Advance(s.T().Context(), nil, 0, 5, false)
+	result, err := instance.Advance(s.T().Context(), nil, 0, 5, nil)
 	s.Require().ErrorIs(err, machine.ErrMachineInternal)
 	s.Require().ErrorIs(err, machine.ErrInvalidMachineProof)
 	s.Require().ErrorIs(err, closeErr)
@@ -1429,16 +1429,24 @@ func (m *MockRollupsMachine) GetProof(_ context.Context, _ uint64, _, _ int32) (
 	return m.GetProofReturn, m.GetProofError
 }
 
+var canonicalTestPRTLayout = func() *model.PRTLayout {
+	layout, err := model.NewPRTLayout(38)
+	if err != nil {
+		panic(err)
+	}
+	return &layout
+}()
+
 func (m *MockRollupsMachine) Advance(
-	_ context.Context, _ []byte, checkpoint machine.Hash, computeHashes bool,
+	_ context.Context, _ []byte, checkpoint machine.Hash, layout *model.PRTLayout,
 ) (*machine.AdvanceResponse, error) {
-	m.LastAdvanceComputeHashes = computeHashes
+	m.LastAdvanceComputeHashes = layout != nil
 	if m.AdvanceError != nil {
 		return nil, m.AdvanceError
 	}
 	var finalEntry machine.Hash
 	var padding uint64
-	if computeHashes {
+	if layout != nil {
 		if !m.AdvanceFillsInputSpan {
 			padding = model.InputHashCollectionCapacity - uint64(len(m.AdvanceLeafsReturn))
 		}
@@ -1446,9 +1454,9 @@ func (m *MockRollupsMachine) Advance(
 		case m.AdvanceFinalStateEntryReturn != nil:
 			finalEntry = *m.AdvanceFinalStateEntryReturn
 		case m.CompletionStatusReturn == machine.CompletionStatusRejected:
-			finalEntry = model.FinalStateEntry(common.Hash(checkpoint))
+			finalEntry = model.FinalStateEntry(common.Hash(checkpoint), layout.BundleHeight())
 		case m.StateProofReturn != nil:
-			finalEntry = model.FinalStateEntry(common.Hash(m.StateProofReturn.MachineHash))
+			finalEntry = model.FinalStateEntry(common.Hash(m.StateProofReturn.MachineHash), layout.BundleHeight())
 		}
 	}
 	return &machine.AdvanceResponse{

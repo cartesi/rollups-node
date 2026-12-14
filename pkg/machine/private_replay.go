@@ -69,6 +69,9 @@ func (p *PrivateReplay) Load(ctx context.Context, logger *slog.Logger, config *M
 		return p.start(ctx, timeout)
 	}
 	private.ExecutionParameters = disputeExecutionParameters(config.ExecutionParameters)
+	// A dispute machine runs without an execution deadline, so each run
+	// needs no PRT mcycle limit (ConfigureApplication).
+	private.advanceLayout = nil
 	runtime, err := Load(ctx, logger, &private)
 	if m, ok := runtime.(*machineImpl); ok {
 		m.dispute = true

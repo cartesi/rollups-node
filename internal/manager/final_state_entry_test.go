@@ -17,9 +17,9 @@ import (
 
 func TestCanonicalCollectionChecksFinalEntry(t *testing.T) {
 	root := common.HexToHash("0x1234")
-	final := model.FinalStateEntry(root)
-	require.NoError(t, validateCanonicalInputHashCollection(final, root))
-	err := validateCanonicalInputHashCollection(root, root)
+	final := model.FinalStateEntry(root, 6)
+	require.NoError(t, validateInputHashCollection(final, root, 6))
+	err := validateInputHashCollection(root, root, 6)
 	require.ErrorContains(t, err, final.Hex())
 	require.ErrorContains(t, err, root.Hex())
 	require.ErrorContains(t, err, "deterministic")
@@ -52,21 +52,21 @@ func (s *MachineInstanceSuite) TestFinalEntryUsesCanonicalCompletionProof() {
 				if status == machine.CompletionStatusRejected {
 					canonical, other = pre.MachineHash, post.MachineHash
 				}
-				entry := machine.Hash(model.FinalStateEntry(common.Hash(canonical)))
+				entry := machine.Hash(model.FinalStateEntry(common.Hash(canonical), 6))
 				closeErr := errors.New("fork close failed")
 				if wrong {
-					entry = model.FinalStateEntry(common.Hash(other))
+					entry = model.FinalStateEntry(common.Hash(other), 6)
 					fork.CloseError = closeErr
 				} else {
 					fork.CloseError = nil
 				}
 				fork.AdvanceFinalStateEntryReturn = &entry
-				result, err := instance.Advance(s.T().Context(), []byte("input"), 2, 5, true)
+				result, err := instance.Advance(s.T().Context(), []byte("input"), 2, 5, canonicalTestPRTLayout)
 				if wrong {
 					s.ErrorIs(err, closeErr)
 					s.Nil(result)
 					s.ErrorContains(err, common.Hash(entry).Hex())
-					s.ErrorContains(err, model.FinalStateEntry(common.Hash(canonical)).Hex())
+					s.ErrorContains(err, model.FinalStateEntry(common.Hash(canonical), 6).Hex())
 					s.Same(inner, instance.runtime)
 					s.Equal(uint64(5), instance.ProcessedInputs())
 					s.Equal(int64(1), fork.CloseCalls.Load())

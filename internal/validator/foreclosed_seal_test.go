@@ -36,6 +36,9 @@ func TestValidatorForeclosureRequiresPositivePRTSeal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, svc, app, epoch := rootValidationFixture()
 			app.ConsensusType, app.ForecloseBlock = tc.consensus, 100
+			if app.IsDaveConsensus() {
+				app.PRTRootLog2Step = new(canonicalValidatorRootStep)
+			}
 			epoch.FirstBlock, epoch.LastBlock = tc.first, tc.last
 			if tc.tournament {
 				address := common.HexToAddress("0x70")

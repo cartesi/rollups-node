@@ -20,12 +20,15 @@ type childChunkLayout struct {
 	count int32
 }
 
+// childPeriodLayout splits the child's periods into chunks of at most 1024.
+// planDisputeChild matches the stored height to the checked factory row. The
+// check, the fill and the diagnosis of one child use this one layout.
 func childPeriodLayout(height uint64) (childChunkLayout, error) {
 	if height < disputePeriodHeight || height-disputePeriodHeight >= 64 {
 		return childChunkLayout{}, fmt.Errorf("invalid child height %d for period chunks", height)
 	}
 	const maxPeriodsPerChunk = 1024
-	periods := uint64(1) << (height - disputePeriodHeight)
+	periods := childPeriodCount(height)
 	width := min(periods, maxPeriodsPerChunk)
 	count := periods / width
 	if count > uint64(math.MaxInt32) {
@@ -34,8 +37,8 @@ func childPeriodLayout(height uint64) (childChunkLayout, error) {
 	return childChunkLayout{width: width, count: int32(count)}, nil
 }
 
-func encodeChildChunks(ctx context.Context, runs disputeHashRuns, root common.Hash) ([]repository.ChildPeriodChunk, error) {
-	layout, err := childPeriodLayout(childDisputeHeight)
+func encodeChildChunks(ctx context.Context, height uint64, runs disputeHashRuns, root common.Hash) ([]repository.ChildPeriodChunk, error) {
+	layout, err := childPeriodLayout(height)
 	if err != nil {
 		return nil, err
 	}

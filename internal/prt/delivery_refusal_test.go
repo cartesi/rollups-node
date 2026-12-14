@@ -46,7 +46,7 @@ func TestDeliveryDeploymentRefusalReportsConclusiveDecision(t *testing.T) {
 		message    string
 		wait       error
 	}{
-		{"conclusive", deploymentGeneration, deploymentCauseMarchID, true,
+		{"conclusive", deploymentMismatch, deploymentCauseMarchID, true,
 			"PRT action refused by deployment verification", errDisputeInactive},
 		{"incomplete", deploymentNone, deploymentCauseEmpty, false,
 			"PRT action waits for deployment verification", errProtocolWait},
@@ -58,7 +58,7 @@ func TestDeliveryDeploymentRefusalReportsConclusiveDecision(t *testing.T) {
 			action := actionID{
 				Kind: joinTournament, ApplicationID: f.app.ID, Application: f.app.IApplicationAddress, Epoch: f.epoch.Index,
 			}
-			refusal := deploymentRefusal(test.state, test.cause, action.Kind)
+			refusal := deploymentRefusal(test.state, test.cause)
 			require.ErrorIs(t, f.d.classifyActionRefusal(f.app, f.block, action, refusal), test.wait)
 
 			var record map[string]any

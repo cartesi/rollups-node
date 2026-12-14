@@ -331,7 +331,7 @@ func TestPrtChildCollectionWithholdsOnlyTreeMovesOnMismatch(t *testing.T) {
 	require.NotEmpty(t, endpoint)
 	rpc := newPublisherRPCProxy(t, endpoint)
 	path := envOrDefault("CARTESI_TEST_REPORT_ECHO_DAPP_PATH", "applications/report-echo-dapp")
-	f := newCollectionFixtureWithTemplate(t, 0, collectionProxyOptions{}, path, false, "CARTESI_BLOCKCHAIN_HTTP_ENDPOINT="+rpc.URL)
+	f := newCollectionFixtureWithTemplate(t, 0, collectionProxyOptions{}, path, "CARTESI_BLOCKCHAIN_HTTP_ENDPOINT="+rpc.URL)
 	restart := func() {
 		startSharedNodeWithEnv(t, "CARTESI_JSONRPC_MACHINE="+f.proxy.path, "CARTESI_BLOCKCHAIN_HTTP_ENDPOINT="+rpc.URL)
 	}

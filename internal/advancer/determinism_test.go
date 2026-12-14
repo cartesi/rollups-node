@@ -411,7 +411,7 @@ func requireDeterminismTarget(
 	require.Equal(t, wantStatus, target.Status)
 	require.True(t, target.IsDaveConsensus)
 	require.Len(t, target.PeriodicStateHashes, 2, "a PRT result must retain its periodic state hashes")
-	require.Equal(t, machine.InputEntryCapacity-uint64(len(target.PeriodicStateHashes)), target.PaddingRepetitions)
+	require.Equal(t, model.InputHashCollectionCapacity-uint64(len(target.PeriodicStateHashes)), target.PaddingRepetitions)
 
 	require.Equal(t, [][]byte{append([]byte("report:"), targetPayload...)}, target.Reports)
 	if wantStatus == model.InputCompletionStatus_Accepted {
@@ -589,6 +589,7 @@ func newDeterminismHarness(
 		Name:                "deterministic-input-statuses",
 		IApplicationAddress: common.HexToAddress("0x1"),
 		ConsensusType:       model.Consensus_PRT,
+		PRTRootLog2Step:     new(uint64(38)),
 		Enabled:             true,
 		Status:              model.ApplicationStatus_OK,
 		ProcessedInputs:     processedInputs,
@@ -856,14 +857,14 @@ func (m *determinismRuntime) Advance(
 	ctx context.Context,
 	input []byte,
 	checkpointHash machine.Hash,
-	computeHashes bool,
+	layout *model.PRTLayout,
 ) (*machine.AdvanceResponse, error) {
 	m.mu.Lock()
 	if err := m.checkOpenLocked(ctx); err != nil {
 		m.mu.Unlock()
 		return nil, err
 	}
-	if !computeHashes {
+	if layout == nil {
 		m.mu.Unlock()
 		return nil, errors.New("determinism test requires PRT input hash collection")
 	}
@@ -911,12 +912,12 @@ func (m *determinismRuntime) Advance(
 		Status:              status,
 		Reports:             []machine.Report{report},
 		PeriodicStateHashes: hashes,
-		PaddingRepetitions:  machine.InputEntryCapacity - uint64(len(hashes)),
+		PaddingRepetitions:  model.InputHashCollectionCapacity - uint64(len(hashes)),
 	}
-	response.FinalStateEntry = model.FinalStateEntry(m.state.machineHash)
+	response.FinalStateEntry = model.FinalStateEntry(m.state.machineHash, layout.BundleHeight())
 	switch status {
 	case machine.CompletionStatusRejected:
-		response.FinalStateEntry = model.FinalStateEntry(checkpointHash)
+		response.FinalStateEntry = model.FinalStateEntry(checkpointHash, layout.BundleHeight())
 	case machine.CompletionStatusAccepted:
 		response.Outputs = []machine.Output{output}
 	case machine.CompletionStatusException:
