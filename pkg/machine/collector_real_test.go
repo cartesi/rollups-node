@@ -22,6 +22,11 @@ import (
 
 func storeCollectorLoop(t *testing.T, start, end uint64, ready bool) string {
 	t.Helper()
+	return storeCollectorFixture(t, newCollectorLoop(t, start, end, ready))
+}
+
+func newCollectorLoop(t *testing.T, start, end uint64, ready bool) *emulator.Machine {
+	t.Helper()
 	const ramStart = uint64(0x80000000)
 	config, err := json.Marshal(map[string]any{
 		"processor": map[string]any{"registers": map[string]any{"pc": ramStart}},
@@ -51,7 +56,12 @@ func storeCollectorLoop(t *testing.T, start, end uint64, ready bool) string {
 			require.NoError(t, local.WriteReg(register.id, register.value))
 		}
 	}
-	_, err = local.GetRootHash()
+	return local
+}
+
+func storeCollectorFixture(t *testing.T, local *emulator.Machine) string {
+	t.Helper()
+	_, err := local.GetRootHash()
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "machine")
 	require.NoError(t, local.Store(path))

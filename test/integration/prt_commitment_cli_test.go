@@ -147,6 +147,7 @@ func assertPrtCommitmentCLI(
 	epoch, err := readEpoch(ctx, name, epochIndex)
 	require.NoError(t, err)
 	require.NotNil(t, epoch.Commitment)
+	require.NotNil(t, epoch.MachineHash)
 	require.NotNil(t, epoch.TournamentAddress)
 	dsn, err := config.GetDatabaseConnection()
 	require.NoError(t, err)
@@ -217,6 +218,11 @@ func assertPrtCommitmentCLI(
 		require.Zero(t, upper, "deployment must seal an empty epoch zero")
 	} else {
 		require.NotEmpty(t, inputs, "the nonempty epoch comparison must exercise execution")
+		lastInput, err := repo.GetLastInput(ctx, app.IApplicationAddress.Hex(), epochIndex)
+		require.NoError(t, err)
+		require.NotNil(t, lastInput)
+		require.Equal(t, upper-1, lastInput.Index)
+		require.Nil(t, lastInput.FinalBundleSiblingHashes, "the last input is padded")
 	}
 	run := runEpochCommitmentCLI(ctx, t, loadPath, lastOutputProof, period, inputs, common.Hash(descriptor.InitialHash))
 	require.Equal(t, *epoch.Commitment, run.root, "unbundled CLI root must match the node commitment")
@@ -236,6 +242,7 @@ func assertPrtCommitmentCLI(
 	require.False(t, joined.Next(), "this fixture has only the node as a tournament participant")
 	require.NoError(t, joined.Error())
 	require.Equal(t, run.root, common.Hash(event.Commitment), "CLI root must also match the on-chain commitment")
+	require.Equal(t, *epoch.MachineHash, common.Hash(event.FinalStateHash), "the join must use the epoch's final machine state")
 	commitments, err := readCommitments(ctx, name)
 	require.NoError(t, err)
 	stored := findCommitmentForEpoch(commitments.Data, epochIndex)
@@ -320,11 +327,13 @@ func assertCLIOracleMultipleSamples(ctx context.Context, t testing.TB, name stri
 	require.NoError(t, err)
 	var cursor *uint64
 	var sampled uint64
+	var last model.EpochStateHash
 	const pageSize = 1000
 	for {
 		rows, err := repo.ListEpochStateHashes(ctx, app.ID, epoch, cursor, pageSize)
 		require.NoError(t, err)
 		for _, row := range rows {
+			last = row
 			if row.InputIndex == input && row.Repetitions == 1 {
 				sampled++
 			}
@@ -332,8 +341,10 @@ func assertCLIOracleMultipleSamples(ctx context.Context, t testing.TB, name stri
 		if len(rows) < pageSize {
 			break
 		}
-		last := rows[len(rows)-1].Index
-		cursor = &last
+		index := last.Index
+		cursor = &index
 	}
 	require.GreaterOrEqual(t, sampled, uint64(2), "the large input must exercise multiple periodic state-hash rows")
+	require.Equal(t, input, last.InputIndex)
+	require.Greater(t, last.Repetitions, uint64(1), "the last row must exercise stored padding")
 }

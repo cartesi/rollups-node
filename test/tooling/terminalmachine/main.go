@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 (see LICENSE)
 
 // Command terminalmachine creates machine snapshots that deterministically
-// reach terminal execution outcomes during integration tests.
+// exercise terminal execution and advance limits in integration tests.
 package main
 
 import (
@@ -42,7 +42,7 @@ var unexpectedYieldProgram = []uint32{
 func main() {
 	if len(os.Args) < minimumArgumentCount {
 		fatalf("usage: terminalmachine " +
-			"<mcycle-overflow|unexpected-yield|invalid-outputs-root|oversized-automatic-yields|rejected-template> [options]")
+			"<mcycle-overflow|unexpected-yield|invalid-outputs-root|oversized-automatic-yields|advance-loop|rejected-template> [options]")
 	}
 
 	var err error
@@ -57,6 +57,8 @@ func main() {
 		err = runInvalidOutputsRoot(os.Args[2:])
 	case "oversized-automatic-yields":
 		err = runOversizedAutomaticYields(os.Args[2:])
+	case "advance-loop":
+		err = runAdvanceLoop(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown fixture %q", os.Args[1])
 	}

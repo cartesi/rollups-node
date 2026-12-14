@@ -45,7 +45,6 @@ func (s *MachineInstanceSuite) TestFinalEntryUsesCanonicalCompletionProof() {
 				}
 				fork.CompletionStatusReturn = status
 				fork.AdvanceLeafsReturn = []machine.Hash{newHash(0x31)}
-				fork.AdvanceRemainingReturn = model.InputHashCollectionCapacity - 1
 				canonical, other := post.MachineHash, pre.MachineHash
 				if status == machine.CompletionStatusRejected {
 					canonical, other = pre.MachineHash, post.MachineHash

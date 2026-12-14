@@ -166,6 +166,34 @@ func TestStreamingBuilderOpaqueLastLeaf(t *testing.T) {
 	require.ErrorIs(t, err, ErrOpaqueTree)
 }
 
+func TestStreamingBuilderReplaceLast(t *testing.T) {
+	first, second := common.Hash{1}, common.Hash{2}
+	third, fourth := common.Hash{3}, common.Hash{4}
+	prefix := TreeLeaf(first).Join(TreeLeaf(second))
+	last := TreeLeaf(third).Join(TreeLeaf(fourth))
+
+	var streaming StreamingBuilder
+	require.ErrorIs(t, streaming.ReplaceLast(last), ErrBadInput)
+	require.NoError(t, streaming.Append(prefix))
+	require.NoError(t, streaming.Append(OpaqueTree(last.RootHash, last.Height)))
+
+	before, err := streaming.Build()
+	require.NoError(t, err)
+	_, err = before.ProveLast()
+	require.ErrorIs(t, err, ErrOpaqueTree)
+	require.ErrorIs(t, streaming.ReplaceLast(nil), ErrBadInput)
+	require.ErrorIs(t, streaming.ReplaceLast(OpaqueTree(last.RootHash, last.Height+1)), ErrBadInput)
+	require.ErrorIs(t, streaming.ReplaceLast(prefix), ErrBadInput)
+	unchanged, err := streaming.Build()
+	require.NoError(t, err)
+	require.Equal(t, before, unchanged)
+
+	require.NoError(t, streaming.ReplaceLast(last))
+	assertStreamingReference(t, &streaming, []merkletest.Run{
+		{Hash: first, Count: 1}, {Hash: second, Count: 1}, {Hash: third, Count: 1}, {Hash: fourth, Count: 1},
+	}, 2)
+}
+
 func TestStreamingBuilderMatchesRecursiveReference(t *testing.T) {
 	t.Run("other indices", assertStreamingProofsAtOtherIndices)
 	rng := rand.New(rand.NewPCG(23, 71)) //nolint:gosec // Reproducible test cases, not security material.

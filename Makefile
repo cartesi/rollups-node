@@ -336,6 +336,29 @@ unit-test: $(COVER_DEPS) ## Execute go unit tests
 		CGO_ENABLED=0 go test -p 1 $(PURE_GO_BUILD_PARAMS) $(PURE_GO_TEST_FLAGS) $$packages
 	@$(if $(COVER_REPORT),$(MAKE) $(COVER_REPORT))
 
+# Each ending resets the schema of the test database and writes 2^24 input rows
+# and 2^24 + 1 state hash rows: about 9 GB of tables and 23 GB of WAL. One
+# ending takes 4 to 13 minutes on one arm64 macOS host; the time changes with
+# the load of the host.
+# FINAL_BUNDLE_ENDINGS is a list of endings separated by |. The recipe refuses
+# any other token, also an empty one: it selects no subtest, and go test passes
+# with no test.
+FINAL_BUNDLE_ENDINGS ?= OVERFLOW|ACCEPTED|REJECTED
+final-bundle-test: ## Run the full-scale final bundle proof test on an isolated PostgreSQL/Anvil (FINAL_BUNDLE_ENDINGS=)
+	@endings='$(FINAL_BUNDLE_ENDINGS)'; rest="$$endings|"; \
+	while [ -n "$$rest" ]; do \
+		ending="$${rest%%|*}"; rest="$${rest#*|}"; \
+		case "$$ending" in \
+		OVERFLOW|ACCEPTED|REJECTED) ;; \
+		*) echo "FINAL_BUNDLE_ENDINGS='$$endings' is not valid: give one or more of OVERFLOW, ACCEPTED and REJECTED," \
+			'separated by |.' >&2; exit 1;; \
+		esac; \
+	done
+	@test -n "$$CARTESI_TEST_DATABASE_CONNECTION" || \
+		(echo 'Set CARTESI_TEST_DATABASE_CONNECTION to an isolated test database with at least 15 GB free.' >&2; exit 1)
+	@CARTESI_FINAL_BUNDLE_TEST=1 go test $(GO_BUILD_PARAMS) -tags=endtoendtests ./internal/manager \
+		-run '^TestFinalBundleFullScale$$/^($(FINAL_BUNDLE_ENDINGS))$$' -count=1 -timeout 60m -v
+
 GOTESTSUM_FORMAT ?= testdox
 ifeq ($(VERBOSE),true)
 	GOTESTSUM_FORMAT = standard-verbose
@@ -398,6 +421,8 @@ rejected-template-dapps: applications/rejected-templates/1 applications/rejected
 
 unexpected-yield-dapp: applications/unexpected-yield-dapp ## Unexpected-yield dapp
 
+advance-loop-dapp: applications/advance-loop-dapp ## Looping dapp to test advance limits
+
 invalid-outputs-root-dapps: ## Invalid outputs-root test dapps
 invalid-outputs-root-dapps: applications/invalid-outputs-root-dapp applications/invalid-outputs-root-length-dapp \
 	applications/invalid-template-outputs-root-dapp applications/invalid-outputs-root-recovery-dapp
@@ -434,6 +459,9 @@ applications/rejected-templates/%:
 applications/unexpected-yield-dapp: ## Create unexpected-yield test application
 	@echo "Creating unexpected-yield-dapp test application"
 	@go run $(GO_BUILD_PARAMS) ./test/tooling/terminalmachine unexpected-yield --output=$@
+
+applications/advance-loop-dapp: ## Create a guest that loops after receiving an input
+	@go run $(GO_BUILD_PARAMS) ./test/tooling/terminalmachine advance-loop --output=$@
 
 applications/invalid-outputs-root-dapp: ## Create an accepted guest with a wrong outputs root
 	@go run $(GO_BUILD_PARAMS) ./test/tooling/terminalmachine invalid-outputs-root --kind=value --output=$@
@@ -849,7 +877,7 @@ test-with-compose: ## Run all tests using docker compose with auto-shutdown
 	@$(MAKE) unit-test-with-compose
 	@$(MAKE) integration-test-with-compose
 
-integration-test-local: build cartesi-rollups-machine-tool echo-dapp reject-loop-dapp exception-loop-dapp halt-loop-dapp mcycle-overflow-dapp unexpected-yield-dapp invalid-outputs-root-dapps oversized-automatic-yields-dapps erc20-withdrawal-dapp erc20-withdrawal-nvram-dapp rejected-template-dapps ## Run integration tests on the host (NODE_TOPOLOGY=, SHARD=, DEFAULT_BLOCK=; requires: make start && eval $$(make env); CLEAN_STALE_LOCAL_NODE=true to stop test-port listeners)
+integration-test-local: build cartesi-rollups-machine-tool echo-dapp reject-loop-dapp exception-loop-dapp halt-loop-dapp mcycle-overflow-dapp unexpected-yield-dapp advance-loop-dapp invalid-outputs-root-dapps oversized-automatic-yields-dapps erc20-withdrawal-dapp erc20-withdrawal-nvram-dapp rejected-template-dapps ## Run integration tests on the host (NODE_TOPOLOGY=, SHARD=, DEFAULT_BLOCK=; requires: make start && eval $$(make env); CLEAN_STALE_LOCAL_NODE=true to stop test-port listeners)
 	@set -e; first=1; for t in $(TOPOLOGIES_SELECTED); do \
 		if [ "$$first" = 1 ]; then first=0; else echo "=== resetting dev DB + devnet between topologies ==="; $(MAKE) restart; fi; \
 		$(MAKE) _local-topology-$$t; \
@@ -889,6 +917,7 @@ _local-topology-%:
 		export CARTESI_TEST_MCYCLE_OVERFLOW_DAPP_PATH=$(CURDIR)/applications/mcycle-overflow-dapp; \
 		export CARTESI_TEST_REJECTED_TEMPLATES_PATH=$(CURDIR)/applications/rejected-templates; \
 		export CARTESI_TEST_UNEXPECTED_YIELD_DAPP_PATH=$(CURDIR)/applications/unexpected-yield-dapp; \
+		export CARTESI_TEST_ADVANCE_LOOP_DAPP_PATH=$(CURDIR)/applications/advance-loop-dapp; \
 		export CARTESI_TEST_INVALID_OUTPUTS_ROOT_DAPP_PATH=$(CURDIR)/applications/invalid-outputs-root-dapp; \
 		export CARTESI_TEST_INVALID_OUTPUTS_ROOT_LENGTH_DAPP_PATH=$(CURDIR)/applications/invalid-outputs-root-length-dapp; \
 		export CARTESI_TEST_INVALID_TEMPLATE_OUTPUTS_ROOT_DAPP_PATH=$(CURDIR)/applications/invalid-template-outputs-root-dapp; \
@@ -971,6 +1000,7 @@ build-debian-package: install
 	build build-go $(GO_ARTIFACTS) cartesi-rollups-machine-tool \
 	clean clean-go clean-contracts clean-docs clean-devnet-files clean-dapps clean-test-dependencies clean-test-logs clean-integration-compose clean-debian-packages \
 	test unit-test unit-test-with-compose integration-test integration-test-with-compose integration-test-local test-with-compose ci-test coverage-report \
+	final-bundle-test \
 	integration-test-shard-check list-integration-shards list-integration-cells \
 	generate generate-contracts generate-config generate-inspect check-generate generate-db THIRD_PARTY_LICENSES.md \
 	docs generate-cli-docs generate-config-docs \
@@ -978,7 +1008,7 @@ build-debian-package: install
 	devnet image tester-image debian-packager run-with-compose shutdown-compose \
 	start start-devnet start-postgres stop stop-devnet stop-postgres restart restart-devnet restart-postgres \
 	install copy-debian-package build-debian-package \
-	mcycle-overflow-dapp unexpected-yield-dapp invalid-outputs-root-dapps oversized-automatic-yields-dapps \
+	mcycle-overflow-dapp unexpected-yield-dapp advance-loop-dapp invalid-outputs-root-dapps oversized-automatic-yields-dapps \
 	erc20-withdrawal-dapp erc20-withdrawal-nvram-dapp \
 	deploy-erc20-withdrawal-dapp fund-wallet withdraw-wallet \
 	env help version

@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cartesi/rollups-node/internal/appstatus"
 	"github.com/cartesi/rollups-node/internal/model"
@@ -909,6 +910,9 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 		{"ReportsLimit", machine.ErrReportsLimitExceeded, replayExecutionLimitReason},
 		{"McycleLimit", machine.ErrReachedLimitMcycle, replayExecutionLimitReason},
 		{"Deadline", machine.ErrDeadlineExceeded, "execution deadline"},
+		{"ConfiguredDeadline", &machine.AdvanceDeadlineError{Limit: 2 * time.Second},
+			"advance time limit exceeded (advance_max_deadline=2s). " +
+				"While the application is FAILED, the node does not submit claims for it."},
 		{"IncompleteAdvance", ErrIncompleteAdvance, "incomplete advance result"},
 		{"MachineInternal", machine.ErrMachineInternal, "failed internally"},
 	}
@@ -918,7 +922,7 @@ func (s *MachineManagerSuite) TestUpdateMachines() {
 			repo := &MockMachineRepository{}
 			failedID := int64(85 + index*2)
 			failed := &model.Application{
-				ID: failedID, Name: "FailedReplay",
+				ID: failedID, Name: "FailedReplay", ConsensusType: model.Consensus_Authority,
 				IApplicationAddress: common.BigToAddress(big.NewInt(failedID)),
 				Enabled:             true, Status: model.ApplicationStatus_OK,
 			}

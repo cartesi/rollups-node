@@ -226,11 +226,13 @@ func (s *LibCartesiSuite) TestRunAndCollectRootHashesClearsPartialBundleAtFixedP
 		`{"log2_max_leaves":2,"hash_function":"keccak256","leaf_count":3,"context":["AwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]}`,
 	)
 	state := &HashCollectorState{
-		MCycleSamplingPeriod:  4,
-		MCyclePhase:           2,
-		Log2BundleMCycleCount: 2,
-		PartialBundle:         previousPartialBundle,
+		MCycleSamplingPeriod:     4,
+		MCyclePhase:              2,
+		Log2BundleMCycleCount:    2,
+		PartialBundle:            previousPartialBundle,
+		FinalBundleSiblingHashes: json.RawMessage(`["stale"]`),
 	}
+	// Deliberately invalid fixed-point reply: the SDK would include the proof.
 	result := []byte(`{"hashes":[],"mcycle_phase":2,"break_reason":"halted"}`)
 
 	s.mockRemoteMachine.On("SetTimeout", int64(5000)).Return(nil)
@@ -247,6 +249,7 @@ func (s *LibCartesiSuite) TestRunAndCollectRootHashesClearsPartialBundleAtFixedP
 	require.NoError(err)
 	require.Equal(Halted, breakReason)
 	require.Nil(state.PartialBundle)
+	require.Empty(state.FinalBundleSiblingHashes)
 	s.mockRemoteMachine.AssertExpectations(s.T())
 }
 

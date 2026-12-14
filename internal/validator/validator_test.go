@@ -810,7 +810,7 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 		expectStateHashRows(repo, app, epoch, stateHashes, uint64(5))
 
-		commitment, proof, err := validator.buildCommitment(ctx, app, epoch)
+		commitment, proof, err := validator.buildCommitment(ctx, app, epoch, nil)
 		s.NoError(err)
 		s.NotNil(commitment)
 		s.NotNil(proof)
@@ -835,7 +835,7 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 		// No CountEpochStateHashes or ListEpochStateHashes call expected (inputCount==0 branch is skipped)
 
-		commitment, proof, err := validator.buildCommitment(ctx, app, epoch)
+		commitment, proof, err := validator.buildCommitment(ctx, app, epoch, nil)
 		s.NoError(err)
 		s.NotNil(commitment)
 		s.NotNil(proof)
@@ -858,7 +858,7 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 		expectCorrupted(app, "lower bound")
 
-		commitment, proof, err := validator.buildCommitment(ctx, app, epoch)
+		commitment, proof, err := validator.buildCommitment(ctx, app, epoch, nil)
 		s.Error(err)
 		s.Nil(commitment)
 		s.Nil(proof)
@@ -885,7 +885,7 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 
 		expectCorrupted(app, "input count is too large")
 
-		commitment, proof, err := validator.buildCommitment(ctx, app, epoch)
+		commitment, proof, err := validator.buildCommitment(ctx, app, epoch, nil)
 		s.Error(err)
 		s.Nil(commitment)
 		s.Nil(proof)
@@ -910,7 +910,7 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 		repo.On("CountEpochStateHashes", mock.Anything, app.ID, epoch.Index).Return(uint64(1), nil).Once()
 		expectCorrupted(app, "not enough state hashes")
 
-		commitment, proof, err := validator.buildCommitment(ctx, app, epoch)
+		commitment, proof, err := validator.buildCommitment(ctx, app, epoch, nil)
 		s.ErrorContains(err, "not enough state hashes")
 		s.Nil(commitment)
 		s.Nil(proof)
@@ -934,7 +934,7 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 		expectStateHashRows(repo, app, epoch, []*StateHash{{MachineHash: validator.pristineRootHash, Repetitions: 1}}, uint64(2))
 		expectCorrupted(app, "inconsistent number of state hashes")
 
-		commitment, proof, err := validator.buildCommitment(ctx, app, epoch)
+		commitment, proof, err := validator.buildCommitment(ctx, app, epoch, nil)
 		s.ErrorContains(err, "inconsistent number of state hashes")
 		s.Nil(commitment)
 		s.Nil(proof)
@@ -958,7 +958,7 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 		expectStateHashRows(repo, app, epoch, []*StateHash{{MachineHash: validator.pristineRootHash, Repetitions: 0}}, uint64(1))
 		expectCorrupted(app, "failed to build commitment")
 
-		commitment, proof, err := validator.buildCommitment(ctx, app, epoch)
+		commitment, proof, err := validator.buildCommitment(ctx, app, epoch, nil)
 		s.ErrorContains(err, "failed to build commitment")
 		s.Nil(commitment)
 		s.Nil(proof)
@@ -986,7 +986,7 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 		expectStateHashRows(repo, app, epoch, stateHashes, uint64(len(stateHashes)))
 		expectCorrupted(app, "failed to build commitment")
 
-		commitment, proof, err := validator.buildCommitment(ctx, app, epoch)
+		commitment, proof, err := validator.buildCommitment(ctx, app, epoch, nil)
 		s.ErrorContains(err, "failed to build commitment")
 		s.Nil(commitment)
 		s.Nil(proof)
@@ -1011,7 +1011,7 @@ func (s *ValidatorSuite) TestBuildCommitment() {
 		expectStateHashRows(repo, app, epoch, []*StateHash{{MachineHash: validator.pristineRootHash, Repetitions: repetitions}}, uint64(1))
 		expectCorrupted(app, "commitment tree height")
 
-		commitment, proof, err := validator.buildCommitment(ctx, app, epoch)
+		commitment, proof, err := validator.buildCommitment(ctx, app, epoch, nil)
 		s.ErrorContains(err, "commitment tree height")
 		s.Nil(commitment)
 		s.Nil(proof)

@@ -50,7 +50,8 @@ func (s *TerminalMachineStatesSuite) checkOversizedAutomaticYields(path string, 
 	r.NoError(err)
 	expectedLogs := []ExpectedLog{anvilBlockOutOfRangeAllowlist, {
 		Pattern: regexp.MustCompile(`\bapplication=` + regexp.QuoteMeta(s.appName) +
-			` request=advance epoch_index=` + strconv.FormatUint(input.EpochIndex, 10) +
+			` address=(?i:` + regexp.QuoteMeta(appAddress) + `) request=advance` +
+			` epoch_index=` + strconv.FormatUint(input.EpochIndex, 10) +
 			` input_index=0 condition=automatic_yield_payload_truncated` +
 			` declared_length=2097163 limit=2097152 output_count=1 report_count=1(?: |$)`),
 		Level: LevelWarn, ExactlyOnce: true, Reason: "one warning covers both capped yields from this input",

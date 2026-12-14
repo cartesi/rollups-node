@@ -91,7 +91,7 @@ func (s *EchoPrtSuite) TestEchoPrtAcceptedBondRecoveryAfterRestart() {
 	r.NoError(err)
 	consensus, err := idaveconsensus.NewIDaveConsensus(app.IConsensusAddress, s.ethClient)
 	r.NoError(err)
-	acceptReceipt := s.acceptStoppedPrtEpoch(consensus, app.IConsensusAddress, epoch, commitment.SubmitterAddress)
+	acceptReceipt := s.acceptPrtEpochAsExternalSigner(consensus, app.IConsensusAddress, epoch, commitment.SubmitterAddress)
 	observedBlock := s.publishAcceptedRecoveryFixture(repo, epoch.Index+1, acceptReceipt.BlockNumber.Uint64())
 	accepted, err := repo.GetEpoch(s.ctx, s.appName, epoch.Index)
 	r.NoError(err)
@@ -268,7 +268,7 @@ func (s *EchoPrtSuite) waitForRecoveryFixtureCommitment(
 	return tournament
 }
 
-func (s *EchoPrtSuite) acceptStoppedPrtEpoch(
+func (s *EchoPrtSuite) acceptPrtEpochAsExternalSigner(
 	consensus *idaveconsensus.IDaveConsensus, address common.Address, epoch *model.Epoch, claimant common.Address,
 ) *types.Receipt {
 	s.T().Helper()
@@ -284,7 +284,7 @@ func (s *EchoPrtSuite) acceptStoppedPrtEpoch(
 		TxBufferProof:   idaveconsensus.LeafProof{DataBlock: stateProof.TxBufferDataBlock, Siblings: stateProof.TxBufferProof},
 	}
 	tx, err := consensus.StageTournamentResult(external, new(big.Int).SetUint64(epoch.Index), proof)
-	r.NoError(err, "stage the real machine validity proof while the node is stopped")
+	r.NoError(err, "stage the real machine validity proof with the external signer")
 	stagedReceipt := waitReceipt(s.ctx, s.T(), s.ethClient, tx)
 	r.Equal(types.ReceiptStatusSuccessful, stagedReceipt.Status)
 	stagedOpts := &bind.CallOpts{Context: s.ctx, BlockNumber: stagedReceipt.BlockNumber}
@@ -305,7 +305,7 @@ func (s *EchoPrtSuite) acceptStoppedPrtEpoch(
 	r.True(period.IsUint64())
 	r.LessOrEqual(period.Uint64(), uint64(maxBlocksToMine))
 	r.NoError(anvilMine(s.ctx, int(period.Uint64())), //nolint:gosec // Bounded by maxBlocksToMine.
-		"advance the staging period while the node is stopped")
+		"advance the staging period before the external accept")
 	tx, err = consensus.AcceptStagedTournamentResult(external, new(big.Int).SetUint64(epoch.Index))
 	r.NoError(err)
 	receipt := waitReceipt(s.ctx, s.T(), s.ethClient, tx)
