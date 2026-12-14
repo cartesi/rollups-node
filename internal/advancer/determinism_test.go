@@ -426,6 +426,7 @@ func requireDeterminismTarget(
 	if wantStatus.IsTerminal() {
 		require.True(t, target.IsComplete(),
 			"a terminal result must preserve its actual post-run proof")
+		require.False(t, target.Settles(), "a terminal proof must not describe an accepted yield")
 		require.NotEqual(t, prefix.MachineHash, target.MachineHash,
 			"a terminal completion must preserve its post-run machine root")
 		require.NotEqual(t, prefix.TxBufferDataBlock, target.TxBufferDataBlock,
@@ -684,14 +685,16 @@ type determinismMachineState struct {
 	machineHash    machine.Hash
 	outputsHash    machine.Hash
 	checkpointHash machine.Hash
+	acceptsInput   bool
 }
 
 func newDeterminismMachineState() determinismMachineState {
 	machineHash := determinismHash("base-machine")
 	outputsHash := determinismHash("base-outputs")
 	return determinismMachineState{
-		machineHash: machineHash,
-		outputsHash: outputsHash,
+		machineHash:  machineHash,
+		outputsHash:  outputsHash,
+		acceptsInput: true,
 	}
 }
 
@@ -833,12 +836,13 @@ func (m *determinismRuntime) StateProof(ctx context.Context) (*machine.StateProo
 	if err := m.checkOpenLocked(ctx); err != nil {
 		return nil, err
 	}
-	var iflagsYData machine.Hash
-	iflagsYData[8] = 1
-	var htifTohostData machine.Hash
-	htifTohostData[20] = 1
-	htifTohostData[22] = 1
-	htifTohostData[23] = 2
+	var iflagsYData, htifTohostData machine.Hash
+	if m.state.acceptsInput {
+		iflagsYData[8] = 1
+		htifTohostData[20] = 1
+		htifTohostData[22] = 1
+		htifTohostData[23] = 2
+	}
 	return &machine.StateProof{
 		MachineHash:     m.state.machineHash,
 		IflagsYProof:    determinismValidityLeaf("iflags-y", iflagsYData),
@@ -896,6 +900,7 @@ func (m *determinismRuntime) Advance(
 	firstHash := determinismHash("trace-before", previous.machineHash[:], input)
 	finalHash := determinismHash("trace-after", firstHash[:], input)
 	m.state.step++
+	m.state.acceptsInput = status == machine.CompletionStatusAccepted
 	m.state.machineHash = determinismHash(
 		"machine", previous.machineHash[:], checkpointHash[:], input,
 	)

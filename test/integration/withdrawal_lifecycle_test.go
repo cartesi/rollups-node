@@ -438,16 +438,16 @@ func (s *WithdrawalLifecycleSuite) submitQuorumClaim(
 
 func (s *WithdrawalLifecycleSuite) waitForQuorumAccepted(appName string, epochIndex uint64) *model.Epoch {
 	r := s.Require()
+	// The node can accept the claim between two polls, so a poll can miss
+	// CLAIM_STAGED. Wait for a stage or an accept.
 	stagedCtx, stagedCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
-	staged, err := waitForEpochStatus(stagedCtx, s.T(), appName, epochIndex, model.EpochStatus_ClaimStaged)
+	staged, err := waitForEpoch(stagedCtx, s.T(), appName, epochIndex, stagedOrAccepted)
 	stagedCancel()
 	r.NoError(err, "wait for quorum claim to stage")
-
-	if staged.StagedAtBlock != nil {
-		s.minePastBlock(*staged.StagedAtBlock + quorumClaimStagingPeriod)
-	} else {
-		r.NoError(anvilMine(s.ctx, int(quorumClaimStagingPeriod)+1), "mine past claim staging period")
+	if staged.Status == model.EpochStatus_ClaimAccepted {
+		return staged
 	}
+	s.minePastBlock(*staged.StagedAtBlock + quorumClaimStagingPeriod)
 
 	acceptedCtx, acceptedCancel := context.WithTimeout(s.ctx, claimAcceptedTimeout)
 	accepted, err := waitForEpochStatus(acceptedCtx, s.T(), appName, epochIndex, model.EpochStatus_ClaimAccepted)

@@ -116,8 +116,10 @@ func (s *Service) recordTournamentResult(
 		return err
 	}
 	if err := matchConsensusSnapshotToEpoch(epoch, snapshot); err != nil {
+		s.reportDifferentStoppedResult(app, epoch, snapshot, observed)
 		return s.setApplicationDiverged(ctx, app, "%v", err)
 	}
+	s.reportStopWinner(app, epoch, snapshot, observed)
 	if snapshot.stage.IsTournamentFailed {
 		return nil
 	}

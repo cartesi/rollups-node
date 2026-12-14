@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/cartesi/rollups-node/internal/merkle"
 	"github.com/cartesi/rollups-node/pkg/emulator"
 )
 
@@ -42,7 +43,8 @@ var unexpectedYieldProgram = []uint32{
 func main() {
 	if len(os.Args) < minimumArgumentCount {
 		fatalf("usage: terminalmachine " +
-			"<mcycle-overflow|unexpected-yield|invalid-outputs-root|oversized-automatic-yields|advance-loop|rejected-template> [options]")
+			"<mcycle-overflow|unexpected-yield|invalid-outputs-root|oversized-automatic-yields|" +
+			"advance-loop|finite-loop|rejected-template> [options]")
 	}
 
 	var err error
@@ -59,6 +61,8 @@ func main() {
 		err = runOversizedAutomaticYields(os.Args[2:])
 	case "advance-loop":
 		err = runAdvanceLoop(os.Args[2:])
+	case "finite-loop":
+		err = runFiniteLoop(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown fixture %q", os.Args[1])
 	}
@@ -141,6 +145,12 @@ func runUnexpectedYield(args []string) error {
 		return fmt.Errorf("write guest program: %w", err)
 	}
 
+	// PRT must settle the initial empty epoch before it can seal the stop epoch.
+	root := merkle.CreatePostContext()[merkle.TREE_DEPTH]
+	if err := machine.WriteMemory(txBufferStart, root[:]); err != nil {
+		return fmt.Errorf("write initial outputs root: %w", err)
+	}
+
 	request := htifYieldDevice<<56 |
 		uint64(emulator.YieldManual)<<48 |
 		unexpectedYieldReason<<32 |
@@ -154,7 +164,7 @@ func runUnexpectedYield(args []string) error {
 		{emulator.REG_HTIF_TOHOST_DEV, htifYieldDevice},
 		{emulator.REG_HTIF_TOHOST_CMD, uint64(emulator.YieldManual)},
 		{emulator.REG_HTIF_TOHOST_REASON, uint64(emulator.ManualYieldReasonAccepted)},
-		{emulator.REG_HTIF_TOHOST_DATA, 0},
+		{emulator.REG_HTIF_TOHOST_DATA, outputsRootSize},
 	}
 	for _, register := range registers {
 		if err := machine.WriteReg(register.id, register.value); err != nil {

@@ -218,6 +218,9 @@ func TestTournamentResultObservationRecordsOnlyPublishedStage(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newDeliveryFixture(t)
+			f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
+				Return([]*model.Commitment(nil), uint64(0), nil).Maybe()
+
 			f.d.submissionEnabled = false
 			if test.stored != 0 {
 				f.epoch.Status, f.epoch.StagedAtBlock = model.EpochStatus_ClaimStaged, new(test.stored)

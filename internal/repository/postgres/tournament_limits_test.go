@@ -22,7 +22,7 @@ func newRootEventInterval(t *testing.T) (*PostgresRepository, *model.Application
 	root.StartInstant = 99
 	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).WithBlocks(0, 99).Build()
 	epoch.TournamentAddress = &root.Address
-	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name, map[*model.Epoch][]*model.Input{epoch: {}}, 100))
+	require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app, map[*model.Epoch][]*model.Input{epoch: {}}, 100))
 	return r, app, &repository.TournamentEventBatch{Tournament: root}
 }
 

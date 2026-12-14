@@ -56,26 +56,46 @@ func StoredClocks(ctx context.Context, repo Repository, app *model.Application, 
 			!slices.Contains(statuses, epoch.Status) {
 			continue
 		}
-		clock := Clock{EpochIndex: epoch.Index, Root: *epoch.TournamentAddress, Source: "stored root descriptor"}
-		root, readErr := repo.GetTournament(ctx, app.IApplicationAddress.Hex(), clock.Root.Hex())
-		switch {
-		case readErr != nil:
-			clock.Err = readErr
-		case root == nil:
-			clock.Err = errors.New("root descriptor is not stored")
-		case epoch.ApplicationID != app.ID || root.ApplicationID != app.ID || root.EpochIndex != epoch.Index ||
-			root.Address != clock.Root || root.Level != 0 || root.StartInstant != epoch.LastBlock:
-			clock.Err = errors.New("stored root descriptor does not match the sealed epoch")
-		default:
-			closeBlock, addErr := ClosingBlock(root.StartInstant, root.Allowance)
-			clock.Err = addErr
-			if addErr == nil {
-				clock.ClosingBlock = new(closeBlock)
-			}
-		}
-		clocks = append(clocks, clock)
+		clocks = append(clocks, storedRootClock(ctx, repo, app, epoch))
 	}
 	return clocks, nil
+}
+
+// StoredEpochClock reads the clock of the requested epoch only.
+func StoredEpochClock(ctx context.Context, repo Repository, app *model.Application, index uint64) (*Clock, error) {
+	epochs, _, err := repo.ListEpochs(ctx, app.IApplicationAddress.Hex(), repository.EpochFilter{
+		HasTournament: new(true), IndexRange: &repository.Range{Start: index, End: index},
+	}, repository.Pagination{Limit: 1}, false)
+	if err != nil || len(epochs) == 0 {
+		return nil, err
+	}
+	epoch := epochs[0]
+	if epoch.Index != index || epoch.TournamentAddress == nil {
+		return nil, errors.New("stored epoch does not match the requested root")
+	}
+	clock := storedRootClock(ctx, repo, app, epoch)
+	return &clock, nil
+}
+
+func storedRootClock(ctx context.Context, repo Repository, app *model.Application, epoch *model.Epoch) Clock {
+	clock := Clock{EpochIndex: epoch.Index, Root: *epoch.TournamentAddress, Source: "stored root descriptor"}
+	root, readErr := repo.GetTournament(ctx, app.IApplicationAddress.Hex(), clock.Root.Hex())
+	switch {
+	case readErr != nil:
+		clock.Err = readErr
+	case root == nil:
+		clock.Err = errors.New("root descriptor is not stored")
+	case epoch.ApplicationID != app.ID || root.ApplicationID != app.ID || root.EpochIndex != epoch.Index ||
+		root.Address != clock.Root || root.Level != 0 || root.StartInstant != epoch.LastBlock:
+		clock.Err = errors.New("stored root descriptor does not match the sealed epoch")
+	default:
+		closeBlock, addErr := ClosingBlock(root.StartInstant, root.Allowance)
+		clock.Err = addErr
+		if addErr == nil {
+			clock.ClosingBlock = new(closeBlock)
+		}
+	}
+	return clock
 }
 
 // ReportClock reports an automatic stop for one identified sealed root.

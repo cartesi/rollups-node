@@ -7,11 +7,13 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,6 +42,11 @@ const (
 	cliOracleRootHeight     = uint64(54)
 )
 
+type cliEpochOptions struct {
+	lastOutputProof     string
+	terminalErrorBanner string
+}
+
 type cliEpochRun struct {
 	root            common.Hash
 	storeDir        string
@@ -48,8 +55,9 @@ type cliEpochRun struct {
 
 // The CLI shares the emulator collector with the node. Its unbundled tree,
 // padding, chain inputs, epoch boundaries, and persistence provide the oracle.
-// These fixtures do not cover a terminal ending or a full input span.
+// The fixtures include a terminal ending and its later input windows.
 func TestPrtCommitmentMatchesMachineCLI(t *testing.T) {
+	const exceptionCase = "exception"
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
 	defer cancel()
 	client := newIntegrationEthClient(ctx, t)
@@ -61,8 +69,8 @@ func TestPrtCommitmentMatchesMachineCLI(t *testing.T) {
 
 	t.Run("echo_empty_and_second_epoch", func(t *testing.T) {
 		path := envOrDefault("CARTESI_TEST_DAPP_PATH", "applications/echo-dapp")
-		name := deployCLIOracleApplication(ctx, t, path)
-		assertPrtCommitmentCLI(ctx, t, client, name, 0, path, "")
+		name, _ := deployCLIOracleApplication(ctx, t, path)
+		assertPrtCommitmentCLI(ctx, t, client, name, 0, path, cliEpochOptions{})
 		for index, payload := range []string{"echo", strings.Repeat("a", 32), strings.Repeat("b", 65_000)} {
 			input := sendCLIOracleInput(ctx, t, name, payload)
 			require.Equal(t, uint64(index), input.Index)
@@ -70,7 +78,7 @@ func TestPrtCommitmentMatchesMachineCLI(t *testing.T) {
 			require.Equal(t, model.InputCompletionStatus_Accepted, input.Status)
 		}
 		finalizePrtEpoch(ctx, t, require.New(t), client, name, 0)
-		first := assertPrtCommitmentCLI(ctx, t, client, name, 1, path, "")
+		first := assertPrtCommitmentCLI(ctx, t, client, name, 1, path, cliEpochOptions{})
 		assertCLIOracleMultipleSamples(ctx, t, name, 1, 2)
 		require.NotEmpty(t, first.lastOutputProof, "the next epoch needs the cumulative outputs proof")
 		input := sendCLIOracleInput(ctx, t, name, "next-epoch")
@@ -78,12 +86,12 @@ func TestPrtCommitmentMatchesMachineCLI(t *testing.T) {
 		require.Equal(t, uint64(2), input.EpochIndex)
 		require.Equal(t, model.InputCompletionStatus_Accepted, input.Status)
 		finalizePrtEpoch(ctx, t, require.New(t), client, name, 1)
-		assertPrtCommitmentCLI(ctx, t, client, name, 2, first.storeDir, first.lastOutputProof)
+		assertPrtCommitmentCLI(ctx, t, client, name, 2, first.storeDir, cliEpochOptions{lastOutputProof: first.lastOutputProof})
 	})
 
 	t.Run("rejected_second_input", func(t *testing.T) {
 		path := envOrDefault("CARTESI_TEST_REJECT_DAPP_PATH", "applications/reject-loop-dapp")
-		name := deployCLIOracleApplication(ctx, t, path)
+		name, _ := deployCLIOracleApplication(ctx, t, path)
 		for index := range 3 {
 			input := sendCLIOracleInput(ctx, t, name, fmt.Sprintf("reject-%d", index))
 			require.Equal(t, uint64(index), input.Index)
@@ -95,14 +103,125 @@ func TestPrtCommitmentMatchesMachineCLI(t *testing.T) {
 			require.Equal(t, status, input.Status)
 		}
 		finalizePrtEpoch(ctx, t, require.New(t), client, name, 0)
-		assertPrtCommitmentCLI(ctx, t, client, name, 1, path, "")
+		assertPrtCommitmentCLI(ctx, t, client, name, 1, path, cliEpochOptions{})
+	})
+	t.Run("stop_epoch_with_later_inputs", func(t *testing.T) {
+		logs.SetExpectedLogs(t, prtBlockOutOfRangeAllowlist, terminalExecutionExpectedLog)
+		for _, tc := range []struct {
+			name                string
+			dappPathEnv         string
+			defaultDappPath     string
+			terminalIndex       int
+			terminalStatus      model.InputCompletionStatus
+			terminalErrorBanner string
+		}{
+			{
+				name: "halt", dappPathEnv: "CARTESI_TEST_HALT_DAPP_PATH", defaultDappPath: "applications/halt-loop-dapp",
+				terminalIndex: 1, terminalStatus: model.InputCompletionStatus_MachineHalted,
+			},
+			{
+				name: exceptionCase, dappPathEnv: "CARTESI_TEST_EXCEPTION_DAPP_PATH", defaultDappPath: "applications/exception-loop-dapp",
+				terminalIndex: 1, terminalStatus: model.InputCompletionStatus_Exception,
+				terminalErrorBanner: "cmio exception with payload:",
+			},
+			{
+				name: "mcycle_overflow", dappPathEnv: "CARTESI_TEST_MCYCLE_OVERFLOW_DAPP_PATH",
+				defaultDappPath: "applications/mcycle-overflow-dapp",
+				terminalStatus:  model.InputCompletionStatus_Overflow, terminalErrorBanner: "Mcycle overflow",
+			},
+			{
+				name: "unexpected_yield", dappPathEnv: "CARTESI_TEST_UNEXPECTED_YIELD_DAPP_PATH",
+				defaultDappPath: "applications/unexpected-yield-dapp",
+				terminalStatus:  model.InputCompletionStatus_UnexpectedYield, terminalErrorBanner: "Unexpected manual yield reason 9",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				const laterInputCount = 2
+				path := envOrDefault(tc.dappPathEnv, tc.defaultDappPath)
+				name, consensus := deployCLIOracleApplication(ctx, t, path)
+				var terminalHash common.Hash
+				for index := range tc.terminalIndex + 1 + laterInputCount {
+					input := sendCLIOracleInput(ctx, t, name, fmt.Sprintf("terminal-%d", index))
+					require.Equal(t, uint64(index), input.Index)
+					require.Equal(t, uint64(1), input.EpochIndex)
+					switch {
+					case index < tc.terminalIndex:
+						require.Equal(t, model.InputCompletionStatus_Accepted, input.Status)
+					case index == tc.terminalIndex:
+						require.Equal(t, tc.terminalStatus, input.Status)
+						require.NotNil(t, input.MachineHash)
+						terminalHash = *input.MachineHash
+					default:
+						require.Equal(t, model.InputCompletionStatus_NotExecuted, input.Status)
+						require.Equal(t, &terminalHash, input.MachineHash, "later input must retain the stop state")
+					}
+				}
+				finalizePrtEpoch(ctx, t, require.New(t), client, name, 0)
+				run := assertPrtCommitmentCLI(ctx, t, client, name, 1, path, cliEpochOptions{terminalErrorBanner: tc.terminalErrorBanner})
+				require.Empty(t, run.lastOutputProof, "the CLI must not publish output proofs for the stopped epoch")
+				assertStoppedPRTSettlementWithheld(ctx, t, client, &logs, name, consensus, run.root)
+				epoch, err := readEpoch(ctx, name, 1)
+				require.NoError(t, err)
+				require.True(t, epoch.MachineStopped)
+				require.False(t, epoch.Settles())
+				require.Nil(t, epoch.ClaimTransactionHash)
+			})
+		}
 	})
 }
 
-func deployCLIOracleApplication(ctx context.Context, t testing.TB, path string) string {
+func assertStoppedPRTSettlementWithheld(
+	ctx context.Context, t testing.TB, client *ethclient.Client, logs *LogChecker,
+	name string, consensusAddress common.Address, commitment common.Hash,
+) {
+	t.Helper()
+	const epochIndex = 1
+	epoch, err := readEpoch(ctx, name, epochIndex)
+	require.NoError(t, err)
+	require.NotNil(t, epoch.TournamentAddress)
+
+	log := ExpectedLog{
+		Pattern: regexp.MustCompile(regexp.QuoteMeta("condition=stop_epoch_won application=" + name + " ")),
+		Level:   LevelError, Required: true, Reason: "the node observes the terminal winner after the root closes",
+	}
+	logs.SetExpectedLogs(t, append(logs.expectedLogs, log)...)
+
+	consensus, err := idaveconsensus.NewIDaveConsensus(consensusAddress, client)
+	require.NoError(t, err)
+	// The accepted genesis epoch is the positive control for the stage-event
+	// query. It also proves the publisher can settle another epoch of this app.
+	genesisStaged := prtEpochHasStage(ctx, t, consensus, 0)
+	require.True(t, genesisStaged, "the healthy genesis epoch must have an on-chain stage")
+
+	_, err = mineForTournamentTimeout(ctx, client, *epoch.TournamentAddress)
+	require.NoError(t, err, "close the stopped epoch's root")
+	waitForTournamentWinner(ctx, t, require.New(t), client, name, epochIndex)
+	observeIORPublicationWindow(ctx, t, func(callCtx context.Context) {
+		staging, readErr := consensus.CanStageTournamentResult(&bind.CallOpts{Context: callCtx})
+		require.NoError(t, readErr)
+		require.Equal(t, new(big.Int).SetUint64(epochIndex), staging.EpochNumber, "the stopped epoch must remain sealed")
+		require.True(t, staging.IsFinished, "the check must run after the winner is determined")
+		require.False(t, staging.IsTournamentFailed)
+		require.Equal(t, commitment, common.Hash(staging.WinnerCommitment), "the uncontested CLI commitment must win")
+		require.False(t, staging.IsTournamentResultStaged)
+	})
+	require.False(t, prtEpochHasStage(ctx, t, consensus, epochIndex), "no stage event for the stopped root")
+}
+
+func prtEpochHasStage(ctx context.Context, t testing.TB, consensus *idaveconsensus.IDaveConsensus, epoch uint64) bool {
+	t.Helper()
+	events, err := consensus.FilterEpochStaged(&bind.FilterOpts{Context: ctx}, []*big.Int{new(big.Int).SetUint64(epoch)})
+	require.NoError(t, err)
+	defer events.Close()
+	hasStage := events.Next()
+	require.NoError(t, events.Error())
+	return hasStage
+}
+
+func deployCLIOracleApplication(ctx context.Context, t testing.TB, path string) (string, common.Address) {
 	t.Helper()
 	name := uniqueAppName("cli-oracle")
-	address, err := deployApplication(ctx, name, path, "--salt", uniqueSalt(), prtFlag)
+	address, consensus, err := deployApplicationWithConsensus(ctx, name, path, "--salt", uniqueSalt(), prtFlag)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -110,7 +229,7 @@ func deployCLIOracleApplication(ctx context.Context, t testing.TB, path string) 
 		require.NoError(t, disableApplication(cleanupCtx, name))
 	})
 	require.NoError(t, anvilSetBalance(ctx, address, oneEtherWei))
-	return name
+	return name, common.HexToAddress(consensus)
 }
 
 func sendCLIOracleInput(ctx context.Context, t testing.TB, name, payload string) *model.Input {
@@ -134,13 +253,13 @@ func assertReloadedPrtCommitmentCLI(ctx context.Context, t testing.TB, client *e
 	require.Equal(t, uint64(1), first.EpochIndex)
 	finalizePrtEpoch(ctx, t, require.New(t), client, name, 0)
 	path := envOrDefault("CARTESI_TEST_DAPP_PATH", "applications/echo-dapp")
-	assertPrtCommitmentCLI(ctx, t, client, name, first.EpochIndex, path, "")
+	assertPrtCommitmentCLI(ctx, t, client, name, first.EpochIndex, path, cliEpochOptions{})
 	finalizePrtEpoch(ctx, t, require.New(t), client, name, first.EpochIndex)
 }
 
 func assertPrtCommitmentCLI(
 	ctx context.Context, t testing.TB, client *ethclient.Client,
-	name string, epochIndex uint64, loadPath, lastOutputProof string,
+	name string, epochIndex uint64, loadPath string, options cliEpochOptions,
 ) cliEpochRun {
 	t.Helper()
 	waitForTournamentAndCommitment(ctx, t, require.New(t), name, epochIndex)
@@ -224,7 +343,7 @@ func assertPrtCommitmentCLI(
 		require.Equal(t, upper-1, lastInput.Index)
 		require.Nil(t, lastInput.FinalBundleSiblingHashes, "the last input is padded")
 	}
-	run := runEpochCommitmentCLI(ctx, t, loadPath, lastOutputProof, period, inputs, common.Hash(descriptor.InitialHash))
+	run := runEpochCommitmentCLI(ctx, t, loadPath, options, period, inputs, common.Hash(descriptor.InitialHash))
 	require.Equal(t, *epoch.Commitment, run.root, "unbundled CLI root must match the node commitment")
 	if epochIndex == 0 {
 		require.Equal(t, cliOracleRootHeight, descriptor.Height)
@@ -256,7 +375,7 @@ func assertPrtCommitmentCLI(
 }
 
 func runEpochCommitmentCLI(
-	ctx context.Context, t testing.TB, loadPath, lastOutputProof string,
+	ctx context.Context, t testing.TB, loadPath string, options cliEpochOptions,
 	period uint64, inputs [][]byte, initialHash common.Hash,
 ) cliEpochRun {
 	t.Helper()
@@ -271,8 +390,8 @@ func runEpochCommitmentCLI(
 	if len(inputs) != 0 {
 		advance = append(advance, "input:"+filepath.Join(dir, "input-%i.bin"))
 	}
-	if lastOutputProof != "" {
-		advance = append(advance, "last_output_proof:"+lastOutputProof)
+	if options.lastOutputProof != "" {
+		advance = append(advance, "last_output_proof:"+options.lastOutputProof)
 	}
 	rootFile, initialFile := filepath.Join(dir, "root.bin"), filepath.Join(dir, "initial-hash.bin")
 	storeDir := filepath.Join(dir, "stored-machine")
@@ -291,7 +410,15 @@ func runEpochCommitmentCLI(
 	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	t.Logf("CLI output: %s", output)
-	require.NoError(t, err)
+	if options.terminalErrorBanner == "" {
+		require.NoError(t, err)
+	} else {
+		// The CLI writes the padded root before exiting with code 1 for these terminal outcomes.
+		var exitErr *exec.ExitError
+		require.True(t, errors.As(err, &exitErr), "expected a terminal CLI exit, got %v", err)
+		require.Equal(t, 1, exitErr.ExitCode())
+		require.Contains(t, string(output), options.terminalErrorBanner)
+	}
 	readHash := func(filename string) common.Hash {
 		data, err := os.ReadFile(filename)
 		require.NoError(t, err)

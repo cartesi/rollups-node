@@ -156,6 +156,9 @@ func (s *TerminalMachineStatesSuite) runTerminalMachineState(tc terminalMachineS
 	)
 	app := s.getApplication(rpc)
 	require.Equal(tc.applicationStatus, app.Status)
+	require.Equal(&model.ApplicationProblem{
+		Kind: tc.applicationStatus, EpochIndex: terminal.EpochIndex, InputIndex: &tc.terminalInput,
+	}, app.MachineStop)
 	require.NotNil(app.Reason)
 	reason := fmt.Sprintf("input %d completed with %s", tc.terminalInput, tc.inputStatus)
 	require.Equal(reason, *app.Reason)
@@ -168,6 +171,7 @@ func (s *TerminalMachineStatesSuite) runTerminalMachineState(tc terminalMachineS
 	}, &epochResponse)
 	require.NoError(err, "read terminal epoch through JSON-RPC")
 	require.NotNil(epochResponse.Data)
+	require.True(epochResponse.Data.MachineStopped)
 	require.True(epochResponse.Data.HasCompleteStateProof(),
 		"terminal epoch must expose all three machine-state proof leaves")
 	require.Equal(terminal.MachineHash, epochResponse.Data.MachineHash)
@@ -202,54 +206,40 @@ func (s *TerminalMachineStatesSuite) runTerminalMachineState(tc terminalMachineS
 		require.Equal(stateHashes, s.terminalStateHashes(terminal), "restart must preserve the PRT collection")
 	}
 
-	inputIndex, _, err := sendInput(s.ctx, s.appName, "post-terminal-payload")
-	require.NoError(err, "send input after restart")
-	require.Equal(tc.terminalInput+1, inputIndex)
-
-	indexCtx, indexCancel := context.WithTimeout(s.ctx, inputProcessingTimeout)
-	pending, err := waitForInputIndexed(indexCtx, s.T(), s.appName, inputIndex)
-	indexCancel()
-	require.NoError(err, "wait for post-halt input indexing")
-	require.Equal(model.InputCompletionStatus_None, pending.Status)
-
-	s.requireInputRemainsPending(rpc, inputIndex)
+	for i := range uint64(2) {
+		inputIndex, _, err := sendInput(s.ctx, s.appName, fmt.Sprintf("post-terminal-payload-%d", i))
+		require.NoError(err, "send input after restart")
+		require.Equal(tc.terminalInput+1+i, inputIndex)
+		waitCtx, cancel := context.WithTimeout(s.ctx, inputProcessingTimeout)
+		completed, err := waitForInputProcessed(waitCtx, s.T(), s.appName, inputIndex)
+		cancel()
+		require.NoError(err)
+		require.Equal(model.InputCompletionStatus_NotExecuted, completed.Status)
+		require.Equal(terminal.MachineHash, completed.MachineHash)
+		require.Equal(terminal.TxBufferDataBlock, completed.TxBufferDataBlock)
+		require.Nil(completed.SnapshotURI)
+		require.Nil(completed.ExceptionData)
+		epoch, err := readEpoch(s.ctx, s.appName, completed.EpochIndex)
+		require.NoError(err)
+		require.True(epoch.MachineStopped)
+		fixedProof, err := epoch.StateProof()
+		require.NoError(err)
+		require.Equal(proof, fixedProof)
+	}
 
 	app = s.getApplication(rpc)
 	require.Equal(tc.applicationStatus, app.Status)
 	require.Equal(&reason, app.Reason)
-	require.Equal(tc.terminalInput+1, app.ProcessedInputs)
-	s.T().Logf("The %s app remained observable, but execution did not restart", tc.inputStatus)
-}
-
-func (s *TerminalMachineStatesSuite) requireInputRemainsPending(
-	rpc *jsonrpcclient.Client,
-	inputIndex uint64,
-) {
-	s.T().Helper()
-	require := s.Require()
-	timer := time.NewTimer(terminalObservationWindow)
-	defer timer.Stop()
-	ticker := time.NewTicker(terminalObservationInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-timer.C:
-			return
-		case <-ticker.C:
-			callCtx, cancel := context.WithTimeout(s.ctx, terminalObservationRPCTimeout)
-			var response api.SingleResponse[*model.Input]
-			err := rpc.Call(callCtx, "cartesi_getInput", api.GetInputParams{
-				Application: s.appName,
-				InputIndex:  fmt.Sprintf("0x%x", inputIndex),
-			}, &response)
-			cancel()
-			require.NoError(err, "observe post-terminal input")
-			require.NotNil(response.Data, "post-terminal input disappeared")
-			require.Equal(model.InputCompletionStatus_None, response.Data.Status,
-				"a restarted node must not execute inputs after a durable terminal outcome")
-		}
-	}
+	require.Equal(tc.terminalInput+3, app.ProcessedInputs)
+	require.Equal(&model.ApplicationProblem{
+		Kind: tc.applicationStatus, EpochIndex: terminal.EpochIndex, InputIndex: &tc.terminalInput,
+	}, app.MachineStop)
+	outputs, err = readOutputs(s.ctx, s.appName)
+	require.NoError(err)
+	require.Zero(outputs.Pagination.TotalCount)
+	reports, err = readReports(s.ctx, s.appName)
+	require.NoError(err)
+	require.Zero(reports.Pagination.TotalCount)
 }
 
 func (s *TerminalMachineStatesSuite) getApplication(

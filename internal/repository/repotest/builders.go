@@ -718,6 +718,13 @@ func DummyStateProof() *StateProof {
 	return proof
 }
 
+// DummyTerminalStateProof returns a complete fixture with no pending manual yield.
+func DummyTerminalStateProof() *StateProof {
+	proof := DummyStateProof()
+	proof.IflagsYDataBlock = common.Hash{}
+	return proof
+}
+
 // setDummyClaimFields supplies local result fields for the
 // INPUTS_PROCESSED → CLAIM_COMPUTED transition.
 func setDummyClaimFields(
@@ -762,7 +769,7 @@ func Seed(ctx context.Context, t *testing.T, repo repository.Repository) *SeedRe
 		Build()
 
 	epochInputMap := map[*Epoch][]*Input{epoch: {input}}
-	err := repo.CreateEpochsAndInputs(ctx, app.IApplicationAddress.String(), epochInputMap, 10)
+	err := repo.CreateEpochsAndInputs(ctx, app, epochInputMap, 10)
 	require.NoError(t, err)
 
 	return &SeedResult{

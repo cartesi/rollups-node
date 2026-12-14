@@ -41,7 +41,7 @@ func TestTournamentEventWindowLocksApplicationBeforeChildren(t *testing.T) {
 	root.StartInstant = 9
 	epoch := repotest.NewEpochBuilder(app.ID).WithStatus(EpochStatus_Closed).WithInputBounds(0, 0).Build()
 	epoch.TournamentAddress = &root.Address
-	require.NoError(t, writer.CreateEpochsAndInputs(ctx, app.Name, map[*Epoch][]*Input{epoch: {}}, 10))
+	require.NoError(t, writer.CreateEpochsAndInputs(ctx, app, map[*Epoch][]*Input{epoch: {}}, 10))
 	var writerPID, deleterPID int32
 	require.NoError(t, writer.db.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&writerPID))
 	require.NoError(t, deleter.db.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&deleterPID))
@@ -128,7 +128,7 @@ func TestTournamentIntervalExistingParentRollsBackLaterFailures(t *testing.T) {
 				WithBlocks(0, 9).WithInputBounds(0, 0).Build()
 			epoch1 := repotest.NewEpochBuilder(app.ID).WithIndex(1).WithStatus(EpochStatus_Closed).
 				WithBlocks(9, 19).WithInputBounds(0, 0).Build()
-			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app.Name,
+			require.NoError(t, r.CreateEpochsAndInputs(t.Context(), app,
 				map[*Epoch][]*Input{epoch0: {}, epoch1: {}}, 20))
 
 			root := repotest.NewTournamentBuilder(app.ID).Build()

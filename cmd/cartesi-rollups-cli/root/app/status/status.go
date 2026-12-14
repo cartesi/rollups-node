@@ -27,6 +27,9 @@ var Cmd = &cobra.Command{
 FAILED stops local processing and foreclosure work. Repair the failure cause
 and verify snapshot/database consistency before you enable the application.
 Enabling clears FAILED. It does not repair state or cancel foreclosure.
+The node does not support an application whose InputBox holds inputs before
+the scan start block. It records FAILED for it, and enabling it again gives
+the same result: disable it.
 
 Supported Environment Variables:
   CARTESI_DATABASE_CONNECTION                    Database connection string`,

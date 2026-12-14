@@ -131,7 +131,9 @@ func NewMachineInstanceWithFactory(
 		if runtime != nil {
 			err = errors.Join(err, runtime.Close())
 		}
-		return nil, fmt.Errorf("%w: %w", ErrMachineCreation, err)
+		// The load error is the only cause: a load that a stop canceled must
+		// stay a cancellation for the caller.
+		return nil, fmt.Errorf("failed to create machine: %w", err)
 	}
 	if runtime == nil {
 		return nil, fmt.Errorf("%w: runtime factory returned nil runtime", ErrMachineCreation)
@@ -309,9 +311,14 @@ func (m *MachineInstanceImpl) Advance(
 		if proofErr != nil {
 			return nil, errors.Join(proofErr, fork.Close())
 		}
+		if postProof.Settles() {
+			proofErr := fmt.Errorf("%w: terminal input status %s has a settling state proof: %w",
+				machine.ErrMachineInternal, result.Status, machine.ErrInvalidMachineProof)
+			return nil, errors.Join(proofErr, fork.Close())
+		}
 		result.StateProof = *postProof
 		terminalCompletion = true
-	case model.InputCompletionStatus_None:
+	case model.InputCompletionStatus_None, model.InputCompletionStatus_NotExecuted:
 		return nil, errors.Join(
 			fmt.Errorf("cannot resolve advance result for status %q", result.Status),
 			fork.Close(),

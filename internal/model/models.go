@@ -34,6 +34,7 @@ type Application struct {
 	Enabled                           bool                `json:"enabled"`
 	Status                            ApplicationStatus   `json:"status"`
 	Reason                            *string             `json:"reason"`
+	MachineStop                       *ApplicationProblem `json:"machine_stop"`
 	IInputBoxBlock                    uint64              `json:"iinputbox_block"`
 	LastEpochCheckBlock               uint64              `json:"last_epoch_check_block"`
 	LastInputCheckBlock               uint64              `json:"last_input_check_block"`
@@ -323,7 +324,10 @@ func (a *Application) IsDaveConsensus() bool {
 //
 // FAILED is recoverable and suspends execution, but enabled applications in
 // every status continue L1 observation. Consequently, later evidence may
-// supersede FAILED with DIVERGED or CORRUPTED. DIVERGED means the node's
+// supersede FAILED with DIVERGED or CORRUPTED. The one exception is an
+// application that the EVM Reader refused before its first scan because its
+// InputBox holds inputs before the scan start block: the reader records FAILED
+// and reads nothing for it. DIVERGED means the node's
 // computed claim disagrees with what the chain accepted; CORRUPTED means local
 // state or its relationship with L1 history is missing or inconsistent.
 //
@@ -749,6 +753,7 @@ type Epoch struct {
 	Commitment            *common.Hash    `json:"commitment"`
 	CommitmentProof       []common.Hash   `json:"commitment_proof,omitempty"`
 	TournamentAddress     *common.Address `json:"tournament_address"`
+	MachineStopped        bool            `json:"machine_stopped"`
 	Status                EpochStatus     `json:"status"`
 	StagedAtBlock         *uint64         `json:"staged_at_block"`
 	VirtualIndex          uint64          `json:"virtual_index"`
@@ -768,8 +773,12 @@ const (
 // required by the consensus contracts.
 func (e *Epoch) Settles() bool {
 	return e.IflagsYDataBlock != nil && e.HtifTohostDataBlock != nil &&
-		binary.LittleEndian.Uint64(e.IflagsYDataBlock[epochIflagsYOffset:]) != 0 &&
-		binary.LittleEndian.Uint32(e.HtifTohostDataBlock[epochTohostOffset+4:]) == acceptedManualYieldHeader
+		machineStateSettles(e.IflagsYDataBlock, e.HtifTohostDataBlock)
+}
+
+func machineStateSettles(iflagsY, tohost *common.Hash) bool {
+	return binary.LittleEndian.Uint64(iflagsY[epochIflagsYOffset:]) != 0 &&
+		binary.LittleEndian.Uint32(tohost[epochTohostOffset+4:]) == acceptedManualYieldHeader
 }
 
 // DeclaredOutputsRootLength reads the length in the final HTIF header, if present.
@@ -1073,6 +1082,7 @@ const (
 	InputCompletionStatus_MachineHalted   InputCompletionStatus = "MACHINE_HALTED"
 	InputCompletionStatus_Overflow        InputCompletionStatus = "OVERFLOW"
 	InputCompletionStatus_UnexpectedYield InputCompletionStatus = "UNEXPECTED_YIELD"
+	InputCompletionStatus_NotExecuted     InputCompletionStatus = "NOT_EXECUTED"
 )
 
 var InputCompletionStatusAllValues = []InputCompletionStatus{
@@ -1083,10 +1093,11 @@ var InputCompletionStatusAllValues = []InputCompletionStatus{
 	InputCompletionStatus_MachineHalted,
 	InputCompletionStatus_Overflow,
 	InputCompletionStatus_UnexpectedYield,
+	InputCompletionStatus_NotExecuted,
 }
 
-// IsCompleted reports whether the status is a deterministic completed result
-// of an advance execution. NONE represents an input that has not completed.
+// IsCompleted reports whether the input has a final result, including an
+// input that the advancer recorded after the machine stopped.
 func (e InputCompletionStatus) IsCompleted() bool {
 	switch e {
 	case InputCompletionStatus_Accepted,
@@ -1094,7 +1105,8 @@ func (e InputCompletionStatus) IsCompleted() bool {
 		InputCompletionStatus_Exception,
 		InputCompletionStatus_MachineHalted,
 		InputCompletionStatus_Overflow,
-		InputCompletionStatus_UnexpectedYield:
+		InputCompletionStatus_UnexpectedYield,
+		InputCompletionStatus_NotExecuted:
 		return true
 	case InputCompletionStatus_None:
 		return false
@@ -1125,7 +1137,8 @@ func (e InputCompletionStatus) TerminalApplicationStatus() (ApplicationStatus, b
 		return ApplicationStatus_UnexpectedYield, true
 	case InputCompletionStatus_None,
 		InputCompletionStatus_Accepted,
-		InputCompletionStatus_Rejected:
+		InputCompletionStatus_Rejected,
+		InputCompletionStatus_NotExecuted:
 		return "", false
 	default:
 		return "", false
@@ -1372,6 +1385,11 @@ type StateProof struct {
 	IflagsYProof        [][32]byte
 	HtifTohostDataBlock common.Hash
 	HtifTohostProof     [][32]byte
+}
+
+// Settles reports whether the proved final yield permits settlement.
+func (p *StateProof) Settles() bool {
+	return machineStateSettles(&p.IflagsYDataBlock, &p.HtifTohostDataBlock)
 }
 
 // DeclaredOutputsRootLength reads the byte length in the proved HTIF header.

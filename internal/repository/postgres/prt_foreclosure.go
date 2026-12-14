@@ -38,34 +38,26 @@ func prtForeclosureCondition() postgres.BoolExpression {
 }
 
 func prtComputedCondition() postgres.BoolExpression {
-	app, epoch := table.Application, table.Epoch
+	epoch := table.Epoch
 	return epoch.Status.EQ(enum.EpochStatus.ClaimComputed).
 		AND(epoch.TournamentAddress.IS_NOT_NULL()).
 		AND(epoch.ClaimValidated.EQ(postgres.Bool(true))).
 		AND(epoch.MachineHash.IS_NOT_NULL()).
 		AND(epoch.Commitment.IS_NOT_NULL()).
-		AND(epoch.CommitmentProof.IS_NOT_NULL()).
-		AND(app.ProblemEpochIndex.IS_NULL().AND(app.Status.EQ(enum.ApplicationStatus.Ok)).
-			OR(prtProblemCondition().AND(epoch.Index.LT(app.ProblemEpochIndex))))
+		AND(epoch.CommitmentProof.IS_NOT_NULL())
 }
 
-// The bounded input rule matches HasUndrainedEpochsBeforeBlock. A positive
-// input stop permits its non-executable suffix; pending earlier work does not.
+// Only an open epoch without a tournament can finish without a local claim.
 func prtUncomputedExitCondition() postgres.BoolExpression {
 	app, epoch, input := table.Application, table.Epoch, table.Input
 	pending := input.SELECT(input.Index).WHERE(
 		input.EpochApplicationID.EQ(epoch.ApplicationID).
 			AND(input.EpochIndex.EQ(epoch.Index)).
 			AND(input.BlockNumber.LT_EQ(app.ForecloseBlock)).
-			AND(input.Status.EQ(enum.InputCompletionStatus.None)).
-			AND(app.Status.NOT_IN(executionStopStatusExpressions...).OR(input.Index.LT(app.ProcessedInputs))))
-	inputStop := app.ProblemEpochIndex.IS_NOT_NULL().
-		AND(app.ProblemKind.IN(executionStopStatusExpressions...)).
-		AND(app.ProblemInputIndex.IS_NOT_NULL()).
-		AND(epoch.Index.GT_EQ(app.ProblemEpochIndex)).
-		AND(epoch.Status.IN(enum.EpochStatus.Open, enum.EpochStatus.Closed, enum.EpochStatus.InputsProcessed))
-	openBoundary := epoch.Status.EQ(enum.EpochStatus.Open).AND(epoch.TournamentAddress.IS_NULL())
-	return inputStop.OR(openBoundary).AND(postgres.NOT(postgres.EXISTS(pending)))
+			AND(input.Status.EQ(enum.InputCompletionStatus.None)))
+	return epoch.Status.EQ(enum.EpochStatus.Open).
+		AND(epoch.TournamentAddress.IS_NULL()).
+		AND(postgres.NOT(postgres.EXISTS(pending)))
 }
 
 func prtTerminalObservationCondition() postgres.BoolExpression {

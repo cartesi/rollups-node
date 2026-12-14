@@ -131,7 +131,7 @@ func (s *TournamentSuite) TestListTournaments() {
 			epochInputMap[e] = []*Input{inp}
 		}
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(), epochInputMap, 30)
+			s.Ctx, app, epochInputMap, 30)
 		s.Require().NoError(err)
 
 		for i := range uint64(3) {
@@ -163,7 +163,7 @@ func (s *TournamentSuite) TestListTournaments() {
 		input1 := NewInputBuilder().WithIndex(1).WithEpochIndex(1).WithBlockNumber(15).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch0: {input0}, epoch1: {input1}}, 20)
 		s.Require().NoError(err)
 

@@ -79,35 +79,6 @@ func waitForInputProcessed(
 	return result, err
 }
 
-// waitForInputIndexed polls until the EVM reader has stored the input, without
-// requiring the advancer to process it.
-func waitForInputIndexed(
-	ctx context.Context,
-	t testing.TB,
-	appName string,
-	inputIndex uint64,
-) (*model.Input, error) {
-	var lastErr error
-	var result *model.Input
-	err := pollUntil(ctx, 2*time.Second, func() (bool, error) {
-		input, err := readInput(ctx, appName, inputIndex)
-		if err != nil {
-			if isCLIExitError(err) {
-				lastErr = err
-				t.Logf("poll indexed input %d: %v (retrying)", inputIndex, err)
-				return false, nil
-			}
-			return false, fmt.Errorf("poll indexed input %d: %w", inputIndex, err)
-		}
-		result = input
-		return true, nil
-	})
-	if err != nil && lastErr != nil {
-		return nil, fmt.Errorf("%w (last poll error: %v)", err, lastErr)
-	}
-	return result, err
-}
-
 // waitForEpochStatus polls until the epoch at the given index reaches the
 // desired status using the CLI.
 //
@@ -119,6 +90,14 @@ func waitForEpochStatus(
 	appName string,
 	epochIndex uint64,
 	status model.EpochStatus,
+) (*model.Epoch, error) {
+	return waitForEpoch(ctx, t, appName, epochIndex, func(epoch *model.Epoch) bool {
+		return epoch.Status == status
+	})
+}
+
+func waitForEpoch(ctx context.Context, t testing.TB, appName string, epochIndex uint64,
+	matches func(*model.Epoch) bool,
 ) (*model.Epoch, error) {
 	var lastErr error
 	var result *model.Epoch
@@ -132,7 +111,7 @@ func waitForEpochStatus(
 			}
 			return false, fmt.Errorf("poll epoch %d: %w", epochIndex, err)
 		}
-		if epoch.Status == status {
+		if matches(epoch) {
 			result = epoch
 			return true, nil
 		}

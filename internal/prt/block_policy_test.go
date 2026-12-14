@@ -163,6 +163,8 @@ func TestPRTLatestStageReorgDoesNotLatchLocalState(t *testing.T) {
 
 func TestPRTStageIsPersistedOnlyWhenTrustedHeadCatchesUp(t *testing.T) {
 	f := newDeliveryFixture(t)
+	f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
+		Return([]*model.Commitment(nil), uint64(0), nil).Maybe()
 	f.app.LastTournamentCheckBlock = 100
 	unstaged := resultTestSnapshot(f.epoch, false)
 	f.repo.On("ListEpochs", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
@@ -248,6 +250,11 @@ func TestPRTObserverStopsAtTrustedHead(t *testing.T) {
 			})).Return(&TournamentEvents{}, nil).Once()
 			adapter.On("StructuralEventCounts", opts).Return(zeroStructuralEventCounts(), nil).Once()
 			f.checkpoint.emptyParticipants(f.epoch, *f.epoch.TournamentAddress)
+			// The rival report also runs under FAILED and reads the root's commitments.
+			root := f.epoch.TournamentAddress.Hex()
+			f.repo.On("ListCommitments", mock.Anything, f.app.Name,
+				repository.CommitmentFilter{EpochIndex: &f.epoch.Index, TournamentAddress: &root}, repository.Pagination{}, false).
+				Return([]*model.Commitment{}, uint64(0), nil).Once()
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, f.facts, f.epoch)
 			expectFailedStageView(f.deliveryFixture, f.facts, resultTestSnapshot(f.epoch, false), 1)
 			require.NoError(t, f.d.observeApplication(t.Context(), f.app, f.facts))
@@ -297,6 +304,8 @@ func TestPRTJoinUsesLatestCommitmentToSuppressDuplicate(t *testing.T) {
 
 func TestPRTReaderUsesOnlyConfiguredHead(t *testing.T) {
 	f := newDeliveryFixture(t)
+	f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything, repository.Pagination{}, false).
+		Return([]*model.Commitment(nil), uint64(0), nil).Maybe()
 	f.d.submissionEnabled = false
 	f.app.LastTournamentCheckBlock = 100
 	view := resultTestSnapshot(f.epoch, true)

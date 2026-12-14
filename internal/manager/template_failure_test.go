@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cartesi/rollups-node/internal/errutil"
 	"github.com/cartesi/rollups-node/internal/model"
+	"github.com/cartesi/rollups-node/internal/replay"
 	"github.com/cartesi/rollups-node/internal/repository"
 	"github.com/cartesi/rollups-node/internal/repository/factory"
 	"github.com/cartesi/rollups-node/internal/repository/repotest"
@@ -221,6 +223,154 @@ func TestTemplateFailureCancellation(t *testing.T) {
 					require.ErrorIs(t, err, ErrApplicationFailureNotDurable)
 				}
 			}
+			repo.AssertExpectations(t)
+		})
+	}
+}
+
+// A stop during a template load cancels the load. The real instance wrap keeps
+// the load error as its only cause, so the manager sees only a cancellation: one
+// DEBUG line, no ERROR and no FAILED write. A failed close of the partial
+// runtime and a deadline are real failures: an ERROR and a FAILED write.
+func TestTemplateLoadCanceledAtShutdownThroughInstanceWrap(t *testing.T) {
+	closeErr := errors.New("partial runtime close failed")
+	for _, tc := range []struct {
+		name    string
+		load    error
+		failure error // nil when the load error is only a cancellation
+	}{
+		{"canceled load", errors.Join(machine.ErrCanceled, nil), nil},
+		{"canceled load with a failed close", errors.Join(machine.ErrCanceled, closeErr), closeErr},
+		{"deadline during the stop", errors.Join(machine.ErrDeadlineExceeded, nil), machine.ErrDeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			app := &model.Application{
+				ID: 6, Name: "canceled-template", IApplicationAddress: common.HexToAddress("0x666"),
+				Status: model.ApplicationStatus_OK, ConsensusType: model.Consensus_Authority,
+				ExecutionParameters: model.ExecutionParameters{MaxConcurrentInspects: 1},
+			}
+			repo := &MockMachineRepository{}
+			repo.On("ListApplications", mock.Anything, repository.ExecutableApplicationsFilter(), repository.Pagination{}, false).
+				Return([]*model.Application{app}, uint64(1), nil).Once()
+			repo.On("ListApplications", mock.Anything, foreclosedMachineDrainFilter(), repository.Pagination{}, false).
+				Return([]*model.Application{}, uint64(0), nil).Once()
+			if tc.failure != nil {
+				repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).
+					Return(context.Canceled).Once()
+				repo.On("GetApplication", mock.Anything, app.IApplicationAddress.Hex()).Return(nil, context.Canceled).Once()
+			}
+			runtimeFactory := &DefaultMachineRuntimeFactory{
+				loader: func(context.Context, *slog.Logger, *machine.MachineConfig) (machine.Machine, error) {
+					cancel() // The stop arrives during the load.
+					return nil, tc.load
+				},
+			}
+			var output bytes.Buffer
+			manager := newTestMachineManager(repo, captureLogger(&output), false, 10,
+				WithInstanceFactory(&realMachineInstanceFactory{runtimeFactory: runtimeFactory}))
+			t.Cleanup(manager.Close)
+
+			err := manager.UpdateMachines(ctx, nil)
+
+			if tc.failure == nil {
+				require.True(t, errutil.IsOnlyCancellation(err), "update error: %v", err)
+				require.Contains(t, output.String(), `level=DEBUG msg="NewFromTemplate canceled during shutdown"`)
+				require.NotContains(t, output.String(), "level=ERROR")
+				require.False(t, manager.HasPendingApplicationFailures())
+			} else {
+				require.Contains(t, output.String(), `level=ERROR msg="Failed to create machine instance"`)
+				require.Contains(t, output.String(), tc.failure.Error())
+			}
+			repo.AssertExpectations(t)
+		})
+	}
+}
+
+// A stop during the startup replay cancels the input that the machine runs.
+// The replay labels the cancellation as an execution error, which the failure
+// classifier does not know: one DEBUG line, no ERROR, no FAILED write, and the
+// candidate is closed. A known replay failure at a stop and an unknown failure
+// without a stop keep their ERROR.
+func TestReplayCanceledAtShutdownStaysQuiet(t *testing.T) {
+	executionFailure := func(cause error) error {
+		return fmt.Errorf("%w: epoch 0 input 0: %w", replay.ErrExecution, cause)
+	}
+	for _, tc := range []struct {
+		name    string
+		failure error // the replay result; nil runs the real replay until the stop
+		stop    bool
+		log     string
+		fence   bool
+	}{
+		{"stop during an input", nil, true, `level=DEBUG msg="Machine replay canceled during shutdown"`, false},
+		{"deadline during the stop", executionFailure(machine.ErrDeadlineExceeded), true,
+			`level=ERROR msg="Machine replay exceeded its execution deadline; marking application failed"`, true},
+		{"unknown failure without a stop", executionFailure(errors.New("could not read automatic yield")), false,
+			`level=ERROR msg="Failed to replay machine"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			app := &model.Application{
+				ID: 7, Name: "replay-stop", IApplicationAddress: common.HexToAddress("0x777"),
+				Status: model.ApplicationStatus_OK, ConsensusType: model.Consensus_Authority, ProcessedInputs: 1,
+				ExecutionParameters: model.ExecutionParameters{MaxConcurrentInspects: 1},
+			}
+			repo := &MockMachineRepository{replayApplicationID: app.ID, replayConsensus: app.ConsensusType, replayCount: 1,
+				replayRecords: []*model.ReplayRecord{{Input: model.ReplayInput{ApplicationID: app.ID, RawData: []byte("input")}}}}
+			repo.On("ListApplications", mock.Anything, repository.ExecutableApplicationsFilter(), repository.Pagination{}, false).
+				Return([]*model.Application{app}, uint64(1), nil).Once()
+			repo.On("ListApplications", mock.Anything, foreclosedMachineDrainFilter(), repository.Pagination{}, false).
+				Return([]*model.Application{}, uint64(0), nil).Once()
+			if tc.fence {
+				repo.On("UpdateApplicationStatus", mock.Anything, app.ID, model.ApplicationStatus_Failed, mock.Anything).
+					Return(context.Canceled).Once()
+				repo.On("GetApplication", mock.Anything, app.IApplicationAddress.Hex()).Return(nil, context.Canceled).Once()
+			}
+			var output bytes.Buffer
+			logger := captureLogger(&output)
+			// The guest loops when the replay resumes it, so only the stop ends the input.
+			runtime, err := machine.Load(t.Context(), logger, machine.DefaultConfig(storeFinalBundleGuest(t, 0, 0)))
+			require.NoError(t, err)
+			instance, err := NewMachineInstanceWithFactory(t.Context(), app, 0, logger,
+				&MockMachineRuntimeFactory{RuntimeToReturn: runtime})
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, instance.Close()) })
+			factory := &MockMachineInstanceFactory{TemplateFn: func(*model.Application) (MachineInstance, error) {
+				if tc.failure == nil {
+					time.AfterFunc(100*time.Millisecond, cancel) // The stop arrives while the guest runs.
+				}
+				return instance, nil
+			}}
+			run := replay.Run
+			if tc.failure != nil {
+				run = func(context.Context, repository.ReplayRepository, replay.Executor, replay.Options) (replay.Result, error) {
+					if tc.stop {
+						cancel()
+					}
+					return replay.Result{}, tc.failure
+				}
+			}
+			manager := NewMachineManager(repo, logger, false, 1, WithInstanceFactory(factory), withReplayRun(run))
+			t.Cleanup(manager.Close)
+
+			err = manager.UpdateMachines(ctx, nil)
+
+			require.Contains(t, output.String(), tc.log)
+			if tc.stop {
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				require.NoError(t, err)
+			}
+			if tc.stop && !tc.fence {
+				require.NotContains(t, output.String(), "level=ERROR")
+			}
+			require.Equal(t, tc.fence, manager.HasPendingApplicationFailures())
+			require.False(t, manager.HasMachine(app.ID))
+			_, err = instance.Hash(t.Context())
+			require.ErrorIs(t, err, ErrMachineClosed, "the manager must close the candidate")
 			repo.AssertExpectations(t)
 		})
 	}

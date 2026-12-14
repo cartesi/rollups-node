@@ -272,7 +272,7 @@ func seedPRTCapacityApplications(
 			WithBlocks(lastDeployment, lastDeployment).
 			WithInputBounds(sealed.InputIndexLowerBound, sealed.InputIndexUpperBound).Build()
 		epoch.TournamentAddress = &sealed.Tournament
-		require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, lastDeployment))
+		require.NoError(t, repo.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: nil}, lastDeployment))
 
 		require.NoError(t, repo.UpdateEpochInputsProcessed(ctx, app.ID, app.Name, 0, &proof, repotest.SnapshotBoundary(0)))
 		epoch, err = repo.GetEpoch(ctx, app.Name, 0)

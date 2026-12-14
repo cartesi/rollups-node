@@ -197,6 +197,8 @@ func TestPRTStopReadFailurePreservesPassiveRootObservation(t *testing.T) {
 			f.epochs(epoch)
 			f.consensus.On("TournamentLevelCount", mock.MatchedBy(resultCallOptsAtBlock(100))).Return(uint64(1), nil).Once()
 			f.tournament(epoch, *epoch.TournamentAddress, 0, 1, 90, 100, &TournamentEvents{}, nil)
+			f.repo.On("ListCommitments", mock.Anything, f.app.Name, mock.Anything,
+				repository.Pagination{}, false).Return([]*model.Commitment{}, uint64(0), nil).Once()
 			f.repo.On("StoreTournamentInterval", mock.Anything, f.app.ID, mock.Anything, uint64(100)).Return(nil).Once()
 
 			expectProtectionReads(t, &f.repo.Mock, f.factory, f.consensus, observerFacts(100), epoch)

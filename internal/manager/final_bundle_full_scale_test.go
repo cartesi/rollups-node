@@ -66,13 +66,12 @@ var fullScalePrefixEntry = crypto.Keccak256Hash([]byte("full-scale synthetic pre
 // CARTESI_BLOCKCHAIN_HTTP_ENDPOINT, and CARTESI_CONTRACTS_DAVE_APP_FACTORY_ADDRESS.
 //
 // Each ending runs the release emulator in the manager, writes the result with
-// StoreAdvanceResult and reads the stored rows. ACCEPTED and REJECTED then
-// publish the epoch with the calls of the advancer, run Validator.Tick, which
-// reads the rows and the last input and opens the last bundle, and join a
-// release tournament with the stored proof. The OVERFLOW ending stops after the
-// write: at this commit an execution-terminal input leaves its epoch CLOSED
-// (the advancer has no accepted state to publish), and its stop boundary keeps
-// the Validator from that epoch (EpochCompletionState.AllowsEpochCompletion).
+// StoreAdvanceResult and reads the stored rows. It then publishes the epoch
+// with the calls of the advancer, runs Validator.Tick, which reads the rows and
+// the last input and opens the last bundle, and joins a release tournament with
+// the stored proof. OVERFLOW stops the machine: its epoch is the stop epoch,
+// which StoreStoppedInputs publishes and the Validator computes
+// (EpochCompletionState.AllowsEpochComputation).
 //
 // Expected values do not come from the code under test. A fork of the machine
 // at the start of the last entry runs it again with one root hash for each
@@ -83,16 +82,16 @@ var fullScalePrefixEntry = crypto.Keccak256Hash([]byte("full-scale synthetic pre
 // merkletest proof does not fold to the merkletest root.
 //
 // The join shows that the Solidity fold of the release contract agrees with
-// the node fold on these siblings. In ACCEPTED the six lower siblings come
-// from different real samples. In REJECTED the upper two do, and the lower
-// four are subtrees of copies of the final state. The join also shows that the
-// contract accepts the call encoding: the stored proof from leaf to root and
-// the root children from merkle.RootChildrenFromProof, packed by the generated
-// ITournament binding, which uses the same ABI as joinData. The test does not
-// call joinData. The join does not show that the siblings are the true ones:
-// the contract folds the proof that it receives and accepts any final state
-// with any 54 values. The comparison with the dense samples is the evidence
-// for the siblings.
+// the node fold on these siblings. In OVERFLOW and ACCEPTED the six lower
+// siblings come from different real samples. In REJECTED the upper two do,
+// and the lower four are subtrees of copies of the final state. The join also
+// shows that the contract accepts the call encoding: the stored proof from
+// leaf to root and the root children from merkle.RootChildrenFromProof,
+// packed by the generated ITournament binding, which uses the same ABI as
+// joinData. The test does not call joinData. The join does not show that the
+// siblings are the true ones: the contract folds the proof that it receives
+// and accepts any final state with any 54 values. The comparison with the
+// dense samples is the evidence for the siblings.
 //
 // Substitutes, which the results depend on:
 //   - finalBundleJumpBackend writes mcycle forward by 2^48 - 2^24 before the
@@ -117,8 +116,8 @@ var fullScalePrefixEntry = crypto.Keccak256Hash([]byte("full-scale synthetic pre
 //
 // Not shown: a real run of the skipped span or of the earlier inputs, the
 // Advancer service loop around Advance, StoreAdvanceResult and the
-// publication, the PRT service join of this epoch, a dispute in the last
-// bundle, and the Validator and the join for an execution-terminal ending.
+// publication, the PRT service join of this epoch, and a dispute in the last
+// bundle.
 func TestFinalBundleFullScale(t *testing.T) {
 	if os.Getenv("CARTESI_FINAL_BUNDLE_TEST") != "1" {
 		t.Skip("set CARTESI_FINAL_BUNDLE_TEST=1 (make final-bundle-test) for the full-scale PostgreSQL and Anvil fixture")
@@ -165,12 +164,13 @@ func TestFinalBundleFullScale(t *testing.T) {
 			stored, err := store.repo.GetApplication(ctx, app.address.Hex())
 			require.NoError(t, err)
 			require.Equal(t, ending.appStatus, stored.Status)
-			if ending.status == model.InputCompletionStatus_Overflow {
-				return // The Validator does not complete this epoch at this commit.
-			}
 
 			started = time.Now()
-			publishFullScaleEpoch(t, store, app, capture)
+			if ending.status == model.InputCompletionStatus_Overflow {
+				publishStoppedEpoch(t, store, app)
+			} else {
+				publishFullScaleEpoch(t, store, app, capture)
+			}
 			t.Logf("publication: %s", time.Since(started))
 
 			started = time.Now()
@@ -265,7 +265,8 @@ func seedFullScaleHistory(t *testing.T, store fullScaleDatabase) fullScaleApplic
 		InputIndexLowerBound: 0, InputIndexUpperBound: fullScaleInputs,
 		Status: model.EpochStatus_Closed, TournamentAddress: &tournament,
 	}
-	require.NoError(t, store.repo.CreateEpochsAndInputs(ctx, app.Name, map[*model.Epoch][]*model.Input{epoch: nil}, 10))
+	app.ID = appID
+	require.NoError(t, store.repo.CreateEpochsAndInputs(ctx, app, map[*model.Epoch][]*model.Input{epoch: nil}, 10))
 
 	started := time.Now()
 	wal := walSince(t, store.conn)
@@ -482,6 +483,18 @@ func publishFullScaleEpoch(t *testing.T, store fullScaleDatabase, app fullScaleA
 	require.NoError(t, err)
 	boundary := repository.SnapshotBoundary{Position: fullScaleInputs, URI: uri}
 	require.NoError(t, store.repo.UpdateEpochInputsProcessed(ctx, app.id, app.address.Hex(), 0, proof, boundary))
+}
+
+// publishStoppedEpoch publishes the stop epoch with the call of the advancer
+// after a machine stop. StoreStoppedInputs checks that the stop input and the
+// epoch state agree and that the epoch has all its input rows and that none is
+// pending. No input follows the stop input.
+func publishStoppedEpoch(t *testing.T, store fullScaleDatabase, app fullScaleApplication) {
+	t.Helper()
+	batch, err := store.repo.StoreStoppedInputs(t.Context(), app.id, 1)
+	require.NoError(t, err)
+	require.Zero(t, batch.InputCount)
+	require.EqualValues(t, 1, batch.PublishedEpochs)
 }
 
 // validateFullScaleEpoch runs one Validator tick on the database and returns

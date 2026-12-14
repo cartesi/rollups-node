@@ -39,6 +39,8 @@ func buildBlockScanPlan(apps []appContracts) blockScanPlan {
 		// Execution health controls machine work, not L1 observation. Keep
 		// indexing inputs/epochs and output executions while an external
 		// watchdog observes the durable failure and eventually forecloses.
+		// The one exception is an application that the admission step
+		// refused: it does not reach this plan.
 		plan.outputTargets = append(plan.outputTargets, app)
 		if application.IsDaveConsensus() {
 			plan.daveEpochTargets = append(plan.daveEpochTargets, app)

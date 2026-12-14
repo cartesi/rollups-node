@@ -56,7 +56,7 @@ func (s *InputSuite) TestGetLastInput() {
 		input2 := NewInputBuilder().WithIndex(2).WithBlockNumber(15).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1, input2}}, 20)
 		s.Require().NoError(err)
 
@@ -85,7 +85,7 @@ func (s *InputSuite) TestGetLastProcessedInput() {
 			WithStatus(InputCompletionStatus_None).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1}}, 20)
 		s.Require().NoError(err)
 		StoreAdvanceResult(s.Ctx, s.T(), s.Repo, app.ID, 0, 0,
@@ -118,7 +118,7 @@ func (s *InputSuite) TestCreateEpochsAndInputsWithSameTransactionHash() {
 			Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1}}, 20)
 		s.Require().NoError(err)
 
@@ -139,7 +139,7 @@ func (s *InputSuite) TestCreateEpochsAndInputsWithSameTransactionHash() {
 		s.Equal(uint64(20), lastBlock)
 
 		err = s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1}}, 20)
 		s.Require().NoError(err)
 
@@ -170,7 +170,7 @@ func (s *InputSuite) TestCreateEpochsAndInputsWithSameTransactionHash() {
 			Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1}}, 20)
 		s.Require().ErrorIs(err, repository.ErrInputLogIdentityConflict)
 
@@ -208,7 +208,7 @@ func (s *InputSuite) TestCreateEpochsAndInputsWithSameTransactionHash() {
 				Build()
 
 			err := s.Repo.CreateEpochsAndInputs(
-				s.Ctx, app.IApplicationAddress.String(),
+				s.Ctx, app,
 				map[*Epoch][]*Input{epoch: {input}}, 20)
 			s.Require().NoError(err)
 		}
@@ -250,7 +250,7 @@ func (s *InputSuite) TestListInputs() {
 		input2 := NewInputBuilder().WithIndex(2).WithBlockNumber(20).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1, input2}}, 30)
 		s.Require().NoError(err)
 
@@ -272,7 +272,7 @@ func (s *InputSuite) TestListInputs() {
 			inputs[i] = NewInputBuilder().WithIndex(i).WithBlockNumber(i*10 + 5).Build()
 		}
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(), map[*Epoch][]*Input{epoch: inputs}, 50)
+			s.Ctx, app, map[*Epoch][]*Input{epoch: inputs}, 50)
 		s.Require().NoError(err)
 
 		indexRange := repository.Range{Start: 1, End: 3}
@@ -300,7 +300,7 @@ func (s *InputSuite) TestListInputs() {
 		input1 := NewInputBuilder().WithIndex(1).WithEpochIndex(1).WithBlockNumber(15).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch0: {input0}, epoch1: {input1}}, 20)
 		s.Require().NoError(err)
 
@@ -328,7 +328,7 @@ func (s *InputSuite) TestListInputs() {
 			WithStatus(InputCompletionStatus_None).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1}}, 20)
 		s.Require().NoError(err)
 		StoreAdvanceResult(s.Ctx, s.T(), s.Repo, app.ID, 0, 0,
@@ -360,7 +360,7 @@ func (s *InputSuite) TestListInputs() {
 			WithStatus(InputCompletionStatus_None).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1, input2}}, 20)
 		s.Require().NoError(err)
 		StoreAdvanceResult(s.Ctx, s.T(), s.Repo, app.ID, 0, 0,
@@ -405,7 +405,7 @@ func (s *InputSuite) TestListInputs() {
 			WithRawData(rawWithOther).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1}}, 20)
 		s.Require().NoError(err)
 
@@ -440,11 +440,11 @@ func (s *InputSuite) TestListInputs() {
 			WithIndex(0).WithTransactionHash(txHash).WithLogIndex(13).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1, input2}}, 30)
 		s.Require().NoError(err)
 		err = s.Repo.CreateEpochsAndInputs(
-			s.Ctx, otherApp.IApplicationAddress.String(),
+			s.Ctx, otherApp,
 			map[*Epoch][]*Input{otherEpoch: {otherInput}}, 10)
 		s.Require().NoError(err)
 
@@ -482,7 +482,7 @@ func (s *InputSuite) TestListInputs() {
 			inputs[i] = NewInputBuilder().WithIndex(i).WithBlockNumber(i*10 + 5).Build()
 		}
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: inputs}, 50)
 		s.Require().NoError(err)
 
@@ -506,7 +506,7 @@ func (s *InputSuite) TestListInputs() {
 		input2 := NewInputBuilder().WithIndex(2).WithBlockNumber(20).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1, input2}}, 30)
 		s.Require().NoError(err)
 
@@ -540,7 +540,7 @@ func (s *InputSuite) TestListInputs() {
 		input2 := NewInputBuilder().WithIndex(2).WithBlockNumber(20).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1, input2}}, 30)
 		s.Require().NoError(err)
 
@@ -569,7 +569,7 @@ func (s *InputSuite) TestGetNumberOfInputs() {
 		input2 := NewInputBuilder().WithIndex(2).WithBlockNumber(15).Build()
 
 		err := s.Repo.CreateEpochsAndInputs(
-			s.Ctx, app.IApplicationAddress.String(),
+			s.Ctx, app,
 			map[*Epoch][]*Input{epoch: {input0, input1, input2}}, 20)
 		s.Require().NoError(err)
 

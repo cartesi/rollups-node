@@ -189,7 +189,7 @@ func TestIORAcceptanceDiagnosticRequiresSuccessfulProjection(t *testing.T) {
 	writeErr := errors.New("accept projection failed")
 	f.repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, f.app.ID, f.epoch.Index, f.epoch.ClaimTransactionHash).
 		Return(writeErr).Once()
-	deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, f.log.BlockNumber)
+	deferred, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, f.log.BlockNumber, nil)
 	require.ErrorIs(t, err, writeErr)
 	require.True(t, deferred)
 	require.Empty(t, prtIORRecords(t, &logs, "ior_result_accepted"))

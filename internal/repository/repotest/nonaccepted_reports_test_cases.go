@@ -29,7 +29,7 @@ func seedReportInputs(ctx context.Context, t *testing.T, repo repository.Reposit
 	for i := range inputs {
 		inputs[i] = NewInputBuilder().WithIndex(uint64(i)).WithBlockNumber(uint64(i) + 1).Build()
 	}
-	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app.Name,
+	require.NoError(t, repo.CreateEpochsAndInputs(ctx, app,
 		map[*model.Epoch][]*model.Input{epoch: inputs}, scanHead))
 	return app
 }

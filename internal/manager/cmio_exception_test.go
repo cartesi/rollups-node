@@ -62,6 +62,7 @@ func (s *MachineInstanceSuite) TestTruncatedExceptionWarning() {
 		fork.CompletionStatusReturn = machine.CompletionStatusException
 		fork.ExceptionDataReturn = payload
 		fork.ExceptionDataDeclaredLength = declared
+		fork.setExceptionAdvanceProof()
 		var output bytes.Buffer
 		instance.logger = logger(&output)
 

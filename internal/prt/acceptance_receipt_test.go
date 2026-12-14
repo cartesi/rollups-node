@@ -113,7 +113,7 @@ func TestAcceptanceReceiptRequiresCanonicalBlockAndMatchingLog(t *testing.T) {
 			f := newAcceptanceReceiptFixture(t)
 			test.change(f)
 			f.expectReceipt()
-			deferActions, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100)
+			deferActions, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, nil)
 			require.ErrorIs(t, err, test.cause)
 			require.True(t, deferActions)
 			require.Equal(t, model.ApplicationStatus_OK, f.app.Status)
@@ -128,7 +128,7 @@ func TestAcceptanceReceiptCanonicalHeaderFailureCanRecover(t *testing.T) {
 	f := newAcceptanceReceiptFixture(t)
 	f.headerErr = errors.New("temporary canonical header outage")
 	f.expectReceipt()
-	deferActions, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100)
+	deferActions, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, nil)
 	require.ErrorIs(t, err, txsender.ErrInconclusive)
 	require.ErrorIs(t, err, f.headerErr)
 	require.True(t, deferActions)
@@ -137,7 +137,7 @@ func TestAcceptanceReceiptCanonicalHeaderFailureCanRecover(t *testing.T) {
 	f.headerErr = nil
 	f.expectReceipt()
 	f.expectAcceptance()
-	deferActions, err = f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100)
+	deferActions, err = f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, nil)
 	require.NoError(t, err)
 	require.False(t, deferActions)
 }
@@ -150,7 +150,7 @@ func TestOrphanedAcceptanceReceiptCanRecoverOnCanonicalBranch(t *testing.T) {
 	f.expectReceipt()
 	// An orphaned event must never reach the decoder or a durable decision.
 	// The same transaction can later execute on the canonical branch.
-	deferActions, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100)
+	deferActions, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, nil)
 	require.ErrorIs(t, err, txsender.ErrInconclusive)
 	require.True(t, deferActions)
 	f.consensus.AssertNotCalled(t, "ParseEpochSealed", mock.Anything)
@@ -158,7 +158,7 @@ func TestOrphanedAcceptanceReceiptCanRecoverOnCanonicalBranch(t *testing.T) {
 	f.receipt.BlockHash, f.log.BlockHash = canonicalHash, canonicalHash
 	f.expectReceipt()
 	f.expectAcceptance()
-	deferActions, err = f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100)
+	deferActions, err = f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, nil)
 	require.NoError(t, err)
 	require.False(t, deferActions)
 }
@@ -189,7 +189,7 @@ func TestCanonicalAcceptanceReceiptStillDetectsDivergence(t *testing.T) {
 			f.repo.On("UpdateEpochWithAcceptedClaim", mock.Anything, f.app.ID, f.epoch.Index, f.epoch.ClaimTransactionHash).
 				Return(nil).Maybe()
 			expectStoredProtection(t, f.repo, f.app, f.epoch)
-			deferActions, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100)
+			deferActions, err := f.service.reconcileAcceptedEpochs(t.Context(), f.app, []*model.Epoch{f.epoch}, f.consensus, 100, nil)
 			require.ErrorContains(t, err, "inconsistent")
 			require.True(t, deferActions)
 			require.Equal(t, model.ApplicationStatus_Diverged, f.app.Status)

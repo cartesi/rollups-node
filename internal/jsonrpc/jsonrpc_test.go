@@ -962,7 +962,7 @@ func TestMethod(t *testing.T) {
 			}
 			err := s.repository.CreateEpochsAndInputs(
 				ctx,
-				numberToName(app),
+				s.testApplication(ctx, t, numberToName(app)),
 				map[*model.Epoch][]*model.Input{epoch: inputs},
 				10,
 			)
@@ -1052,7 +1052,7 @@ func TestMethod(t *testing.T) {
 				txHash := common.HexToHash("0x1")
 				err := s.repository.UpdateOutputsExecution(
 					ctx,
-					numberToName(app),
+					s.testApplication(ctx, t, numberToName(app)),
 					[]*model.Output{
 						{InputEpochApplicationID: appID, Index: 0, ExecutionTransactionHash: &txHash},
 						{InputEpochApplicationID: appID, Index: 1, ExecutionTransactionHash: &txHash},
@@ -1758,7 +1758,7 @@ func TestMethod(t *testing.T) {
 				WithTransactionHash(txHash).
 				WithLogIndex(12).
 				Build()
-			err := s.repository.CreateEpochsAndInputs(ctx, numberToName(app),
+			err := s.repository.CreateEpochsAndInputs(ctx, s.testApplication(ctx, t, numberToName(app)),
 				map[*model.Epoch][]*model.Input{epoch: {input0, input1, input2}}, 30)
 			require.NoError(t, err)
 
@@ -2040,7 +2040,7 @@ func TestMethod(t *testing.T) {
 			}, nil)
 
 			txHash := common.HexToHash("0x1")
-			err := s.repository.UpdateOutputsExecution(ctx, numberToName(app), []*model.Output{{
+			err := s.repository.UpdateOutputsExecution(ctx, s.testApplication(ctx, t, numberToName(app)), []*model.Output{{
 				InputEpochApplicationID: appID, Index: 3, ExecutionTransactionHash: &txHash,
 			}}, 10)
 			require.NoError(t, err)

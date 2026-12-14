@@ -32,7 +32,7 @@ func (s *ValidatorRepositoryIntegrationSuite) TestIORRecoveryReconstructsAccepte
 			epoch := repotest.NewEpochBuilder(app.ID).WithStatus(model.EpochStatus_Closed).
 				WithBlocks(0, 9).WithInputBounds(0, 0).Build()
 			epoch.TournamentAddress = &tournament.Address
-			s.Require().NoError(s.repository.CreateEpochsAndInputs(s.ctx, app.Name,
+			s.Require().NoError(s.repository.CreateEpochsAndInputs(s.ctx, app,
 				map[*model.Epoch][]*model.Input{epoch: nil}, 100))
 			s.Require().NoError(s.repository.UpdateEpochInputsProcessed(s.ctx, app.ID, app.Name, 0, &proof, repotest.SnapshotBoundary(0)))
 			calculated := merkle.CreatePostContext()[merkle.TREE_DEPTH]

@@ -345,7 +345,7 @@ func (s *Service) updateTournamentStanding(
 		return fmt.Errorf("tournament %s: %w", t.Address, err)
 	}
 	if standing.State == TournamentStandingMatchesActive {
-		s.warnUnsupportedDispute(app, epoch.Index, t.Address)
+		s.warnUnsupportedDispute(app, epoch.Index, t)
 	}
 	snapshot := TournamentSnapshot{
 		AsOfBlock: mostRecentBlock, Standing: standing.State, AcceptsJoins: standing.AcceptsJoins,
@@ -407,6 +407,7 @@ func (s *Service) updateTournamentStanding(
 // A true result stops further result processing in this pass.
 func (s *Service) reconcileAcceptedEpochs(
 	ctx context.Context, app *Application, epochs []*Epoch, consensus DaveConsensusAdapter, mostRecentBlock uint64,
+	current *currentDaveObservation,
 ) (bool, error) {
 	for _, epoch := range epochs {
 		if epoch.Status != EpochStatus_ClaimComputed && epoch.Status != EpochStatus_ClaimStaged {
@@ -449,6 +450,7 @@ func (s *Service) reconcileAcceptedEpochs(
 			return false, nil
 		}
 		if tournament.Snapshot.FinalStateHash != nil && *tournament.Snapshot.FinalStateHash != *epoch.MachineHash {
+			s.reportDifferentStoppedWinner(ctx, app, epoch, tournament, consensus, mostRecentBlock, current)
 			return true, s.setApplicationDiverged(ctx, app,
 				"Epoch %d has inconsistent machine hash between off-chain (%s) and on-chain (%s)",
 				epoch.Index, epoch.MachineHash, tournament.Snapshot.FinalStateHash)
@@ -478,12 +480,14 @@ func (s *Service) reconcileAcceptedEpochs(
 		}
 		if *epoch.MachineHash != event.InitialMachineStateHash {
 			s.reportDivergentAcceptanceIOR(app, epoch, &event.Raw)
+			s.reportAcceptedDifferentStoppedResult(app, epoch, event)
 			return true, s.setApplicationDiverged(ctx, app,
 				"Epoch %d has inconsistent machine hash between off-chain (%s) and on-chain (%s)",
 				epoch.Index, epoch.MachineHash.String(), hexutil.Encode(event.InitialMachineStateHash[:]))
 		}
 		if *epoch.TxBufferDataBlock != event.OutputsMerkleRoot {
 			s.reportDivergentAcceptanceIOR(app, epoch, &event.Raw)
+			s.reportAcceptedDifferentStoppedResult(app, epoch, event)
 			return true, s.setApplicationDiverged(ctx, app,
 				"Epoch %d has inconsistent claim hash between off-chain (%s) and on-chain (%s)",
 				epoch.Index, epoch.TxBufferDataBlock.String(), hexutil.Encode(event.OutputsMerkleRoot[:]))

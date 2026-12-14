@@ -57,7 +57,7 @@ func TestDaveInputCheckpointAfterFailedOpenScan(t *testing.T) {
 			app := repotest.NewApplicationBuilder().WithConsensus(Consensus_PRT).Create(ctx, t, repo)
 			address := app.IApplicationAddress.Hex()
 			previousEpoch := &Epoch{Index: 0, FirstBlock: 10, LastBlock: previousSealBlock, Status: EpochStatus_Closed}
-			require.NoError(t, repo.CreateEpochsAndInputs(ctx, address,
+			require.NoError(t, repo.CreateEpochsAndInputs(ctx, app,
 				map[*Epoch][]*Input{previousEpoch: nil}, forecloseBlock-2))
 			require.NoError(t, repo.UpdateEventLastCheckBlock(ctx, []int64{app.ID},
 				MonitoredEvent_EpochSealed, forecloseBlock-2))

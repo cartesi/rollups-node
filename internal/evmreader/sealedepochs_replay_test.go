@@ -102,7 +102,7 @@ func (r *sealedEpochReplayRepository) GetEpoch(_ context.Context, _ string, inde
 }
 
 func (r *sealedEpochReplayRepository) CreateEpochsAndInputs(
-	_ context.Context, _ string, epochs map[*model.Epoch][]*model.Input, _ uint64,
+	_ context.Context, _ *model.Application, epochs map[*model.Epoch][]*model.Input, _ uint64,
 ) error {
 	for epoch := range epochs {
 		if epoch.Index == r.failEpoch && r.storeErr != nil {
