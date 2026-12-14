@@ -42,6 +42,7 @@ const (
 	FEATURE_CLAIM_SUBMISSION_ENABLED                  = "CARTESI_FEATURE_CLAIM_SUBMISSION_ENABLED"
 	FEATURE_INSPECT_ENABLED                           = "CARTESI_FEATURE_INSPECT_ENABLED"
 	FEATURE_JSONRPC_API_ENABLED                       = "CARTESI_FEATURE_JSONRPC_API_ENABLED"
+	FEATURE_SENTRY_ENABLED                            = "CARTESI_FEATURE_SENTRY_ENABLED"
 	ADVANCER_TELEMETRY_ADDRESS                        = "CARTESI_ADVANCER_TELEMETRY_ADDRESS"
 	CLAIMER_TELEMETRY_ADDRESS                         = "CARTESI_CLAIMER_TELEMETRY_ADDRESS"
 	EVM_READER_TELEMETRY_ADDRESS                      = "CARTESI_EVM_READER_TELEMETRY_ADDRESS"
@@ -155,6 +156,8 @@ func DeclaredDefault(name string) (string, bool) {
 		return "true", true
 	case FEATURE_JSONRPC_API_ENABLED:
 		return "true", true
+	case FEATURE_SENTRY_ENABLED:
+		return "false", true
 	case ADVANCER_TELEMETRY_ADDRESS:
 		return ":10002", true
 	case CLAIMER_TELEMETRY_ADDRESS:
@@ -304,6 +307,8 @@ func SetDefaults() {
 	viper.SetDefault(FEATURE_INSPECT_ENABLED, "true")
 
 	viper.SetDefault(FEATURE_JSONRPC_API_ENABLED, "true")
+
+	viper.SetDefault(FEATURE_SENTRY_ENABLED, "false")
 
 	viper.SetDefault(ADVANCER_TELEMETRY_ADDRESS, ":10002")
 
@@ -1197,6 +1202,10 @@ type NodeConfig struct {
 	// If set to false, the node will not start the jsonrpc api service.
 	FeatureJsonrpcApiEnabled bool `mapstructure:"CARTESI_FEATURE_JSONRPC_API_ENABLED"`
 
+	// Enable PRT sentry declarations when the PRT signer has a sentry slot in DaveConsensus.
+	// Reader mode does not send declarations. This setting can change after restart.
+	FeatureSentryEnabled bool `mapstructure:"CARTESI_FEATURE_SENTRY_ENABLED"`
+
 	// HTTP address for inspect.
 	InspectAddress string `mapstructure:"CARTESI_INSPECT_ADDRESS"`
 
@@ -1391,6 +1400,13 @@ func LoadNodeConfig() (*NodeConfig, error) {
 		return nil, fmt.Errorf("failed to get CARTESI_FEATURE_JSONRPC_API_ENABLED: %w", err)
 	} else if err == ErrNotDefined {
 		return nil, fmt.Errorf("CARTESI_FEATURE_JSONRPC_API_ENABLED is required for the node service: %w", err)
+	}
+
+	cfg.FeatureSentryEnabled, err = GetFeatureSentryEnabled()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_FEATURE_SENTRY_ENABLED: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_FEATURE_SENTRY_ENABLED is required for the node service: %w", err)
 	}
 
 	cfg.InspectAddress, err = GetInspectAddress()
@@ -1660,6 +1676,10 @@ type PrtConfig struct {
 	// stops startup. Mode changes on an existing database are not supported.
 	FeatureClaimSubmissionEnabled bool `mapstructure:"CARTESI_FEATURE_CLAIM_SUBMISSION_ENABLED"`
 
+	// Enable PRT sentry declarations when the PRT signer has a sentry slot in DaveConsensus.
+	// Reader mode does not send declarations. This setting can change after restart.
+	FeatureSentryEnabled bool `mapstructure:"CARTESI_FEATURE_SENTRY_ENABLED"`
+
 	// HTTP address for PRT's telemetry service.
 	PrtTelemetryAddress string `mapstructure:"CARTESI_PRT_TELEMETRY_ADDRESS"`
 
@@ -1765,6 +1785,13 @@ func LoadPrtConfig() (*PrtConfig, error) {
 		return nil, fmt.Errorf("failed to get CARTESI_FEATURE_CLAIM_SUBMISSION_ENABLED: %w", err)
 	} else if err == ErrNotDefined {
 		return nil, fmt.Errorf("CARTESI_FEATURE_CLAIM_SUBMISSION_ENABLED is required for the prt service: %w", err)
+	}
+
+	cfg.FeatureSentryEnabled, err = GetFeatureSentryEnabled()
+	if err != nil && err != ErrNotDefined {
+		return nil, fmt.Errorf("failed to get CARTESI_FEATURE_SENTRY_ENABLED: %w", err)
+	} else if err == ErrNotDefined {
+		return nil, fmt.Errorf("CARTESI_FEATURE_SENTRY_ENABLED is required for the prt service: %w", err)
 	}
 
 	cfg.PrtTelemetryAddress, err = GetPrtTelemetryAddress()
@@ -2041,6 +2068,7 @@ func (c *NodeConfig) ToPrtConfig() *PrtConfig {
 		BlockchainTxMaxFeePerGas:           c.BlockchainTxMaxFeePerGas,
 		DatabaseConnection:                 c.DatabaseConnection,
 		FeatureClaimSubmissionEnabled:      c.FeatureClaimSubmissionEnabled,
+		FeatureSentryEnabled:               c.FeatureSentryEnabled,
 		LogColor:                           c.LogColor,
 		LogLevel:                           c.LogLevel,
 		BlockchainHttpMaxRetries:           c.BlockchainHttpMaxRetries,
@@ -2379,6 +2407,19 @@ func GetFeatureJsonrpcApiEnabled() (bool, error) {
 		return v, nil
 	}
 	return notDefinedbool(), fmt.Errorf("%s: %w", FEATURE_JSONRPC_API_ENABLED, ErrNotDefined)
+}
+
+// GetFeatureSentryEnabled returns the value for the environment variable CARTESI_FEATURE_SENTRY_ENABLED.
+func GetFeatureSentryEnabled() (bool, error) {
+	s := viper.GetString(FEATURE_SENTRY_ENABLED)
+	if s != "" {
+		v, err := toBool(s)
+		if err != nil {
+			return v, fmt.Errorf("failed to parse %s: %w", FEATURE_SENTRY_ENABLED, err)
+		}
+		return v, nil
+	}
+	return notDefinedbool(), fmt.Errorf("%s: %w", FEATURE_SENTRY_ENABLED, ErrNotDefined)
 }
 
 // GetAdvancerTelemetryAddress returns the value for the environment variable CARTESI_ADVANCER_TELEMETRY_ADDRESS.

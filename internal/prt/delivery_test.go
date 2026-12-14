@@ -179,13 +179,15 @@ func (r *deliveryRepoFake) ListTournaments(ctx context.Context, app string, filt
 	return rows, uint64(len(rows)), nil
 }
 
+// GetApplication returns no application and no error for a missing row, as
+// the PostgreSQL repository does.
 func (r *deliveryRepoFake) GetApplication(_ context.Context, address string) (*model.Application, error) {
 	for _, app := range r.apps {
 		if app.IApplicationAddress.Hex() == address {
 			return app, nil
 		}
 	}
-	return nil, repository.ErrNotFound
+	return nil, nil
 }
 func (r *deliveryRepoFake) GetEpochCompletionState(
 	ctx context.Context, address string, index uint64,
@@ -194,10 +196,7 @@ func (r *deliveryRepoFake) GetEpochCompletionState(
 		return r.stateRead(ctx, address, index)
 	}
 	app, err := r.GetApplication(ctx, address)
-	if errors.Is(err, repository.ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
+	if err != nil || app == nil {
 		return nil, err
 	}
 	for _, candidate := range r.recoveries {
@@ -292,6 +291,7 @@ type deliveryBackendFake struct {
 	code           map[common.Address][]byte
 	calls          []txsender.BlockRef
 	foreclosure    bool
+	foreclosed     map[common.Address]bool // Foreclosure of one application, in addition to foreclosure.
 	wrongConsensus bool
 	callError      error
 	validators     map[common.Address]common.Address // Outputs validator by application; default: its consensus.
@@ -329,7 +329,8 @@ func (b *deliveryBackendFake) Call(
 			switch method.Name {
 			case "tryRecoveringBond":
 				return method.Outputs.Pack(!b.recoveryFalse)
-			case "joinTournament", "stageTournamentResult", "acceptStagedTournamentResult", "winMatchByTimeout", "advanceMatch":
+			case "joinTournament", "stageTournamentResult", "acceptStagedTournamentResult", "winMatchByTimeout",
+				"advanceMatch", "submitSentryClaim":
 				if b.onPreflight != nil {
 					return nil, b.onPreflight(ctx, msg, ref)
 				}
@@ -355,7 +356,7 @@ func (b *deliveryBackendFake) Call(
 	if method, err := appABI.MethodById(msg.Data[:4]); err == nil {
 		switch method.Name {
 		case "isForeclosed":
-			return method.Outputs.Pack(b.foreclosure)
+			return method.Outputs.Pack(b.foreclosure || b.foreclosed[app.IApplicationAddress])
 		case "getOutputsMerkleRootValidator":
 			if validator, changed := b.validators[app.IApplicationAddress]; changed {
 				return method.Outputs.Pack(validator)

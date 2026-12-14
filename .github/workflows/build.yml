@@ -265,6 +265,9 @@ jobs:
   # Runs the shard coverage guard and derives the integration matrix from the
   # Makefile's shard × topology cells, so adding a shard or topology never
   # requires a workflow change and an unassigned test fails fast here.
+  # Anvil 1.5.1 can return the in-progress block state for a read pinned to
+  # the latest block on the long shared chain in the sentry cell. Give the
+  # inventory case a fresh devnet. Move it back to sentry when Anvil is updated.
   integration-test-setup:
     runs-on: ubuntu-24.04
     outputs:

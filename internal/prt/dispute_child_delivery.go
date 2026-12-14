@@ -138,7 +138,9 @@ func (s *delivery) planDisputeChildren(
 				Kind: defendDispute, Target: target}
 			err = &disputeEvidenceError{scope: scope, cause: err}
 		}
-		if err != nil && err != errProtocolWait {
+		if err == errProtocolWait {
+			sentryInventoryOf(ctx).result(path.app, defendDispute, nil, err)
+		} else if err != nil {
 			errs = append(errs, err)
 		}
 	}

@@ -152,7 +152,7 @@ func (s *TerminalMachineStatesSuite) runTerminalMachineState(tc terminalMachineS
 	require.Equal(tc.inputStatus, terminal.Status)
 
 	rpc := jsonrpcclient.NewClient(
-		envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"),
+		jsonrpcAPIURL(),
 	)
 	app := s.getApplication(rpc)
 	require.Equal(tc.applicationStatus, app.Status)

@@ -40,6 +40,15 @@ func newDelivery(
 		deliverySweeps: map[actionKind]*applicationSweep{},
 	}
 	d.rootBondRecoveryScans = make(map[int64]*rootBondRecoveryScan)
+	switch {
+	case !c.Config.FeatureSentryEnabled:
+		s.Logger.Info("PRT sentry configuration", "condition", "prt_sentry_config", "effective", "off")
+	case !s.submissionEnabled:
+		s.Logger.Warn("PRT sentry configuration", "condition", "prt_sentry_config", "effective", "reader")
+	default:
+		d.sentry = newSentryDiagnostics()
+		s.Logger.Info("PRT sentry configuration", "condition", "prt_sentry_config", "effective", "on")
+	}
 	if !s.submissionEnabled {
 		return d, nil
 	}

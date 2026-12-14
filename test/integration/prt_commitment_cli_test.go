@@ -42,13 +42,19 @@ const (
 	cliOracleRootHeight     = uint64(54)
 )
 
+// cliEpochOptions changes the release CLI replay of one epoch.
+// allowInvalidOutputsRoot first requires the release CLI to refuse the declared
+// root with its default check (exit code 1 and the mismatch message). Then it
+// replays the same inputs without that check.
 type cliEpochOptions struct {
-	lastOutputProof     string
-	terminalErrorBanner string
+	lastOutputProof         string
+	terminalErrorBanner     string
+	allowInvalidOutputsRoot bool
 }
 
 type cliEpochRun struct {
 	root            common.Hash
+	final           common.Hash
 	storeDir        string
 	lastOutputProof string
 }
@@ -346,6 +352,7 @@ func assertPrtCommitmentCLI(
 	}
 	run := runEpochCommitmentCLI(ctx, t, loadPath, options, period, inputs, common.Hash(descriptor.InitialHash))
 	require.Equal(t, *epoch.Commitment, run.root, "unbundled CLI root must match the node commitment")
+	require.Equal(t, *epoch.MachineHash, run.final, "CLI final hash must match the local final state")
 	if epochIndex == 0 {
 		require.Equal(t, cliOracleRootHeight, descriptor.Height)
 		repeated := common.Hash(descriptor.InitialHash)
@@ -362,7 +369,7 @@ func assertPrtCommitmentCLI(
 	require.False(t, joined.Next(), "this fixture has only the node as a tournament participant")
 	require.NoError(t, joined.Error())
 	require.Equal(t, run.root, common.Hash(event.Commitment), "CLI root must also match the on-chain commitment")
-	require.Equal(t, *epoch.MachineHash, common.Hash(event.FinalStateHash), "the join must use the epoch's final machine state")
+	require.Equal(t, run.final, common.Hash(event.FinalStateHash), "the join must use the CLI final machine state")
 	commitments, err := readCommitments(ctx, name)
 	require.NoError(t, err)
 	stored := findCommitmentForEpoch(commitments.Data, epochIndex)
@@ -394,10 +401,25 @@ func runEpochCommitmentCLI(
 	if options.lastOutputProof != "" {
 		advance = append(advance, "last_output_proof:"+options.lastOutputProof)
 	}
+	if options.allowInvalidOutputsRoot {
+		// Use the same input files and snapshot with the release CLI's default
+		// check. Run locally so its intentional error leaves no remote process.
+		strict := exec.CommandContext(ctx, "cartesi-machine", "--revert-mode=none", "--load="+loadPath, //nolint:gosec
+			"--cmio-advance-state="+strings.Join(advance, ","))
+		strict.Dir = t.TempDir()
+		output, err := strict.CombinedOutput()
+		var exitErr *exec.ExitError
+		require.True(t, errors.As(err, &exitErr), "expected the default root check to fail, got %v: %s", err, output)
+		require.Equal(t, 1, exitErr.ExitCode(), "%s", output)
+		require.Contains(t, string(output), "outputs Merkle root mismatch at input 0")
+		t.Logf("The release CLI rejected the declared root with its default check: %s", output)
+		advance = append(advance, "check_outputs_merkle_root:false")
+	}
 	rootFile, initialFile := filepath.Join(dir, "root.bin"), filepath.Join(dir, "initial-hash.bin")
+	finalFile := filepath.Join(dir, "final-hash.bin")
 	storeDir := filepath.Join(dir, "stored-machine")
 	args := []string{"--remote-spawn", "--remote-shutdown", "--load=" + loadPath,
-		"--store=" + storeDir, "--initial-hash=" + initialFile,
+		"--store=" + storeDir, "--initial-hash=" + initialFile, "--final-hash=" + finalFile,
 		"--cmio-advance-state=" + strings.Join(advance, ","),
 		"--mcycle-computation-hash=filename:" + rootFile + ",log2_mcycle_period:" + strconv.FormatUint(period, 10)}
 	version, err := exec.CommandContext(ctx, "cartesi-machine", "--version").CombinedOutput()
@@ -427,7 +449,7 @@ func runEpochCommitmentCLI(
 		return common.BytesToHash(data)
 	}
 	require.Equal(t, initialHash, readHash(initialFile), "CLI must start from the chain descriptor's state")
-	result := cliEpochRun{root: readHash(rootFile), storeDir: storeDir}
+	result := cliEpochRun{root: readHash(rootFile), final: readHash(finalFile), storeDir: storeDir}
 	proofs, err := filepath.Glob(filepath.Join(dir, "output-*-proof.json"))
 	require.NoError(t, err)
 	var highest uint64

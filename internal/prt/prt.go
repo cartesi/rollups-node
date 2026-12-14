@@ -29,6 +29,7 @@ type prtRepository interface {
 	repository.DeliveryRepository
 	StoreDisputeDeploymentVerification(context.Context, repository.DisputeDeploymentVerification) error
 	GetDeploymentCompletionState(context.Context, repository.DeploymentIdentity, uint64) (*repository.DeploymentCompletionState, error)
+	GetSentryCompletionState(context.Context, repository.DeploymentIdentity, uint64) (*repository.DeploymentCompletionState, error)
 	GetApplication(ctx context.Context, address string) (*Application, error)
 	ListApplications(ctx context.Context, f repository.ApplicationFilter,
 		p repository.Pagination, descending bool) ([]*Application, uint64, error)

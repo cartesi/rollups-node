@@ -33,7 +33,7 @@ type runtimeValidationApplication struct {
 }
 
 func runtimeValidationRPCClient() *jsonrpcclient.Client {
-	return jsonrpcclient.NewClient(envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc"))
+	return jsonrpcclient.NewClient(jsonrpcAPIURL())
 }
 
 func readRuntimeValidationApplication(

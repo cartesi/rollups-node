@@ -14,12 +14,16 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"github.com/cartesi/rollups-node/test/tooling/nodeports"
 )
 
 // multiService describes one service subprocess and the telemetry port
-// whose /readyz endpoint reports its health. Each service keeps the
-// read-API ports the tests already expect (jsonrpc :10011, inspect :10012), so
-// only the telemetry ports are remapped to avoid collisions on localhost.
+// whose /readyz endpoint reports its health. The read APIs use the ports of
+// the base port, as the standalone node does by default, so the tests reach
+// both topologies at the same URLs. Each telemetry port has its own offset to
+// avoid collisions on localhost. The addresses of a service replace an API or
+// telemetry address that the environment names.
 type multiService struct {
 	name          string
 	telemetryAddr string
@@ -29,44 +33,46 @@ type multiService struct {
 // multiNodeServices is the full deployment the multiprocess topology runs on
 // the host — every service the standalone node embeds. prt is included so the
 // prt shard's Dave-consensus tests run; it idles for authority/quorum apps.
-var multiNodeServices = []multiService{
-	{name: "cartesi-rollups-evm-reader", telemetryAddr: ":10001",
-		extraEnv: []string{"CARTESI_EVM_READER_TELEMETRY_ADDRESS=:10001"}},
-	{name: "cartesi-rollups-advancer", telemetryAddr: ":10002",
-		extraEnv: []string{
-			"CARTESI_ADVANCER_TELEMETRY_ADDRESS=:10002",
-			"CARTESI_INSPECT_ADDRESS=:10012",
-			"CARTESI_FEATURE_INSPECT_ENABLED=true",
-		}},
-	{name: "cartesi-rollups-validator", telemetryAddr: ":10003",
-		extraEnv: []string{"CARTESI_VALIDATOR_TELEMETRY_ADDRESS=:10003"}},
-	{name: "cartesi-rollups-claimer", telemetryAddr: ":10004",
-		extraEnv: []string{"CARTESI_CLAIMER_TELEMETRY_ADDRESS=:10004"}},
-	{name: "cartesi-rollups-jsonrpc-api", telemetryAddr: ":10005",
-		extraEnv: []string{
-			"CARTESI_JSONRPC_TELEMETRY_ADDRESS=:10005",
-			"CARTESI_JSONRPC_API_ADDRESS=:10011",
-		}},
-	{name: "cartesi-rollups-prt", telemetryAddr: ":10006",
-		extraEnv: []string{"CARTESI_PRT_TELEMETRY_ADDRESS=:10006"}},
+// The ports come from the base port of the test node.
+func multiNodeServices() []multiService {
+	service := func(name, telemetryKey string, offset int, extraEnv ...string) multiService {
+		address := nodeListenAddress(offset)
+		return multiService{name: name, telemetryAddr: address,
+			extraEnv: append([]string{telemetryKey + "=" + address}, extraEnv...)}
+	}
+	return []multiService{
+		service("cartesi-rollups-evm-reader", "CARTESI_EVM_READER_TELEMETRY_ADDRESS", nodeports.EvmReaderTelemetry),
+		service("cartesi-rollups-advancer", "CARTESI_ADVANCER_TELEMETRY_ADDRESS", nodeports.AdvancerTelemetry,
+			"CARTESI_INSPECT_ADDRESS="+nodeListenAddress(nodeports.InspectAPI),
+			"CARTESI_FEATURE_INSPECT_ENABLED=true"),
+		service("cartesi-rollups-validator", "CARTESI_VALIDATOR_TELEMETRY_ADDRESS", nodeports.ValidatorTelemetry),
+		service("cartesi-rollups-claimer", "CARTESI_CLAIMER_TELEMETRY_ADDRESS", nodeports.ClaimerTelemetry),
+		service("cartesi-rollups-jsonrpc-api", "CARTESI_JSONRPC_TELEMETRY_ADDRESS", nodeports.JSONRPCTelemetry,
+			"CARTESI_JSONRPC_API_ADDRESS="+nodeListenAddress(nodeports.JSONRPCAPI)),
+		service("cartesi-rollups-prt", "CARTESI_PRT_TELEMETRY_ADDRESS", nodeports.PrtTelemetry),
+	}
 }
 
+// multiNodeListenAddresses are the addresses that must be free before the
+// services start: the telemetry of a stale standalone node, and each port of
+// the base port.
 func multiNodeListenAddresses() []string {
-	return []string{
-		nodeTelemetryAddress(), // stale standalone node telemetry
-		"localhost:10001", "localhost:10002", "localhost:10003", "localhost:10004", "localhost:10005", "localhost:10006",
-		"localhost:10011", // jsonrpc API
-		"localhost:10012", // inspect API
+	addresses := []string{nodeTelemetryAddress()}
+	for _, offset := range nodeports.Offsets {
+		if offset != nodeports.NodeTelemetry {
+			addresses = append(addresses, "localhost"+nodeListenAddress(offset))
+		}
 	}
+	return addresses
 }
 
 // multiNode is a running host multiprocess deployment.
 type multiNode struct {
-	procs   []*nodeSubprocess
-	addrs   []string
-	logFile *os.File
-	tail    *nodeSubprocess // tail -f process streaming the log to the terminal
-	tty     *os.File        // /dev/tty FD used by tail; closed in stop()
+	procs    []*nodeSubprocess
+	services []multiService
+	logFile  *os.File
+	tail     *nodeSubprocess // tail -f process streaming the log to the terminal
+	tty      *os.File        // /dev/tty FD used by tail; closed in stop()
 }
 
 // startMultiNode starts each service binary as a host subprocess sharing the
@@ -115,7 +121,7 @@ func startMultiNode(logPath string, extraEnv ...string) (*multiNode, error) {
 	)
 
 	base = append(base, developmentDeliveryEnv()...)
-	for _, svc := range multiNodeServices {
+	for _, svc := range multiNodeServices() {
 		if _, err := exec.LookPath(svc.name); err != nil {
 			mn.stop(nil)
 			return nil, fmt.Errorf("%s not found on PATH: %w", svc.name, err)
@@ -139,7 +145,7 @@ func startMultiNode(logPath string, extraEnv ...string) (*multiNode, error) {
 		fmt.Fprintf(os.Stderr, "  started %s (telemetry %s, pid %d)\n",
 			svc.name, svc.telemetryAddr, cmd.Process.Pid)
 		mn.procs = append(mn.procs, proc)
-		mn.addrs = append(mn.addrs, svc.telemetryAddr)
+		mn.services = append(mn.services, svc)
 	}
 	return mn, nil
 }
@@ -159,9 +165,9 @@ func preflightMultiNodePorts() error {
 // context is cancelled.
 func (mn *multiNode) waitForHealth(ctx context.Context, _ testing.TB) error {
 	client := &http.Client{Timeout: 2 * time.Second}
-	for i, addr := range mn.addrs {
-		svc := multiNodeServices[i].name
-		url := "http://localhost" + addr + "/readyz"
+	for _, service := range mn.services {
+		svc := service.name
+		url := "http://localhost" + service.telemetryAddr + "/readyz"
 		err := pollUntil(ctx, 2*time.Second, func() (bool, error) {
 			if err := mn.exitedProcessError(); err != nil {
 				return false, err
@@ -194,42 +200,18 @@ func (mn *multiNode) exitedProcessError() error {
 	return nil
 }
 
-// stop interrupts every service subprocess (in reverse start order) and waits
-// for it to exit, then stops the log tail and closes the log file.
+// stop sends SIGTERM in reverse start order before waiting for the services.
 func (mn *multiNode) stop(t testing.TB) {
-	// Stop the tail first so it does not print shutdown noise.
-	if mn.tail != nil && mn.tail.cmd.Process != nil {
-		_ = mn.tail.cmd.Process.Kill()
-		if !mn.tail.wait(time.Second) && t != nil {
-			t.Errorf("log tail did not exit")
-		}
-	}
+	mn.tail.signalTermination(t)
+	mn.tail.waitForTermination(t, logTailStopGrace)
 	if mn.tty != nil {
 		mn.tty.Close()
 	}
 	for i := len(mn.procs) - 1; i >= 0; i-- {
-		proc := mn.procs[i]
-		if proc.cmd.Process == nil || proc.isDone() {
-			continue
-		}
-		if err := proc.cmd.Process.Signal(os.Interrupt); err != nil {
-			if t != nil {
-				t.Logf("    signal %s failed, killing: %v", proc.name, err)
-			}
-			_ = proc.cmd.Process.Kill()
-		}
+		mn.procs[i].signalTermination(t)
 	}
 	for _, proc := range mn.procs {
-		if proc.wait(30 * time.Second) { //nolint:mnd
-			continue
-		}
-		if t != nil {
-			t.Logf("    %s did not exit within 30s, sending SIGKILL", proc.name)
-		}
-		if proc.cmd.Process != nil {
-			_ = proc.cmd.Process.Kill()
-		}
-		<-proc.done
+		proc.waitForTermination(t, nodeStopGrace)
 	}
 	if mn.logFile != nil {
 		mn.logFile.Close()

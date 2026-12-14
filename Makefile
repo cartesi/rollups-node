@@ -308,7 +308,7 @@ clean-integration-compose: ## Tear down leftover integration shard×topology com
 	}; \
 	for t in $(INTEGRATION_TOPOLOGIES) ; do \
 		cleanup_project rollups-node-integration-all-$$t ; \
-		for s in $(INTEGRATION_SHARDS) delivery-finalized ; do \
+		for s in $(INTEGRATION_SHARDS) $(INTEGRATION_FINALIZED_PROFILES) ; do \
 			cleanup_project rollups-node-integration-$$s-$$t ; \
 		done ; \
 	done; \
@@ -362,7 +362,7 @@ final-bundle-test: ## Run the full-scale final bundle proof test on an isolated 
 # Runs the full release-table dense child replay test (~80 min on arm64) on an
 # isolated PostgreSQL and Anvil without raising the 55-minute global shard limit.
 # Run explicitly against a prepared database/devnet (make start && eval $$(make env),
-# or isolated endpoints).
+# or isolated endpoints with CARTESI_TEST_NODE_BASE_PORT).
 prt-store-active-test: build cartesi-rollups-machine-tool ## Run the release-table dense child replay test (NODE_TOPOLOGY=standalone|multiprocess)
 	@test -n "$$CARTESI_DATABASE_CONNECTION" || \
 		(echo 'Set CARTESI_DATABASE_CONNECTION and CARTESI_BLOCKCHAIN_HTTP_ENDPOINT to an isolated test database and devnet.' >&2; exit 1)
@@ -757,11 +757,11 @@ check-license: ## Verify license headers on Go source files
 # Discovery (integration-test-shard-check) parses Go-selected test files with
 # a plain Go toolchain; native fixture dependencies are not built on the
 # CI setup runner.
-INTEGRATION_SHARDS := basic quorum prt prt-active-disputes prt-store-first-join prt-store-write prt-store-defend prt-store-reuse prt-collection prt-collection-faults prt-collection-restart replay restart withdrawal awskms
+INTEGRATION_SHARDS := basic quorum prt prt-active-disputes prt-store-first-join prt-store-write prt-store-defend prt-store-reuse prt-collection prt-collection-faults prt-collection-restart replay restart withdrawal awskms sentry sentry-inventory
 # Manual shards stay outside the default CI matrix and run via their dedicated targets.
 INTEGRATION_MANUAL_SHARDS := prt-store-active
 
-INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMachineStates|MultiApp|EchoAuthorityStaging|IntegrationCLI|IntegrationLogScanner|TransactionFeeReplacement|NodeTelemetryAddresses|MultiNodePreflightConfiguredAddress|ApplicationNameAddressPrefix)$$
+INTEGRATION_SHARD_basic      := ^Test(EchoAuthority|RejectException|TerminalMachineStates|MultiApp|EchoAuthorityStaging|IntegrationCLI|IntegrationLogScanner|TransactionFeeReplacement|NodeTelemetryAddresses|MultiNodePreflightConfiguredAddress|ApplicationNameAddressPrefix|PollUntilReportsItsDeadline)$$
 INTEGRATION_SHARD_quorum     := ^Test(EchoQuorum|SameBlockInputs|StaleInputScanAfterReregistration|EvmReaderReportsOldLatestBlock|EvmReaderReportsOldSafeBlock|InputScanStartsAtApplicationDeployment|InputsBeforeReportedDeployment)$$
 INTEGRATION_SHARD_prt        := ^Test(EchoPrt|RejectExceptionPrt|ForeclosePrt|PrtDisputeReplayIgnoresReducedAdvanceLimits|PrtDisputeWaitsForHeldBundleReply|PrtPassiveDisputeObserver|PrtExactSubmission|PrtRecoveryFixtureConfig|ReaderConfigClearsSignerAndCanRestoreExactSubmittingRecord|RecoveryFixturePreservesFinalizedProfileAndParentLimits|SparseDisputeCommitment(MatchesDenseTrees|CanonicalGeometry|RejectsOutOfRangeRequests)|PassiveObserver(CleanupPreservesRestoreOrder|Config(PreservesOriginalAndUnrelatedFields|RejectsMissingFieldsAndInvalidJSON))|PrtCommitmentMatchesMachineCLI)$$
 INTEGRATION_SHARD_prt-active-disputes := ^TestPrtActiveDisputes$$
@@ -777,14 +777,16 @@ INTEGRATION_SHARD_replay     := ^Test(Foreclose|ForecloseReplay|DivergentClaim|I
 INTEGRATION_SHARD_restart    := ^Test(Restart|SnapshotCadence|NodeSubprocess|ManagedNodeDeadlineStopsChildrenBeforeProcessExit|PrtJoinsRootAfterFailedClear|PrtLongInputWindowWarning|PrtDefenseAfterConsensusAddressMismatch)$$
 INTEGRATION_SHARD_withdrawal := ^Test(WithdrawalLifecycle|RefundLifecycle|AccountsDriveStartIndex_MemoryRanges_ReturnsStartIndex)$$
 INTEGRATION_SHARD_awskms     := ^TestLocalStackAWSIntegration$$
+INTEGRATION_SHARD_sentry     := ^TestSentry$$
+INTEGRATION_SHARD_sentry-inventory := ^TestSentryInventoryExceedsOnePage$$
 
-# This profile exercises the finality-sensitive paths with a longer lag while
-# keeping its full suites within the existing job budget. The complete ordinary
-# matrix still covers every integration test.
-# Keep its members here:
-# the guard verifies every named suite exists, as well as the complete pattern.
-INTEGRATION_DELIVERY_FINALIZED_TESTS := EchoAuthorityStaging EchoPrt DivergentClaim InputScanStartsAtApplicationDeployment
-INTEGRATION_SHARD_delivery-finalized = ^Test($(subst $(space),|,$(INTEGRATION_DELIVERY_FINALIZED_TESTS)))$$
+# These explicit profiles exercise finality-sensitive paths with a longer lag.
+# The shard check validates their named tests separately from ordinary coverage.
+INTEGRATION_FINALIZED_PROFILES := delivery-finalized sentry-finalized
+INTEGRATION_PROFILE_TESTS_delivery-finalized := EchoAuthorityStaging EchoPrt DivergentClaim InputScanStartsAtApplicationDeployment
+INTEGRATION_PROFILE_TESTS_sentry-finalized := Sentry
+INTEGRATION_SHARD_delivery-finalized = ^Test($(subst $(space),|,$(INTEGRATION_PROFILE_TESTS_delivery-finalized)))$$
+INTEGRATION_SHARD_sentry-finalized = $(INTEGRATION_SHARD_sentry)
 
 # -----------------------------------------------------------------------------
 # Node topology axis — orthogonal to shards.
@@ -810,7 +812,7 @@ INTEGRATION_SHARDS_multiprocess := $(filter-out awskms,$(INTEGRATION_SHARDS))
 
 # The CI matrix is the set of (shard, topology) cells, encoded "shard:topology".
 INTEGRATION_CELLS := $(foreach t,$(INTEGRATION_TOPOLOGIES),$(foreach s,$(INTEGRATION_SHARDS_$(t)),$(s):$(t)))
-INTEGRATION_FINALIZED_CELLS := $(foreach t,$(INTEGRATION_TOPOLOGIES),delivery-finalized:$(t))
+INTEGRATION_FINALIZED_CELLS := $(foreach p,$(INTEGRATION_FINALIZED_PROFILES),$(foreach t,$(INTEGRATION_TOPOLOGIES),$(p):$(t)))
 
 COMPOSE_PROJECT ?= rollups-node-integration
 INTEGRATION_LOGS ?= integration-logs.txt
@@ -826,10 +828,9 @@ space := $(empty) $(empty)
 # Selected topologies: NODE_TOPOLOGY (default standalone), a space-separated
 # list, or the sugar value `all`.
 TOPOLOGIES_SELECTED = $(if $(filter all,$(NODE_TOPOLOGY)),$(INTEGRATION_TOPOLOGIES),$(NODE_TOPOLOGY))
-# The delivery profile is an explicit selection alias. Ordinary defaults and
-# exact-one shard coverage exclude it because it overlaps three ordinary shards.
+# Profiles overlap ordinary shards and require explicit selection.
 # Manual shards run only through their own target.
-shards_for = $(filter $(if $(strip $(SHARD)),$(SHARD),$(INTEGRATION_SHARDS_$(1))),$(INTEGRATION_SHARDS_$(1)) delivery-finalized)
+shards_for = $(filter $(if $(strip $(SHARD)),$(SHARD),$(INTEGRATION_SHARDS_$(1))),$(INTEGRATION_SHARDS_$(1)) $(INTEGRATION_FINALIZED_PROFILES))
 # run_pattern(topology): the selected shards' -run regexes as one alternation.
 run_pattern = $(subst $(space),|,$(strip $(foreach s,$(call shards_for,$(1)),$(INTEGRATION_SHARD_$(s)))))
 # compose_profiles(topology): activate optional infrastructure required by the
@@ -846,14 +847,16 @@ ifneq ($(filter integration-test-with-compose integration-test-local,$(MAKECMDGO
 $(if $(strip $(TOPOLOGIES_SELECTED)),,$(error NODE_TOPOLOGY must select at least one topology. Known topologies: $(INTEGRATION_TOPOLOGIES)))
 $(foreach t,$(TOPOLOGIES_SELECTED),$(if $(filter $(t),$(INTEGRATION_TOPOLOGIES)),,$(error unknown topology '$(t)'. Known topologies: $(INTEGRATION_TOPOLOGIES))))
 $(foreach s,$(SHARD),$(if $(filter $(s),$(INTEGRATION_MANUAL_SHARDS)),$(error shard '$(s)' runs longer than the 55-minute integration limit; use 'make $(s)-test')))
-$(foreach s,$(SHARD),$(if $(filter $(s),$(INTEGRATION_SHARDS) delivery-finalized),,$(error unknown shard '$(s)'. Known shards: $(INTEGRATION_SHARDS) delivery-finalized)))
+$(foreach s,$(SHARD),$(if $(filter $(s),$(INTEGRATION_SHARDS) $(INTEGRATION_FINALIZED_PROFILES)),,$(error unknown shard '$(s)'. Known shards: $(INTEGRATION_SHARDS) $(INTEGRATION_FINALIZED_PROFILES))))
 endif
 
-# PARALLEL is compose-only: the host node binds fixed ports. Fail at parse time,
-# before the (slow) build prerequisites of integration-test-local.
+# PARALLEL is compose-only: the cells of integration-test-local share the
+# database and the devnet of `make start`. Another host run at the same time
+# needs its own database, devnet and CARTESI_TEST_NODE_BASE_PORT. Fail at parse
+# time, before the (slow) build prerequisites of integration-test-local.
 ifneq ($(filter integration-test-local,$(MAKECMDGOALS)),)
 ifeq ($(PARALLEL),true)
-$(error PARALLEL is not supported for integration-test-local (the host node binds fixed ports 10000/10011/10012). Use 'integration-test-with-compose PARALLEL=true')
+$(error PARALLEL is not supported for integration-test-local (its cells share the database and the devnet of 'make start'). Use 'integration-test-with-compose PARALLEL=true')
 endif
 endif
 
@@ -904,8 +907,8 @@ integration-test-shard-check: ## Verify every integration test belongs to exactl
 	@scripts/check-integration-shards.sh \
 		$(foreach s,$(INTEGRATION_SHARDS),'$(s)=$(INTEGRATION_SHARD_$(s))') \
 		$(foreach s,$(INTEGRATION_MANUAL_SHARDS),'--manual=$(s)=$(INTEGRATION_SHARD_$(s))') \
-		'--profile=delivery-finalized=$(INTEGRATION_SHARD_delivery-finalized)' \
-		$(foreach t,$(INTEGRATION_DELIVERY_FINALIZED_TESTS),'--profile-test=delivery-finalized=Test$(t)')
+		$(foreach p,$(INTEGRATION_FINALIZED_PROFILES),'--profile=$(p)=$(INTEGRATION_SHARD_$(p))') \
+		$(foreach p,$(INTEGRATION_FINALIZED_PROFILES),$(foreach t,$(INTEGRATION_PROFILE_TESTS_$(p)),'--profile-test=$(p)=Test$(t)'))
 
 list-integration-shards: ## Print integration shard names as a JSON array
 	@echo '[$(subst $(space),$(comma),$(patsubst %,"%",$(INTEGRATION_SHARDS)))]'
@@ -946,7 +949,7 @@ _local-topology-%:
 			export LOCALSTACK_KMS_REQUIRED=true; \
 		fi; \
 		cartesi-rollups-cli db init; \
-		test_ports="10000 10001 10002 10003 10004 10005 10006 10011 10012"; \
+		test_ports="$$(go run ./test/tooling/nodeports/listports)" || exit 1; \
 		busy_pids="$$(for p in $$test_ports; do lsof -tiTCP:$$p -sTCP:LISTEN 2>/dev/null || true; done | sort -u | tr '\n' ' ')"; \
 		if [ -n "$$busy_pids" ]; then \
 			if [ "$(CLEAN_STALE_LOCAL_NODE)" = "true" ]; then \

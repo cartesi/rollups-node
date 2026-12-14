@@ -58,5 +58,6 @@ HEALTHCHECK --interval=1s --timeout=1s --retries=5 \
 	http://127.0.0.1:8545
 
 # Anvil 1.5.1 writes a state file per block with all block hashes since genesis.
-# Keep the state for reads around application deployment.
+# Keep the state for reads around application deployment. The largest measured depth
+# was 2,409 blocks in the standalone sentry cell.
 CMD ["anvil", "--block-time", "1", "--mixed-mining", "--silent", "--host", "0.0.0.0", "--chain-id", "31337", "--slots-in-an-epoch", "1", "--preserve-historical-states", "--max-persisted-states", "3600", "--load-state", "/usr/share/devnet/anvil_state.json"]

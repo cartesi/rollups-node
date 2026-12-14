@@ -132,7 +132,7 @@ func runCLIWithEnv(ctx context.Context, extraEnv []string, args ...string) (stri
 		"CARTESI_AUTH_MNEMONIC="+ethutil.FoundryMnemonic,
 		fmt.Sprintf("CARTESI_AUTH_MNEMONIC_ACCOUNT_INDEX=%d", integrationCLIAccountIndex),
 	)
-	cmd.Env = append(append(cmd.Env, developmentDeliveryEnv()...), extraEnv...)
+	cmd.Env = append(append(append(cmd.Env, nodeAPIURLEnv()...), developmentDeliveryEnv()...), extraEnv...)
 	out, err := cmd.Output()
 	if err != nil {
 		var exitErr *exec.ExitError

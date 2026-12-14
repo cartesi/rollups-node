@@ -101,7 +101,11 @@ func (r *PostgresRepository) StoreStoppedInputs(
 	if len(ranges) == 0 && len(candidates) == 0 {
 		return repository.StoppedInputBatch{}, nil
 	}
-	proof, stopStatus, err := readStoppedStateProof(ctx, tx, appID, address.Hex(), *problem)
+	epoch, err := getEpoch(ctx, tx, address.Hex(), problem.EpochIndex)
+	if err != nil {
+		return repository.StoppedInputBatch{}, err
+	}
+	proof, stopStatus, err := readStoppedStateProof(ctx, tx, appID, epoch, *problem)
 	if err != nil {
 		return repository.StoppedInputBatch{}, err
 	}
@@ -129,13 +133,10 @@ func (r *PostgresRepository) StoreStoppedInputs(
 }
 
 func readStoppedStateProof(
-	ctx context.Context, tx pgx.Tx, appID int64, name string, stop model.ApplicationProblem,
+	ctx context.Context, tx pgx.Tx, appID int64, epoch *model.Epoch, stop model.ApplicationProblem,
 ) (*model.StateProof, model.InputCompletionStatus, error) {
-	epoch, err := getEpoch(ctx, tx, name, stop.EpochIndex)
-	if err != nil {
-		return nil, model.InputCompletionStatus_None, err
-	}
-	if epoch == nil || !epoch.MachineStopped || epoch.Settles() {
+	if stop.InputIndex == nil || epoch == nil || epoch.ApplicationID != appID || epoch.Index != stop.EpochIndex ||
+		!epoch.MachineStopped || epoch.Settles() {
 		return nil, model.InputCompletionStatus_None, fmt.Errorf("epoch %d has no terminal state: %w",
 			stop.EpochIndex, repository.ErrInvalidStateProof)
 	}

@@ -95,7 +95,12 @@ func (s *delivery) reportDisputeEvidenceInScope(scope actionID, head txsender.Bl
 }
 
 func (s *delivery) warnDisputeEvidence(scope actionID, head txsender.BlockRef, clock disputeClock, err error) {
-	if s.planningWarningDue(scope) {
+	key := scope
+	if scope.Kind == recoverBond {
+		// Keep this cutoff separate from the ordinary planning warning, as for a root join.
+		key.Application = common.Address{}
+	}
+	if s.planningWarningDue(key) {
 		cause := "path_read"
 		wait := "complete canonical tournament evidence"
 		switch {
@@ -104,14 +109,19 @@ func (s *delivery) warnDisputeEvidence(scope actionID, head txsender.BlockRef, c
 		case errors.Is(err, txsender.ErrInconclusive):
 			cause = "inconclusive_view"
 		}
-		s.Logger.Warn("PRT could not verify a live dispute path", "condition", "prt_tournament_evidence_incomplete",
-			"application", scope.Application, "epoch", scope.Epoch, "tournament", scope.Target, "match", scope.Match,
+		const evidenceCauseField = "cause"
+		fields := []any{stopNoticeConditionField, "prt_tournament_evidence_incomplete",
+			disputeApplicationField, scope.Application, "epoch", scope.Epoch, "tournament", scope.Target, "match", scope.Match,
 			"block", head.Number, "block_hash", head.Hash, "clock_available", clock.deadline != 0,
 			"clock_running", clock.running,
 			"deadline_block", clock.deadline, "remaining_allowance_blocks", clock.remaining,
 			"opponent_deadline_block", clock.opponentDeadline,
 			"as_of_block", clock.asOf.Number, "as_of_hash", clock.asOf.Hash,
-			"cause", cause, "waits_for", wait, "error", err)
+			evidenceCauseField, cause, "waits_for", wait, "error", err}
+		if scope.Kind == recoverBond {
+			fields = append(fields, "action", actionName(scope.Kind))
+		}
+		s.Logger.Warn("PRT could not verify a live dispute path", fields...)
 	}
 }
 

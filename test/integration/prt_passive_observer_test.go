@@ -174,7 +174,7 @@ type passiveDisputeLayer struct {
 func newPassiveDisputeFixture(ctx context.Context, t *testing.T, client *ethclient.Client, localWins bool) *passiveDisputeFixture {
 	t.Helper()
 	f := &passiveDisputeFixture{t: t, r: require.New(t), ctx: ctx, client: client,
-		rpc:     jsonrpcclient.NewClient(envOrDefault("CARTESI_JSONRPC_API_URL", "http://localhost:10011/rpc")),
+		rpc:     jsonrpcclient.NewClient(jsonrpcAPIURL()),
 		appName: uniqueAppName("prt-passive-dispute"), localWins: localWins}
 	f.actors[0] = transactorForMnemonicIndex(ctx, t, client, passiveActorOneIndex)
 	f.actors[1] = transactorForMnemonicIndex(ctx, t, client, passiveActorTwoIndex)
