@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-60 -60 1780 1205" width="1780" height="1205" font-family="'Plus Jakarta Sans', 'Avenir Next', 'Helvetica Neue', Arial, sans-serif" font-size="22" fill="#000000">
+  <title>Cartesi Rollups architecture</title>
+  <defs>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="15" markerHeight="15" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0D66F9"/></marker>
+    <marker id="p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="15" markerHeight="15" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8B45E6"/></marker>
+    <marker id="o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="15" markerHeight="15" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#D48C17"/></marker>
+    <marker id="t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="15" markerHeight="15" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#008DA5"/></marker>
+  </defs>
+  <rect x="-60" y="-60" width="1780" height="1205" fill="#FFFFFF"/>
+  <rect x="430" y="20" width="1210" height="195" rx="14" fill="#E5FEFF" stroke="#00F6FF" stroke-width="3"/>
+  <text x="1035" y="68" font-size="28" font-weight="700" text-anchor="middle">Base layer (blockchain)</text>
+  <rect x="430" y="295" width="1210" height="770" rx="14" fill="#E5FEFF" stroke="#00F6FF" stroke-width="3"/>
+  <text x="1035" y="343" font-size="28" font-weight="700" text-anchor="middle">Rollups Node</text>
+  <rect x="1215" y="860" width="330" height="180" rx="14" fill="#FFFFFF" stroke="#00F6FF" stroke-width="3"/>
+  <text x="1380" y="908" font-size="28" font-weight="700" text-anchor="middle">Cartesi Machine</text>
+  <rect x="20" y="20" width="170" height="1045" rx="8" fill="#000000" stroke="none" stroke-width="0"/>
+  <text x="105" y="537.5" text-anchor="middle" fill="#FFFFFF" font-weight="600">Application</text>
+  <text x="105" y="563.5" text-anchor="middle" fill="#FFFFFF" font-weight="600">client</text>
+  <rect x="470" y="95" width="180" height="90" rx="8" fill="#FFFFFF" stroke="#00F6FF" stroke-width="3"/>
+  <text x="560" y="148" text-anchor="middle" fill="#000000" font-weight="600">InputBox</text>
+  <rect x="1165" y="95" width="435" height="90" rx="8" fill="#FFFFFF" stroke="#00F6FF" stroke-width="3"/>
+  <text x="1382.5" y="148" text-anchor="middle" fill="#000000" font-weight="600">Consensus</text>
+  <rect x="470" y="390" width="180" height="70" rx="8" fill="#00F6FF" stroke="#008DA5" stroke-width="1.5"/>
+  <text x="560" y="433" text-anchor="middle" fill="#000000" font-weight="600">EVM reader</text>
+  <rect x="470" y="590" width="180" height="70" rx="8" fill="#00F6FF" stroke="#008DA5" stroke-width="1.5"/>
+  <text x="560" y="633" text-anchor="middle" fill="#000000" font-weight="600">JSON-RPC API</text>
+  <rect x="470" y="920" width="180" height="70" rx="8" fill="#00F6FF" stroke="#008DA5" stroke-width="1.5"/>
+  <text x="560" y="963" text-anchor="middle" fill="#000000" font-weight="600">Inspect API</text>
+  <rect x="1165" y="390" width="160" height="70" rx="8" fill="#00F6FF" stroke="#008DA5" stroke-width="1.5"/>
+  <text x="1245" y="433" text-anchor="middle" fill="#000000" font-weight="600">Claimer</text>
+  <rect x="1440" y="390" width="160" height="70" rx="8" fill="#00F6FF" stroke="#008DA5" stroke-width="1.5"/>
+  <text x="1520" y="433" text-anchor="middle" fill="#000000" font-weight="600">PRT service</text>
+  <rect x="1290" y="555" width="180" height="75" rx="8" fill="#00F6FF" stroke="#008DA5" stroke-width="1.5"/>
+  <text x="1380" y="600.5" text-anchor="middle" fill="#000000" font-weight="600">Validator</text>
+  <rect x="1290" y="700" width="180" height="75" rx="8" fill="#00F6FF" stroke="#008DA5" stroke-width="1.5"/>
+  <text x="1380" y="745.5" text-anchor="middle" fill="#000000" font-weight="600">Advancer</text>
+  <rect x="1245" y="935" width="270" height="75" rx="8" fill="#E5FEFF" stroke="#008DA5" stroke-width="2"/>
+  <text x="1380" y="980.5" text-anchor="middle" fill="#000000" font-weight="600">Application backend</text>
+  <path d="M840 400V780A80 20 0 0 0 1000 780V400" fill="#FFFFFF" stroke="#008DA5" stroke-width="2"/><ellipse cx="920" cy="400" rx="80" ry="20" fill="#FFFFFF" stroke="#008DA5" stroke-width="2"/>
+  <text x="920" y="600" text-anchor="middle" fill="#000000" font-weight="600">PostgreSQL</text>
+  <path d="M190 140H467" fill="none" stroke="#0D66F9" stroke-width="3" marker-end="url(#b)"/>
+  <text x="310" y="128" text-anchor="middle" fill="#000000" font-weight="400">Inputs</text>
+  <path d="M560 185V387" fill="none" stroke="#0D66F9" stroke-width="3" marker-end="url(#b)"/>
+  <text x="574" y="265" text-anchor="start" fill="#000000" font-weight="400">Input events</text>
+  <path d="M650 425H837" fill="none" stroke="#008DA5" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#t)"/>
+  <text x="745" y="413" text-anchor="middle" fill="#000000" font-weight="400">Inputs, epochs</text>
+  <path d="M193 625H467" fill="none" stroke="#8B45E6" stroke-width="3" marker-start="url(#p)" marker-end="url(#p)"/>
+  <text x="310" y="613" text-anchor="middle" fill="#000000" font-weight="400">Queries</text>
+  <path d="M650 625H837" fill="none" stroke="#008DA5" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#t)"/>
+  <text x="745" y="613" text-anchor="middle" fill="#000000" font-weight="400">Reads state</text>
+  <path d="M193 955H467" fill="none" stroke="#8B45E6" stroke-width="3" marker-start="url(#p)" marker-end="url(#p)"/>
+  <text x="310" y="943" text-anchor="middle" fill="#000000" font-weight="400">Inspect requests</text>
+  <path d="M650 955H1212" fill="none" stroke="#8B45E6" stroke-width="3" marker-end="url(#p)"/>
+  <text x="931" y="943" text-anchor="middle" fill="#000000" font-weight="400">Read-only (machine fork)</text>
+  <path d="M1000 425H1162" fill="none" stroke="#008DA5" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#t)"/>
+  <text x="1080" y="413" text-anchor="middle" fill="#000000" font-weight="400">Pending claims</text>
+  <path d="M1245 390V188" fill="none" stroke="#D48C17" stroke-width="3" marker-end="url(#o)"/>
+  <text x="1231" y="245" text-anchor="end" fill="#000000" font-weight="400">Authority or</text>
+  <text x="1231" y="271" text-anchor="end" fill="#000000" font-weight="400">Quorum claims</text>
+  <path d="M1000 505H1520V463" fill="none" stroke="#008DA5" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#t)"/>
+  <text x="1016" y="493" text-anchor="start" fill="#000000" font-weight="400">App and epoch state</text>
+  <path d="M1520 390V188" fill="none" stroke="#D48C17" stroke-width="3" marker-end="url(#o)"/>
+  <text x="1506" y="245" text-anchor="end" fill="#000000" font-weight="400">Dave</text>
+  <text x="1506" y="271" text-anchor="end" fill="#000000" font-weight="400">tournaments</text>
+  <path d="M1000 578H1287" fill="none" stroke="#008DA5" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#t)"/>
+  <text x="1143" y="566" text-anchor="middle" fill="#000000" font-weight="400">Epochs, outputs</text>
+  <path d="M1290 608H1003" fill="none" stroke="#008DA5" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#t)"/>
+  <text x="1143" y="634" text-anchor="middle" fill="#000000" font-weight="400">Claims, proofs</text>
+  <path d="M1000 723H1287" fill="none" stroke="#008DA5" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#t)"/>
+  <text x="1143" y="711" text-anchor="middle" fill="#000000" font-weight="400">Pending inputs</text>
+  <path d="M1290 753H1003" fill="none" stroke="#008DA5" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#t)"/>
+  <text x="1143" y="779" text-anchor="middle" fill="#000000" font-weight="400">Outputs, reports</text>
+  <path d="M1340 775V857" fill="none" stroke="#008DA5" stroke-width="3" marker-end="url(#t)"/>
+  <text x="1328" y="825" text-anchor="end" fill="#000000" font-weight="400">Inputs</text>
+  <path d="M1420 860V778" fill="none" stroke="#008DA5" stroke-width="3" marker-end="url(#t)"/>
+  <text x="1434" y="825" text-anchor="start" fill="#000000" font-weight="400">Results</text>
+</svg>
